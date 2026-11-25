@@ -722,6 +722,9 @@ fn marked_rows_keep_their_colors_beside_a_bar_in_the_frame() {
         colors(2, 8),
         (theme.cursor.fg.unwrap(), theme.cursor.bg.unwrap())
     );
+    assert_eq!(colors(9, 9), (theme.mark.fg.unwrap(), tint), "the total");
+    assert_eq!(colors(8, 9).1, tint, "its spaces too");
+    assert_eq!(colors(7, 9).1, theme.panel.bg.unwrap(), "not the frame");
 }
 
 #[test]

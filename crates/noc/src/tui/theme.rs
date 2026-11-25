@@ -28,8 +28,8 @@ pub(crate) struct Theme {
     /// A marked row: a background, drawn under the colors of the row, which keeps them; none
     /// where the theme has no color between the panel's and the mark's, which leaves the bar.
     pub(crate) marked: Style,
-    /// The bar in the frame beside a marked row, over `marked`, and the total of the marked
-    /// entries.
+    /// The bar in the frame beside a marked row and the total of the marked entries, both over
+    /// `marked`.
     pub(crate) mark: Style,
     /// `cursor` in a panel where the user is root: on red.
     pub(crate) root_cursor: Style,

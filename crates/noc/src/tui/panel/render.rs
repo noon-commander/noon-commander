@@ -520,7 +520,7 @@ impl Panel {
         let total = fl!("panel-marked", size = bytes, count = count);
         let total = format!(" {total} ");
         let width = cells::width(&total).min(usize::from(inside));
-        let styles = (theme.mark, theme.truncated);
+        let styles = (theme.mark.patch(theme.marked), theme.truncated);
         let total = cells::fit(&total, width, Align::Left, styles, theme.glyphs.marks);
         let total_width = u16::try_from(width).unwrap_or(u16::MAX);
         let x = area.x + area.width.saturating_sub(total_width) / 2;

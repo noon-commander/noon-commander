@@ -36,6 +36,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Two Noon Commanders that change the settings, a host's settings, the workspaces, or the command history at once no longer lose one of the changes: each reads and writes the file while it holds a lock.
 - A job on a host whose connection died without a word, as after a link that was bad for a while, no longer waits for hours: once the host's SFTP server has sent nothing for `ssh.sftp_timeout_secs` (60) while requests wait, the connection counts as lost and the job waits for Retry; 0 waits forever ([ADR 0099](docs/adr/0099-a-host-that-says-nothing-is-lost.md)).
+- A connection that died while idle is found within a minute and a half: after 30 seconds without traffic, it asks the server something small, which the same timeout then holds for ([ADR 0099](docs/adr/0099-a-host-that-says-nothing-is-lost.md)).
 
 ## [0.3.2] - 2026-11-16
 

@@ -187,6 +187,12 @@ impl SftpFs {
         self.traffic.silence()
     }
 
+    /// How long the session has been idle since the server's last answer; `None` while a
+    /// request waits for it.
+    pub fn idle(&self) -> Option<Duration> {
+        self.traffic.idle()
+    }
+
     /// The remote home directory: canonical form of `.`.
     ///
     /// # Errors

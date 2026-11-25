@@ -13,7 +13,8 @@ A keepalive that Noon Commander adds to ssh depends on the user's config, and co
 
 - **No byte while requests wait is the measure.** `SftpFs::from_pipes` counts the packets that go over the pipes each way, by their lengths: SFTP answers each request with exactly one packet, so the requests that wait are those sent less those answered. `SftpFs::silence` tells how long they have had no byte from the server, counted from the last byte, or from the request that came after a quiet spell; `None` while none waits. A slow server, or a slow link, sends something now and then.
 - **The connection is lost after `ssh.sftp_timeout_secs` of it**, 60 by default. The task of the host looks each second; past the timeout it ends the connection as a lost one, with the reason `No answer for 60 seconds`: the Connection dialog asks, and the jobs on the host wait for Retry, as for any lost connection. Closing the connection ends the pipes, so the requests that wait fail.
-- **`0` waits forever.** The Configuration dialog has the setting under SSH, and a change counts at the next check.
+- **An idle connection asks.** Once nothing has gone either way for half the timeout, at most 30 seconds, the task asks the server the canonical form of `/`, which it answers from memory, waking no disk; the timeout then holds for that request as for any other. So a connection that is gone while nothing waits is found too, without waiting for the next request.
+- **`0` waits forever.** The Configuration dialog has the setting under SSH, and a change counts at the next check. An idle connection then asks nothing.
 - Nothing is added to ssh's command line, and nothing probes the connection.
 
 ## Consequences
@@ -21,5 +22,5 @@ A keepalive that Noon Commander adds to ssh depends on the user's config, and co
 - A copy whose connection dies without a word stops for a minute, not for hours, and goes on after Retry.
 - An `sftp-server` that hangs is caught as well; Retry connects again and starts the file again, which may hang again.
 - A server that is busy longer than the timeout without a byte, such as one that writes a large file to a slow disk as it closes it, counts as lost, and Retry writes that file again. Such a server needs a longer timeout, or 0.
-- A connection that is gone while nothing waits is found by the next request; until then the panels on the host show it as connected.
+- A connection that is gone while nothing waits is found within 30 seconds and the timeout; until then the panels on the host show it as connected. Each connected host sends a request of some 30 bytes every 30 seconds while idle, which also keeps the mappings of NAT on the way.
 - The panels' listings count as well, as they go over the same session.

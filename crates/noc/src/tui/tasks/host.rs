@@ -39,6 +39,9 @@ pub(super) const CHANNEL_EXIT_WAIT: Duration = Duration::from_secs(1);
 /// `ssh.sftp_timeout_secs`.
 const SILENCE_CHECK: Duration = Duration::from_secs(1);
 
+/// The longest a connection stays idle before it asks its server something.
+const PING_AFTER: Duration = Duration::from_secs(30);
+
 /// Work for the task of a connected host, for a panel.
 #[derive(Debug)]
 pub(crate) enum HostRequest {
@@ -316,6 +319,18 @@ fn unanswered(fs: &SftpFs, timeout: u16) -> Option<String> {
         .then(|| fl!("error-sftp-silent", seconds = timeout))
 }
 
+/// Whether a connection idle for `idle` asks its server something, so that one that is gone
+/// is found without waiting for the next request: after half of `timeout`, at most
+/// [`PING_AFTER`]; never if `timeout` is 0, as nothing would come of it (ADR 0099).
+pub(super) fn ping_due(idle: Duration, timeout: u16) -> bool {
+    timeout > 0 && idle >= PING_AFTER.min(Duration::from_secs(timeout.into()) / 2)
+}
+
+/// A question the server answers from memory, waking no disk: the canonical form of `/`.
+async fn ping(fs: &SftpFs) {
+    let _ = fs.canonicalize(&RemotePath::root()).await;
+}
+
 /// A connection to a host: the session, an SFTP channel, and the ssh process behind it.
 pub(super) struct Connection {
     session: Session,
@@ -428,6 +443,7 @@ impl HostTask {
         }
         let mut check = tokio::time::interval(SILENCE_CHECK);
         check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut pings = FuturesUnordered::new();
         let reason = loop {
             tokio::select! {
                 Some(request) = incoming.recv() => match request {
@@ -458,6 +474,7 @@ impl HostTask {
                 Some(done) = running.next() => {
                     let _ = self.done.send(done);
                 }
+                Some(()) = pings.next() => {}
                 () = self.stop.cancelled() => break None,
                 () = session.closed() => {
                     break Some(describe::lost(&session.stderr(), session.exit_status()));
@@ -472,11 +489,15 @@ impl HostTask {
                         tracing::warn!(timeout, "no answer from the SFTP server");
                         break Some(reason);
                     }
+                    if fs.idle().is_some_and(|idle| ping_due(idle, timeout)) {
+                        pings.push(ping(&fs));
+                    }
                 }
             }
         };
         // Requests in flight are abandoned; dropping them is safe.
         drop(running);
+        drop(pings);
         drop(incoming);
         // A job that shares the session still holds it; the session goes with that job, which,
         // with the channel gone, soon fails.

@@ -11,6 +11,7 @@ use noc_vfs::{RemotePath, SftpFs};
 use tokio::process::Command;
 
 use super::batching::Waiting;
+use super::host::ping_due;
 use super::*;
 
 const FAKE_SSH: &str = concat!(
@@ -131,79 +132,134 @@ async fn next<T>(
         .unwrap()
 }
 
-#[tokio::test]
-async fn a_host_whose_sftp_server_says_nothing_for_the_timeout_is_lost() {
-    let Some(server) = sftp_server() else {
-        return;
-    };
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
-    // Short, so the control socket fits in `sun_path`.
-    let runtime = tempfile::Builder::new()
-        .prefix("st")
-        .tempdir_in("/tmp")
-        .unwrap();
-    let pid_file = root.join("sftp-server.pid");
-    let sftp = root.join("sftp-server");
-    let script = format!(
-        "#!/bin/sh\necho $$ > '{}'\nexec '{}' \"$@\"\n",
-        pid_file.display(),
-        server.display()
-    );
-    write_program(&sftp, &script);
-    let ssh = root.join("ssh");
-    let script = format!(
-        "#!/bin/sh\nFAKE_SSH_SFTP_SERVER='{}' FAKE_SSH_ROOT='{}' exec '{FAKE_SSH}' \"$@\"\n",
-        sftp.display(),
-        root.display()
-    );
-    write_program(&ssh, &script);
-    let mut config = Config::default();
-    config.ssh.program = ssh;
-    config.ssh.sftp_timeout_secs = 1;
-    let env =
-        |name: &str| (name == "XDG_RUNTIME_DIR").then(|| runtime.path().as_os_str().to_owned());
-    let paths = Paths::resolve(&root, 501, &env);
-    paths.ensure_runtime_dir().unwrap();
-    let (askpass, _prompts) =
-        AskpassServer::bind(&paths.runtime_dir, PathBuf::from("/bin/false")).unwrap();
-    let context = Context::new(paths, config, root.join("config.toml"), Hosts::default());
-    let (done, mut events) = mpsc::unbounded_channel();
-    let task = HostTask {
-        context: Arc::new(context),
-        host: "web".to_owned(),
-        connection: 1,
-        stop: CancellationToken::new(),
-        done,
-    };
-    tokio::spawn(task.run(Ok(askpass.env("web"))));
-    let handle = next(&mut events, |done| match done {
-        Done::Connected { handle, .. } => Some(handle),
-        _ => None,
-    })
-    .await;
-    let fs = share(Some(handle)).await.unwrap().unwrap();
-    let path = RemotePath::from(".");
-    fs.metadata(&path).await.unwrap();
+/// The task of a host `web` connected through the fake ssh, with `ssh.sftp_timeout_secs` at
+/// 1, whose `sftp-server` a test can stop.
+struct Stoppable {
+    _dirs: [tempfile::TempDir; 2],
+    events: mpsc::UnboundedReceiver<Done>,
+    fs: Arc<SftpFs>,
+    pid: String,
+}
 
-    let pid = std::fs::read_to_string(&pid_file).unwrap();
-    let signal = |signal: &str| {
+impl Stoppable {
+    async fn connect() -> Option<Self> {
+        let server = sftp_server()?;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        // Short, so the control socket fits in `sun_path`.
+        let runtime = tempfile::Builder::new()
+            .prefix("st")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let pid_file = root.join("sftp-server.pid");
+        let sftp = root.join("sftp-server");
+        let script = format!(
+            "#!/bin/sh\necho $$ > '{}'\nexec '{}' \"$@\"\n",
+            pid_file.display(),
+            server.display()
+        );
+        write_program(&sftp, &script);
+        let ssh = root.join("ssh");
+        let script = format!(
+            "#!/bin/sh\nFAKE_SSH_SFTP_SERVER='{}' FAKE_SSH_ROOT='{}' exec '{FAKE_SSH}' \"$@\"\n",
+            sftp.display(),
+            root.display()
+        );
+        write_program(&ssh, &script);
+        let mut config = Config::default();
+        config.ssh.program = ssh;
+        config.ssh.sftp_timeout_secs = 1;
+        let env =
+            |name: &str| (name == "XDG_RUNTIME_DIR").then(|| runtime.path().as_os_str().to_owned());
+        let paths = Paths::resolve(&root, 501, &env);
+        paths.ensure_runtime_dir().unwrap();
+        let (askpass, _prompts) =
+            AskpassServer::bind(&paths.runtime_dir, PathBuf::from("/bin/false")).unwrap();
+        let context = Context::new(paths, config, root.join("config.toml"), Hosts::default());
+        let (done, mut events) = mpsc::unbounded_channel();
+        let task = HostTask {
+            context: Arc::new(context),
+            host: "web".to_owned(),
+            connection: 1,
+            stop: CancellationToken::new(),
+            done,
+        };
+        tokio::spawn(task.run(Ok(askpass.env("web"))));
+        let handle = next(&mut events, |done| match done {
+            Done::Connected { handle, .. } => Some(handle),
+            _ => None,
+        })
+        .await;
+        let fs = share(Some(handle)).await.unwrap().unwrap();
+        fs.metadata(&RemotePath::from(".")).await.unwrap();
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        Some(Self {
+            _dirs: [tmp, runtime],
+            events,
+            fs,
+            pid: pid.trim().to_owned(),
+        })
+    }
+
+    /// Stops the server: from now on it says nothing.
+    fn stop(&self) {
         let status = std::process::Command::new("kill")
-            .args([signal, pid.trim()])
+            .args(["-STOP", &self.pid])
             .status();
         assert!(status.unwrap().success());
+    }
+
+    /// Why the connection ended.
+    async fn closed(&mut self) -> Option<String> {
+        next(&mut self.events, |done| match done {
+            Done::Closed { reason, .. } => Some(reason),
+            _ => None,
+        })
+        .await
+    }
+}
+
+#[tokio::test]
+async fn a_host_whose_sftp_server_says_nothing_for_the_timeout_is_lost() {
+    let Some(mut host) = Stoppable::connect().await else {
+        return;
     };
-    signal("-STOP");
+    host.stop();
+    let fs = Arc::clone(&host.fs);
     let waiting = tokio::spawn(async move { fs.metadata(&RemotePath::from(".")).await });
-    let reason = next(&mut events, |done| match done {
-        Done::Closed { reason, .. } => Some(reason),
-        _ => None,
-    })
-    .await;
-    assert_eq!(reason.as_deref(), Some("No answer for 1 second"));
+    assert_eq!(
+        host.closed().await.as_deref(),
+        Some("No answer for 1 second")
+    );
     // The request fails, so the job that made it can wait for Retry.
     let answer = tokio::time::timeout(Duration::from_secs(30), waiting).await;
     assert!(answer.unwrap().unwrap().is_err(), "the request still waits");
+}
+
+#[tokio::test]
+async fn an_idle_host_asks_its_server_so_that_one_gone_is_lost_too() {
+    let Some(mut host) = Stoppable::connect().await else {
+        return;
+    };
+    host.stop();
+    // Nothing waits: the ping after half the timeout finds it out.
+    assert_eq!(
+        host.closed().await.as_deref(),
+        Some("No answer for 1 second")
+    );
+}
+
+#[test]
+fn an_idle_connection_pings_after_half_the_timeout_at_most_30_seconds() {
+    let seconds = Duration::from_secs;
+    assert!(!ping_due(seconds(29), 60));
+    assert!(ping_due(seconds(30), 60));
+    assert!(ping_due(seconds(30), 600), "at most 30 seconds");
+    assert!(ping_due(Duration::from_millis(500), 1));
+    assert!(
+        !ping_due(seconds(3600), 0),
+        "0 waits forever, so it never asks"
+    );
 }
 
 fn task(dir: &Path, start_dir: Option<&str>) -> HostTask {

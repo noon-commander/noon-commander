@@ -32,9 +32,22 @@ impl Traffic {
 
     /// How long the requests that wait have had no byte from the server; `None` if none waits.
     pub(crate) fn silence(&self) -> Option<Duration> {
+        let (waiting, quiet) = self.quiet();
+        waiting.then_some(quiet)
+    }
+
+    /// How long the session has been idle since the last answer; `None` while a request waits.
+    pub(crate) fn idle(&self) -> Option<Duration> {
+        let (waiting, quiet) = self.quiet();
+        (!waiting).then_some(quiet)
+    }
+
+    /// Whether requests wait, and how long since the server last sent a byte or a request
+    /// went out while none waited.
+    fn quiet(&self) -> (bool, Duration) {
         let heard = *self.heard.lock().unwrap_or_else(PoisonError::into_inner);
         let waiting = self.sent.load(Ordering::SeqCst) > self.answered.load(Ordering::SeqCst);
-        waiting.then(|| heard.elapsed())
+        (waiting, heard.elapsed())
     }
 
     fn sent(&self, packets: u64) {
@@ -221,6 +234,7 @@ mod tests {
         server_reads.read_exact(&mut asked).await.unwrap();
         tokio::time::sleep(Duration::from_millis(30)).await;
         assert!(traffic.silence().unwrap() >= Duration::from_millis(30));
+        assert_eq!(traffic.idle(), None, "requests wait");
 
         // One answer: the other request waits, from that answer on.
         let answer = packet(b"attrs");
@@ -232,5 +246,7 @@ mod tests {
         let mut read = vec![0; 10];
         answers.read_exact(&mut read).await.unwrap();
         assert_eq!(traffic.silence(), None, "all answered");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(traffic.idle().unwrap() >= Duration::from_millis(30));
     }
 }

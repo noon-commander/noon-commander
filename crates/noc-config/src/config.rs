@@ -500,6 +500,10 @@ pub struct SshConfig {
     pub args: Vec<String>,
     /// Whether to share one `ControlMaster` connection per host. Default: `true`.
     pub multiplex: bool,
+    /// Seconds a host's SFTP server may send nothing while requests wait for it; then the
+    /// connection counts as lost, and its jobs wait for Retry (ADR 0099). `0` waits forever.
+    /// Default: `60`.
+    pub sftp_timeout_secs: u16,
 }
 
 impl Default for SshConfig {
@@ -509,6 +513,7 @@ impl Default for SshConfig {
             config_file: None,
             args: Vec::new(),
             multiplex: true,
+            sftp_timeout_secs: 60,
         }
     }
 }
@@ -661,6 +666,7 @@ mod tests {
         config_file = "/etc/noc/ssh_config"
         args = ["-o", "ServerAliveInterval=15"]
         multiplex = false
+        sftp_timeout_secs = 300
 
         [discovery]
         hide = ["*.internal", "git?"]
@@ -729,6 +735,7 @@ mod tests {
                 config_file: Some(PathBuf::from("/etc/noc/ssh_config")),
                 args: strings(&["-o", "ServerAliveInterval=15"]),
                 multiplex: false,
+                sftp_timeout_secs: 300,
             },
             discovery: DiscoveryConfig {
                 hide: strings(&["*.internal", "git?"]),
@@ -803,6 +810,7 @@ mod tests {
         assert_eq!(config.ssh.config_file, None);
         assert_eq!(config.ssh.args, [] as [String; 0]);
         assert!(config.ssh.multiplex);
+        assert_eq!(config.ssh.sftp_timeout_secs, 60);
         assert_eq!(
             config.discovery.hide,
             ["github.com", "gitlab.com", "bitbucket.org"]
@@ -869,6 +877,16 @@ mod tests {
         }
         // It was a number of files.
         assert_parse_error("[log]\nkeep = 10");
+    }
+
+    #[test]
+    fn the_sftp_timeout_is_whole_seconds_and_0_waits_forever() {
+        let timeout = |text: &str| parse(&format!("[ssh]\nsftp_timeout_secs = {text}"));
+        assert_eq!(timeout("0").ssh.sftp_timeout_secs, 0);
+        assert_eq!(timeout("65535").ssh.sftp_timeout_secs, u16::MAX);
+        for text in ["-1", "65536", "1.5", "\"60s\""] {
+            assert_parse_error(&format!("[ssh]\nsftp_timeout_secs = {text}"));
+        }
     }
 
     #[test]
@@ -1069,7 +1087,7 @@ mod tests {
         assert_eq!(parse(DEFAULT_CONFIG), Config::default());
         // The defaults are spelled out, not just implied by missing keys.
         let table: toml::Table = toml::from_str(DEFAULT_CONFIG).unwrap();
-        for key in ["program", "args", "multiplex"] {
+        for key in ["program", "args", "multiplex", "sftp_timeout_secs"] {
             assert!(table["ssh"].get(key).is_some(), "ssh.{key}");
         }
         assert!(table["discovery"].get("hide").is_some());

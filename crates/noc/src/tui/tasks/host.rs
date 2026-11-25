@@ -35,6 +35,10 @@ pub(super) const SFTP_CLOSE_TIMEOUT: Duration = Duration::from_secs(4);
 /// How long a failed channel gets to exit and finish its stderr, which says why it failed.
 pub(super) const CHANNEL_EXIT_WAIT: Duration = Duration::from_secs(1);
 
+/// How often a connection looks whether its SFTP server keeps requests waiting for longer than
+/// `ssh.sftp_timeout_secs`.
+const SILENCE_CHECK: Duration = Duration::from_secs(1);
+
 /// Work for the task of a connected host, for a panel.
 #[derive(Debug)]
 pub(crate) enum HostRequest {
@@ -303,6 +307,15 @@ pub(super) async fn share(handle: Option<HostHandle>) -> Option<Option<Arc<SftpF
     shared.await.ok().map(Some)
 }
 
+/// Why the connection counts as lost, once its SFTP server has kept requests waiting for
+/// `timeout` seconds without a byte, as when the connection is gone without either end
+/// noticing; `0` waits forever (ADR 0099).
+fn unanswered(fs: &SftpFs, timeout: u16) -> Option<String> {
+    let silence = fs.silence()?;
+    (timeout > 0 && silence >= Duration::from_secs(timeout.into()))
+        .then(|| fl!("error-sftp-silent", seconds = timeout))
+}
+
 /// A connection to a host: the session, an SFTP channel, and the ssh process behind it.
 pub(super) struct Connection {
     session: Session,
@@ -413,6 +426,8 @@ impl HostTask {
         if session.is_multiplexed() {
             running.push(self.identify(&session));
         }
+        let mut check = tokio::time::interval(SILENCE_CHECK);
+        check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let reason = loop {
             tokio::select! {
                 Some(request) = incoming.recv() => match request {
@@ -450,6 +465,13 @@ impl HostTask {
                 // Without multiplexing the channel is the connection.
                 status = process.wait() => {
                     break Some(describe::lost(&process.stderr().text(), status));
+                }
+                _ = check.tick() => {
+                    let timeout = self.context.config().ssh.sftp_timeout_secs;
+                    if let Some(reason) = unanswered(&fs, timeout) {
+                        tracing::warn!(timeout, "no answer from the SFTP server");
+                        break Some(reason);
+                    }
                 }
             }
         };

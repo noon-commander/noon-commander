@@ -8,6 +8,7 @@ mod local;
 mod location;
 mod remote_path;
 mod sftp;
+mod traffic;
 mod vfs;
 mod volumes;
 

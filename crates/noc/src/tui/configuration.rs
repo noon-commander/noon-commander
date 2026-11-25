@@ -62,6 +62,7 @@ enum Key {
     SshConfigFile,
     SshArgs,
     Multiplex,
+    SftpTimeout,
     HideHosts,
     HideVolumes,
     ZoxideRecord,
@@ -157,7 +158,7 @@ impl Setting {
     /// Writes the value into `config`, or says why it is not valid.
     fn apply(&self, config: &mut Config) -> Result<(), String> {
         let text = self.text();
-        let (ui, transfer, ssh) = (&mut config.ui, &mut config.transfer, &mut config.ssh);
+        let (ui, transfer) = (&mut config.ui, &mut config.transfer);
         match self.key {
             Key::Language => {
                 let language = text.trim();
@@ -229,19 +230,9 @@ impl Setting {
             Key::SshProgram | Key::ZoxideProgram | Key::SearchProgram | Key::FdProgram => {
                 self.apply_program(config)?;
             }
-            Key::SshConfigFile => {
-                let file = text.trim();
-                ssh.config_file = (!file.is_empty()).then(|| PathBuf::from(file));
+            Key::SshConfigFile | Key::SshArgs | Key::Multiplex | Key::SftpTimeout => {
+                self.apply_ssh(config)?;
             }
-            Key::SshArgs => {
-                let args = split_words(text);
-                noc_ssh::args::validate(&args).map_err(|error| {
-                    let reason = cells::sanitize(error.to_string().as_bytes());
-                    fl!("config-ssh-args-invalid", reason = reason)
-                })?;
-                ssh.args = args;
-            }
-            Key::Multiplex => ssh.multiplex = self.on(),
             Key::HideHosts => config.discovery.hide = split_words(text),
             Key::HideVolumes => config.volumes.hide = split_words(text),
             Key::ZoxideRecord => config.zoxide.record = self.on(),
@@ -349,6 +340,33 @@ impl Setting {
             Key::LogKeep => {
                 config.log.keep_days = number(text, |text| {
                     fl!("config-log-keep-days-invalid", text = text, most = u16::MAX)
+                })?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Writes a setting of `[ssh]` into `config`, or says why it is not valid.
+    fn apply_ssh(&self, config: &mut Config) -> Result<(), String> {
+        let (text, ssh) = (self.text(), &mut config.ssh);
+        match self.key {
+            Key::SshConfigFile => {
+                let file = text.trim();
+                ssh.config_file = (!file.is_empty()).then(|| PathBuf::from(file));
+            }
+            Key::SshArgs => {
+                let args = split_words(text);
+                noc_ssh::args::validate(&args).map_err(|error| {
+                    let reason = cells::sanitize(error.to_string().as_bytes());
+                    fl!("config-ssh-args-invalid", reason = reason)
+                })?;
+                ssh.args = args;
+            }
+            Key::Multiplex => ssh.multiplex = self.on(),
+            Key::SftpTimeout => {
+                ssh.sftp_timeout_secs = number(text, |text| {
+                    fl!("config-sftp-timeout-invalid", text = text, most = u16::MAX)
                 })?;
             }
             _ => {}
@@ -1509,6 +1527,11 @@ fn ssh(config: &Config, home: &Path) -> Category {
                 Value::Toggle(ssh.multiplex),
             ),
             Setting::new(
+                Key::SftpTimeout,
+                (fl!("config-sftp-timeout"), fl!("config-sftp-timeout-hint")),
+                text(&ssh.sftp_timeout_secs.to_string()),
+            ),
+            Setting::new(
                 Key::HideHosts,
                 (fl!("config-hide-hosts"), fl!("config-hide-hosts-hint")),
                 text(&join_words(&config.discovery.hide)),
@@ -2003,6 +2026,8 @@ mod tests {
         dialog.handle(action(Action::Down));
         dialog.handle(action(Action::Toggle));
         dialog.handle(action(Action::Down));
+        typed(&mut dialog, "0");
+        dialog.handle(action(Action::Down));
         typed(&mut dialog, "");
         category(&mut dialog, 4);
         typed(&mut dialog, "/mnt/*");
@@ -2047,6 +2072,7 @@ mod tests {
         expected.ssh.config_file = Some(PathBuf::from("~/.ssh/work"));
         expected.ssh.args = vec!["-o".to_owned(), "SetEnv A=b c".to_owned()];
         expected.ssh.multiplex = false;
+        expected.ssh.sftp_timeout_secs = 0;
         expected.discovery.hide = Vec::new();
         expected.volumes.hide = vec!["/mnt/*".to_owned()];
         expected.zoxide.record = false;
@@ -2069,7 +2095,7 @@ mod tests {
 
     #[test]
     fn an_invalid_text_keeps_the_cursor_and_says_why() {
-        let cases: [(usize, usize, &str, &str); 20] = [
+        let cases: [(usize, usize, &str, &str); 22] = [
             (0, 0, "?", "is not auto or a language tag"),
             (0, 1, "not a tag", "is not auto, iso, or a language tag"),
             (0, 9, "0", "is not a step of the wheel"),
@@ -2077,6 +2103,8 @@ mod tests {
             (2, 1, "x", "is not a number of jobs"),
             (3, 2, "-F other_config", "Invalid extra ssh arguments"),
             (3, 0, "", "The ssh program cannot be empty"),
+            (3, 4, "1m", "is not a number of seconds"),
+            (3, 4, "65536", "is not a number of seconds"),
             (5, 1, " ", "The zoxide program cannot be empty"),
             (6, 0, "", "Shell needs a program"),
             (6, 0, "$SHELL ${HOME -c", "has no closing }"),

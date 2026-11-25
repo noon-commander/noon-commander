@@ -1,8 +1,9 @@
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
+use std::sync::Arc;
 use std::task::Poll;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use bytes::{Bytes, BytesMut};
 use futures_util::stream::FuturesUnordered;
@@ -14,6 +15,7 @@ use openssh_sftp_client::{Error, Sftp, SftpOptions, UnixTimeStamp};
 use tokio::io::{AsyncRead, AsyncSeekExt as _, AsyncWrite};
 
 use crate::files::{Fetch, ReadPipeline};
+use crate::traffic::{Counted, Traffic};
 use crate::{
     Code, DirEntry, FileKind, FileReader, FileWriter, Metadata, RemotePath, Space, Vfs, VfsError,
 };
@@ -154,14 +156,10 @@ impl FileWriter for SftpWriter {
 #[derive(Debug)]
 pub struct SftpFs {
     sftp: Sftp,
+    traffic: Arc<Traffic>,
 }
 
 impl SftpFs {
-    /// Wraps an established SFTP session.
-    pub fn new(sftp: Sftp) -> Self {
-        Self { sftp }
-    }
-
     /// Starts an SFTP session over the pipes of an `ssh -s … sftp` process (or `sftp-server`).
     ///
     /// # Errors
@@ -170,13 +168,23 @@ impl SftpFs {
     /// other end does not answer as an SFTP server.
     pub async fn from_pipes<W, R>(stdin: W, stdout: R) -> Result<Self, VfsError>
     where
-        W: AsyncWrite + Send + 'static,
-        R: AsyncRead + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+        R: AsyncRead + Unpin + Send + 'static,
     {
-        Sftp::new(stdin, stdout, SftpOptions::default())
+        let traffic = Traffic::new();
+        let stdin = Counted::new(stdin, Arc::clone(&traffic));
+        let stdout = Counted::new(stdout, Arc::clone(&traffic));
+        let sftp = Sftp::new(stdin, stdout, SftpOptions::default())
             .await
-            .map(Self::new)
-            .map_err(VfsError::Sftp)
+            .map_err(VfsError::Sftp)?;
+        Ok(Self { sftp, traffic })
+    }
+
+    /// How long the requests that wait for the server have had no byte from it; `None` if none
+    /// waits. A server that is slow sends something now and then; one that says nothing for long
+    /// is stuck, or the connection to it is gone (ADR 0099).
+    pub fn silence(&self) -> Option<Duration> {
+        self.traffic.silence()
     }
 
     /// The remote home directory: canonical form of `.`.
@@ -624,6 +632,41 @@ mod tests {
 
     fn remote(path: &Path) -> RemotePath {
         RemotePath::new(path.as_os_str().as_bytes())
+    }
+
+    async fn signal(child: &Child, signal: &str) {
+        let pid = child.id().unwrap().to_string();
+        let status = Command::new("kill").args([signal, &pid]).status();
+        assert!(status.await.unwrap().success());
+    }
+
+    #[tokio::test]
+    async fn a_request_waits_in_silence_while_the_server_says_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(server) = Server::start(dir.path()).await else {
+            return;
+        };
+        let path = RemotePath::from(".");
+        server.fs.metadata(&path).await.unwrap();
+        assert_eq!(server.fs.silence(), None, "all answered");
+
+        signal(&server.child, "-STOP").await;
+        let silent = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let silence = server.fs.silence();
+            signal(&server.child, "-CONT").await;
+            silence
+        };
+        let (metadata, silence) = tokio::join!(server.fs.metadata(&path), silent);
+        assert!(metadata.is_ok(), "{metadata:?}");
+        let silence = silence.expect("the request waited");
+        assert!(silence >= Duration::from_millis(100), "{silence:?}");
+        assert_eq!(
+            server.fs.silence(),
+            None,
+            "answered once the server went on"
+        );
+        server.stop().await;
     }
 
     #[tokio::test]

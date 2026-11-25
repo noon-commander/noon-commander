@@ -173,6 +173,11 @@ list-failed = Cannot open the directory
 ## shown instead.
 
 error-connection-closed = The connection is closed
+# The SFTP server sent nothing for ssh.sftp_timeout_secs while requests waited for it.
+error-sftp-silent = No answer for { $seconds ->
+        [one] { $seconds } second
+       *[other] { $seconds } seconds
+    }
 error-ssh-exited = ssh ended with { $status }
 error-ssh-signal = ssh was ended by signal { $signal }
 error-ssh-spawn = Cannot run { $program }: { $reason }
@@ -538,6 +543,9 @@ config-ssh-args-hint = For every ssh run, such as -o ServerAliveInterval=15. For
 config-ssh-args-invalid = Invalid extra ssh arguments: { $reason }
 config-multiplex = &Share connections
 config-multiplex-hint = One authenticated connection per host for panels and transfers; off for servers with MaxSessions 1.
+config-sftp-timeout = SFTP &timeout, seconds
+config-sftp-timeout-hint = A host whose SFTP server sends nothing for so long while requests wait counts as lost, and its jobs wait for Retry; 0 waits forever.
+config-sftp-timeout-invalid = "{ $text }" is not a number of seconds: it takes a whole number from 0 to { $most }.
 config-hide-hosts = &Hidden hosts
 config-hide-hosts-hint = Hosts from ssh_config to leave out, as patterns with * and ?, separated by spaces.
 # Settings of the volumes of the location menu, [volumes].

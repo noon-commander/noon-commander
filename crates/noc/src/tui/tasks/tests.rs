@@ -13,9 +13,14 @@ use tokio::process::Command;
 use super::batching::Waiting;
 use super::*;
 
-/// A session with a local `sftp-server` that starts in `dir`; `None` without one.
-async fn local_sftp(dir: &Path) -> Option<(tokio::process::Child, SftpFs)> {
-    let program = std::env::var_os("SFTP_SERVER")
+const FAKE_SSH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../noc-ssh/tests/support/fake-ssh"
+);
+
+/// `$SFTP_SERVER`, or the first `sftp-server` in the usual places.
+fn sftp_server() -> Option<PathBuf> {
+    std::env::var_os("SFTP_SERVER")
         .filter(|program| !program.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
@@ -28,8 +33,12 @@ async fn local_sftp(dir: &Path) -> Option<(tokio::process::Child, SftpFs)> {
             .into_iter()
             .map(PathBuf::from)
             .find(|path| path.exists())
-        })?;
-    let mut child = Command::new(program)
+        })
+}
+
+/// A session with a local `sftp-server` that starts in `dir`; `None` without one.
+async fn local_sftp(dir: &Path) -> Option<(tokio::process::Child, SftpFs)> {
+    let mut child = Command::new(sftp_server()?)
         .arg("-e")
         .arg("-d")
         .arg(dir)
@@ -87,6 +96,114 @@ async fn a_job_takes_the_session_of_the_next_connection_once_one_is_lost() {
     drop(requests);
     let fs = Rejoin::new(Relink::new(gone).link());
     assert!(within(fs.metadata(&path)).await.unwrap().is_err());
+}
+
+/// Writes `script` to `path` as a program, through a child: this process never has the file
+/// open for writing, which a test in another thread could pass on to its child until that
+/// child's exec, and Linux runs no file open for writing (ETXTBSY).
+fn write_program(path: &Path, script: &str) {
+    let mut writer = std::process::Command::new("/bin/sh")
+        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = writer.stdin.take().unwrap();
+    std::io::Write::write_all(&mut stdin, script.as_bytes()).unwrap();
+    drop(stdin);
+    assert!(writer.wait().unwrap().success());
+}
+
+/// The next of `events` that `pick` takes, skipping the others.
+async fn next<T>(
+    events: &mut mpsc::UnboundedReceiver<Done>,
+    mut pick: impl FnMut(Done) -> Option<T>,
+) -> T {
+    let wait = async {
+        loop {
+            if let Some(found) = pick(events.recv().await.unwrap()) {
+                return found;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), wait)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_host_whose_sftp_server_says_nothing_for_the_timeout_is_lost() {
+    let Some(server) = sftp_server() else {
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    // Short, so the control socket fits in `sun_path`.
+    let runtime = tempfile::Builder::new()
+        .prefix("st")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let pid_file = root.join("sftp-server.pid");
+    let sftp = root.join("sftp-server");
+    let script = format!(
+        "#!/bin/sh\necho $$ > '{}'\nexec '{}' \"$@\"\n",
+        pid_file.display(),
+        server.display()
+    );
+    write_program(&sftp, &script);
+    let ssh = root.join("ssh");
+    let script = format!(
+        "#!/bin/sh\nFAKE_SSH_SFTP_SERVER='{}' FAKE_SSH_ROOT='{}' exec '{FAKE_SSH}' \"$@\"\n",
+        sftp.display(),
+        root.display()
+    );
+    write_program(&ssh, &script);
+    let mut config = Config::default();
+    config.ssh.program = ssh;
+    config.ssh.sftp_timeout_secs = 1;
+    let env =
+        |name: &str| (name == "XDG_RUNTIME_DIR").then(|| runtime.path().as_os_str().to_owned());
+    let paths = Paths::resolve(&root, 501, &env);
+    paths.ensure_runtime_dir().unwrap();
+    let (askpass, _prompts) =
+        AskpassServer::bind(&paths.runtime_dir, PathBuf::from("/bin/false")).unwrap();
+    let context = Context::new(paths, config, root.join("config.toml"), Hosts::default());
+    let (done, mut events) = mpsc::unbounded_channel();
+    let task = HostTask {
+        context: Arc::new(context),
+        host: "web".to_owned(),
+        connection: 1,
+        stop: CancellationToken::new(),
+        done,
+    };
+    tokio::spawn(task.run(Ok(askpass.env("web"))));
+    let handle = next(&mut events, |done| match done {
+        Done::Connected { handle, .. } => Some(handle),
+        _ => None,
+    })
+    .await;
+    let fs = share(Some(handle)).await.unwrap().unwrap();
+    let path = RemotePath::from(".");
+    fs.metadata(&path).await.unwrap();
+
+    let pid = std::fs::read_to_string(&pid_file).unwrap();
+    let signal = |signal: &str| {
+        let status = std::process::Command::new("kill")
+            .args([signal, pid.trim()])
+            .status();
+        assert!(status.unwrap().success());
+    };
+    signal("-STOP");
+    let waiting = tokio::spawn(async move { fs.metadata(&RemotePath::from(".")).await });
+    let reason = next(&mut events, |done| match done {
+        Done::Closed { reason, .. } => Some(reason),
+        _ => None,
+    })
+    .await;
+    assert_eq!(reason.as_deref(), Some("No answer for 1 second"));
+    // The request fails, so the job that made it can wait for Retry.
+    let answer = tokio::time::timeout(Duration::from_secs(30), waiting).await;
+    assert!(answer.unwrap().unwrap().is_err(), "the request still waits");
 }
 
 fn task(dir: &Path, start_dir: Option<&str>) -> HostTask {
@@ -231,10 +348,7 @@ async fn ssh_g_reports_the_address_of_a_host_or_why_it_has_none() {
         let file = tmp.path().join("config.toml");
         Arc::new(Context::new(paths, config, file, Hosts::default()))
     };
-    let fake = Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../noc-ssh/tests/support/fake-ssh"
-    ));
+    let fake = Path::new(FAKE_SSH);
     let (done, mut results) = mpsc::unbounded_channel();
     let stop = CancellationToken::new;
     let web = context(fake);

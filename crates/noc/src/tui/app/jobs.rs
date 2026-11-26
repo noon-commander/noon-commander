@@ -23,8 +23,8 @@ use super::{
 };
 
 impl App {
-    /// Gives a key to the job in front, if there is one, with its count: Abort stops it,
-    /// Background sends it behind the panels.
+    /// Gives a key to the job in front, if there is one, with its count: Abort asks before it
+    /// stops it, Background sends it behind the panels.
     pub(super) fn handle_job(&mut self, input: Resolved) -> bool {
         let typed = Typed {
             resolved: input,
@@ -36,7 +36,7 @@ impl App {
         match job.view.handle(typed) {
             Some(Button::Abort) => {
                 let id = job.id;
-                self.abort_job(id);
+                self.ask_abort(id);
             }
             Some(Button::Background) => job.background = true,
             _ => {}
@@ -63,14 +63,37 @@ impl App {
                 }
                 self.jobs_list = None;
             }
-            JobsEvent::Abort(id) => self.abort_job(id),
+            JobsEvent::Abort(id) => self.ask_abort(id),
             JobsEvent::Closed => self.jobs_list = None,
         }
         true
     }
 
+    /// Asks before Abort stops the job `id`, with No as the default, so that a stray Esc or
+    /// `q` does not throw its work away (ADR 0102). One that waits goes at once, as it has
+    /// done nothing; one already aborting is left as it is.
+    fn ask_abort(&mut self, id: u64) {
+        let Some(job) = self.jobs.iter().find(|job| job.id == id) else {
+            return;
+        };
+        if job.queued.is_some() {
+            self.abort_job(id);
+            return;
+        }
+        if job.cancel.is_cancelled() {
+            return;
+        }
+        let buttons = vec![Button::Yes, Button::No];
+        let message = fl!("job-abort-ask");
+        let dialog = Dialog::question(job.view.title(), &message, buttons, 1, Tone::Warning);
+        self.dialogs.push_front(Open {
+            dialog,
+            purpose: Purpose::Abort { job: id },
+        });
+    }
+
     /// Stops the job `id`; one that waits goes at once, as it has not started.
-    fn abort_job(&mut self, id: u64) {
+    pub(super) fn abort_job(&mut self, id: u64) {
         let Some(job) = self.jobs.iter_mut().find(|job| job.id == id) else {
             return;
         };

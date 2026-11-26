@@ -174,6 +174,7 @@ impl App {
         event: DialogEvent,
     ) -> Vec<Effect> {
         let ok = event == DialogEvent::Pressed(Button::Ok);
+        let yes = event == DialogEvent::Pressed(Button::Yes);
         match purpose {
             Purpose::Ssh {
                 host, stops, reply, ..
@@ -185,9 +186,7 @@ impl App {
                     return self.create_dir(panel, location);
                 }
             }
-            Purpose::Delete { dir, names } if event == DialogEvent::Pressed(Button::Yes) => {
-                return self.start_delete(dir, &names);
-            }
+            Purpose::Delete { dir, names } if yes => return self.start_delete(dir, &names),
             Purpose::Transfer {
                 kind,
                 panel,
@@ -251,13 +250,15 @@ impl App {
                 return self.list_failed_closed(panel, failure, event);
             }
             Purpose::NotConnected { panel } => return self.not_connected_closed(panel, event),
-            Purpose::Quit => self.quit = event == DialogEvent::Pressed(Button::Yes),
+            Purpose::Quit => self.quit = yes,
+            Purpose::Abort { job } if yes => self.abort_job(job),
             Purpose::EditAnyway { dir, name, line }
                 if event == DialogEvent::Pressed(Button::Edit) =>
             {
                 return self.edit_file(dir, &name, line);
             }
             Purpose::EditAnyway { .. }
+            | Purpose::Abort { .. }
             | Purpose::EditHost { .. }
             | Purpose::GoToDir { .. }
             | Purpose::Checksum { .. }

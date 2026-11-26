@@ -124,14 +124,27 @@ fn f8_names_what_it_deletes_and_no_keeps_it() {
 }
 
 #[test]
-fn esc_aborts_a_job_and_its_questions_go_with_it() {
+fn esc_aborts_a_job_once_asked_and_its_questions_go_with_it() {
     let mut app = loaded();
     app.handle(action(Action::Down));
     app.handle(action(Action::Delete));
     let (id, _, _, cancel) = delete_job(app.handle(action(Action::Confirm)));
+    // Esc asks first, with No as the default, which lets the job go on; so does Esc there.
     app.handle(action(Action::Cancel));
+    let text = screen_of(&mut app, 12);
+    assert!(text.contains("Abort the job?"), "{text}");
+    assert!(text.contains("[ Yes ] { No }"), "{text}");
+    app.handle(action(Action::Confirm));
+    app.handle(action(Action::Cancel));
+    app.handle(action(Action::Cancel));
+    assert!(!cancel.is_cancelled());
+    assert!(app.in_front().is_some(), "its window is back");
+    app.handle(action(Action::Cancel));
+    app.handle(Resolved::Hotkey('y'));
     assert!(cancel.is_cancelled());
     assert!(screen(&mut app).contains("Aborting"));
+    app.handle(action(Action::Cancel));
+    assert!(app.dialogs.is_empty(), "no question while it aborts");
 
     let (reply, mut decision) = oneshot::channel();
     let path = local("/srv/left/x");
@@ -154,6 +167,15 @@ fn esc_aborts_a_job_and_its_questions_go_with_it() {
     app.job_event(id, failed(path, error, reply));
     app.handle(action(Action::Cancel));
     assert_eq!(decision.try_recv(), Ok(Resolution::once(Decision::Abort)));
+    app.job_event(id, JobEvent::Finished { complete: false });
+
+    // A job that ends while Abort asks takes the question with it.
+    app.handle(action(Action::Delete));
+    let (id, _, _, _) = delete_job(app.handle(action(Action::Confirm)));
+    app.handle(action(Action::Cancel));
+    assert_eq!(app.dialogs.len(), 1);
+    app.job_event(id, JobEvent::Finished { complete: true });
+    assert_eq!(app.context(), Context::Panel);
 }
 
 #[test]
@@ -519,11 +541,15 @@ fn ctrl_x_j_lists_the_jobs_to_show_or_abort() {
     );
     assert!(text.contains("waiting"), "{text}");
 
-    // Abort takes the waiting one away at once, and stops the running one. Right leaves the
-    // rows for Show, and again for Abort: `2l` goes there, as the dialog counts the moves.
+    // Abort takes the waiting one away at once, and asks before it stops the running one.
+    // Right leaves the rows for Show, and again for Abort: `2l` goes there, as the dialog
+    // counts the moves.
     keys(&mut app, &["j", "2", "l", "enter"]);
     assert_eq!(app.jobs.len(), 1);
+    assert!(app.dialogs.is_empty(), "nothing to lose, no question");
     app.handle(action(Action::Confirm));
+    assert!(screen_of(&mut app, 12).contains("Abort the job?"));
+    app.handle(Resolved::Hotkey('y'));
     assert!(cancel.is_cancelled());
     assert!(screen_of(&mut app, 12).contains("aborting"));
 

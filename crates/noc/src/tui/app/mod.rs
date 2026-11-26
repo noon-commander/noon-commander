@@ -465,10 +465,11 @@ struct Open {
 }
 
 impl Open {
-    /// Whether it is a question of the job `id`, or the new name for one.
+    /// Whether it is a question of the job `id` or about it, or the new name for one.
     fn asks_for(&self, id: u64) -> bool {
         match &self.purpose {
             Purpose::Failure { job, .. }
+            | Purpose::Abort { job }
             | Purpose::Conflict {
                 answer: Answer::Job { job, .. },
                 ..
@@ -566,6 +567,8 @@ enum Purpose {
     NotConnected { panel: PanelId },
     /// F10: Yes quits, and stops the jobs that run.
     Quit,
+    /// Abort of the running job `job`: Yes stops it (ADR 0102).
+    Abort { job: u64 },
     /// F4 on the file `name` in `dir`, which looks binary or is large: Edit edits it, at `line`.
     EditAnyway {
         dir: Location,

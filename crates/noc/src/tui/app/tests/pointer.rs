@@ -197,7 +197,7 @@ fn the_mouse_chooses_in_menus_and_presses_the_buttons_of_windows() {
     assert_eq!(app.active, Side::Right, "and does nothing else");
 
     // A job in front goes behind the panels, then the list of jobs, opened from the corner,
-    // aborts it.
+    // aborts it, once asked.
     app.handle(action(Action::Down));
     app.handle(action(Action::Delete));
     let (_, _, _, cancel) = delete_job(app.handle(action(Action::Confirm)));
@@ -211,6 +211,9 @@ fn the_mouse_chooses_in_menus_and_presses_the_buttons_of_windows() {
     press(&mut app, Press::Click, x, y);
     assert!(app.jobs_list.is_some());
     let (x, y) = find(&mut app, "Abort");
+    press(&mut app, Press::Click, x, y);
+    assert!(!cancel.is_cancelled());
+    let (x, y) = find(&mut app, "Yes");
     press(&mut app, Press::Click, x, y);
     assert!(cancel.is_cancelled());
 

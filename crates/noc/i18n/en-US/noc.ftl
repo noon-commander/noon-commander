@@ -1186,6 +1186,9 @@ job-count = { $done } of { $total }
 # 1.5M of 4.2G.
 job-count-bytes = { $done } of { $total }, { $bytes_done } of { $bytes_total }
 job-aborting = Aborting…
+# Abort, or Esc, in the window of a running job or the list of jobs, under the job's title: Yes
+# aborts it, No, the default, lets it go on.
+job-abort-ask = Abort the job? What it has done is not undone.
 # In place of what the job does while it waits for a host whose connection was lost.
 job-away = Waiting for { $host } to connect…
 # In place of what the job does while the SFTP server of a host it works on has sent nothing

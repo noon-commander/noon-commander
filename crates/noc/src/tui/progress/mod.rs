@@ -958,6 +958,8 @@ const TIME: usize = 4;
 pub(crate) struct Summary {
     /// In a word or a percentage.
     pub(crate) state: String,
+    /// Whether the state tells of a host that is lost or does not answer, which stands out.
+    pub(crate) warning: bool,
     /// The time left, for jobs that move data, once it is known; otherwise empty.
     pub(crate) left: String,
     /// The entry at hand.
@@ -1269,6 +1271,7 @@ impl JobView {
             .map_or_default(|left| fl!("jobs-left", left = duration(left)));
         Summary {
             state,
+            warning: !row.aborting && (row.away || row.quiet),
             left,
             current: row.current,
         }
@@ -1364,17 +1367,18 @@ impl JobView {
                 (self.doing.clone(), current, Some(percent), count, time)
             }
         };
+        // What is wrong with a host stands out.
         let doing = match (&look.away, &look.quiet) {
-            _ if look.aborting => fl!("job-aborting"),
-            (Some(host), _) => fl!("job-away", host = host.as_str()),
+            _ if look.aborting => Text::Line(fl!("job-aborting")),
+            (Some(host), _) => Text::Warning(fl!("job-away", host = host.as_str())),
             (None, Some((host, seconds))) => {
                 let time = duration(Duration::from_secs(*seconds));
-                fl!("job-quiet", host = host.as_str(), time = time)
+                Text::Warning(fl!("job-quiet", host = host.as_str(), time = time))
             }
-            (None, None) => doing,
+            (None, None) => Text::Line(doing),
         };
         let lines = [
-            (DOING, Text::Line(doing)),
+            (DOING, doing),
             (CURRENT, Text::Line(current)),
             (GAUGE, Text::Gauge(percent.map(|percent| (percent, 100)))),
             (COUNT, Text::Line(count)),

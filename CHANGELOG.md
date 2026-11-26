@@ -36,7 +36,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Two Noon Commanders that change the settings, a host's settings, the workspaces, or the command history at once no longer lose one of the changes: each reads and writes the file while it holds a lock.
 - A job on a host whose connection died without a word, as after a link that was bad for a while, no longer waits for hours: once the host's SFTP server has sent nothing for `ssh.sftp_timeout_secs` (60) while requests wait, Connection asks, `web has not answered for 60 seconds`, with Reconnect, which connects again and lets the job go on, Wait, for a server that is only busy, and Cancel; 0 waits forever ([ADR 0099](docs/adr/0099-connection-asks-about-a-host-that-says-nothing.md)).
-- The window of a job on a host whose SFTP server has sent nothing for 5 seconds while requests wait says so, `web has not answered for 0:25`, with the time running, and the list of jobs `no answer` ([ADR 0099](docs/adr/0099-connection-asks-about-a-host-that-says-nothing.md)).
+- The window of a job on a host whose SFTP server has sent nothing for 5 seconds while requests wait says so, `web has not answered for 0:25`, with the time running, and the list of jobs `no answer`; both stand out in the color of warnings, as `Waiting for web to connect…` and `offline` now do ([ADR 0099](docs/adr/0099-connection-asks-about-a-host-that-says-nothing.md)).
 - A connection that died while idle is found within a minute and a half: after 30 seconds without traffic, it asks the server something small, which the same timeout then holds for ([ADR 0099](docs/adr/0099-connection-asks-about-a-host-that-says-nothing.md)).
 
 ## [0.3.2] - 2026-11-16

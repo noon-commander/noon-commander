@@ -73,6 +73,32 @@ fn until_how_far_it_is_is_known_the_gauge_is_a_skeleton_that_a_shine_crosses() {
     assert!(gauge.contains('%'), "{gauge}");
 }
 
+/// The style of the first cell of `text` in the window drawn at `now` in mc's colors.
+fn style_of(view: &mut JobView, now: Instant, text: &str) -> ratatui::style::Style {
+    let mut terminal = Terminal::new(TestBackend::new(80, 11)).unwrap();
+    terminal
+        .draw(|frame| {
+            let spin = Spin::new(now, now, false, Glyphs::PLAIN.spinners);
+            view.render(frame, frame.area(), &mc_colors(), (now, &spin));
+        })
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    for y in 0..buffer.area.height {
+        let line: String = (0..buffer.area.width)
+            .map(|x| buffer[(x, y)].symbol())
+            .collect();
+        if let Some(at) = line.find(text) {
+            let x = u16::try_from(line[..at].chars().count()).unwrap();
+            return buffer[(x, y)].style();
+        }
+    }
+    panic!("{text:?} not drawn");
+}
+
+fn mc_colors() -> Theme {
+    Theme::by_name("mc-classic", crate::tui::theme::ColorDepth::TrueColor).unwrap()
+}
+
 fn draw(view: &mut JobView) -> String {
     draw_at(view, Instant::now())
 }
@@ -396,7 +422,17 @@ fn a_host_that_says_nothing_shows_with_its_time_in_place_of_what_the_job_does() 
     assert!(text.contains("web has not answered for 0:25"), "{text}");
     assert!(!text.contains("Copying"), "{text}");
     assert!(text.contains("/srv/a"), "the rest stays: {text}");
-    assert_eq!(view.summary(at(25_700)).state, "no answer");
+    let summary = view.summary(at(25_700));
+    assert_eq!(
+        (summary.state.as_str(), summary.warning),
+        ("no answer", true)
+    );
+    // It stands out, in bold and the color of what warns; the rest does not.
+    let warning = mc_colors().dialog_warning_text.fg;
+    let style = style_of(&mut view, at(25_700), "web has not answered");
+    assert_eq!(style.fg, warning);
+    assert!(style.add_modifier.contains(Modifier::BOLD));
+    assert_ne!(style_of(&mut view, at(25_700), "/srv/a").fg, warning);
     // Its time draws again at its own seconds, before those of the job's time; and while the
     // job's time stands, as a question is open.
     assert_eq!(view.next_tick(at(1_000)), Some(at(1_200)));
@@ -406,9 +442,14 @@ fn a_host_that_says_nothing_shows_with_its_time_in_place_of_what_the_job_does() 
     // A host that is lost says more, and Aborting more still.
     view.away(Some("web".to_owned()));
     assert!(draw_at(&mut view, at(9_000)).contains("Waiting for web to connect…"));
-    assert_eq!(view.summary(at(9_000)).state, "offline");
+    let style = style_of(&mut view, at(9_000), "Waiting for web");
+    assert_eq!(style.fg, warning, "a lost host stands out too");
+    let summary = view.summary(at(9_000));
+    assert_eq!((summary.state.as_str(), summary.warning), ("offline", true));
     view.abort();
     assert!(draw_at(&mut view, at(9_000)).contains("Aborting"));
+    assert_ne!(style_of(&mut view, at(9_000), "Aborting").fg, warning);
+    assert!(!view.summary(at(9_000)).warning);
 
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
     view.working("/srv/a".to_owned(), copying(10, 10), start);

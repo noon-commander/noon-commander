@@ -196,6 +196,9 @@ struct Item {
 pub(crate) enum Text {
     /// A line that loses its middle where too long, such as the name of a file.
     Line(String),
+    /// A line as [`Text::Line`], in bold and the color of what warns, such as that a host does
+    /// not answer.
+    Warning(String),
     /// Text that wraps at its blanks as the message does, such as why something failed.
     Wrap(String),
     /// A label and its value, in bold after it, such as the code of a failure.

@@ -93,6 +93,7 @@ impl App {
                     id: job.id,
                     title: job.view.title().to_owned(),
                     state: summary.state,
+                    warning: summary.warning,
                     left: summary.left,
                     current: summary.current,
                 }

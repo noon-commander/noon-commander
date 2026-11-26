@@ -227,7 +227,11 @@ impl Dialog {
                 Text::Wrap(text) => {
                     u16::try_from(cells::wrap(text, width).len()).unwrap_or(u16::MAX)
                 }
-                Text::Line(_) | Text::Pair { .. } | Text::Verdict { .. } | Text::Gauge(_) => 1,
+                Text::Line(_)
+                | Text::Warning(_)
+                | Text::Pair { .. }
+                | Text::Verdict { .. }
+                | Text::Gauge(_) => 1,
             },
             Part::Picker => picker,
             Part::ComboBox(_)
@@ -252,6 +256,18 @@ impl Dialog {
                 let marks = theme.glyphs.marks;
                 let cut = cells::fit(text, width, cells::Align::Left, colors.body_styles(), marks);
                 vec![Line::from(cut)]
+            }
+            Text::Warning(text) => {
+                let (body, mark) = colors.body_styles();
+                let styles = (body.patch(theme.dialog_warning_text).bold(), mark);
+                let marks = theme.glyphs.marks;
+                vec![Line::from(cells::fit(
+                    text,
+                    width,
+                    cells::Align::Left,
+                    styles,
+                    marks,
+                ))]
             }
             Text::Pair { label, value } => {
                 let value = Span::styled(format!(" {value}"), colors.body.bold());

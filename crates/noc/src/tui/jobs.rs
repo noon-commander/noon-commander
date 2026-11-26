@@ -32,6 +32,8 @@ pub(crate) struct Row {
     pub(crate) title: String,
     /// How far it is, such as `37%` or `waiting`.
     pub(crate) state: String,
+    /// Whether `state` tells of a host that is lost or does not answer, which stands out.
+    pub(crate) warning: bool,
     /// The time it has left, such as `ETA 1:30`, or empty.
     pub(crate) left: String,
     /// The entry at hand.
@@ -217,7 +219,19 @@ impl JobsList {
                 let gap = |cells: usize| Span::styled(" ".repeat(cells), styles.0);
                 let mut spans = cells::fit(&row.title, title, Align::Left, styles, marks);
                 spans.push(gap(1));
-                spans.extend(cells::fit(&row.state, state, Align::Right, styles, marks));
+                // Under the cursor, its colors stay, which those of a warning would fight.
+                let state_styles = if row.warning && !shown.selected {
+                    (styles.0.patch(theme.dialog_warning_text).bold(), styles.1)
+                } else {
+                    styles
+                };
+                spans.extend(cells::fit(
+                    &row.state,
+                    state,
+                    Align::Right,
+                    state_styles,
+                    marks,
+                ));
                 spans.push(gap(1));
                 spans.extend(cells::fit(&row.left, left, Align::Right, styles, marks));
                 spans.push(gap(2));
@@ -242,6 +256,7 @@ mod tests {
                 id,
                 title: "Copy".to_owned(),
                 state: format!("{id}0%"),
+                warning: false,
                 left: if id == 1 {
                     "ETA 1:30".to_owned()
                 } else {
@@ -270,6 +285,45 @@ mod tests {
         insta::assert_snapshot!(draw(&mut list, &rows(&[1, 2]), 8));
         let text = draw(&mut list, &[], 8);
         assert!(text.contains("No jobs are running"), "{text}");
+    }
+
+    #[test]
+    fn a_host_lost_or_not_answering_stands_out_but_under_the_cursor() {
+        let mut rows = rows(&[1, 2]);
+        for row in &mut rows {
+            "no answer".clone_into(&mut row.state);
+            row.warning = true;
+        }
+        let mut list = JobsList::new();
+        let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
+        let theme = Theme::by_name("mc-classic", crate::tui::theme::ColorDepth::TrueColor).unwrap();
+        terminal
+            .draw(|frame| list.render(frame, frame.area(), &theme, &rows))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let state_of = |file: &str| {
+            let y = (0..buffer.area.height)
+                .find(|&y| {
+                    let line: String = (0..buffer.area.width)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect();
+                    line.contains(file)
+                })
+                .unwrap();
+            let x = (0..buffer.area.width)
+                .find(|&x| buffer[(x, y)].symbol() == "n")
+                .unwrap();
+            buffer[(x, y)].style()
+        };
+        let warning = theme.dialog_warning_text.fg;
+        assert_ne!(
+            state_of("/srv/file1").fg,
+            warning,
+            "the cursor keeps its colors"
+        );
+        let style = state_of("/srv/file2");
+        assert_eq!(style.fg, warning);
+        assert!(style.add_modifier.contains(ratatui::style::Modifier::BOLD));
     }
 
     #[test]

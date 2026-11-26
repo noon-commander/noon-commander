@@ -66,10 +66,10 @@ fn k_shows_the_whole_name_under_the_cursor_on_the_status_line_until_asked_again(
 #[test]
 fn k_is_for_the_panels_alone_as_the_lists_always_show_their_row_whole() {
     let mut app = with_files(&["a"]);
-    keys(&mut app, &["t", "t", "esc", "shift-k"]);
+    keys(&mut app, &["t", "/", "esc", "shift-k"]);
     assert!(app.tab_menu.is_some(), "K closes no list");
     assert_eq!(app.whole, Whole::Cut, "nor shows the name below the panels");
-    keys(&mut app, &["esc", "shift-k", "t", "t"]);
+    keys(&mut app, &["esc", "shift-k", "t", "/"]);
     assert_eq!(app.whole, Whole::Shown, "the panels keep it under a list");
 }
 
@@ -416,7 +416,7 @@ fn counts_select_rows_and_remove_them_from_lists_as_vims_lines() {
     );
     keys(&mut app, &["esc", "t", "n", "t", "n", "t", "n"]);
     assert_eq!(app.tabs(Side::Left).len(), 4);
-    keys(&mut app, &["t", "t", "esc", "g", "g", "3", "d", "d"]);
+    keys(&mut app, &["t", "/", "esc", "g", "g", "3", "d", "d"]);
     assert_eq!(app.tabs(Side::Left).len(), 1);
 }
 
@@ -583,7 +583,7 @@ fn pastes_go_to_the_field_as_one_change_and_to_a_list_filter() {
         .rename_field()
         .map(|field| field.text().to_owned());
     assert_eq!(text.as_deref(), Some("report.pdf"), "undone at once");
-    keys(&mut app, &["\"", "a", "y", "y", "esc", "t", "n", "t", "t"]);
+    keys(&mut app, &["\"", "a", "y", "y", "esc", "t", "n", "t", "/"]);
     app.paste("srv");
     assert_eq!(app.place(), (Mode::Insert, Context::TabMenu));
     assert!(screen_of(&mut app, 16).contains(&prompt("Filter", "srv")));
@@ -595,7 +595,7 @@ fn pastes_go_to_the_field_as_one_change_and_to_a_list_filter() {
 #[test]
 fn lists_open_in_insert_mode_with_the_filter_taking_the_keys() {
     let mut app = loaded();
-    keys(&mut app, &["t", "n", "t", "t"]);
+    keys(&mut app, &["t", "n", "t", "/"]);
     assert_eq!(app.place(), (Mode::Insert, Context::TabMenu));
     keys(&mut app, &["x"]);
     assert!(screen_of(&mut app, 16).contains(&prompt("Filter", "x")));
@@ -674,7 +674,7 @@ fn ctrl_s_and_a_click_on_its_glyph_switch_how_the_field_with_the_focus_matches()
     keys(&mut app, &["esc"]);
     // A list, whose filter has the focus while it takes the keys.
     app.config.ui.default_search_mode = SearchMode::Fzf;
-    keys(&mut app, &["t", "n", "t", "t"]);
+    keys(&mut app, &["t", "n", "t", "/"]);
     keys(&mut app, &["x"]);
     let screen = screen_of(&mut app, 16);
     let at = glyph_cell(&screen, &prompt("Filter", "x"), glyph(&app));

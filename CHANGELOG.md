@@ -28,10 +28,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The total of the marked entries in the panel's frame has the background of the marked rows in the themes that tint them.
 - Building from source needs Rust 1.100 or newer, in place of 1.88.
 - The speed of a job is that of its last report, so it stays between reports rather than fall second by second; while the job stands still it is `-`, as the time left is `-:--`, and both are while a host of the job does not answer; once data moves again it goes on from about where it was, as the time it stood still is not in it ([ADR 0100](docs/adr/0100-the-speed-of-a-job-that-stands-still-is-unknown.md)).
+- `t t` and `t T` go to the next and the previous tab, as `g t` and `g T` do; the tab menu moved to `t /`, and Ctrl+x `t /` opens the other panel's ([ADR 0101](docs/adr/0101-t-t-goes-round-the-tabs-and-t-slash-lists-them.md)).
 
 ### Removed
 
 - F9 → Workspace, now Window, no longer lists the saved workspaces: Workspace list… (`t w`) opens their window, which restores them by name ([ADR 0091](docs/adr/0091-pull-down-menu-without-left-and-right.md)).
+- `g n` and `g c`, ranger's keys for a new tab and to close one: use `t n` and `t c` ([ADR 0101](docs/adr/0101-t-t-goes-round-the-tabs-and-t-slash-lists-them.md)).
 
 ### Fixed
 

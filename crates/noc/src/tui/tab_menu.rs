@@ -1,4 +1,4 @@
-//! The tab menu of `t t`, and of Ctrl+x `t t` for the other panel: the tabs of one panel, drawn
+//! The tab menu of `t /`, and of Ctrl+x `t /` for the other panel: the tabs of one panel, drawn
 //! centered over both as every window is, to show one, or to close one. Typing filters it; while
 //! the filter is empty, `1` … `9` and `0` show the first ten tabs.
 

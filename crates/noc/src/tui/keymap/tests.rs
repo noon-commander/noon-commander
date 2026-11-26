@@ -1552,7 +1552,7 @@ fn hints_list_the_keys_that_can_follow_in_the_order_of_the_preset() {
     );
     let t = parse_sequence("t").unwrap();
     let hints = keymap.hints(PANEL, &t);
-    assert_eq!(hint_keys(&hints), ["n", "c", "t", "w", "W"]);
+    assert_eq!(hint_keys(&hints), ["n", "c", "t", "T", "/", "w", "W"]);
     assert_eq!(
         hints[0],
         Hint {

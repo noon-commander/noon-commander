@@ -77,13 +77,13 @@ A count goes before a motion, a mark, n, or N, and repeats it: 3j goes three row
 | Open the directory under the cursor in the other panel | `other_panel_open` | ✅ | Ctrl+w f | Alt+o | — | — | — |
 | Show this directory in the other panel | `other_panel_sync` | ✅ | Ctrl+w v | Alt+i | — | — | — |
 | Before a command: run it in the other panel, then come back here | `other_panel` | ⏳ | Ctrl+x | — | — | — | — |
-| A new tab in this panel, on the same directory | `new_tab` | ✅ | t n<br>g n | — | — | t t | Ctrl+n<br>g n |
-| Close this tab; the last one stays | `close_tab` | ✅ | t c<br>g c | — | — | — | Ctrl+w<br>g c |
-| The next tab in this panel; after a count, the tab of that number | `next_tab` | ⏳ | g t<br>] t | — | — | ] | Tab<br>Alt+Right<br>g t |
-| The previous tab in this panel | `prev_tab` | ⏳ | g T<br>[ t | — | — | [ | Shift+Tab<br>Alt+Left<br>g T |
+| A new tab in this panel, on the same directory | `new_tab` | ✅ | t n | — | — | t t | Ctrl+n<br>g n |
+| Close this tab; the last one stays | `close_tab` | ✅ | t c | — | — | — | Ctrl+w<br>g c |
+| The next tab in this panel; after a count, the tab of that number | `next_tab` | ⏳ | g t<br>t t<br>] t | — | — | ] | Tab<br>Alt+Right<br>g t |
+| The previous tab in this panel | `prev_tab` | ⏳ | g T<br>t T<br>[ t | — | — | [ | Shift+Tab<br>Alt+Left<br>g T |
 | The tab of that number in this panel; nothing past the last (ranger: a new one) | `go_to_tab` | ⏳ | Alt+1 … Alt+9 | — | — | 1…9 | Alt+1…9 |
 | The last tab in this panel, as vim's `:tablast` | `last_tab` | ⏳ | Alt+0 | — | — | — | — |
-| The tabs of this panel, in a menu, to choose one; the keys stay with the active panel | `tab_list` | ⏳ | t t | — | — | — | — |
+| The tabs of this panel, in a menu, to choose one; the keys stay with the active panel | `tab_list` | ⏳ | t / | — | — | — | — |
 | The saved workspaces: restore, rename, or delete one | `workspaces` | ✅ | t w | — | — | — | — |
 | Save the tabs of both panels as a workspace | `save_workspace` | ✅ | t W | — | — | — | — |
 | The settings, as Tools → Configuration… (mc, Far: only through the menu) | `configuration` | ⏳ | o o | — | — | — | — |
@@ -790,7 +790,7 @@ As it opens, and after `/`, its filter takes text. It falls back to `list`, then
 
 ## Tab menu (`tab_menu`, Normal mode)
 
-t t, as vim's `:tabs` lists them, or Ctrl+x t t for the other panel: the tabs of the panel, centered over both panels as the location menu is, under a title that names no side. It falls back to `list`, whose Enter shows the tab in the panel; d d and F8 close the tab under the cursor, as they delete a workspace, and the menu stays open; with a count, 3d d closes three, as vim's deletes three lines, and so do d d in the location menu, the workspaces, and the history. mc, Far, yazi, and ranger have no menu of tabs.
+t /, whose filter takes text as it opens, as `/` searches, or Ctrl+x t / for the other panel: the tabs of the panel, centered over both panels as the location menu is, under a title that names no side. It falls back to `list`, whose Enter shows the tab in the panel; d d and F8 close the tab under the cursor, as they delete a workspace, and the menu stays open; with a count, 3d d closes three, as vim's deletes three lines, and so do d d in the location menu, the workspaces, and the history. mc, Far, yazi, and ranger have no menu of tabs.
 
 | Description | Action | Status | noc | mc | far | yazi | ranger |
 | ----------- | ------ | :----: | --- | -- | --- | ---- | ------ |

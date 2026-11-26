@@ -1,6 +1,6 @@
 # 0051. Ctrl+x runs a command in the other panel
 
-- Status: Accepted; amended by [ADR 0091](0091-pull-down-menu-without-left-and-right.md)
+- Status: Accepted; amended by [ADR 0091](0091-pull-down-menu-without-left-and-right.md) and [ADR 0101](0101-t-t-goes-round-the-tabs-and-t-slash-lists-them.md)
 - Date: 2026-10-28
 - Amends: [ADR 0011](0011-tabs-per-panel.md), [ADR 0021](0021-location-menu-replaces-the-virtual-root.md), [ADR 0022](0022-vim-modes.md), [ADR 0049](0049-menus-of-a-panel-keep-the-active-panel.md)
 

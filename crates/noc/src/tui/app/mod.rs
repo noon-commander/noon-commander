@@ -1266,7 +1266,7 @@ pub(crate) struct App {
     menu: Option<LocationMenu>,
     /// The generation of the last listing for the menu.
     menu_listings: u64,
-    /// The tab menu of `t t`, over the panels and under the dialogs.
+    /// The tab menu of `t /`, over the panels and under the dialogs.
     tab_menu: Option<TabMenu>,
     /// Tab completion in the dialog in front, or on the command line.
     completion: Option<Completing>,

@@ -135,7 +135,7 @@
 - [ ] `g`, Ctrl+w, `Z`, and the other sequences never time out, with the key hints off too, as vim's own commands; Delete takes back the last digit of a count (vim's `N<Del>`)
 - [ ] A count before `G` and `g g` goes to that line or row in the viewer, the help, and the lists, as in the panels; before Ctrl+d and Ctrl+u, it scrolls that many rows, which they keep, as vim's `'scroll'`
 - [ ] `/` and Enter with nothing typed searches for the last pattern again
-- [ ] Visual mode in the panels: `/`, `?`, `n`, and `N` move its end; `g ?`, `g m`, `g M`, `Z Z`, and `Y` do what they do in Normal mode, as their F-keys already do, and `g l` and `t t` too
+- [ ] Visual mode in the panels: `/`, `?`, `n`, and `N` move its end; `g ?`, `g m`, `g M`, `Z Z`, and `Y` do what they do in Normal mode, as their F-keys already do, and `g l` and `t /` too
 - [ ] The jump list as vim's by default: a jump after Ctrl+o keeps the places after it, and a place already in the list moves to its end, rather than as `jumpoptions=stack`
 - [ ] Up and Down on the command line recall only the commands that start with what is typed, as on vim's
 - [ ] `H`, `M`, `L`, `z z`, `z t`, `z b`, Ctrl+e, and Ctrl+y in the panels and the lists

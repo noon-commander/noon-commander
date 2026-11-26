@@ -90,18 +90,19 @@ pub(super) const PRESET: Preset = &[
                     (Action::OtherPanel, &["ctrl-x"]),
                 ],
             ),
-            // t t lists the tabs, as vim's :tabs.
+            // Group t holds every key of the tabs: t t and t T as vim's g t and g T, and t / the
+            // tab menu, whose filter takes text as it opens.
             (
                 Group::Tabs,
                 &[
-                    (Action::NewTab, &["t n", "g n"]),
-                    (Action::CloseTab, &["t c", "g c"]),
-                    (Action::NextTab, &["g t", "] t"]),
-                    (Action::PrevTab, &["g shift-t", "[ t"]),
+                    (Action::NewTab, &["t n"]),
+                    (Action::CloseTab, &["t c"]),
+                    (Action::NextTab, &["g t", "t t", "] t"]),
+                    (Action::PrevTab, &["g shift-t", "t shift-t", "[ t"]),
                     // As ranger's and the browsers': the tab of the digit, Alt+0 the last.
                     (Action::GoToTab, GO_TO_TAB),
                     (Action::LastTab, &["alt-0"]),
-                    (Action::TabList, &["t t"]),
+                    (Action::TabList, &["t /"]),
                 ],
             ),
             (
@@ -111,8 +112,8 @@ pub(super) const PRESET: Preset = &[
                     (Action::SaveWorkspace, &["t shift-w"]),
                 ],
             ),
-            // o is for options, of the panels and, doubled, all of them, as y y and t t take
-            // the whole.
+            // o is for options, of the panels and, doubled, all of them, as y y takes the whole
+            // line.
             (
                 Group::Options,
                 &[

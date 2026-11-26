@@ -343,7 +343,7 @@ find-errors = { $count ->
 
 ## Tabs (src/tui/tabs, src/tui/app). Prefix: tabs-. Each side has tabs of its own.
 
-# The title of the tab menu of t t, centered over both panels; the panel whose tabs it lists is
+# The title of the tab menu of t /, centered over both panels; the panel whose tabs it lists is
 # drawn active. Each row is where a tab is.
 tabs-title = Tabs
 

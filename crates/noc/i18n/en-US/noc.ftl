@@ -170,6 +170,16 @@ reconnect-silent = { $host } has not answered for { $seconds ->
     }
 reconnect-silent-hint = Wait if it is busy, as with a large file it writes as it closes it; Reconnect if the connection is gone. Jobs go on where they were; Cancel ends them.
 
+## Disconnecting a host that jobs work on (src/tui/app): F8 in the location menu, Disconnect
+## host, or Cancel in Connection after a lost connection or about a host that says nothing. Yes
+## disconnects it and stops them; No, the default, keeps them. Prefix: disconnect-.
+
+disconnect-title = Disconnect
+disconnect-jobs = { $count ->
+        [one] { $count } job is running on { $host }. Disconnect and stop it?
+       *[other] { $count } jobs are running on { $host }. Disconnect and stop them?
+    }
+
 ## The dialog after a directory could not be read (src/tui/app): Retry reads it again, Up goes
 ## to the nearest parent that is there, Go to opens Go to directory with its path, Cancel stays.
 ## Prefix: list-. The path, and why, go on lines of their own.

@@ -160,9 +160,33 @@ impl App {
         {
             return Vec::new();
         }
-        match self.dialogs.pop_front() {
-            Some(Open { dialog, purpose }) => self.dialog_closed(&dialog, purpose, event),
-            None => Vec::new(),
+        let Some(open) = self.dialogs.pop_front() else {
+            return Vec::new();
+        };
+        if let Some(host) = self.stops_jobs(&open, event) {
+            self.ask_stop_jobs(&host, Some((Box::new(open), event)));
+            return Vec::new();
+        }
+        self.dialog_closed(&open.dialog, open.purpose, event)
+    }
+
+    /// Does what the question of [`App::ask_stop_jobs`] about `host` was answered with: Yes
+    /// gives the answer `held` to its question of Connection, or disconnects; No gives that
+    /// question back.
+    fn disconnect_closed(
+        &mut self,
+        host: &str,
+        held: Option<(Box<Open>, DialogEvent)>,
+        yes: bool,
+    ) -> Vec<Effect> {
+        match (held, yes) {
+            (Some((open, event)), true) => self.dialog_closed(&open.dialog, open.purpose, event),
+            (Some((open, _)), false) => {
+                self.dialogs.push_front(*open);
+                Vec::new()
+            }
+            (None, true) => self.disconnect(host),
+            (None, false) => Vec::new(),
         }
     }
 
@@ -252,6 +276,7 @@ impl App {
             Purpose::NotConnected { panel } => return self.not_connected_closed(panel, event),
             Purpose::Quit => self.quit = yes,
             Purpose::Abort { job } if yes => self.abort_job(job),
+            Purpose::Disconnect { host, held } => return self.disconnect_closed(&host, held, yes),
             Purpose::EditAnyway { dir, name, line }
                 if event == DialogEvent::Pressed(Button::Edit) =>
             {

@@ -797,6 +797,41 @@ fn f8_in_the_location_menu_disconnects_the_host_under_the_cursor() {
 }
 
 #[test]
+fn disconnecting_a_host_with_jobs_on_it_asks_first() {
+    let mut app = at_slash();
+    let Effect::Connect {
+        connection, stop, ..
+    } = one(enter_host(&mut app, Side::Left, 1))
+    else {
+        panic!("expected a connection");
+    };
+    let (handle, _requests) = HostHandle::channel();
+    let effects = app.connected("web", connection, handle);
+    answer(&mut app, effects, &Listing::Dir(vec![dir("www")]));
+    app.handle(action(Action::Delete));
+    let (_, _, _, cancel) = delete_job(app.handle(action(Action::Confirm)));
+    app.handle(action(Action::Confirm));
+
+    // No, the default, keeps the host and its job, and the menu stays.
+    menu_on(&mut app, Side::Right);
+    app.handle(action(Action::Down));
+    assert!(app.handle(action(Action::Disconnect)).is_empty());
+    let text = screen_of(&mut app, 16);
+    assert!(
+        text.contains("1 job is running on web. Disconnect and stop it?"),
+        "{text}"
+    );
+    app.handle(action(Action::Confirm));
+    assert!(!stop.is_cancelled() && !cancel.is_cancelled());
+    assert!(app.menu.is_some());
+    // Yes disconnects it, and the job ends.
+    app.handle(action(Action::Disconnect));
+    app.handle(Resolved::Hotkey('y'));
+    assert!(stop.is_cancelled() && cancel.is_cancelled());
+    assert!(app.jobs.is_empty());
+}
+
+#[test]
 fn prompts_wait_their_turn_and_take_the_keys() {
     let mut app = at_slash();
     let (password, password_answer) = ask(1, PromptKind::Secret, "deploy@web's password: ");

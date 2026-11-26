@@ -68,7 +68,7 @@ impl App {
                 self.menu = None;
                 self.go(self.shown(side), Destination::to(location))
             }
-            MenuEvent::Disconnect(host) => self.disconnect(&host),
+            MenuEvent::Disconnect(host) => self.ask_disconnect(&host),
             MenuEvent::EditHost(host) => {
                 self.ask_edit_host(host);
                 Vec::new()

@@ -23,7 +23,7 @@ use super::command::{CommandLine, Run};
 use super::complete::{Choices, Offer, Quote};
 use super::configuration::Configuration;
 use super::decor::Decor;
-use super::dialog::{Button, Dialog, Reply};
+use super::dialog::{Button, Dialog, DialogEvent, Reply};
 use super::edit::Registers;
 use super::find::{FindEvent, FindQuery, FindWindow};
 use super::glyphs::{self, Glyphs};
@@ -478,6 +478,19 @@ impl Open {
             _ => false,
         }
     }
+
+    /// The silence of a host that it is the question of, also while that question waits
+    /// behind the one about the jobs its Cancel would stop.
+    fn silence(&self) -> Option<&Silence> {
+        match &self.purpose {
+            Purpose::Silent(silence) => Some(silence),
+            Purpose::Disconnect {
+                held: Some((open, _)),
+                ..
+            } => open.silence(),
+            _ => None,
+        }
+    }
 }
 
 /// The question of Connection about the connection `connection` to `host`, whose SFTP server has
@@ -569,6 +582,13 @@ enum Purpose {
     Quit,
     /// Abort of the running job `job`: Yes stops it (ADR 0102).
     Abort { job: u64 },
+    /// Disconnecting `host` would stop the jobs on it (ADR 0103): Yes gives the answer `held`,
+    /// with its question of Connection, or disconnects if it came from F8 or Disconnect host;
+    /// No gives that question back.
+    Disconnect {
+        host: String,
+        held: Option<(Box<Open>, DialogEvent)>,
+    },
     /// F4 on the file `name` in `dir`, which looks binary or is large: Edit edits it, at `line`.
     EditAnyway {
         dir: Location,

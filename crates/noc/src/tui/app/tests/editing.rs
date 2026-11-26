@@ -264,7 +264,8 @@ fn a_host_given_up_ends_the_jobs_of_f4() {
         app.closed("web", connection, Some("Broken pipe"))
             .is_empty()
     );
-    let effects = app.handle(action(Action::Cancel));
+    app.handle(action(Action::Cancel));
+    let effects = app.handle(Resolved::Hotkey('y'));
     let Location::Local(copy) = target else {
         panic!("expected a local copy");
     };
@@ -284,7 +285,8 @@ fn a_host_given_up_ends_the_jobs_of_f4() {
     let copy = app.take_edit().unwrap();
     copy_job(app.edited(Ok(true)));
     app.closed("web", connection, Some("Broken pipe"));
-    let effects = app.handle(action(Action::Cancel));
+    app.handle(action(Action::Cancel));
+    let effects = app.handle(Resolved::Hotkey('y'));
     assert!(
         !effects
             .iter()

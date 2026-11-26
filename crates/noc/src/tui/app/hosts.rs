@@ -279,9 +279,67 @@ impl App {
     /// Closes the connection to the host that F8 acts on, or stops connecting to it.
     pub(super) fn disconnect_chosen(&mut self) -> Vec<Effect> {
         match self.chosen_host() {
-            Some(host) => self.disconnect(&host),
+            Some(host) => self.ask_disconnect(&host),
             None => Vec::new(),
         }
+    }
+
+    /// Disconnects `host` after F8 in the location menu or Disconnect host; asks first while
+    /// jobs work on it, which would stop (ADR 0103).
+    pub(super) fn ask_disconnect(&mut self, host: &str) -> Vec<Effect> {
+        if self.jobs_on(host) == 0 {
+            return self.disconnect(host);
+        }
+        self.ask_stop_jobs(host, None);
+        Vec::new()
+    }
+
+    /// The host whose jobs `event`, the answer to `open`, would stop: Cancel, as Esc, in
+    /// Connection after a lost connection or about a host that says nothing, while jobs work
+    /// on it.
+    pub(super) fn stops_jobs(&self, open: &Open, event: DialogEvent) -> Option<String> {
+        let host = match &open.purpose {
+            Purpose::Reconnect { host, .. }
+                if event != DialogEvent::Pressed(Button::Retry)
+                    && matches!(self.hosts.get(host), Some(Host::Stalled { .. })) =>
+            {
+                host
+            }
+            Purpose::Silent(silence)
+                if !matches!(
+                    event,
+                    DialogEvent::Pressed(Button::Wait | Button::Reconnect)
+                ) && self.is_connection(&silence.host, silence.connection) =>
+            {
+                &silence.host
+            }
+            _ => return None,
+        };
+        (self.jobs_on(host) > 0).then(|| host.clone())
+    }
+
+    /// Asks, with No as the default, before disconnecting `host` stops the jobs on it; `held`
+    /// is the question of Connection and how it was answered, if it came from there.
+    pub(super) fn ask_stop_jobs(&mut self, host: &str, held: Option<(Box<Open>, DialogEvent)>) {
+        let shown = cells::sanitize(host.as_bytes());
+        let message = fl!("disconnect-jobs", count = self.jobs_on(host), host = shown);
+        let buttons = vec![Button::Yes, Button::No];
+        let title = fl!("disconnect-title");
+        let dialog = Dialog::question(&title, &message, buttons, 1, Tone::Warning);
+        self.dialogs.push_front(Open {
+            dialog,
+            purpose: Purpose::Disconnect {
+                host: host.to_owned(),
+                held,
+            },
+        });
+    }
+
+    /// How many jobs work on `host`, waiting or not.
+    fn jobs_on(&self, host: &str) -> usize {
+        (self.jobs.iter())
+            .filter(|job| job.hosts.iter().any(|on| on == host))
+            .count()
     }
 
     /// Closes the connection to `host`, or stops connecting to it. Panels on that host stay
@@ -715,7 +773,7 @@ impl App {
     /// open for it stays, as its answer is the same.
     pub(crate) fn silent(&mut self, host: &str, connection: u64, seconds: u64) {
         let asked = (self.dialogs.iter())
-            .any(|open| matches!(&open.purpose, Purpose::Silent(silence) if silence.host == host));
+            .any(|open| open.silence().is_some_and(|silence| silence.host == host));
         if asked || !self.is_connection(host, connection) {
             return;
         }
@@ -763,16 +821,16 @@ impl App {
             *quiet = None;
         }
         self.dialogs.retain(|open| {
-            !matches!(&open.purpose, Purpose::Silent(silence)
-                if silence.host == host && silence.connection == connection)
+            !open
+                .silence()
+                .is_some_and(|silence| silence.host == host && silence.connection == connection)
         });
     }
 
     /// Closes the question of [`App::silent`] about `host`, whose connection has ended.
     fn forget_silence(&mut self, host: &str) {
-        self.dialogs.retain(
-            |open| !matches!(&open.purpose, Purpose::Silent(silence) if silence.host == host),
-        );
+        self.dialogs
+            .retain(|open| open.silence().is_none_or(|silence| silence.host != host));
     }
 
     /// Whether `connection` is the one `host` is connected through.

@@ -30,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The speed of a job is that of its last report, so it stays between reports rather than fall second by second; while the job stands still it is `-`, as the time left is `-:--`, and both are while a host of the job does not answer; once data moves again it goes on from about where it was, as the time it stood still is not in it ([ADR 0100](docs/adr/0100-the-speed-of-a-job-that-stands-still-is-unknown.md)).
 - `t t` and `t T` go to the next and the previous tab, as `g t` and `g T` do; the tab menu moved to `t /`, and Ctrl+x `t /` opens the other panel's ([ADR 0101](docs/adr/0101-t-t-goes-round-the-tabs-and-t-slash-lists-them.md)).
 - Abort of a running job, by its button, Esc, `q`, or F10 in its window, or in the list of jobs, asks first, with No as the default; a job that waits its turn still goes at once ([ADR 0102](docs/adr/0102-abort-asks-first.md)).
+- Disconnecting a host that jobs work on asks first, with No as the default: F8 or `d d` in the location menu, Disconnect host, and Cancel in Connection after a lost connection or about a host that does not answer; No gives Connection back ([ADR 0103](docs/adr/0103-disconnecting-a-host-with-jobs-asks-first.md)).
 
 ### Removed
 

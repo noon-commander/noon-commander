@@ -585,8 +585,9 @@ fn a_host_given_up_makes_room_and_f4_never_waits() {
             .is_empty()
     );
     assert_eq!(app.jobs.len(), 2);
-    // Cancel in Connection gives it up, and the job with it.
-    let effects = app.handle(action(Action::Cancel));
+    // Cancel in Connection gives it up, and the job with it, once asked.
+    app.handle(action(Action::Cancel));
+    let effects = app.handle(Resolved::Hotkey('y'));
     assert_eq!(deletes(&effects).len(), 1, "{effects:?}");
     assert_eq!(app.jobs.len(), 1);
 }
@@ -664,11 +665,26 @@ fn a_job_on_a_lost_host_waits_for_it_and_goes_on() {
     assert!(app.dialogs.is_empty());
     assert!(!cancel.is_cancelled());
 
-    // Given up, a host takes its jobs with it.
+    // Given up, a host takes its jobs with it, once asked; No, the default, gives Connection
+    // back.
     app.closed("web", connection, Some("Broken pipe"));
     app.handle(action(Action::Cancel));
+    let text = screen_of(&mut app, 16);
+    assert!(
+        text.contains("1 job is running on web. Disconnect and stop it?"),
+        "{text}"
+    );
+    app.handle(action(Action::Confirm));
+    assert_matches!(
+        app.dialogs.front().map(|open| &open.purpose),
+        Some(Purpose::Reconnect { .. })
+    );
+    assert_eq!(app.jobs.len(), 1);
+    app.handle(action(Action::Cancel));
+    app.handle(Resolved::Hotkey('y'));
     assert!(app.jobs.is_empty());
     assert!(cancel.is_cancelled());
+    assert!(app.dialogs.is_empty());
 }
 
 #[test]
@@ -712,4 +728,20 @@ fn a_job_on_a_silent_host_goes_on_through_the_next_connection_after_reconnect() 
         !text.contains("has not answered"),
         "the next connection is new: {text}"
     );
+
+    // Cancel there asks before it stops the job; the server heard again takes both questions.
+    app.silent("web", connection, 60);
+    app.handle(action(Action::Cancel));
+    assert!(screen_of(&mut app, 16).contains("1 job is running on web."));
+    app.silent("web", connection, 120);
+    assert_eq!(app.dialogs.len(), 1, "asked already");
+    app.heard("web", connection);
+    assert!(app.dialogs.is_empty());
+    // Yes disconnects the host, and the job ends.
+    app.silent("web", connection, 180);
+    app.handle(action(Action::Cancel));
+    app.handle(Resolved::Hotkey('y'));
+    assert!(cancel.is_cancelled());
+    assert!(app.jobs.is_empty());
+    assert!(!app.hosts.contains_key("web"));
 }

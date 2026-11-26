@@ -467,6 +467,7 @@ fn delete_job(effects: Vec<Effect>) -> (u64, Vec<Location>, bool, CancellationTo
             targets,
             host,
             cancel,
+            ..
         } => (id, targets, host.is_some(), cancel),
         other => panic!("expected a delete job, got {other:?}"),
     }

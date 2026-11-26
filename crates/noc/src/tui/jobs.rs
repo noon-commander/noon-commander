@@ -32,7 +32,8 @@ pub(crate) struct Row {
     pub(crate) title: String,
     /// How far it is, such as `37%` or `waiting`.
     pub(crate) state: String,
-    /// Whether `state` tells of a host that is lost or does not answer, which stands out.
+    /// Whether `state` tells of a host that is lost or does not answer, or of a pause, which
+    /// stands out.
     pub(crate) warning: bool,
     /// The time it has left, such as `ETA 1:30`, or empty.
     pub(crate) left: String,

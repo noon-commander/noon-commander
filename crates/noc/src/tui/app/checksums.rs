@@ -177,6 +177,7 @@ impl App {
             targets,
             algorithm,
             cancel,
+            pause: job.pause.subscribe(),
         };
         let mut effects = self.launch(job, effect);
         effects.extend(noted);

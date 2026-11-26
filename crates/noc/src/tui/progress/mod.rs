@@ -853,6 +853,7 @@ struct Left {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Look {
     aborting: bool,
+    paused: bool,
     /// The host it waits for, whose connection was lost.
     away: Option<String>,
     /// The host whose server says nothing, and for how many whole seconds now.
@@ -901,7 +902,7 @@ impl Look {
             aborting: self.aborting,
             away: self.away.is_some(),
             quiet: self.quiet.is_some(),
-            phase,
+            phase: if self.paused { Phase::Paused } else { phase },
             left,
             current,
         }
@@ -925,9 +926,13 @@ pub(crate) struct RowLook {
 /// How far a job is, as its row in the list of jobs says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
+    /// Pause holds it, wherever it is.
+    Paused,
     Waiting,
     Counting,
-    Working { percent: u64 },
+    Working {
+        percent: u64,
+    },
 }
 
 /// What the window of a job that moves data shows of it.
@@ -972,7 +977,8 @@ const TIME: usize = 4;
 pub(crate) struct Summary {
     /// In a word or a percentage.
     pub(crate) state: String,
-    /// Whether the state tells of a host that is lost or does not answer, which stands out.
+    /// Whether the state tells of a host that is lost or does not answer, or of a pause, which
+    /// stands out.
     pub(crate) warning: bool,
     /// The time left, for jobs that move data, once it is known; otherwise empty.
     pub(crate) left: String,
@@ -980,7 +986,8 @@ pub(crate) struct Summary {
     pub(crate) current: String,
 }
 
-/// The window of a job, with Background, the default, and Abort: a dialog, which this wraps.
+/// The window of a job, with Background, the default, Pause, and Abort: a dialog, which this
+/// wraps.
 #[derive(Debug)]
 pub(crate) struct JobView {
     title: String,
@@ -988,6 +995,8 @@ pub(crate) struct JobView {
     doing: String,
     stage: Stage,
     aborting: bool,
+    /// Pause holds it, until Resume.
+    paused: bool,
     /// The host it waits for, whose connection was lost.
     away: Option<String>,
     /// A host it works on whose SFTP server has said nothing since then while requests wait.
@@ -1008,7 +1017,7 @@ pub(crate) struct JobView {
 
 impl JobView {
     pub(crate) fn new(title: String, doing: String) -> Self {
-        let buttons = vec![Button::Background, Button::Abort];
+        let buttons = vec![Button::Background, Button::Pause, Button::Abort];
         let line = || Text::Line(String::new());
         let dialog = Dialog::question(&title, "", buttons, 0, Tone::Plain)
             .with_text(line())
@@ -1021,6 +1030,7 @@ impl JobView {
             doing,
             stage: Stage::Scanning { items: 0 },
             aborting: false,
+            paused: false,
             away: None,
             quiet: None,
             asking: false,
@@ -1069,7 +1079,7 @@ impl JobView {
     /// batch follows: it counts for the speed and the time left, as [`working`](Self::working)
     /// does, but the window shows the last.
     pub(crate) fn passed(&mut self, counts: Counts, now: Instant) {
-        if !self.asking {
+        if !self.asking && !self.paused {
             self.clock.start(now);
         }
         let at = self.clock.elapsed(now);
@@ -1099,12 +1109,31 @@ impl JobView {
         self.forecast.failed();
     }
 
-    /// The question was answered, and the job goes on.
+    /// The question was answered, and the job goes on, unless Pause holds it.
     pub(crate) fn answered(&mut self, now: Instant) {
         self.asking = false;
-        if matches!(self.stage, Stage::Working { .. }) {
+        if !self.paused && matches!(self.stage, Stage::Working { .. }) {
             self.clock.start(now);
         }
+    }
+
+    /// Pause holds the job at `now`, if `paused`, and its clock stands, as while it asks; Resume
+    /// lets both go on. Each button takes the place of the other.
+    pub(crate) fn pause(&mut self, paused: bool, now: Instant) {
+        self.paused = paused;
+        if paused {
+            self.clock.stop(now);
+            self.forecast.asked();
+        } else if !self.asking && matches!(self.stage, Stage::Working { .. }) {
+            self.clock.start(now);
+        }
+        let pause = if paused {
+            Button::Resume
+        } else {
+            Button::Pause
+        };
+        self.dialog
+            .set_buttons(vec![Button::Background, pause, Button::Abort]);
     }
 
     /// Whether the job has entries after the one it is at, as far as it knows: while it counts,
@@ -1136,9 +1165,10 @@ impl JobView {
         clock.into_iter().chain(quiet).min()
     }
 
-    /// Its wait while it waits its turn or counts, whose shine crosses the gauge.
+    /// Its wait while it waits its turn or counts, whose shine crosses the gauge; a pause leaves
+    /// it still, as a stop does.
     pub(crate) fn shining(&self) -> Option<&Wait> {
-        (!self.aborting && !self.measured()).then_some(&self.wait)
+        (!self.aborting && !self.paused && !self.measured()).then_some(&self.wait)
     }
 
     /// Whether how far it is is known: not while it waits its turn or counts.
@@ -1226,6 +1256,7 @@ impl JobView {
         });
         Look {
             aborting: self.aborting,
+            paused: self.paused,
             away: self.away.clone(),
             quiet,
             stage,
@@ -1286,6 +1317,7 @@ impl JobView {
             _ if row.aborting => fl!("jobs-state-aborting"),
             _ if row.away => fl!("jobs-state-away"),
             _ if row.quiet => fl!("jobs-state-quiet"),
+            Phase::Paused => fl!("jobs-state-paused"),
             Phase::Waiting => fl!("jobs-state-waiting"),
             Phase::Counting => fl!("jobs-state-counting"),
             Phase::Working { percent } => fl!("jobs-state-percent", percent = percent),
@@ -1295,7 +1327,7 @@ impl JobView {
             .map_or_default(|left| fl!("jobs-left", left = duration(left)));
         Summary {
             state,
-            warning: !row.aborting && (row.away || row.quiet),
+            warning: !row.aborting && (row.away || row.quiet || row.phase == Phase::Paused),
             left,
             current: row.current,
         }
@@ -1391,7 +1423,7 @@ impl JobView {
                 (self.doing.clone(), current, Some(percent), count, time)
             }
         };
-        // What is wrong with a host stands out.
+        // What is wrong with a host stands out, and so does a pause.
         let doing = match (&look.away, &look.quiet) {
             _ if look.aborting => Text::Line(fl!("job-aborting")),
             (Some(host), _) => Text::Warning(fl!("job-away", host = host.as_str())),
@@ -1399,6 +1431,7 @@ impl JobView {
                 let time = duration(Duration::from_secs(*seconds));
                 Text::Warning(fl!("job-quiet", host = host.as_str(), time = time))
             }
+            (None, None) if look.paused => Text::Warning(fl!("job-paused")),
             (None, None) => Text::Line(doing),
         };
         let lines = [

@@ -252,7 +252,7 @@ impl<'r, L> Checksum<'r, L> {
                 metadata,
             }];
             while let Some(entry) = pending.pop() {
-                if self.reporter.cancelled() {
+                if self.reporter.cancelled().await {
                     return Err(Aborted);
                 }
                 match entry.metadata.kind {
@@ -310,7 +310,7 @@ impl<'r, L> Checksum<'r, L> {
         F: Future<Output = Result<T, VfsError>>,
     {
         loop {
-            if self.reporter.cancelled() {
+            if self.reporter.cancelled().await {
                 return Err(Aborted);
             }
             match operation(side.vfs, path).await {
@@ -345,7 +345,7 @@ impl<'r, L> Checksum<'r, L> {
             let (before, total) = (self.bytes_done, self.bytes_total);
             self.progress(side, &file.path);
             let hashed = loop {
-                if self.reporter.cancelled() {
+                if self.reporter.cancelled().await {
                     return Err(Aborted);
                 }
                 match self.hash_file(side, &file).await {
@@ -397,7 +397,7 @@ impl<'r, L> Checksum<'r, L> {
         let mut batch = Vec::new();
         let mut bytes = 0;
         loop {
-            if self.reporter.cancelled() {
+            if self.reporter.cancelled().await {
                 return Err(Stop::Aborted);
             }
             let read = self.reporter.unless_cancelled(reader.read()).await;

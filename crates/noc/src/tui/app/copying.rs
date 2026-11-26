@@ -191,6 +191,7 @@ impl App {
             options,
             make_dir: None,
             cancel,
+            pause: job.pause.subscribe(),
         });
         let mut effects = self.launch(job, effect);
         effects.extend(noted);

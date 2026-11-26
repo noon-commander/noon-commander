@@ -15,7 +15,7 @@ use noc_vfs::{DirEntry, Location, RemotePath, Volume};
 use noc_viewer::{Command as ViewerCommand, Styles as ViewerStyles, Viewer, Want};
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use super::cells::{self};
@@ -182,22 +182,25 @@ pub(crate) enum Effect {
         host: Option<HostHandle>,
     },
     /// Run the delete job `id` on `targets`, which are all local or all on the host of `host`,
-    /// and report to [`App::job_event`]; `cancel` stops it.
+    /// and report to [`App::job_event`]; `cancel` stops it, and `pause` holds it.
     Delete {
         id: u64,
         targets: Vec<Location>,
         host: Option<HostLink>,
         cancel: CancellationToken,
+        pause: watch::Receiver<bool>,
     },
     /// Run the copy or move job of the request, and report to [`App::job_event`].
     Copy(CopyRequest),
     /// Run the checksum job `id` on `targets`, groups of locations that are all local or all on
-    /// the host of their handle, and report to [`App::job_event`]; `cancel` stops it.
+    /// the host of their handle, and report to [`App::job_event`]; `cancel` stops it, and
+    /// `pause` holds it.
     Checksum {
         id: u64,
         targets: Vec<(Vec<Location>, Option<HostLink>)>,
         algorithm: Algorithm,
         cancel: CancellationToken,
+        pause: watch::Receiver<bool>,
     },
     /// Write `bytes` to a new file at `location`, or with `replace` over the one there, through
     /// `host` if it is remote, and report to [`App::written`].
@@ -308,8 +311,8 @@ pub(crate) struct ReadRequest {
 
 /// The copy job `id` of `sources`, all local or all on one host, to `target`, or the move job
 /// if the options remove sources; `hosts` lead to the hosts of the sources and of the target,
-/// if they are remote, and `cancel` stops it. `make_dir` is a local directory to make first,
-/// closed to group and others: the one of the copy F4 edits.
+/// if they are remote, `cancel` stops it, and `pause` holds it. `make_dir` is a local directory
+/// to make first, closed to group and others: the one of the copy F4 edits.
 #[derive(Debug)]
 pub(crate) struct CopyRequest {
     pub(crate) id: u64,
@@ -319,6 +322,7 @@ pub(crate) struct CopyRequest {
     pub(crate) options: CopyOptions,
     pub(crate) make_dir: Option<PathBuf>,
     pub(crate) cancel: CancellationToken,
+    pub(crate) pause: watch::Receiver<bool>,
 }
 
 /// A look at how the file of the viewer `id` at `location` is now, through `host` if it is
@@ -968,6 +972,8 @@ struct Job {
     /// Retry gives once the host connects again.
     held: Option<oneshot::Sender<Resolution>>,
     cancel: CancellationToken,
+    /// Holds the job between operations while `true`; its request takes a receiver.
+    pause: watch::Sender<bool>,
     view: JobView,
 }
 
@@ -1002,6 +1008,7 @@ impl Job {
             hosts,
             held: None,
             cancel,
+            pause: watch::Sender::new(false),
             view,
         }
     }

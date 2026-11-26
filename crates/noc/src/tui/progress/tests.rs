@@ -1827,26 +1827,26 @@ fn enter_sends_to_the_background_and_esc_aborts() {
     let typed = |resolved| Typed::from(resolved);
     let press = |view: &mut JobView, action| view.handle(typed(Resolved::Action(action)));
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
-    assert!(draw(&mut view).contains("{ Background } [ Abort ]"));
+    assert!(draw(&mut view).contains("{ Background } [ Pause ] [ Abort ]"));
     assert_eq!(press(&mut view, Action::Confirm), Some(Button::Background));
     assert_eq!(press(&mut view, Action::Cancel), Some(Button::Abort));
     assert_eq!(press(&mut view, Action::Right), None);
-    assert_eq!(press(&mut view, Action::Toggle), Some(Button::Abort));
+    assert_eq!(press(&mut view, Action::Toggle), Some(Button::Pause));
     assert_eq!(press(&mut view, Action::PrevField), None);
     assert_eq!(press(&mut view, Action::Confirm), Some(Button::Background));
-    // As vim's `G` and `g g`, and a count, as `3l` moves three times.
+    // As vim's `G` and `g g`, and a count, as `2l` moves twice.
     assert_eq!(press(&mut view, Action::End), None);
     assert_eq!(press(&mut view, Action::Confirm), Some(Button::Abort));
     assert_eq!(press(&mut view, Action::Home), None);
     assert_eq!(press(&mut view, Action::Confirm), Some(Button::Background));
-    let three = Typed {
+    let twice = Typed {
         resolved: Resolved::Action(Action::Right),
         extra: Extra {
-            count: Some(3),
+            count: Some(2),
             ..Extra::default()
         },
     };
-    assert_eq!(view.handle(three), None);
+    assert_eq!(view.handle(twice), None);
     assert_eq!(press(&mut view, Action::Confirm), Some(Button::Abort));
     assert_eq!(view.handle(typed(Resolved::Insert('a'))), None);
     assert_eq!(
@@ -1860,17 +1860,70 @@ fn enter_sends_to_the_background_and_esc_aborts() {
     assert_eq!(view.handle(typed(Resolved::Hotkey('x'))), None);
 
     view.keep_in_front();
-    assert_eq!(
-        view.handle(typed(Resolved::Hotkey('b'))),
-        None,
-        "no Background"
-    );
+    for (hotkey, button) in [('b', "Background"), ('p', "Pause")] {
+        assert_eq!(
+            view.handle(typed(Resolved::Hotkey(hotkey))),
+            None,
+            "no {button}"
+        );
+    }
     assert!(!draw(&mut view).contains("Background"));
     for action in [Action::Cancel, Action::Confirm, Action::Toggle] {
         assert_eq!(press(&mut view, action), Some(Button::Abort));
     }
     assert_eq!(press(&mut view, Action::Right), None);
     assert_eq!(press(&mut view, Action::Confirm), Some(Button::Abort));
+}
+
+#[test]
+fn pause_holds_the_clock_and_says_so_until_resume() {
+    let start = Instant::now();
+    let hotkey = |view: &mut JobView, letter| view.handle(Typed::from(Resolved::Hotkey(letter)));
+    let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
+    for second in 0..=5 {
+        view.working(
+            "a".to_owned(),
+            copying(second, second),
+            start + secs(second),
+        );
+    }
+    assert_eq!(hotkey(&mut view, 'p'), Some(Button::Pause));
+    view.pause(true, start + secs(5));
+    assert!(!view.ticking());
+    // A report on its way, and an answer, start nothing.
+    view.working("a".to_owned(), copying(6, 6), start + secs(6));
+    view.ask(start + secs(7));
+    view.answered(start + secs(8));
+    assert!(!view.ticking());
+    let text = draw_at(&mut view, start + secs(65));
+    assert!(
+        text.contains("Paused") && !text.contains("Copying"),
+        "{text}"
+    );
+    // It stands out, as what is wrong with a host does.
+    let style = style_of(&mut view, start + secs(65), "Paused");
+    assert_eq!(style.fg, mc_colors().dialog_warning_text.fg);
+    assert!(style.add_modifier.contains(Modifier::BOLD));
+    assert!(
+        text.contains("{ Background } [ Resume ] [ Abort ]"),
+        "{text}"
+    );
+    assert!(text.contains("Time 0:05"), "{text}");
+    let summary = view.summary(start + secs(65));
+    assert_eq!((summary.state.as_str(), summary.warning), ("paused", true));
+    assert_eq!(hotkey(&mut view, 'p'), None);
+    assert_eq!(hotkey(&mut view, 'r'), Some(Button::Resume));
+    view.pause(false, start + secs(65));
+    assert!(view.ticking());
+    assert_eq!(view.timing(start + secs(67)).unwrap().elapsed, secs(7));
+    assert!(draw_at(&mut view, start + secs(67)).contains("Copying"));
+
+    // While it counts, a pause leaves the gauge still.
+    let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
+    view.scanning(3, start);
+    assert!(view.shining().is_some());
+    view.pause(true, start);
+    assert!(view.shining().is_none());
 }
 
 #[test]

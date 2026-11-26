@@ -53,7 +53,7 @@ async fn scan<V: Vfs>(
     let mut dirs = Vec::new();
     for path in targets {
         let metadata = loop {
-            if reporter.cancelled() {
+            if reporter.cancelled().await {
                 return Err(Aborted);
             }
             match vfs.symlink_metadata(&path).await {
@@ -85,7 +85,7 @@ async fn scan<V: Vfs>(
         });
         while let Some(index) = dirs.pop() {
             let entries = loop {
-                if reporter.cancelled() {
+                if reporter.cancelled().await {
                     return Err(Aborted);
                 }
                 match vfs.list_dir(&items[index].path).await {
@@ -134,7 +134,7 @@ async fn remove<V: Vfs>(
 ) -> Result<(), Aborted> {
     let total = items.len() as u64 + outcome.skipped;
     for index in (0..items.len()).rev() {
-        if reporter.cancelled() {
+        if reporter.cancelled().await {
             return Err(Aborted);
         }
         let item = &items[index];

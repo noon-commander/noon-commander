@@ -124,6 +124,27 @@ fn f8_names_what_it_deletes_and_no_keeps_it() {
 }
 
 #[test]
+fn pause_holds_a_job_and_resume_lets_it_go_on() {
+    let mut app = loaded();
+    app.handle(action(Action::Down));
+    app.handle(action(Action::Delete));
+    let Effect::Delete { pause, .. } = one(app.handle(action(Action::Confirm))) else {
+        panic!("expected a delete job");
+    };
+    assert!(!*pause.borrow());
+    app.handle(Resolved::Hotkey('p'));
+    assert!(*pause.borrow());
+    let text = screen_of(&mut app, 12);
+    assert!(
+        text.contains("Paused") && text.contains("[ Resume ]"),
+        "{text}"
+    );
+    app.handle(Resolved::Hotkey('r'));
+    assert!(!*pause.borrow());
+    assert!(screen_of(&mut app, 12).contains("[ Pause ]"));
+}
+
+#[test]
 fn esc_aborts_a_job_once_asked_and_its_questions_go_with_it() {
     let mut app = loaded();
     app.handle(action(Action::Down));

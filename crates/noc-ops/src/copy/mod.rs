@@ -79,7 +79,7 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
         };
         let mut left = Vec::new();
         for source in sources {
-            if self.reporter.cancelled() {
+            if self.reporter.cancelled().await {
                 return Err(Aborted);
             }
             self.progress(&source);
@@ -532,7 +532,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         // Directories this copy made, rather than went into.
         let mut made = vec![false; items.len()];
         for (index, item) in items.iter().enumerate() {
-            if self.reporter.cancelled() {
+            if self.reporter.cancelled().await {
                 return Err(Aborted);
             }
             self.granted = None;
@@ -731,7 +731,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         let mut dirs = Vec::new();
         for source in sources {
             let metadata = loop {
-                if self.reporter.cancelled() {
+                if self.reporter.cancelled().await {
                     return Err(Aborted);
                 }
                 match from.symlink_metadata(&source).await {
@@ -757,7 +757,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             });
             while let Some(index) = dirs.pop() {
                 let entries = loop {
-                    if self.reporter.cancelled() {
+                    if self.reporter.cancelled().await {
                         return Err(Aborted);
                     }
                     let dir: &Item<A::Path> = &items[index];
@@ -1124,7 +1124,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
     ) -> Result<(), Stop<L>> {
         let mut counted = 0;
         loop {
-            if self.reporter.cancelled() {
+            if self.reporter.cancelled().await {
                 return Err(Stop::Aborted);
             }
             let chunk = self
@@ -1150,7 +1150,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             if !more {
                 break;
             }
-            if self.reporter.cancelled() {
+            if self.reporter.cancelled().await {
                 return Err(Stop::Aborted);
             }
         }

@@ -899,7 +899,15 @@ async fn a_checksum_job_reports_its_sums_then_its_end() {
     let (done, mut reports) = mpsc::unbounded_channel();
     let targets = vec![(vec![Location::Local(file.clone())], None)];
     let cancel = CancellationToken::new();
-    let end = run_checksum(7, targets, Algorithm::Sha256, cancel, &done).await;
+    let end = run_checksum(
+        7,
+        targets,
+        Algorithm::Sha256,
+        cancel,
+        watch::channel(false).1,
+        &done,
+    )
+    .await;
     assert_matches!(
         end,
         Done::Job {
@@ -929,7 +937,15 @@ async fn a_checksum_job_reports_its_sums_then_its_end() {
     let cancel = CancellationToken::new();
     cancel.cancel();
     let targets = vec![(vec![Location::Local(tmp.path().join("abc"))], None)];
-    run_checksum(8, targets, Algorithm::Sha256, cancel, &done).await;
+    run_checksum(
+        8,
+        targets,
+        Algorithm::Sha256,
+        cancel,
+        watch::channel(false).1,
+        &done,
+    )
+    .await;
     while let Ok(report) = reports.try_recv() {
         assert!(
             !matches!(

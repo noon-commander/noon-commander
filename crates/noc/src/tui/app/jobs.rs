@@ -24,7 +24,7 @@ use super::{
 
 impl App {
     /// Gives a key to the job in front, if there is one, with its count: Abort asks before it
-    /// stops it, Background sends it behind the panels.
+    /// stops it, Background sends it behind the panels, Pause holds it, and Resume lets it go on.
     pub(super) fn handle_job(&mut self, input: Resolved) -> bool {
         let typed = Typed {
             resolved: input,
@@ -39,6 +39,11 @@ impl App {
                 self.ask_abort(id);
             }
             Some(Button::Background) => job.background = true,
+            Some(button @ (Button::Pause | Button::Resume)) => {
+                let paused = button == Button::Pause;
+                job.pause.send_replace(paused);
+                job.view.pause(paused, Instant::now());
+            }
             _ => {}
         }
         true
@@ -199,6 +204,7 @@ impl App {
             targets,
             host,
             cancel,
+            pause: job.pause.subscribe(),
         };
         let mut effects = self.launch(job, effect);
         effects.extend(noted);

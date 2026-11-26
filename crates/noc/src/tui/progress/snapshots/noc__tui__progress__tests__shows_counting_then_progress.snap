@@ -1,6 +1,6 @@
 ---
 source: crates/noc/src/tui/progress/tests.rs
-expression: "draw_at(&view, start + secs(75))"
+expression: "draw_at(&mut view, start + secs(75))"
 ---
 "                                                                                "
 "  ╔═════════════════════════════════ Delete ═════════════════════════════════╗  "
@@ -10,6 +10,6 @@ expression: "draw_at(&view, start + secs(75))"
 "  ║ 3 of 12                                                                  ║  "
 "  ║ Time 1:15                                                                ║  "
 "  ╟──────────────────────────────────────────────────────────────────────────╢  "
-"  ║                         { Background } [ Abort ]                         ║  "
+"  ║                    { Background } [ Pause ] [ Abort ]                    ║  "
 "  ╚══════════════════════════════════════════════════════════════════════════╝  "
 "                                                                                "

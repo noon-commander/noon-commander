@@ -1217,6 +1217,8 @@ job-speed = { $size }/s
 job-percent = { $percent }%
 # While a job waits for others to finish, as transfer.parallel_jobs allows.
 job-waiting = Waiting for other jobs to finish…
+# In place of what the job does while Pause holds it, until Resume.
+job-paused = Paused
 
 ## The list of jobs, f j (src/tui/jobs), as mc's Background jobs. Prefix: jobs-.
 
@@ -1228,6 +1230,7 @@ jobs-show = &Show
 jobs-state-waiting = waiting
 jobs-state-counting = counting
 jobs-state-aborting = aborting
+jobs-state-paused = paused
 # A job that waits for a host whose connection was lost.
 jobs-state-away = offline
 # A job on a host whose SFTP server has sent nothing for a few seconds while requests wait.
@@ -1237,6 +1240,9 @@ jobs-state-percent = { $percent }%
 jobs-left = ETA { $left }
 # The button that sends the job behind the panels, where it goes on.
 job-background = &Background
+# The button that holds the job between operations, and in its place the one that lets it go on.
+job-pause = &Pause
+job-resume = &Resume
 # At the top right while jobs run in the background: how many, and how far they are together.
 jobs-running = { $count ->
         [one] { $count } job

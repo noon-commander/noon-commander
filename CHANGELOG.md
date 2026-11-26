@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Releases have Linux binaries for x86-64 and 64-bit ARM, linked statically with musl, so that they run on any distribution ([ADR 0089](docs/adr/0089-static-linux-binaries-with-musl.md)).
 - Packages for Arch Linux in the AUR: `noon-commander` builds a release from its sources, `noon-commander-bin` installs its binary, and `noon-commander-git` builds the latest commit ([ADR 0090](docs/adr/0090-aur-packages.md)).
 - A click on the jobs in the top right corner opens the list of background jobs, as `f j` does.
+- Pause in the window of a job holds it between two chunks or two entries, and Resume lets it go on; meanwhile the window says `Paused`, the list of jobs `paused`, both in the colors of warnings, and its time, speed, and time left stand ([ADR 0104](docs/adr/0104-pause-holds-a-job-between-its-steps.md)).
 - Ctrl+g in a panel says where it is on the line of the mode, as vim's: its directory, the row under the cursor of the rows, and how far down (`"~/src" 5/42 11%`); after a count, the whole path, without `~`.
 
 ### Changed

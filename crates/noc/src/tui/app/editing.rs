@@ -164,6 +164,7 @@ impl App {
         )
         .then(Then::Edit);
         job.hosts.push(on);
+        let pause = job.pause.subscribe();
         self.jobs.push(job);
         self.editing = Some(Editing {
             file: file.clone(),
@@ -185,6 +186,7 @@ impl App {
             },
             make_dir,
             cancel,
+            pause,
         })]
     }
 
@@ -282,6 +284,7 @@ impl App {
             cancel.clone(),
         )
         .then(then);
+        let pause = job.pause.subscribe();
         self.jobs.push(job);
         vec![Effect::Copy(CopyRequest {
             id,
@@ -296,6 +299,7 @@ impl App {
             },
             make_dir: None,
             cancel,
+            pause,
         })]
     }
 

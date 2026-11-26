@@ -23,7 +23,7 @@ use noc_vfs::{
     VfsError, VfsPath as _,
 };
 use noc_viewer::{Part, Progress, Stamp, Want, read_part};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument as _;
@@ -466,14 +466,16 @@ impl Tasks {
                     targets,
                     host,
                     cancel,
-                } => self.delete(id, targets, host, cancel),
+                    pause,
+                } => self.delete(id, targets, host, cancel, pause),
                 Effect::Copy(request) => self.copy(request),
                 Effect::Checksum {
                     id,
                     targets,
                     algorithm,
                     cancel,
-                } => self.checksum(id, targets, algorithm, cancel),
+                    pause,
+                } => self.checksum(id, targets, algorithm, cancel, pause),
                 Effect::WriteFile {
                     location,
                     bytes,
@@ -533,6 +535,7 @@ impl Tasks {
             options,
             make_dir,
             cancel,
+            pause,
         } = request;
         let done = self.done.clone();
         self.reap_jobs();
@@ -551,6 +554,7 @@ impl Tasks {
                     id,
                     options,
                     cancel,
+                    pause,
                     done: &done,
                 };
                 let finished = job.run(sources, target, hosts).await;
@@ -1004,6 +1008,7 @@ impl Tasks {
         targets: Vec<Location>,
         host: Option<HostLink>,
         cancel: CancellationToken,
+        pause: watch::Receiver<bool>,
     ) {
         let mut local = Vec::new();
         let mut remote = Vec::new();
@@ -1027,9 +1032,18 @@ impl Tasks {
                         host: on.clone(),
                         path,
                     };
-                    run_delete(&Rejoin::new(link), remote, cancel, id, &done, location).await
+                    run_delete(
+                        &Rejoin::new(link),
+                        remote,
+                        cancel,
+                        pause,
+                        id,
+                        &done,
+                        location,
+                    )
+                    .await
                 } else {
-                    run_delete(&LocalFs, local, cancel, id, &done, Location::Local).await
+                    run_delete(&LocalFs, local, cancel, pause, id, &done, Location::Local).await
                 };
                 let _ = done.send(finished);
             }
@@ -1044,13 +1058,14 @@ impl Tasks {
         targets: Vec<(Vec<Location>, Option<HostLink>)>,
         algorithm: Algorithm,
         cancel: CancellationToken,
+        pause: watch::Receiver<bool>,
     ) {
         let done = self.done.clone();
         self.reap_jobs();
         let span = tracing::info_span!("job", id, kind = "checksum");
         self.jobs.spawn(
             async move {
-                let finished = run_checksum(id, targets, algorithm, cancel, &done).await;
+                let finished = run_checksum(id, targets, algorithm, cancel, pause, &done).await;
                 let _ = done.send(finished);
             }
             .instrument(span),

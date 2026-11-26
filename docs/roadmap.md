@@ -169,6 +169,7 @@
 - [x] CI on Linux as well as macOS: clippy, tests (SFTP against the system's `sftp-server`), the release build, and MSRV
 - [x] Static Linux binaries for x86-64 and 64-bit ARM in each release, linked with musl ([ADR 0089](adr/0089-static-linux-binaries-with-musl.md))
 - [x] AUR packages `noon-commander`, `noon-commander-bin`, and `noon-commander-git`, updated by each release ([ADR 0090](adr/0090-aur-packages.md))
+- [x] Pause and Resume in the window of a job, which hold it between two chunks or two entries, with its clock ([ADR 0104](adr/0104-pause-holds-a-job-between-its-steps.md))
 - [ ] Combo boxes that take typed text, filtering their list or giving a value of their own
 - [ ] Letters of other keyboard layouts as their keys in Normal and Visual mode, from the key the kitty keyboard protocol reports for the place on a standard keyboard, once crossterm reads it ([crossterm#1074](https://github.com/crossterm-rs/crossterm/pull/1074)); letters and digits at least, and whether Shift with a sign, as `;` for `:`, goes by the standard layout
 

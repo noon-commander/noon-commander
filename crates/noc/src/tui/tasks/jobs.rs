@@ -6,7 +6,7 @@ use noc_ops::{Algorithm, Checksum, CopyOptions, Endpoint, Files, RenameError, Re
 use noc_vfs::{
     FileKind, FileWriter as _, LocalFs, Location, RemotePath, Vfs, VfsError, VfsPath as _,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::i18n::fl;
@@ -22,12 +22,13 @@ pub(super) async fn run_delete<V: Vfs>(
     vfs: &V,
     targets: Vec<V::Path>,
     cancel: CancellationToken,
+    pause: watch::Receiver<bool>,
     id: u64,
     done: &mpsc::UnboundedSender<Done>,
     location: impl Fn(V::Path) -> Location,
 ) -> Done {
     let (events, incoming) = mpsc::unbounded_channel();
-    let reporter = Reporter::new(events, cancel.clone());
+    let reporter = Reporter::new(events, cancel.clone()).paused_by(pause);
     let work = async move {
         let mut reporter = reporter;
         noc_ops::delete(vfs, targets, &mut reporter).await
@@ -50,6 +51,7 @@ pub(super) async fn run_checksum(
     targets: Vec<(Vec<Location>, Option<HostLink>)>,
     algorithm: Algorithm,
     cancel: CancellationToken,
+    pause: watch::Receiver<bool>,
     done: &mpsc::UnboundedSender<Done>,
 ) -> Done {
     let sessions: Vec<_> = targets
@@ -57,7 +59,7 @@ pub(super) async fn run_checksum(
         .map(|(group, link)| (group, link.map(Rejoin::new)))
         .collect();
     let (events, incoming) = mpsc::unbounded_channel();
-    let reporter = Reporter::new(events, cancel.clone());
+    let reporter = Reporter::new(events, cancel.clone()).paused_by(pause);
     let work = async move {
         let mut reporter = reporter;
         let mut job = Checksum::new(algorithm, &mut reporter);
@@ -251,6 +253,7 @@ pub(super) struct CopyJob<'a> {
     pub(super) id: u64,
     pub(super) options: CopyOptions,
     pub(super) cancel: CancellationToken,
+    pub(super) pause: watch::Receiver<bool>,
     pub(super) done: &'a mpsc::UnboundedSender<Done>,
 }
 
@@ -322,7 +325,7 @@ impl CopyJob<'_> {
         report: Report<'_, V::Path>,
     ) -> Done {
         let (events, incoming) = mpsc::unbounded_channel();
-        let reporter = Reporter::new(events, self.cancel.clone());
+        let reporter = Reporter::new(events, self.cancel.clone()).paused_by(self.pause.clone());
         let options = self.options;
         let work = async move {
             let mut reporter = reporter;
@@ -344,7 +347,7 @@ impl CopyJob<'_> {
         (to, target, to_report): (&B, B::Path, Report<'_, B::Path>),
     ) -> Done {
         let (events, incoming) = mpsc::unbounded_channel();
-        let reporter = Reporter::new(events, self.cancel.clone());
+        let reporter = Reporter::new(events, self.cancel.clone()).paused_by(self.pause.clone());
         let options = self.options;
         let work = async move {
             let mut reporter = reporter;

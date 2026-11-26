@@ -117,6 +117,10 @@ pub(crate) enum Button {
     Save,
     /// Send the job behind the panels, where it goes on.
     Background,
+    /// Hold the job between operations.
+    Pause,
+    /// Let a held job go on.
+    Resume,
     /// Bring the selected job to the front, in its window.
     Show,
 }
@@ -152,6 +156,8 @@ impl Button {
             Self::AllToClipboard => fl!("dialog-all-to-clipboard"),
             Self::Save => fl!("dialog-save"),
             Self::Background => fl!("job-background"),
+            Self::Pause => fl!("job-pause"),
+            Self::Resume => fl!("job-resume"),
             Self::Show => fl!("jobs-show"),
         }
     }

@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use noc_vfs::{Code, Metadata, VfsError};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 /// How long a cancelled job may take to end: long enough to let go of what it was writing,
@@ -202,12 +202,15 @@ pub struct Outcome {
     pub aborted: bool,
 }
 
-/// A job's line to whoever runs it: reports go out, decisions come back, and cancellation
-/// stops the job between operations and while it waits for a decision or for data.
+/// A job's line to whoever runs it: reports go out, decisions come back, cancellation stops
+/// the job between operations and while it waits for a decision or for data, and a pause
+/// holds it between operations.
 #[derive(Debug)]
 pub struct Reporter<P> {
     events: mpsc::UnboundedSender<Event<P>>,
     cancel: CancellationToken,
+    /// While it holds `true`, the job waits between operations.
+    pause: Option<watch::Receiver<bool>>,
     skip_all: bool,
     /// The codes of the failures to leave without asking.
     skip_codes: Vec<Code>,
@@ -218,13 +221,31 @@ impl<P> Reporter<P> {
         Self {
             events,
             cancel,
+            pause: None,
             skip_all: false,
             skip_codes: Vec::new(),
         }
     }
 
-    /// Whether the job should stop: it was cancelled, or no one listens any more.
-    pub(crate) fn cancelled(&self) -> bool {
+    /// Holds the job between operations while `pause` holds `true`.
+    #[must_use]
+    pub fn paused_by(mut self, pause: watch::Receiver<bool>) -> Self {
+        self.pause = Some(pause);
+        self
+    }
+
+    /// Whether the job should stop: it was cancelled, or no one listens any more. A paused job
+    /// waits here first, until it goes on or stops: what it holds open stays so meanwhile.
+    pub(crate) async fn cancelled(&self) -> bool {
+        if let Some(pause) = self.pause.as_ref().filter(|pause| *pause.borrow()) {
+            let mut pause = pause.clone();
+            tokio::select! {
+                // Or the sender is gone, and nothing holds the job any more.
+                _ = pause.wait_for(|paused| !paused) => {}
+                () = self.cancel.cancelled() => {}
+                () = self.events.closed() => {}
+            }
+        }
         self.cancel.is_cancelled() || self.events.is_closed()
     }
 
@@ -329,6 +350,27 @@ mod tests {
         assert_eq!(waited, None);
         // Once cancelled, what is ready already counts for nothing either.
         assert_eq!(reporter.unless_cancelled(async { 3 }).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_paused_job_waits_until_it_goes_on_or_stops() {
+        let (events, _incoming) = mpsc::unbounded_channel::<Event<String>>();
+        let cancel = CancellationToken::new();
+        let (pause, paused) = watch::channel(true);
+        let reporter = Reporter::new(events, cancel.clone()).paused_by(paused);
+        let held = tokio::time::timeout(SHORT, reporter.cancelled()).await;
+        assert!(held.is_err(), "it waits while paused");
+        let going_on = async {
+            tokio::time::sleep(SHORT).await;
+            pause.send_replace(false);
+        };
+        assert_eq!(tokio::join!(reporter.cancelled(), going_on), (false, ()));
+        pause.send_replace(true);
+        let stopping = async {
+            tokio::time::sleep(SHORT).await;
+            cancel.cancel();
+        };
+        assert_eq!(tokio::join!(reporter.cancelled(), stopping), (true, ()));
     }
 
     #[tokio::test]

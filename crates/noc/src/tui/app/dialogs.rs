@@ -244,11 +244,9 @@ impl App {
                 return self.workspace_dialog_closed(dialog.text(), question, event);
             }
             Purpose::Reconnect { host, reason } => {
-                if event == DialogEvent::Pressed(Button::Retry) {
-                    return self.reconnect(&host);
-                }
-                return self.give_up(&host, &reason);
+                return self.reconnect_closed(&host, &reason, event);
             }
+            Purpose::Silent(silence) => return self.silent_closed(&silence, event),
             Purpose::ListFailed { panel, failure } => {
                 return self.list_failed_closed(panel, failure, event);
             }

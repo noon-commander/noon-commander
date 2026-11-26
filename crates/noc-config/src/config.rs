@@ -500,8 +500,8 @@ pub struct SshConfig {
     pub args: Vec<String>,
     /// Whether to share one `ControlMaster` connection per host. Default: `true`.
     pub multiplex: bool,
-    /// Seconds a host's SFTP server may send nothing while requests wait for it; then the
-    /// connection counts as lost, and its jobs wait for Retry (ADR 0099). `0` waits forever.
+    /// Seconds a host's SFTP server may send nothing while requests wait for it; then a dialog
+    /// asks whether to reconnect, or to wait as long again (ADR 0099). `0` waits forever.
     /// Default: `60`.
     pub sftp_timeout_secs: u16,
 }

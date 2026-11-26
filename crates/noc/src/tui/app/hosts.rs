@@ -13,7 +13,7 @@ use crate::i18n::fl;
 use crate::tui::cells::{self};
 use crate::tui::configuration::{run_of, run_text};
 use crate::tui::describe::Reason;
-use crate::tui::dialog::{Ask, Button, Dialog, DialogEvent, Problem, Reply};
+use crate::tui::dialog::{Ask, Button, Dialog, DialogEvent, Problem, Reply, Text};
 use crate::tui::keymap::Action;
 use crate::tui::machine::Identity;
 use crate::tui::menu::LocationMenu;
@@ -27,7 +27,7 @@ use crate::tui::window::Tone;
 
 use super::{
     Again, Answer, App, Effect, HOST_OTHER_DIR, HOST_RUN, HOST_START_DIR, Host, Open, Purpose,
-    Side, Way, cd_text, names_an_entry, parse_expected, waits_for,
+    Side, Silence, Way, cd_text, names_an_entry, parse_expected, waits_for,
 };
 
 impl App {
@@ -286,6 +286,7 @@ impl App {
     /// Closes the connection to `host`, or stops connecting to it. Panels on that host stay
     /// there, with their entries toned down, until they read their directories again.
     pub(super) fn disconnect(&mut self, host: &str) -> Vec<Effect> {
+        self.forget_silence(host);
         self.forget_pending(host);
         let effects = self.end_jobs_on(host);
         let Some(state) = self.hosts.remove(host) else {
@@ -631,6 +632,18 @@ impl App {
         connection: u64,
         reason: Option<&str>,
     ) -> Vec<Effect> {
+        self.close(host, connection, reason, true)
+    }
+
+    /// The end of the connection `connection` to `host`, as [`App::closed`] takes it; Connection
+    /// asks whether to connect again only if `ask`.
+    fn close(
+        &mut self,
+        host: &str,
+        connection: u64,
+        reason: Option<&str>,
+        ask: bool,
+    ) -> Vec<Effect> {
         match self.hosts.get(host) {
             Some(state @ (Host::Connecting { .. } | Host::Connected { .. }))
                 if state.connection() == connection => {}
@@ -639,6 +652,7 @@ impl App {
         let Some(state) = self.hosts.remove(host) else {
             return Vec::new();
         };
+        self.forget_silence(host);
         if let Some(reason) = reason {
             let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
             (self.failed).insert(host.to_owned(), cells::sanitize(reason.as_bytes()));
@@ -655,7 +669,9 @@ impl App {
                     panel.lose_host(host);
                 }
             }
-            self.ask_reconnect(host, reason, lost);
+            if ask {
+                self.ask_reconnect(host, reason, lost);
+            }
         } else {
             effects = self.end_jobs_on(host);
             for panel in self.panels_mut() {
@@ -690,6 +706,96 @@ impl App {
                 reason: reason.to_owned(),
             },
         });
+    }
+
+    /// Asks what to do about `host`, whose SFTP server has kept requests waiting for `seconds`
+    /// without a byte (ADR 0099): Reconnect, the default, Wait, or Cancel. A question already
+    /// open for it stays, as its answer is the same.
+    pub(crate) fn silent(&mut self, host: &str, connection: u64, seconds: u64) {
+        let asked = (self.dialogs.iter())
+            .any(|open| matches!(&open.purpose, Purpose::Silent(silence) if silence.host == host));
+        if asked || !self.is_connection(host, connection) {
+            return;
+        }
+        let shown = cells::sanitize(host.as_bytes());
+        let message = fl!("reconnect-silent", host = shown, seconds = seconds);
+        let buttons = vec![Button::Reconnect, Button::Wait, Button::Cancel];
+        let dialog = Dialog::question(&fl!("reconnect-title"), &message, buttons, 0, Tone::Warning)
+            .with_line()
+            .with_text(Text::Wrap(fl!("reconnect-silent-hint")));
+        let silence = Silence {
+            host: host.to_owned(),
+            connection,
+            seconds,
+        };
+        self.dialogs.push_back(Open {
+            dialog,
+            purpose: Purpose::Silent(silence),
+        });
+    }
+
+    /// Closes the question of [`App::silent`]: the SFTP server has sent something again.
+    pub(crate) fn heard(&mut self, host: &str, connection: u64) {
+        self.dialogs.retain(|open| {
+            !matches!(&open.purpose, Purpose::Silent(silence)
+                if silence.host == host && silence.connection == connection)
+        });
+    }
+
+    /// Closes the question of [`App::silent`] about `host`, whose connection has ended.
+    fn forget_silence(&mut self, host: &str) {
+        self.dialogs.retain(
+            |open| !matches!(&open.purpose, Purpose::Silent(silence) if silence.host == host),
+        );
+    }
+
+    /// Whether `connection` is the one `host` is connected through.
+    fn is_connection(&self, host: &str, connection: u64) -> bool {
+        matches!(self.hosts.get(host), Some(Host::Connected { connection: current, .. })
+            if *current == connection)
+    }
+
+    /// Does what the question of [`App::silent`] was answered with. Reconnect ends the
+    /// connection and connects again at once, without asking, so the jobs on the host go on
+    /// through the next one; Wait keeps it, and the question comes again after another timeout;
+    /// Cancel, as Esc, disconnects the host, and its jobs end.
+    pub(super) fn silent_closed(&mut self, silence: &Silence, event: DialogEvent) -> Vec<Effect> {
+        let Silence {
+            host,
+            connection,
+            seconds,
+        } = silence;
+        let (host, connection) = (host.as_str(), *connection);
+        if !self.is_connection(host, connection) {
+            return Vec::new();
+        }
+        match event {
+            DialogEvent::Pressed(Button::Wait) => Vec::new(),
+            DialogEvent::Pressed(Button::Reconnect) => {
+                if let Some(state) = self.hosts.get(host) {
+                    state.stop();
+                }
+                let reason = fl!("error-sftp-silent", seconds = seconds);
+                let mut effects = self.close(host, connection, Some(&reason), false);
+                effects.extend(self.reconnect(host));
+                effects
+            }
+            _ => self.disconnect(host),
+        }
+    }
+
+    /// Does what Connection was answered with after `host` failed for `reason`: Retry tries
+    /// again, anything else gives it up.
+    pub(super) fn reconnect_closed(
+        &mut self,
+        host: &str,
+        reason: &str,
+        event: DialogEvent,
+    ) -> Vec<Effect> {
+        if event == DialogEvent::Pressed(Button::Retry) {
+            return self.reconnect(host);
+        }
+        self.give_up(host, reason)
     }
 
     /// Tries `host` again, for the panels that wait for it, after Retry.

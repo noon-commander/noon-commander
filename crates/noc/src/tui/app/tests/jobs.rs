@@ -644,3 +644,31 @@ fn a_job_on_a_lost_host_waits_for_it_and_goes_on() {
     assert!(app.jobs.is_empty());
     assert!(cancel.is_cancelled());
 }
+
+#[test]
+fn a_job_on_a_silent_host_goes_on_through_the_next_connection_after_reconnect() {
+    let mut app = at_slash();
+    let Effect::Connect { connection, .. } = one(enter_host(&mut app, Side::Left, 1)) else {
+        panic!("expected a connection");
+    };
+    let (handle, _requests) = HostHandle::channel();
+    let effects = app.connected("web", connection, handle);
+    answer(&mut app, effects, &Listing::Dir(vec![dir("www")]));
+    app.handle(action(Action::Delete));
+    let (id, _, _, cancel) = delete_job(app.handle(action(Action::Confirm)));
+
+    app.silent("web", connection, 60);
+    let Effect::Connect { connection, .. } = one(app.handle(action(Action::Confirm))) else {
+        panic!("expected a new connection");
+    };
+    // What waited on the old connection fails as it ends; the job waits, without asking.
+    let (reply, mut held) = oneshot::channel();
+    let www = remote("web", "www");
+    app.job_event(id, failed(www, "Connection closed".to_owned(), reply));
+    assert!(app.dialogs.is_empty());
+    assert!(screen_of(&mut app, 16).contains("Waiting for web to connect…"));
+    let (handle, _requests) = HostHandle::channel();
+    app.connected("web", connection, handle);
+    assert_eq!(held.try_recv(), Ok(Resolution::once(Decision::Retry)));
+    assert!(!cancel.is_cancelled());
+}

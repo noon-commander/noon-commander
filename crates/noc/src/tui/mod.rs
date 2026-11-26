@@ -173,6 +173,12 @@ fn take_done(app: &mut App, tasks: &mut Tasks, done: Done) -> bool {
             message,
         } => app.notice(id, &context, &message),
         Done::PromptClosed { id } => app.prompt_closed(id),
+        Done::Silent {
+            host,
+            connection,
+            seconds,
+        } => app.silent(&host, connection, seconds),
+        Done::Heard { host, connection } => app.heard(&host, connection),
         Done::Closed {
             host,
             connection,
@@ -267,7 +273,13 @@ fn slow_down(
     tokio::spawn(async move {
         while let Some(result) = results.recv().await {
             let mut delay = slow_spinners.unwrap_or_default();
-            let queue = if matches!(result, Done::Connected { .. } | Done::Closed { .. }) {
+            let queue = if matches!(
+                result,
+                Done::Connected { .. }
+                    | Done::Silent { .. }
+                    | Done::Heard { .. }
+                    | Done::Closed { .. }
+            ) {
                 delay += slow_connections.unwrap_or_default();
                 &connections
             } else {

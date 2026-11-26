@@ -310,13 +310,14 @@ pub(super) async fn share(handle: Option<HostHandle>) -> Option<Option<Arc<SftpF
     shared.await.ok().map(Some)
 }
 
-/// Why the connection counts as lost, once its SFTP server has kept requests waiting for
-/// `timeout` seconds without a byte, as when the connection is gone without either end
-/// noticing; `0` waits forever (ADR 0099).
-fn unanswered(fs: &SftpFs, timeout: u16) -> Option<String> {
-    let silence = fs.silence()?;
-    (timeout > 0 && silence >= Duration::from_secs(timeout.into()))
-        .then(|| fl!("error-sftp-silent", seconds = timeout))
+/// How many whole `timeout`s of seconds the requests that wait have had no byte, as when the
+/// connection is gone without either end noticing; always 0 if `timeout` is, which waits
+/// forever (ADR 0099).
+pub(super) fn timeouts(silence: Option<Duration>, timeout: u16) -> u64 {
+    match silence {
+        Some(silence) if timeout > 0 => silence.as_secs() / u64::from(timeout),
+        _ => 0,
+    }
 }
 
 /// Whether a connection idle for `idle` asks its server something, so that one that is gone
@@ -444,6 +445,8 @@ impl HostTask {
         let mut check = tokio::time::interval(SILENCE_CHECK);
         check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut pings = FuturesUnordered::new();
+        // Timeouts of the silence under way that the app has been told of.
+        let mut told = 0;
         let reason = loop {
             tokio::select! {
                 Some(request) = incoming.recv() => match request {
@@ -485,10 +488,16 @@ impl HostTask {
                 }
                 _ = check.tick() => {
                     let timeout = self.context.config().ssh.sftp_timeout_secs;
-                    if let Some(reason) = unanswered(&fs, timeout) {
-                        tracing::warn!(timeout, "no answer from the SFTP server");
-                        break Some(reason);
+                    let timeouts = timeouts(fs.silence(), timeout);
+                    let (host, connection) = (self.host.clone(), self.connection);
+                    if timeouts > told {
+                        let seconds = timeouts * u64::from(timeout);
+                        tracing::warn!(seconds, "no answer from the SFTP server");
+                        let _ = self.done.send(Done::Silent { host, connection, seconds });
+                    } else if timeouts < told {
+                        let _ = self.done.send(Done::Heard { host, connection });
                     }
+                    told = timeouts;
                     if fs.idle().is_some_and(|idle| ping_due(idle, timeout)) {
                         pings.push(ping(&fs));
                     }

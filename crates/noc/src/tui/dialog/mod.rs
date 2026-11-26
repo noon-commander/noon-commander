@@ -103,6 +103,10 @@ pub(crate) enum Button {
     Up,
     /// Connect to the host again.
     Connect,
+    /// End a connection whose server says nothing, and connect again at once.
+    Reconnect,
+    /// Keep waiting for a server that says nothing.
+    Wait,
     /// Go to a local directory.
     Local,
     /// Put the checksum of the selected file on the clipboard.
@@ -141,6 +145,8 @@ impl Button {
             Self::Edit => fl!("dialog-edit"),
             Self::Up => fl!("dialog-up"),
             Self::Connect => fl!("dialog-connect"),
+            Self::Reconnect => fl!("dialog-reconnect"),
+            Self::Wait => fl!("dialog-wait"),
             Self::Local => fl!("dialog-local"),
             Self::ToClipboard => fl!("dialog-to-clipboard"),
             Self::AllToClipboard => fl!("dialog-all-to-clipboard"),

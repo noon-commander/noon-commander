@@ -670,6 +670,93 @@ fn a_lost_connection_tones_down_its_panels_and_asks_to_retry() {
 }
 
 #[test]
+fn a_silent_server_asks_whether_to_reconnect_or_wait() {
+    let mut app = at_slash();
+    let Effect::Connect {
+        connection, stop, ..
+    } = one(enter_host(&mut app, Side::Left, 1))
+    else {
+        panic!("expected a connection");
+    };
+    let (handle, _requests) = HostHandle::channel();
+    let effects = app.connected("web", connection, handle);
+    answer(&mut app, effects, &Listing::Dir(vec![dir("www")]));
+
+    app.silent("web", connection, 60);
+    let text = screen_of(&mut app, 24);
+    assert!(
+        text.contains("web has not answered for 60 seconds"),
+        "{text}"
+    );
+    assert!(text.contains("{ Reconnect } [ Wait ] [ Cancel ]"), "{text}");
+    app.silent("web", connection, 120);
+    assert_eq!(app.dialogs.len(), 1, "one question at a time");
+
+    // Wait keeps the connection; the question comes again after another timeout.
+    app.handle(action(Action::NextField));
+    assert!(app.handle(action(Action::Confirm)).is_empty());
+    assert!(app.dialogs.is_empty());
+    assert!(!stop.is_cancelled());
+    app.silent("web", connection + 1, 120);
+    assert!(app.dialogs.is_empty(), "not of another connection");
+    app.silent("web", connection, 120);
+    assert!(screen_of(&mut app, 24).contains("for 120 seconds"));
+    // The server says something again: the question goes.
+    app.heard("web", connection);
+    assert!(app.dialogs.is_empty());
+
+    // Reconnect ends the connection and connects again at once, without asking.
+    app.silent("web", connection, 60);
+    let Effect::Connect {
+        connection: next, ..
+    } = one(app.handle(action(Action::Confirm)))
+    else {
+        panic!("expected a new connection");
+    };
+    assert!(stop.is_cancelled(), "the old connection ends");
+    assert!(
+        app.dialogs.is_empty(),
+        "nothing asks whether to connect again"
+    );
+    assert!(
+        app.closed("web", connection, None).is_empty(),
+        "nor when it has ended"
+    );
+    let (handle, _requests) = HostHandle::channel();
+    let effects = app.connected("web", next, handle);
+    let [Effect::List { request, .. }] = &effects[..] else {
+        panic!("expected the directory, got {effects:?}");
+    };
+    assert_eq!(request.location, remote("web", ""));
+    answer(&mut app, effects, &Listing::Dir(vec![dir("www")]));
+
+    // A connection lost meanwhile takes the question with it.
+    app.silent("web", next, 60);
+    app.closed("web", next, Some("Broken pipe"));
+    assert_eq!(app.dialogs.len(), 1);
+    assert_matches!(
+        app.dialogs.front().map(|open| &open.purpose),
+        Some(Purpose::Reconnect { .. })
+    );
+    let Effect::Connect {
+        connection: last, ..
+    } = one(app.handle(action(Action::Confirm)))
+    else {
+        panic!("expected a new connection");
+    };
+    let (handle, _requests) = HostHandle::channel();
+    let effects = app.connected("web", last, handle);
+    answer(&mut app, effects, &Listing::Dir(vec![dir("www")]));
+
+    // Cancel disconnects the host; its panel stays, toned down.
+    app.silent("web", last, 60);
+    app.handle(action(Action::Cancel));
+    assert!(app.dialogs.is_empty());
+    assert!(!app.hosts.contains_key("web"));
+    assert_eq!(app.panel(Side::Left).not_connected(), Some("web"));
+}
+
+#[test]
 fn f8_in_the_location_menu_disconnects_the_host_under_the_cursor() {
     let mut app = at_slash();
     let Effect::Connect {

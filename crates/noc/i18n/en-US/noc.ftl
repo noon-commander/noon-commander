@@ -162,6 +162,13 @@ reconnect-lost = Lost the connection to { $host }
 # A key in a panel on a host that is not connected, which shows none of its entries. Its
 # buttons: Connect reads the directory again, Local goes to the panel's last local directory.
 reconnect-not-connected = Not connected to { $host }
+# The SFTP server of a host has sent nothing for ssh.sftp_timeout_secs, or a multiple of it,
+# while requests waited. Its buttons: Reconnect, Wait, Cancel.
+reconnect-silent = { $host } has not answered for { $seconds ->
+        [one] { $seconds } second
+       *[other] { $seconds } seconds
+    }
+reconnect-silent-hint = Wait if it is busy, as with a large file it writes as it closes it; Reconnect if the connection is gone. Jobs go on where they were; Cancel ends them.
 
 ## The dialog after a directory could not be read (src/tui/app): Retry reads it again, Up goes
 ## to the nearest parent that is there, Go to opens Go to directory with its path, Cancel stays.
@@ -544,7 +551,7 @@ config-ssh-args-invalid = Invalid extra ssh arguments: { $reason }
 config-multiplex = &Share connections
 config-multiplex-hint = One authenticated connection per host for panels and transfers; off for servers with MaxSessions 1.
 config-sftp-timeout = SFTP &timeout, seconds
-config-sftp-timeout-hint = A host whose SFTP server sends nothing for so long while requests wait counts as lost, and its jobs wait for Retry; 0 waits forever.
+config-sftp-timeout-hint = When a host's SFTP server sends nothing for so long while requests wait, a dialog asks whether to reconnect or to wait as long again; 0 waits forever.
 config-sftp-timeout-invalid = "{ $text }" is not a number of seconds: it takes a whole number from 0 to { $most }.
 config-hide-hosts = &Hidden hosts
 config-hide-hosts-hint = Hosts from ssh_config to leave out, as patterns with * and ?, separated by spaces.
@@ -670,6 +677,9 @@ dialog-up = &Up
 # Buttons of a panel on a host that is not connected: connect again, go to a local directory.
 dialog-connect = &Connect
 dialog-local = &Local
+# Buttons of a host whose SFTP server says nothing: connect again at once, keep waiting.
+dialog-reconnect = &Reconnect
+dialog-wait = &Wait
 # Buttons of the checksums a job found: the checksum of the selected file on the clipboard;
 # every line, as sha256sum prints them, on the clipboard; a file of them. They show with View
 # and OK; five share a line of 72 cells: keep them short.

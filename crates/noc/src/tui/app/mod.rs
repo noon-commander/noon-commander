@@ -476,6 +476,15 @@ impl Open {
     }
 }
 
+/// The question of Connection about the connection `connection` to `host`, whose SFTP server has
+/// said nothing for `seconds` while requests wait (ADR 0099).
+#[derive(Debug)]
+struct Silence {
+    host: String,
+    connection: u64,
+    seconds: u64,
+}
+
 #[derive(Debug)]
 enum Purpose {
     /// A prompt from ssh connecting to `host`, or a notice, which has no `reply`. Declining a
@@ -544,6 +553,8 @@ enum Purpose {
     /// Connecting to `host` failed for `reason`, or its connection was lost: Retry tries
     /// again for the panels that wait for it.
     Reconnect { host: String, reason: String },
+    /// A host's SFTP server says nothing while requests wait: Reconnect, Wait, or Cancel.
+    Silent(Silence),
     /// `panel` could not read a directory: Retry reads it again, Up goes to the nearest parent
     /// that is there, Go to opens Go to directory with its path; Cancel stays.
     ListFailed { panel: PanelId, failure: Failure },

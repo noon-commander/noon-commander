@@ -28,8 +28,8 @@ args = []
 multiplex = true
 
 # Seconds a host's SFTP server may send nothing while requests wait for it, as when the
-# connection is gone without either end noticing; then it counts as lost, and its jobs wait
-# for Retry. A slow server sends something now and then. 0 waits forever.
+# connection is gone without either end noticing; then a dialog asks whether to reconnect, or
+# to wait as long again. A slow server sends something now and then. 0 waits forever.
 sftp_timeout_secs = 60
 
 [discovery]

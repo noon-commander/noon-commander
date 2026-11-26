@@ -11,7 +11,7 @@ use noc_vfs::{RemotePath, SftpFs};
 use tokio::process::Command;
 
 use super::batching::Waiting;
-use super::host::ping_due;
+use super::host::{ping_due, timeouts};
 use super::*;
 
 const FAKE_SSH: &str = concat!(
@@ -139,6 +139,8 @@ struct Stoppable {
     events: mpsc::UnboundedReceiver<Done>,
     fs: Arc<SftpFs>,
     pid: String,
+    /// Stops the task, as the app does when it gives the connection up.
+    give_up: CancellationToken,
 }
 
 impl Stoppable {
@@ -177,11 +179,12 @@ impl Stoppable {
             AskpassServer::bind(&paths.runtime_dir, PathBuf::from("/bin/false")).unwrap();
         let context = Context::new(paths, config, root.join("config.toml"), Hosts::default());
         let (done, mut events) = mpsc::unbounded_channel();
+        let give_up = CancellationToken::new();
         let task = HostTask {
             context: Arc::new(context),
             host: "web".to_owned(),
             connection: 1,
-            stop: CancellationToken::new(),
+            stop: give_up.clone(),
             done,
         };
         tokio::spawn(task.run(Ok(askpass.env("web"))));
@@ -198,15 +201,41 @@ impl Stoppable {
             events,
             fs,
             pid: pid.trim().to_owned(),
+            give_up,
         })
     }
 
-    /// Stops the server: from now on it says nothing.
-    fn stop(&self) {
+    /// Sends the server `signal`: `-STOP`, and from then on it says nothing, or `-CONT`.
+    fn signal(&self, signal: &str) {
         let status = std::process::Command::new("kill")
-            .args(["-STOP", &self.pid])
+            .args([signal, &self.pid])
             .status();
         assert!(status.unwrap().success());
+    }
+
+    /// A request to the server, in a task of its own.
+    fn request(&self) -> tokio::task::JoinHandle<Result<noc_vfs::Metadata, VfsError>> {
+        let fs = Arc::clone(&self.fs);
+        tokio::spawn(async move { fs.metadata(&RemotePath::from(".")).await })
+    }
+
+    /// The seconds of the next [`Done::Silent`].
+    async fn silent(&mut self) -> u64 {
+        next(&mut self.events, |done| match done {
+            Done::Silent { seconds, .. } => Some(seconds),
+            _ => None,
+        })
+        .await
+    }
+
+    /// Waits for [`Done::Heard`]; fails on a [`Done::Silent`] before it.
+    async fn heard(&mut self) {
+        next(&mut self.events, |done| match done {
+            Done::Heard { .. } => Some(()),
+            Done::Silent { seconds, .. } => panic!("silent for {seconds} s again"),
+            _ => None,
+        })
+        .await;
     }
 
     /// Why the connection ended.
@@ -219,34 +248,59 @@ impl Stoppable {
     }
 }
 
-#[tokio::test]
-async fn a_host_whose_sftp_server_says_nothing_for_the_timeout_is_lost() {
-    let Some(mut host) = Stoppable::connect().await else {
-        return;
-    };
-    host.stop();
-    let fs = Arc::clone(&host.fs);
-    let waiting = tokio::spawn(async move { fs.metadata(&RemotePath::from(".")).await });
-    assert_eq!(
-        host.closed().await.as_deref(),
-        Some("No answer for 1 second")
-    );
-    // The request fails, so the job that made it can wait for Retry.
-    let answer = tokio::time::timeout(Duration::from_secs(30), waiting).await;
-    assert!(answer.unwrap().unwrap().is_err(), "the request still waits");
+async fn answer_of<T>(request: tokio::task::JoinHandle<T>) -> T {
+    let answer = tokio::time::timeout(Duration::from_secs(30), request).await;
+    answer.expect("the request still waits").unwrap()
 }
 
 #[tokio::test]
-async fn an_idle_host_asks_its_server_so_that_one_gone_is_lost_too() {
+async fn a_host_whose_sftp_server_says_nothing_is_asked_about_at_each_timeout() {
     let Some(mut host) = Stoppable::connect().await else {
         return;
     };
-    host.stop();
+    host.signal("-STOP");
+    let request = host.request();
+    assert_eq!(host.silent().await, 1);
+    // Waiting: the app is told again after another timeout.
+    assert_eq!(host.silent().await, 2);
+    host.signal("-CONT");
+    host.heard().await;
+    assert!(answer_of(request).await.is_ok(), "the connection stayed");
+}
+
+#[tokio::test]
+async fn a_silent_host_given_up_fails_the_requests_that_wait() {
+    let Some(mut host) = Stoppable::connect().await else {
+        return;
+    };
+    host.signal("-STOP");
+    let request = host.request();
+    assert_eq!(host.silent().await, 1);
+    // Reconnect or Cancel: the app stops the task.
+    host.give_up.cancel();
+    assert_eq!(host.closed().await, None);
+    // The request fails, so the job that made it can wait for Retry.
+    assert!(answer_of(request).await.is_err());
+}
+
+#[tokio::test]
+async fn an_idle_host_asks_its_server_so_that_one_gone_is_found_too() {
+    let Some(mut host) = Stoppable::connect().await else {
+        return;
+    };
+    host.signal("-STOP");
     // Nothing waits: the ping after half the timeout finds it out.
-    assert_eq!(
-        host.closed().await.as_deref(),
-        Some("No answer for 1 second")
-    );
+    assert_eq!(host.silent().await, 1);
+}
+
+#[test]
+fn the_silence_counts_in_whole_timeouts_and_0_waits_forever() {
+    let silence = |seconds| Some(Duration::from_millis(seconds));
+    assert_eq!(timeouts(None, 60), 0, "nothing waits");
+    assert_eq!(timeouts(silence(59_999), 60), 0);
+    assert_eq!(timeouts(silence(60_000), 60), 1);
+    assert_eq!(timeouts(silence(185_000), 60), 3);
+    assert_eq!(timeouts(silence(3_600_000), 0), 0);
 }
 
 #[test]

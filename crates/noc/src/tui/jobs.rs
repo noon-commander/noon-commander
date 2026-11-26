@@ -14,6 +14,7 @@ use super::edit::Registers;
 use super::keymap::{Action, Resolved, Typed};
 use super::mouse::{Pointer, Scroll};
 use super::picker::{Body, MenuLine, Picker};
+use super::progress::Shade;
 use super::theme::Theme;
 use super::window::{Colors, Tone};
 use crate::i18n::fl;
@@ -32,9 +33,8 @@ pub(crate) struct Row {
     pub(crate) title: String,
     /// How far it is, such as `37%` or `waiting`.
     pub(crate) state: String,
-    /// Whether `state` tells of a host that is lost or does not answer, or of a pause, which
-    /// stands out.
-    pub(crate) warning: bool,
+    /// How `state` stands out.
+    pub(crate) shade: Shade,
     /// The time it has left, such as `ETA 1:30`, or empty.
     pub(crate) left: String,
     /// The entry at hand.
@@ -220,11 +220,12 @@ impl JobsList {
                 let gap = |cells: usize| Span::styled(" ".repeat(cells), styles.0);
                 let mut spans = cells::fit(&row.title, title, Align::Left, styles, marks);
                 spans.push(gap(1));
-                // Under the cursor, its colors stay, which those of a warning would fight.
-                let state_styles = if row.warning && !shown.selected {
-                    (styles.0.patch(theme.dialog_warning_text).bold(), styles.1)
-                } else {
-                    styles
+                // Under the cursor, its colors stay, which those of a shade would fight.
+                let state_styles = match row.shade {
+                    _ if shown.selected => styles,
+                    Shade::Plain => styles,
+                    Shade::Faint => (styles.0.patch(theme.disabled), styles.1),
+                    Shade::Warning => (styles.0.patch(theme.dialog_warning_text).bold(), styles.1),
                 };
                 spans.extend(cells::fit(
                     &row.state,
@@ -257,7 +258,7 @@ mod tests {
                 id,
                 title: "Copy".to_owned(),
                 state: format!("{id}0%"),
-                warning: false,
+                shade: Shade::Plain,
                 left: if id == 1 {
                     "ETA 1:30".to_owned()
                 } else {
@@ -289,20 +290,25 @@ mod tests {
     }
 
     #[test]
-    fn a_host_lost_or_not_answering_stands_out_but_under_the_cursor() {
-        let mut rows = rows(&[1, 2]);
-        for row in &mut rows {
-            "no answer".clone_into(&mut row.state);
-            row.warning = true;
+    fn what_waits_for_the_user_stands_out_and_what_does_nothing_is_faint_but_under_the_cursor() {
+        let mut rows = rows(&[1, 2, 3]);
+        for (row, (state, shade)) in rows.iter_mut().zip([
+            ("no answer", Shade::Warning),
+            ("no answer", Shade::Warning),
+            ("waiting", Shade::Faint),
+        ]) {
+            state.clone_into(&mut row.state);
+            row.shade = shade;
         }
         let mut list = JobsList::new();
-        let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(80, 9)).unwrap();
         let theme = Theme::by_name("mc-classic", crate::tui::theme::ColorDepth::TrueColor).unwrap();
         terminal
             .draw(|frame| list.render(frame, frame.area(), &theme, &rows))
             .unwrap();
         let buffer = terminal.backend().buffer();
-        let state_of = |file: &str| {
+        // The style of the first letter of `state` on the row of `file`.
+        let state_of = |file: &str, state: &str| {
             let y = (0..buffer.area.height)
                 .find(|&y| {
                     let line: String = (0..buffer.area.width)
@@ -311,20 +317,22 @@ mod tests {
                     line.contains(file)
                 })
                 .unwrap();
+            let first = &state[..1];
             let x = (0..buffer.area.width)
-                .find(|&x| buffer[(x, y)].symbol() == "n")
+                .find(|&x| buffer[(x, y)].symbol() == first)
                 .unwrap();
             buffer[(x, y)].style()
         };
         let warning = theme.dialog_warning_text.fg;
         assert_ne!(
-            state_of("/srv/file1").fg,
+            state_of("/srv/file1", "no answer").fg,
             warning,
             "the cursor keeps its colors"
         );
-        let style = state_of("/srv/file2");
+        let style = state_of("/srv/file2", "no answer");
         assert_eq!(style.fg, warning);
         assert!(style.add_modifier.contains(ratatui::style::Modifier::BOLD));
+        assert_eq!(state_of("/srv/file3", "waiting").fg, theme.disabled.fg);
     }
 
     #[test]

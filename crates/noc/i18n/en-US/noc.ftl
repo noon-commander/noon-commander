@@ -1231,6 +1231,8 @@ jobs-state-waiting = waiting
 jobs-state-counting = counting
 jobs-state-aborting = aborting
 jobs-state-paused = paused
+# A job that waits for the answer to a question: a failure, or a taken name.
+jobs-state-asking = asking
 # A job that waits for a host whose connection was lost.
 jobs-state-away = offline
 # A job on a host whose SFTP server has sent nothing for a few seconds while requests wait.

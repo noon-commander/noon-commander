@@ -424,8 +424,8 @@ fn a_host_that_says_nothing_shows_with_its_time_in_place_of_what_the_job_does() 
     assert!(text.contains("/srv/a"), "the rest stays: {text}");
     let summary = view.summary(at(25_700));
     assert_eq!(
-        (summary.state.as_str(), summary.warning),
-        ("no answer", true)
+        (summary.state.as_str(), summary.shade),
+        ("no answer", Shade::Warning)
     );
     // It stands out, in bold and the color of what warns; the rest does not.
     let warning = mc_colors().dialog_warning_text.fg;
@@ -445,11 +445,14 @@ fn a_host_that_says_nothing_shows_with_its_time_in_place_of_what_the_job_does() 
     let style = style_of(&mut view, at(9_000), "Waiting for web");
     assert_eq!(style.fg, warning, "a lost host stands out too");
     let summary = view.summary(at(9_000));
-    assert_eq!((summary.state.as_str(), summary.warning), ("offline", true));
+    assert_eq!(
+        (summary.state.as_str(), summary.shade),
+        ("offline", Shade::Warning)
+    );
     view.abort();
     assert!(draw_at(&mut view, at(9_000)).contains("Aborting"));
     assert_ne!(style_of(&mut view, at(9_000), "Aborting").fg, warning);
-    assert!(!view.summary(at(9_000)).warning);
+    assert_eq!(view.summary(at(9_000)).shade, Shade::Faint);
 
     // The speed and the time left are unknown at once, before the job would stand still.
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
@@ -1910,7 +1913,10 @@ fn pause_holds_the_clock_and_says_so_until_resume() {
     );
     assert!(text.contains("Time 0:05"), "{text}");
     let summary = view.summary(start + secs(65));
-    assert_eq!((summary.state.as_str(), summary.warning), ("paused", true));
+    assert_eq!(
+        (summary.state.as_str(), summary.shade),
+        ("paused", Shade::Warning)
+    );
     assert_eq!(hotkey(&mut view, 'p'), None);
     assert_eq!(hotkey(&mut view, 'r'), Some(Button::Resume));
     view.pause(false, start + secs(65));
@@ -1924,6 +1930,40 @@ fn pause_holds_the_clock_and_says_so_until_resume() {
     assert!(view.shining().is_some());
     view.pause(true, start);
     assert!(view.shining().is_none());
+}
+
+#[test]
+fn the_list_sets_apart_what_waits_for_the_user_and_what_does_nothing() {
+    let now = Instant::now();
+    let state = |view: &JobView| {
+        let summary = view.summary(now);
+        (summary.state, summary.shade)
+    };
+    let row = |state: &str, shade| (state.to_owned(), shade);
+    let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
+    view.wait();
+    assert_eq!(state(&view), row("waiting", Shade::Faint));
+    view.scanning(3, now);
+    assert_eq!(state(&view), row("counting", Shade::Plain));
+    // A question before the first report too.
+    view.ask(now);
+    assert_eq!(state(&view), row("asking", Shade::Warning));
+    view.answered(now);
+    view.working("a".to_owned(), copying(37, 37), now);
+    assert_eq!(state(&view), row("37%", Shade::Plain));
+    view.failed(now);
+    view.pause(true, now);
+    assert_eq!(
+        state(&view),
+        row("asking", Shade::Warning),
+        "over the pause"
+    );
+    view.answered(now);
+    assert_eq!(state(&view), row("paused", Shade::Warning));
+    view.away(Some("web".to_owned()));
+    assert_eq!(state(&view), row("offline", Shade::Warning));
+    view.abort();
+    assert_eq!(state(&view), row("aborting", Shade::Faint));
 }
 
 #[test]

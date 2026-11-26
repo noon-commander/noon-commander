@@ -854,6 +854,8 @@ struct Left {
 pub(crate) struct Look {
     aborting: bool,
     paused: bool,
+    /// It waits for the answer to a question, which its row tells.
+    asking: bool,
     /// The host it waits for, whose connection was lost.
     away: Option<String>,
     /// The host whose server says nothing, and for how many whole seconds now.
@@ -902,7 +904,13 @@ impl Look {
             aborting: self.aborting,
             away: self.away.is_some(),
             quiet: self.quiet.is_some(),
-            phase: if self.paused { Phase::Paused } else { phase },
+            phase: if self.asking {
+                Phase::Asking
+            } else if self.paused {
+                Phase::Paused
+            } else {
+                phase
+            },
             left,
             current,
         }
@@ -926,6 +934,8 @@ pub(crate) struct RowLook {
 /// How far a job is, as its row in the list of jobs says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
+    /// It waits for the answer to a question, wherever it is.
+    Asking,
     /// Pause holds it, wherever it is.
     Paused,
     Waiting,
@@ -972,14 +982,23 @@ const GAUGE: usize = 2;
 const COUNT: usize = 3;
 const TIME: usize = 4;
 
+/// How the state of a job in the list of jobs stands out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shade {
+    /// It works, or counts.
+    Plain,
+    /// It does nothing, and asks nothing of the user: it waits its turn, or it aborts.
+    Faint,
+    /// It waits for the user or for a host: a question, a pause, a host lost or quiet.
+    Warning,
+}
+
 /// How far a job is, for the list of jobs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Summary {
     /// In a word or a percentage.
     pub(crate) state: String,
-    /// Whether the state tells of a host that is lost or does not answer, or of a pause, which
-    /// stands out.
-    pub(crate) warning: bool,
+    pub(crate) shade: Shade,
     /// The time left, for jobs that move data, once it is known; otherwise empty.
     pub(crate) left: String,
     /// The entry at hand.
@@ -1257,6 +1276,7 @@ impl JobView {
         Look {
             aborting: self.aborting,
             paused: self.paused,
+            asking: self.asking,
             away: self.away.clone(),
             quiet,
             stage,
@@ -1313,21 +1333,24 @@ impl JobView {
     /// How far the job is at `now`, for the list of jobs.
     pub(crate) fn summary(&self, now: Instant) -> Summary {
         let row = self.look(now).row();
-        let state = match row.phase {
-            _ if row.aborting => fl!("jobs-state-aborting"),
-            _ if row.away => fl!("jobs-state-away"),
-            _ if row.quiet => fl!("jobs-state-quiet"),
-            Phase::Paused => fl!("jobs-state-paused"),
-            Phase::Waiting => fl!("jobs-state-waiting"),
-            Phase::Counting => fl!("jobs-state-counting"),
-            Phase::Working { percent } => fl!("jobs-state-percent", percent = percent),
+        let (state, shade) = match row.phase {
+            _ if row.aborting => (fl!("jobs-state-aborting"), Shade::Faint),
+            _ if row.away => (fl!("jobs-state-away"), Shade::Warning),
+            _ if row.quiet => (fl!("jobs-state-quiet"), Shade::Warning),
+            Phase::Asking => (fl!("jobs-state-asking"), Shade::Warning),
+            Phase::Paused => (fl!("jobs-state-paused"), Shade::Warning),
+            Phase::Waiting => (fl!("jobs-state-waiting"), Shade::Faint),
+            Phase::Counting => (fl!("jobs-state-counting"), Shade::Plain),
+            Phase::Working { percent } => {
+                (fl!("jobs-state-percent", percent = percent), Shade::Plain)
+            }
         };
         let left = row
             .left
             .map_or_default(|left| fl!("jobs-left", left = duration(left)));
         Summary {
             state,
-            warning: !row.aborting && (row.away || row.quiet || row.phase == Phase::Paused),
+            shade,
             left,
             current: row.current,
         }

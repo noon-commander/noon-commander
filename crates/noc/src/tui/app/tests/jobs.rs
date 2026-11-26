@@ -1,6 +1,7 @@
 use std::assert_matches;
 
 use super::*;
+use crate::tui::progress::Shade;
 
 #[test]
 fn f8_asks_deletes_and_reads_the_directory_again() {
@@ -142,6 +143,31 @@ fn pause_holds_a_job_and_resume_lets_it_go_on() {
     app.handle(Resolved::Hotkey('r'));
     assert!(!*pause.borrow());
     assert!(screen_of(&mut app, 12).contains("[ Pause ]"));
+}
+
+#[test]
+fn a_job_behind_the_panels_that_asks_says_so_in_the_list() {
+    let mut app = loaded();
+    app.handle(action(Action::Down));
+    app.handle(action(Action::Delete));
+    let (id, _, _, _) = delete_job(app.handle(action(Action::Confirm)));
+    app.handle(action(Action::Confirm));
+    let counts = Counts {
+        done: 1,
+        total: 2,
+        ..Counts::default()
+    };
+    app.job_event(id, report(local("/srv/left/a"), counts));
+    let state = |app: &App| {
+        let rows = app.job_rows();
+        (rows[0].state.clone(), rows[0].shade)
+    };
+    assert_eq!(state(&app), ("50%".to_owned(), Shade::Plain));
+    let (reply, _decision) = oneshot::channel();
+    app.job_event(id, failed(local("/srv/left/b"), "busy".to_owned(), reply));
+    assert_eq!(state(&app), ("asking".to_owned(), Shade::Warning));
+    app.handle(Resolved::Hotkey('s'));
+    assert_eq!(state(&app), ("50%".to_owned(), Shade::Plain), "answered");
 }
 
 #[test]

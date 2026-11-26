@@ -1,6 +1,7 @@
 //! Hosts: connecting, listing, and their settings.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use noc_config::{HostConfig, Hosts, SftpHost};
 use noc_ops::Algorithm;
@@ -606,6 +607,7 @@ impl App {
             stop: stop.clone(),
             handle,
             identity: None,
+            quiet: None,
         };
         self.recent.use_host(host);
         self.resume_jobs();
@@ -734,8 +736,32 @@ impl App {
         });
     }
 
-    /// Closes the question of [`App::silent`]: the SFTP server has sent something again.
+    /// Takes since when the SFTP server of the connection `connection` to `host` has said
+    /// nothing while requests wait, which the jobs on it show (ADR 0099).
+    pub(crate) fn quiet(&mut self, host: &str, connection: u64, since: Instant) {
+        if let Some(Host::Connected {
+            connection: current,
+            quiet,
+            ..
+        }) = self.hosts.get_mut(host)
+            && *current == connection
+        {
+            *quiet = Some(since);
+        }
+    }
+
+    /// Closes the question of [`App::silent`], and ends what [`App::quiet`] took: the SFTP
+    /// server has sent something again.
     pub(crate) fn heard(&mut self, host: &str, connection: u64) {
+        if let Some(Host::Connected {
+            connection: current,
+            quiet,
+            ..
+        }) = self.hosts.get_mut(host)
+            && *current == connection
+        {
+            *quiet = None;
+        }
         self.dialogs.retain(|open| {
             !matches!(&open.purpose, Purpose::Silent(silence)
                 if silence.host == host && silence.connection == connection)

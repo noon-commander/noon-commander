@@ -346,6 +346,14 @@ impl App {
         }
     }
 
+    /// Tells each job whether a host it works on says nothing, as its connection knows
+    /// (ADR 0099).
+    pub(super) fn sync_quiet(&mut self) {
+        for job in &mut self.jobs {
+            job.view.quiet(quiet_of(&self.hosts, &job.hosts));
+        }
+    }
+
     /// Lets the jobs whose hosts are all connected again go on, trying again what failed as
     /// one was lost.
     pub(super) fn resume_jobs(&mut self) {
@@ -496,4 +504,15 @@ fn step_text(step: Step) -> String {
 fn away_of<'a>(hosts: &HashMap<String, Host>, on: &'a [String]) -> Option<&'a String> {
     on.iter()
         .find(|host| !matches!(hosts.get(*host), Some(Host::Connected { .. })))
+}
+
+/// The first of `on`, the hosts of a job, whose SFTP server says nothing among `hosts`, as
+/// shown, and since when.
+fn quiet_of(hosts: &HashMap<String, Host>, on: &[String]) -> Option<(String, Instant)> {
+    on.iter().find_map(|host| match hosts.get(host) {
+        Some(Host::Connected {
+            quiet: Some(since), ..
+        }) => Some((cells::sanitize(host.as_bytes()), *since)),
+        _ => None,
+    })
 }

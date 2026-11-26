@@ -173,6 +173,11 @@ fn take_done(app: &mut App, tasks: &mut Tasks, done: Done) -> bool {
             message,
         } => app.notice(id, &context, &message),
         Done::PromptClosed { id } => app.prompt_closed(id),
+        Done::Quiet {
+            host,
+            connection,
+            since,
+        } => app.quiet(&host, connection, since),
         Done::Silent {
             host,
             connection,
@@ -276,6 +281,7 @@ fn slow_down(
             let queue = if matches!(
                 result,
                 Done::Connected { .. }
+                    | Done::Quiet { .. }
                     | Done::Silent { .. }
                     | Done::Heard { .. }
                     | Done::Closed { .. }

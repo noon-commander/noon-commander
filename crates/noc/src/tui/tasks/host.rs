@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
@@ -41,6 +41,9 @@ const SILENCE_CHECK: Duration = Duration::from_secs(1);
 
 /// The longest a connection stays idle before it asks its server something.
 const PING_AFTER: Duration = Duration::from_secs(30);
+
+/// How long a server may say nothing while requests wait before the jobs on it say so.
+const QUIET_AFTER: Duration = Duration::from_secs(5);
 
 /// Work for the task of a connected host, for a panel.
 #[derive(Debug)]
@@ -310,6 +313,15 @@ pub(super) async fn share(handle: Option<HostHandle>) -> Option<Option<Arc<SftpF
     shared.await.ok().map(Some)
 }
 
+/// How long a silence lasts before the jobs on the host say so: [`QUIET_AFTER`], or the
+/// timeout if that is shorter.
+fn quiet_after(timeout: u16) -> Duration {
+    match timeout {
+        0 => QUIET_AFTER,
+        timeout => QUIET_AFTER.min(Duration::from_secs(timeout.into())),
+    }
+}
+
 /// How many whole `timeout`s of seconds the requests that wait have had no byte, as when the
 /// connection is gone without either end noticing; always 0 if `timeout` is, which waits
 /// forever (ADR 0099).
@@ -445,8 +457,8 @@ impl HostTask {
         let mut check = tokio::time::interval(SILENCE_CHECK);
         check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut pings = FuturesUnordered::new();
-        // Timeouts of the silence under way that the app has been told of.
-        let mut told = 0;
+        // The silence the app has been told of: since when, and how many timeouts of it.
+        let mut told: Option<(Instant, u64)> = None;
         let reason = loop {
             tokio::select! {
                 Some(request) = incoming.recv() => match request {
@@ -488,16 +500,7 @@ impl HostTask {
                 }
                 _ = check.tick() => {
                     let timeout = self.context.config().ssh.sftp_timeout_secs;
-                    let timeouts = timeouts(fs.silence(), timeout);
-                    let (host, connection) = (self.host.clone(), self.connection);
-                    if timeouts > told {
-                        let seconds = timeouts * u64::from(timeout);
-                        tracing::warn!(seconds, "no answer from the SFTP server");
-                        let _ = self.done.send(Done::Silent { host, connection, seconds });
-                    } else if timeouts < told {
-                        let _ = self.done.send(Done::Heard { host, connection });
-                    }
-                    told = timeouts;
+                    told = self.tell_silence(fs.silent_since(), told, timeout);
                     if fs.idle().is_some_and(|idle| ping_due(idle, timeout)) {
                         pings.push(ping(&fs));
                     }
@@ -516,6 +519,53 @@ impl HostTask {
         session.close().await;
         process.finish().await;
         reason
+    }
+
+    /// Tells the app of the silence of the server since `since`, if any, past what it was
+    /// `told` of: that it is quiet, after a few seconds; each whole timeout of it, for
+    /// Connection to ask; and that it has ended, with any byte. Returns what the app has been
+    /// told now (ADR 0099).
+    fn tell_silence(
+        &self,
+        since: Option<Instant>,
+        told: Option<(Instant, u64)>,
+        timeout: u16,
+    ) -> Option<(Instant, u64)> {
+        let (host, connection) = (self.host.clone(), self.connection);
+        let since = since.filter(|since| since.elapsed() >= quiet_after(timeout));
+        let mut told = match told {
+            // Any byte ends a silence, and one that comes after it is another.
+            Some((told, _)) if Some(told) != since => {
+                let _ = self.done.send(Done::Heard {
+                    host: host.clone(),
+                    connection,
+                });
+                None
+            }
+            told => told,
+        };
+        let since = since?;
+        let (_, asked) = told.get_or_insert_with(|| {
+            let (host, connection) = (host.clone(), connection);
+            let _ = self.done.send(Done::Quiet {
+                host,
+                connection,
+                since,
+            });
+            (since, 0)
+        });
+        let timeouts = timeouts(Some(since.elapsed()), timeout);
+        if timeouts > *asked {
+            *asked = timeouts;
+            let seconds = timeouts * u64::from(timeout);
+            tracing::warn!(seconds, "no answer from the SFTP server");
+            let _ = self.done.send(Done::Silent {
+                host,
+                connection,
+                seconds,
+            });
+        }
+        told
     }
 
     /// Who the connection runs as on the host, as `id -u` and `id -G` tell, for the panels to

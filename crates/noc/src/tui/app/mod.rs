@@ -398,6 +398,9 @@ enum Host {
         handle: HostHandle,
         /// Who the connection runs as on the host, once `id` told it.
         identity: Option<Identity>,
+        /// Since when its SFTP server has said nothing while requests wait, once that has
+        /// lasted a few seconds (ADR 0099).
+        quiet: Option<Instant>,
     },
     /// The attempt `connection` failed, or the connection was lost, and a dialog asks whether
     /// to try again; the panels that wait for the host wait on.

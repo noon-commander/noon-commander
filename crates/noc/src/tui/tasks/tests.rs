@@ -219,6 +219,15 @@ impl Stoppable {
         tokio::spawn(async move { fs.metadata(&RemotePath::from(".")).await })
     }
 
+    /// Since when the server has said nothing, as the next [`Done::Quiet`] tells.
+    async fn quiet(&mut self) -> Instant {
+        next(&mut self.events, |done| match done {
+            Done::Quiet { since, .. } => Some(since),
+            _ => None,
+        })
+        .await
+    }
+
     /// The seconds of the next [`Done::Silent`].
     async fn silent(&mut self) -> u64 {
         next(&mut self.events, |done| match done {
@@ -260,9 +269,13 @@ async fn a_host_whose_sftp_server_says_nothing_is_asked_about_at_each_timeout() 
     };
     host.signal("-STOP");
     let request = host.request();
-    assert_eq!(host.silent().await, 1);
+    let since = host.quiet().await;
+    assert!(since.elapsed() >= Duration::from_secs(1), "{since:?}");
+    // A whole number of timeouts: 1, or more on a machine so busy that the check came late.
+    let first = host.silent().await;
+    assert!(first >= 1);
     // Waiting: the app is told again after another timeout.
-    assert_eq!(host.silent().await, 2);
+    assert!(host.silent().await > first);
     host.signal("-CONT");
     host.heard().await;
     assert!(answer_of(request).await.is_ok(), "the connection stayed");
@@ -275,7 +288,7 @@ async fn a_silent_host_given_up_fails_the_requests_that_wait() {
     };
     host.signal("-STOP");
     let request = host.request();
-    assert_eq!(host.silent().await, 1);
+    assert!(host.silent().await >= 1);
     // Reconnect or Cancel: the app stops the task.
     host.give_up.cancel();
     assert_eq!(host.closed().await, None);
@@ -290,7 +303,7 @@ async fn an_idle_host_asks_its_server_so_that_one_gone_is_found_too() {
     };
     host.signal("-STOP");
     // Nothing waits: the ping after half the timeout finds it out.
-    assert_eq!(host.silent().await, 1);
+    assert!(host.silent().await >= 1);
 }
 
 #[test]

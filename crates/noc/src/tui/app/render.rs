@@ -168,6 +168,7 @@ impl App {
         };
         let [(left_bar, left), (right_bar, right)] = self.panel_areas(panels);
         self.sync_connected();
+        self.sync_quiet();
         let active = self.active;
         let states = self.host_states();
         let hosts = |host: &str| states.get(host).cloned().unwrap_or_default();

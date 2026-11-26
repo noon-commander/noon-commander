@@ -3,7 +3,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 use std::sync::Arc;
 use std::task::Poll;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use bytes::{Bytes, BytesMut};
 use futures_util::stream::FuturesUnordered;
@@ -180,11 +180,12 @@ impl SftpFs {
         Ok(Self { sftp, traffic })
     }
 
-    /// How long the requests that wait for the server have had no byte from it; `None` if none
-    /// waits. A server that is slow sends something now and then; one that says nothing for long
-    /// is stuck, or the connection to it is gone (ADR 0099).
-    pub fn silence(&self) -> Option<Duration> {
-        self.traffic.silence()
+    /// Since when the requests that wait for the server have had no byte from it; `None` if
+    /// none waits. The same instant for as long as it says nothing. A server that is slow sends
+    /// something now and then; one that says nothing for long is stuck, or the connection to it
+    /// is gone (ADR 0099).
+    pub fn silent_since(&self) -> Option<Instant> {
+        self.traffic.silent_since()
     }
 
     /// How long the session has been idle since the server's last answer; `None` while a
@@ -654,12 +655,12 @@ mod tests {
         };
         let path = RemotePath::from(".");
         server.fs.metadata(&path).await.unwrap();
-        assert_eq!(server.fs.silence(), None, "all answered");
+        assert_eq!(server.fs.silent_since(), None, "all answered");
 
         signal(&server.child, "-STOP").await;
         let silent = async {
             tokio::time::sleep(Duration::from_millis(200)).await;
-            let silence = server.fs.silence();
+            let silence = server.fs.silent_since().map(|since| since.elapsed());
             signal(&server.child, "-CONT").await;
             silence
         };
@@ -668,7 +669,7 @@ mod tests {
         let silence = silence.expect("the request waited");
         assert!(silence >= Duration::from_millis(100), "{silence:?}");
         assert_eq!(
-            server.fs.silence(),
+            server.fs.silent_since(),
             None,
             "answered once the server went on"
         );

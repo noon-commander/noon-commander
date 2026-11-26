@@ -657,6 +657,16 @@ fn a_job_on_a_silent_host_goes_on_through_the_next_connection_after_reconnect() 
     app.handle(action(Action::Delete));
     let (id, _, _, cancel) = delete_job(app.handle(action(Action::Confirm)));
 
+    // Its window says that the host does not answer, and for how long, until it does.
+    let since = Instant::now();
+    let later = since + Duration::from_secs(25);
+    app.quiet("web", connection, since);
+    let text = screen_at(&mut app, 16, later);
+    assert!(text.contains("web has not answered for 0:25"), "{text}");
+    app.heard("web", connection);
+    assert!(!screen_at(&mut app, 16, later).contains("has not answered"));
+
+    app.quiet("web", connection, since);
     app.silent("web", connection, 60);
     let Effect::Connect { connection, .. } = one(app.handle(action(Action::Confirm))) else {
         panic!("expected a new connection");
@@ -671,4 +681,9 @@ fn a_job_on_a_silent_host_goes_on_through_the_next_connection_after_reconnect() 
     app.connected("web", connection, handle);
     assert_eq!(held.try_recv(), Ok(Resolution::once(Decision::Retry)));
     assert!(!cancel.is_cancelled());
+    let text = screen_at(&mut app, 16, later);
+    assert!(
+        !text.contains("has not answered"),
+        "the next connection is new: {text}"
+    );
 }

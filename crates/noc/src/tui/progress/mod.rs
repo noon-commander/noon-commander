@@ -841,6 +841,8 @@ pub(crate) struct Look {
     aborting: bool,
     /// The host it waits for, whose connection was lost.
     away: Option<String>,
+    /// The host whose server says nothing, and for how many whole seconds now.
+    quiet: Option<(String, u64)>,
     stage: Seen,
 }
 
@@ -884,6 +886,7 @@ impl Look {
         RowLook {
             aborting: self.aborting,
             away: self.away.is_some(),
+            quiet: self.quiet.is_some(),
             phase,
             left,
             current,
@@ -897,6 +900,7 @@ impl Look {
 pub(crate) struct RowLook {
     aborting: bool,
     away: bool,
+    quiet: bool,
     phase: Phase,
     /// The time left, for jobs that move data, once it is known.
     left: Option<Duration>,
@@ -970,6 +974,8 @@ pub(crate) struct JobView {
     aborting: bool,
     /// The host it waits for, whose connection was lost.
     away: Option<String>,
+    /// A host it works on whose SFTP server has said nothing since then while requests wait.
+    quiet: Option<(String, Instant)>,
     /// The job waits for an answer to a question.
     asking: bool,
     clock: Stopwatch,
@@ -1000,6 +1006,7 @@ impl JobView {
             stage: Stage::Scanning { items: 0 },
             aborting: false,
             away: None,
+            quiet: None,
             asking: false,
             clock: Stopwatch::default(),
             samples: Samples::default(),
@@ -1101,14 +1108,13 @@ impl JobView {
     }
 
     /// When the second that its time shows changes next after `now`, and with it the speed
-    /// and the time left, while its time runs.
+    /// and the time left, while its time runs; or the second of the silence of a host, while
+    /// it shows one.
     pub(crate) fn next_tick(&self, now: Instant) -> Option<Instant> {
-        self.ticking().then(|| {
-            let elapsed = self.clock.elapsed(now);
-            let next = Duration::from_secs(whole_seconds(elapsed))
-                .saturating_add(Duration::from_millis(500));
-            now + next.saturating_sub(elapsed)
-        })
+        let clock = (self.ticking()).then(|| next_second(self.clock.elapsed(now), now));
+        let quiet = (self.quiet.as_ref())
+            .map(|(_, since)| next_second(now.saturating_duration_since(*since), now));
+        clock.into_iter().chain(quiet).min()
     }
 
     /// Its wait while it waits its turn or counts, whose shine crosses the gauge.
@@ -1195,9 +1201,14 @@ impl JobView {
                 }
             }
         };
+        let quiet = (self.quiet.as_ref()).map(|(host, since)| {
+            let seconds = whole_seconds(now.saturating_duration_since(*since));
+            (host.clone(), seconds)
+        });
         Look {
             aborting: self.aborting,
             away: self.away.clone(),
+            quiet,
             stage,
         }
     }
@@ -1248,6 +1259,7 @@ impl JobView {
         let state = match row.phase {
             _ if row.aborting => fl!("jobs-state-aborting"),
             _ if row.away => fl!("jobs-state-away"),
+            _ if row.quiet => fl!("jobs-state-quiet"),
             Phase::Waiting => fl!("jobs-state-waiting"),
             Phase::Counting => fl!("jobs-state-counting"),
             Phase::Working { percent } => fl!("jobs-state-percent", percent = percent),
@@ -1292,6 +1304,12 @@ impl JobView {
     /// goes on.
     pub(crate) fn away(&mut self, host: Option<String>) {
         self.away = host;
+    }
+
+    /// The SFTP server of `host`, shown as given, a host the job works on, has said nothing
+    /// since `since` while requests wait; `None` once it speaks (ADR 0099).
+    pub(crate) fn quiet(&mut self, quiet: Option<(String, Instant)>) {
+        self.quiet = quiet;
     }
 
     /// Shows that the job was asked to stop.
@@ -1346,10 +1364,14 @@ impl JobView {
                 (self.doing.clone(), current, Some(percent), count, time)
             }
         };
-        let doing = match &look.away {
+        let doing = match (&look.away, &look.quiet) {
             _ if look.aborting => fl!("job-aborting"),
-            Some(host) => fl!("job-away", host = host.as_str()),
-            None => doing,
+            (Some(host), _) => fl!("job-away", host = host.as_str()),
+            (None, Some((host, seconds))) => {
+                let time = duration(Duration::from_secs(*seconds));
+                fl!("job-quiet", host = host.as_str(), time = time)
+            }
+            (None, None) => doing,
         };
         let lines = [
             (DOING, Text::Line(doing)),
@@ -1386,6 +1408,13 @@ fn whole_seconds(duration: Duration) -> u64 {
     duration
         .as_secs()
         .saturating_add(u64::from(duration.subsec_millis() >= 500))
+}
+
+/// When a clock that shows `elapsed` at `now` shows its next second.
+fn next_second(elapsed: Duration, now: Instant) -> Instant {
+    let next =
+        Duration::from_secs(whole_seconds(elapsed)).saturating_add(Duration::from_millis(500));
+    now + next.saturating_sub(elapsed)
 }
 
 /// The time left to show in `second` by the `forecast`, after the one shown `before`, in an

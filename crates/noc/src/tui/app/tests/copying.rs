@@ -357,6 +357,7 @@ fn f5_takes_typed_targets_and_remembers_preserve() {
         stop,
         handle,
         identity: None,
+        quiet: None,
     };
     app.hosts.insert("web".to_owned(), web);
     let copy_to = |app: &mut App, text: &str| {

@@ -1188,6 +1188,9 @@ job-count-bytes = { $done } of { $total }, { $bytes_done } of { $bytes_total }
 job-aborting = Aborting…
 # In place of what the job does while it waits for a host whose connection was lost.
 job-away = Waiting for { $host } to connect…
+# In place of what the job does while the SFTP server of a host it works on has sent nothing
+# for a few seconds while requests wait: for how long, as M:SS or H:MM:SS, which runs.
+job-quiet = { $host } has not answered for { $time }
 # The time a job has worked, without the time it waited for answers: M:SS or H:MM:SS.
 job-elapsed = Time { $elapsed }
 # The same, for jobs that move data, with the time left and the average speed; each is shown
@@ -1214,6 +1217,8 @@ jobs-state-counting = counting
 jobs-state-aborting = aborting
 # A job that waits for a host whose connection was lost.
 jobs-state-away = offline
+# A job on a host whose SFTP server has sent nothing for a few seconds while requests wait.
+jobs-state-quiet = no answer
 jobs-state-percent = { $percent }%
 # The time left of a job that moves data, in a column of 12, once it is known.
 jobs-left = ETA { $left }

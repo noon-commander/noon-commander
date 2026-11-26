@@ -386,6 +386,39 @@ fn the_time_draws_again_when_the_second_it_shows_changes() {
 }
 
 #[test]
+fn a_host_that_says_nothing_shows_with_its_time_in_place_of_what_the_job_does() {
+    let start = Instant::now();
+    let at = |millis| start + Duration::from_millis(millis);
+    let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
+    view.working("/srv/a".to_owned(), copying(10, 10), start);
+    view.quiet(Some(("web".to_owned(), at(700))));
+    let text = draw_at(&mut view, at(25_700));
+    assert!(text.contains("web has not answered for 0:25"), "{text}");
+    assert!(!text.contains("Copying"), "{text}");
+    assert!(text.contains("/srv/a"), "the rest stays: {text}");
+    assert_eq!(view.summary(at(25_700)).state, "no answer");
+    // Its time draws again at its own seconds, before those of the job's time; and while the
+    // job's time stands, as a question is open.
+    assert_eq!(view.next_tick(at(1_000)), Some(at(1_200)));
+    view.ask(at(2_000));
+    assert_eq!(view.next_tick(at(9_000)), Some(at(9_200)));
+
+    // A host that is lost says more, and Aborting more still.
+    view.away(Some("web".to_owned()));
+    assert!(draw_at(&mut view, at(9_000)).contains("Waiting for web to connect…"));
+    assert_eq!(view.summary(at(9_000)).state, "offline");
+    view.abort();
+    assert!(draw_at(&mut view, at(9_000)).contains("Aborting"));
+
+    let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
+    view.working("/srv/a".to_owned(), copying(10, 10), start);
+    view.quiet(Some(("web".to_owned(), start)));
+    view.quiet(None);
+    assert!(draw_at(&mut view, at(5_000)).contains("Copying"));
+    assert_eq!(view.summary(at(5_000)).state, "10%");
+}
+
+#[test]
 fn the_time_left_counts_down_by_the_clock_near_the_forecast() {
     let before = |then, shown, smooth| {
         let left = Left {

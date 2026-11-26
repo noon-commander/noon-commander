@@ -158,15 +158,22 @@ pub(crate) enum Done {
     Resolving { host: String },
     /// `ssh -G` failed for a host; why is in the log.
     NotResolved { host: String },
-    /// The SFTP server of the connection `connection` to `host` has kept requests waiting for
-    /// `seconds` without a byte, a whole number of `ssh.sftp_timeout_secs`: Connection asks
-    /// whether to wait, until [`Done::Heard`] (ADR 0099).
+    /// The SFTP server of the connection `connection` to `host` has kept requests waiting
+    /// without a byte since `since`, for a few seconds now: the jobs on it say so, with the
+    /// time, until [`Done::Heard`] (ADR 0099).
+    Quiet {
+        host: String,
+        connection: u64,
+        since: Instant,
+    },
+    /// The silence of [`Done::Quiet`] has lasted `seconds`, a whole number of
+    /// `ssh.sftp_timeout_secs`: Connection asks whether to wait, until [`Done::Heard`].
     Silent {
         host: String,
         connection: u64,
         seconds: u64,
     },
-    /// The SFTP server of [`Done::Silent`] has sent something again.
+    /// The SFTP server of [`Done::Quiet`] has sent something again.
     Heard { host: String, connection: u64 },
     /// The attempt or connection of [`Effect::Connect`] ended; `reason` is `None` if it was
     /// asked to stop.

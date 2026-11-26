@@ -30,24 +30,25 @@ impl Traffic {
         })
     }
 
-    /// How long the requests that wait have had no byte from the server; `None` if none waits.
-    pub(crate) fn silence(&self) -> Option<Duration> {
-        let (waiting, quiet) = self.quiet();
-        waiting.then_some(quiet)
+    /// Since when the requests that wait have had no byte from the server; `None` if none
+    /// waits. The same instant for as long as the server says nothing.
+    pub(crate) fn silent_since(&self) -> Option<Instant> {
+        let (waiting, heard) = self.heard();
+        waiting.then_some(heard)
     }
 
     /// How long the session has been idle since the last answer; `None` while a request waits.
     pub(crate) fn idle(&self) -> Option<Duration> {
-        let (waiting, quiet) = self.quiet();
-        (!waiting).then_some(quiet)
+        let (waiting, heard) = self.heard();
+        (!waiting).then(|| heard.elapsed())
     }
 
-    /// Whether requests wait, and how long since the server last sent a byte or a request
-    /// went out while none waited.
-    fn quiet(&self) -> (bool, Duration) {
+    /// Whether requests wait, and when the server last sent a byte or a request went out while
+    /// none waited.
+    fn heard(&self) -> (bool, Instant) {
         let heard = *self.heard.lock().unwrap_or_else(PoisonError::into_inner);
         let waiting = self.sent.load(Ordering::SeqCst) > self.answered.load(Ordering::SeqCst);
-        (waiting, heard.elapsed())
+        (waiting, heard)
     }
 
     fn sent(&self, packets: u64) {
@@ -226,14 +227,16 @@ mod tests {
         let (mut server_reads, mut server_writes) = tokio::io::split(server);
         let mut requests = Counted::new(to_server, Arc::clone(&traffic));
         let mut answers = Counted::new(from_server, Arc::clone(&traffic));
-        assert_eq!(traffic.silence(), None, "nothing asked");
+        assert_eq!(traffic.silent_since(), None, "nothing asked");
 
         let two = [packet(b"stat"), packet(b"open")].concat();
         requests.write_all(&two).await.unwrap();
         let mut asked = vec![0; two.len()];
         server_reads.read_exact(&mut asked).await.unwrap();
         tokio::time::sleep(Duration::from_millis(30)).await;
-        assert!(traffic.silence().unwrap() >= Duration::from_millis(30));
+        let since = traffic.silent_since().unwrap();
+        assert!(since.elapsed() >= Duration::from_millis(30));
+        assert_eq!(traffic.silent_since(), Some(since), "the same silence");
         assert_eq!(traffic.idle(), None, "requests wait");
 
         // One answer: the other request waits, from that answer on.
@@ -241,11 +244,14 @@ mod tests {
         server_writes.write_all(&answer).await.unwrap();
         let mut read = vec![0; answer.len()];
         answers.read_exact(&mut read).await.unwrap();
-        assert!(traffic.silence().unwrap() < Duration::from_millis(30));
+        assert!(
+            traffic.silent_since().unwrap() > since,
+            "a silence of its own"
+        );
         server_writes.write_all(&packet(b"handle")).await.unwrap();
         let mut read = vec![0; 10];
         answers.read_exact(&mut read).await.unwrap();
-        assert_eq!(traffic.silence(), None, "all answered");
+        assert_eq!(traffic.silent_since(), None, "all answered");
         tokio::time::sleep(Duration::from_millis(30)).await;
         assert!(traffic.idle().unwrap() >= Duration::from_millis(30));
     }

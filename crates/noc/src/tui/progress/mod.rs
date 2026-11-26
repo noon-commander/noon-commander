@@ -176,7 +176,8 @@ impl Samples {
 
     /// Bytes per second over the last [`RECENT`] of work up to `at`, with `bytes` copied by
     /// then, or since the first sample if the job has worked less. The stretch starts at a
-    /// sample, so it is wider while reports are rare, and falls to nothing when they stop.
+    /// sample, so it is wider while reports are rare. The times are of work, without the time
+    /// the job stood still (ADR 0100).
     fn speed(&self, at: Duration, bytes: u64) -> Option<f64> {
         let start = at.saturating_sub(RECENT);
         let &(since, from) = self
@@ -722,6 +723,20 @@ impl Forecast {
         (byte, entry, entry)
     }
 
+    /// Whether the job stands still at `at`: no report has come for longer than it pauses as
+    /// it works, five seconds at least.
+    fn stands(&self, at: Duration) -> bool {
+        let (_, stall) = self.pace_of_pauses(at);
+        self.seen
+            .is_some_and(|seen| at.saturating_sub(seen) >= stall)
+    }
+
+    /// The time the job has worked at `at`, without the time it stood still beyond its usual
+    /// pauses, as its pace counts it.
+    fn worked(&self, at: Duration) -> Duration {
+        at.saturating_sub(self.still)
+    }
+
     /// The pauses the job takes as it works, at `at`: the longest of the last [`PAUSES`], and
     /// how long one may be before the job stands still: twice that, or [`RECENT`] at least.
     fn pace_of_pauses(&self, at: Duration) -> (Duration, Duration) {
@@ -736,13 +751,12 @@ impl Forecast {
     }
 
     /// The time left at `at`, with `counts` behind the job: unknown once no report has come
-    /// for longer than the job pauses as it works, five seconds at least, as the speed falls
-    /// to nothing then; before any work has a pace; while the entries left are far larger than
+    /// for longer than the job pauses as it works, five seconds at least, as the speed is then
+    /// (ADR 0100); before any work has a pace; while the entries left are far larger than
     /// those done and the work has not told what a byte costs; or while most of the recent work
     /// was skipped, as what is left to skip counts as work.
     fn left(&self, at: Duration, counts: &Counts) -> Option<Duration> {
-        let (_, stall) = self.pace_of_pauses(at);
-        if at.saturating_sub(self.seen?) >= stall {
+        if self.seen.is_none() || self.stands(at) {
             return None;
         }
         if self.skips.skipping || !self.told && self.bigger_ahead(counts) {
@@ -1062,8 +1076,11 @@ impl JobView {
         if let Some(held) = self.held.get().filter(|held| held.at > at + LATE) {
             self.held.set(Some(Held { late: true, ..held }));
         }
-        self.samples.note(at, counts.bytes_copied);
         self.forecast.note(at, &counts);
+        // In the time it worked, so that its speed after standing still goes on from where it
+        // was, rather than from what the stall left of it.
+        let worked = self.forecast.worked(at);
+        self.samples.note(worked, counts.bytes_copied);
     }
 
     /// The job asked a question at `now` and waits for the answer: its clock stands, however
@@ -1229,8 +1246,15 @@ impl JobView {
         // Since the job first reported, or reported again after counting.
         let worked = elapsed.saturating_sub(self.forecast.began().unwrap_or_default());
         let (speed, left) = if counts.bytes_total > 0 && worked >= SETTLED {
-            let speed = self.samples.speed(elapsed, counts.bytes_copied);
-            let shows = self.forecast.shows();
+            // Unknown while the job stands still, as the time left is, and while a host it
+            // works on says nothing; it stays as it was meanwhile (ADR 0100).
+            let quiet = self.quiet.is_some();
+            // As of the last report, so that it stays between reports rather than fall.
+            let reported = self.forecast.seen.unwrap_or(elapsed);
+            let speed = (self.samples)
+                .speed(self.forecast.worked(reported), counts.bytes_copied)
+                .filter(|_| !quiet && !self.forecast.stands(elapsed));
+            let shows = self.forecast.shows() && !quiet;
             let left = self
                 .forecast
                 .left(elapsed, counts)

@@ -27,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The mode and the owner set apart what is yours: the rest of them is dim, but the set of permissions that applies to you, and your uid and group; on a host, as `id` there says once it connects ([ADR 0097](docs/adr/0097-the-mode-and-the-owner-set-apart-what-is-ours.md)).
 - The total of the marked entries in the panel's frame has the background of the marked rows in the themes that tint them.
 - Building from source needs Rust 1.100 or newer, in place of 1.88.
+- The speed of a job is that of its last report, so it stays between reports rather than fall second by second; while the job stands still it is `-`, as the time left is `-:--`, and both are while a host of the job does not answer; once data moves again it goes on from about where it was, as the time it stood still is not in it ([ADR 0100](docs/adr/0100-the-speed-of-a-job-that-stands-still-is-unknown.md)).
 
 ### Removed
 

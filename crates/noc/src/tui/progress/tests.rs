@@ -316,7 +316,7 @@ fn reports_taken_late_count_when_they_were_made_and_show_at_once() {
     // program, before the reports the job made meanwhile: it looks still.
     let back = start + secs(40);
     let timing = view.timing(back).unwrap();
-    assert_eq!((timing.speed, timing.left), (Some(0.0), None));
+    assert_eq!((timing.speed, timing.left), (None, None));
     for second in 11..=40 {
         let counts = copying(second, second);
         view.working("a".to_owned(), counts, start + secs(second));
@@ -450,6 +450,21 @@ fn a_host_that_says_nothing_shows_with_its_time_in_place_of_what_the_job_does() 
     assert!(draw_at(&mut view, at(9_000)).contains("Aborting"));
     assert_ne!(style_of(&mut view, at(9_000), "Aborting").fg, warning);
     assert!(!view.summary(at(9_000)).warning);
+
+    // The speed and the time left are unknown at once, before the job would stand still.
+    let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
+    for second in 0..=10 {
+        view.working(
+            "a".to_owned(),
+            copying(second, second),
+            start + secs(second),
+        );
+    }
+    view.quiet(Some(("web".to_owned(), start + secs(10))));
+    let timing = view.timing(start + secs(11)).unwrap();
+    assert_eq!((timing.speed, timing.left), (None, None));
+    view.quiet(None);
+    assert!(view.timing(start + secs(12)).unwrap().speed.is_some());
 
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
     view.working("/srv/a".to_owned(), copying(10, 10), start);
@@ -609,7 +624,7 @@ fn a_slow_start_is_soon_behind_the_speed() {
 }
 
 #[test]
-fn while_no_data_moves_the_speed_falls_and_the_time_left_is_unknown() {
+fn while_no_data_moves_the_speed_stays_then_both_are_unknown_and_it_goes_on_from_there() {
     let start = Instant::now();
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
     for second in 0..=10 {
@@ -621,22 +636,26 @@ fn while_no_data_moves_the_speed_falls_and_the_time_left_is_unknown() {
     }
     let before = view.timing(start + secs(10)).unwrap().left.unwrap();
     assert_eq!(before.as_secs(), 90);
-    // Then nothing comes: the seconds that moved data leave the speed's stretch one by one,
-    // while the time left keeps to the pace behind it and counts down.
+    // Then nothing comes: the speed stays that of the last report, and the time left keeps
+    // to the pace behind it and counts down.
     let timing = view.timing(start + secs(12)).unwrap();
     let speed = timing.speed.unwrap();
-    assert!(
-        (speed - 0.6 * 1024.0 * 1024.0).abs() < 1.0,
-        "0.6 MiB/s: {speed}"
-    );
+    assert!((speed - 1024.0 * 1024.0).abs() < 1.0, "1 MiB/s: {speed}");
     assert_eq!(timing.left.map(whole_seconds), Some(88));
-    // Five seconds without a report: the speed is nothing, and the time left unknown.
+    // Five seconds without a report: the job stands still, and both are unknown.
     let timing = view.timing(start + secs(15)).unwrap();
-    assert!(timing.speed.unwrap() < f64::EPSILON);
-    assert_eq!(timing.left, None);
+    assert_eq!((timing.speed, timing.left), (None, None));
     let text = draw_at(&mut view, start + secs(15));
-    assert!(text.contains("Time 0:15   ETA -:--   0B/s"), "{text}");
+    assert!(text.contains("Time 0:15   ETA -:--   -"), "{text}");
     assert_eq!(view.summary(start + secs(15)).left, "");
+    // Once data moves again, half a minute later, the speed goes on from about where it was,
+    // as the time it stood still is not in it: not a 26th of it.
+    for second in 35..=36 {
+        let counts = copying(second - 24, second - 24);
+        view.working("a".to_owned(), counts, start + secs(second));
+    }
+    let speed = view.timing(start + secs(36)).unwrap().speed.unwrap();
+    assert!(speed > 0.8 * 1024.0 * 1024.0, "{speed}");
 }
 
 const MIB: u64 = 1024 * 1024;

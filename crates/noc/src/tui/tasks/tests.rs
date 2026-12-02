@@ -173,7 +173,7 @@ impl Stoppable {
         config.ssh.sftp_timeout_secs = 1;
         let env =
             |name: &str| (name == "XDG_RUNTIME_DIR").then(|| runtime.path().as_os_str().to_owned());
-        let paths = Paths::resolve(&root, 501, &env);
+        let paths = Paths::resolve(&root, rustix::process::getuid().as_raw(), &env);
         paths.ensure_runtime_dir().unwrap();
         let (askpass, _prompts) =
             AskpassServer::bind(&paths.runtime_dir, PathBuf::from("/bin/false")).unwrap();

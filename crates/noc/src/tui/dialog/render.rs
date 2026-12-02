@@ -233,7 +233,8 @@ impl Dialog {
                 | Text::Pair { .. }
                 | Text::Verdict { .. }
                 | Text::Gauge(_)
-                | Text::StillGauge(..) => 1,
+                | Text::StillGauge(..)
+                | Text::IdleGauge => 1,
             },
             Part::Picker => picker,
             Part::ComboBox(_)
@@ -289,6 +290,10 @@ impl Dialog {
             Text::Gauge(None) => {
                 let width = u16::try_from(width).unwrap_or(u16::MAX);
                 vec![unknown_gauge(width, shine, theme)]
+            }
+            Text::IdleGauge => {
+                let width = u16::try_from(width).unwrap_or(u16::MAX);
+                vec![unknown_gauge(width, None, theme)]
             }
         }
     }

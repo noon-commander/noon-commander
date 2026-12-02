@@ -22,7 +22,7 @@ fn f5_copies_to_the_other_panel_and_asks_about_taken_names() {
         }
     );
     // The job's window, from the directory of what it copies to where it copies it, then from
-    // each entry to where it goes.
+    // each entry to where it goes, with the gauge of the file as it counted two.
     let text = screen_of(&mut app, 16);
     assert!(text.contains("Counting"), "{text}");
     let route = ["║ /srv ", "║ to ", "║ /srv/right "];
@@ -34,6 +34,8 @@ fn f5_copies_to_the_other_panel_and_asks_about_taken_names() {
             Instant::now(),
             Counts {
                 total: 2,
+                dirs: Some(noc_ops::Tally::default()),
+                file: Some(noc_ops::Tally { done: 1, total: 4 }),
                 ..Counts::default()
             },
         )],
@@ -42,6 +44,7 @@ fn f5_copies_to_the_other_panel_and_asks_about_taken_names() {
     let text = screen_of(&mut app, 16);
     assert!(text.contains("║ /srv/left/a "), "{text}");
     assert!(text.contains("║ /srv/right/left/a "), "{text}");
+    assert!(text.contains(" 25% ║"), "{text}");
 
     // A taken name: the path of the file there, both files with their sizes and times,
     // and Skip as the default; Left goes to Overwrite.

@@ -44,6 +44,8 @@ struct Seen {
     setbacks: (u64, u64),
     /// The entry of each report of progress, and where it goes.
     at: Vec<(String, Option<String>)>,
+    /// The bytes of the entry at hand of each report of progress.
+    files: Vec<Option<Tally>>,
     /// The largest `bytes_copied` reported.
     copied: u64,
     /// Each taken name: the target, and the sizes of the source and the target.
@@ -171,6 +173,9 @@ async fn listen(
                 seen.setbacks = (progress.skipped, progress.errors);
                 seen.at
                     .push((progress.current.clone(), progress.target.clone()));
+                seen.files.push(progress.file);
+                let file = progress.file.unwrap_or_default();
+                assert!(file.done <= file.total, "{progress:?}");
                 assert!(progress.bytes_done <= progress.bytes_total, "{progress:?}");
                 assert!(progress.bytes_copied >= seen.copied, "it never goes back");
                 seen.copied = progress.bytes_copied;
@@ -658,6 +663,39 @@ async fn reports_say_where_each_entry_goes_under_its_new_name() {
         assert_eq!(last_target(&seen, &src.join(name)), to(target), "{name}");
     }
     assert!(seen.at.iter().all(|(_, target)| target.is_some()));
+}
+
+#[tokio::test]
+async fn reports_tell_the_bytes_of_the_file_at_hand() {
+    let root = tempfile::tempdir().unwrap();
+    let src = sources(root.path());
+    let dst = root.path().join("dst");
+    fs::create_dir(&dst).unwrap();
+    let sources = vec![src.join("dir"), src.join("file")];
+    let (_, seen) = run((&LocalFs, sources), (&LocalFs, dst), BOTH, &[], false).await;
+    let of = |name: &str| -> Vec<Option<Tally>> {
+        let path = report(&src.join(name));
+        let reports = seen.at.iter().zip(&seen.files);
+        let at = reports.filter(|((current, _), _)| *current == path);
+        at.map(|(_, file)| *file).collect()
+    };
+    // A directory and a symlink have no data to move.
+    for name in ["dir", "dir/sub", "dir/link", "dir/dangling"] {
+        let files = of(name);
+        assert!(
+            !files.is_empty() && files.iter().all(Option::is_none),
+            "{name}"
+        );
+    }
+    // A file goes from none of its bytes to all of them.
+    let b = of("dir/sub/b");
+    assert!(b.iter().all(|file| file.unwrap().total == 100_000), "{b:?}");
+    let done: Vec<_> = b.iter().map(|file| file.unwrap().done).collect();
+    assert!(done.is_sorted(), "{done:?}");
+    assert_eq!((done.first(), done.last()), (Some(&0), Some(&100_000)));
+    let tally = |done| Some(Tally { done, total: 1 });
+    assert_eq!(of("file").first(), Some(&tally(0)));
+    assert_eq!(of("file").last(), Some(&tally(1)));
 }
 
 #[tokio::test]

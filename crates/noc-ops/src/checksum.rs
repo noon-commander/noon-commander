@@ -358,7 +358,11 @@ impl<'r, L> Checksum<'r, L> {
     ) -> Result<(), Aborted> {
         for file in files.files {
             let (before, total) = (self.bytes_done, self.bytes_total);
-            self.progress(side, &file.path);
+            let start = Tally {
+                done: 0,
+                total: file.size,
+            };
+            self.progress(side, &file.path, start);
             let hashed = loop {
                 if self.reporter.cancelled().await {
                     return Err(Aborted);
@@ -439,7 +443,11 @@ impl<'r, L> Checksum<'r, L> {
                     hasher
                 }));
             }
-            self.progress(side, path);
+            let read = Tally {
+                done: bytes,
+                total: file.size.max(bytes),
+            };
+            self.progress(side, path, read);
         }
         let mut hasher = running.ready().await.map_err(|_| Stop::Aborted)?;
         let digest = tokio::task::spawn_blocking(move || {
@@ -451,7 +459,8 @@ impl<'r, L> Checksum<'r, L> {
         Ok((bytes, digest))
     }
 
-    fn progress<V: Vfs>(&self, side: &Endpoint<'_, V, L>, current: &V::Path) {
+    /// Reports that the job is at `current`, with the bytes of it read.
+    fn progress<V: Vfs>(&self, side: &Endpoint<'_, V, L>, current: &V::Path, file: Tally) {
         self.reporter.report(Event::Progress(Progress {
             current: (side.report)(current),
             target: None,
@@ -466,6 +475,7 @@ impl<'r, L> Checksum<'r, L> {
             bytes_done: self.bytes_done,
             bytes_total: self.bytes_total,
             bytes_copied: self.bytes_copied,
+            file: Some(file),
         }));
     }
 }
@@ -692,6 +702,21 @@ mod tests {
             (progress.items_total, progress.dirs, progress.bytes_total) == (5, none, 13)
         }));
         assert_eq!((last.bytes_done, last.bytes_copied), (13, 13));
+        // Each file from none of its bytes to all of them.
+        for (sum, contents) in sums.iter().zip(contents) {
+            let tally = |done| {
+                Some(Tally {
+                    done,
+                    total: contents.len() as u64,
+                })
+            };
+            let files: Vec<_> = (seen.progress.iter())
+                .filter(|progress| progress.current == sum.path)
+                .map(|progress| progress.file)
+                .collect();
+            let ends = (files.first().copied(), files.last().copied());
+            assert_eq!(ends, (Some(tally(0)), Some(tally(contents.len() as u64))));
+        }
     }
 
     #[tokio::test]

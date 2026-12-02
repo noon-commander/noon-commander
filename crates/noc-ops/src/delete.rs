@@ -180,6 +180,7 @@ async fn remove<V: Vfs>(
                 bytes_done,
                 bytes_total,
                 bytes_copied: 0,
+                file: None,
             }));
             loop {
                 let result = if item.dir {

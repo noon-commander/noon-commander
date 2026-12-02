@@ -106,6 +106,7 @@ fn counts_of<P>(progress: &Progress<P>) -> Counts {
         bytes_done: progress.bytes_done,
         bytes_total: progress.bytes_total,
         bytes_copied: progress.bytes_copied,
+        file: progress.file,
         setbacks: Setbacks {
             skipped: progress.skipped,
             errors: progress.errors,

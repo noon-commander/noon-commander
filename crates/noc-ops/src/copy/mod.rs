@@ -50,6 +50,15 @@ struct Item<P> {
     skip: bool,
 }
 
+/// The bytes of `item` that its copy has `counted`, of its size, which takes those beyond it;
+/// `None` for an entry with no data to move.
+fn data<P>(item: &Item<P>, counted: u64) -> Option<Tally> {
+    matches!(item.metadata.kind, FileKind::File | FileKind::Unknown).then(|| Tally {
+        done: counted,
+        total: file_size(&item.metadata).max(counted),
+    })
+}
+
 impl<V: Vfs, L> Job<'_, '_, V, V, L> {
     async fn run_move(
         &mut self,
@@ -66,7 +75,7 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
                     return Ok(());
                 }
                 Some(true) => {
-                    self.progress(source, &target);
+                    self.progress(source, &target, None);
                     match self.rename_one(source, &target, true).await? {
                         Renamed::Done { .. } => self.outcome.done += 1,
                         Renamed::Skipped { .. } | Renamed::Copy(_) => self.outcome.skipped += 1,
@@ -86,7 +95,7 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
                 return Err(Aborted);
             }
             let target = destination.path(source.name().unwrap_or_default());
-            self.progress(&source, &target);
+            self.progress(&source, &target, None);
             match self.rename_one(&source, &target, false).await? {
                 Renamed::Done { dir } => {
                     self.outcome.done += 1;
@@ -586,7 +595,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                     .await?;
                 continue;
             };
-            self.progress(&item.source, &target);
+            self.progress(&item.source, &target, data(item, 0));
             let (before, total) = (self.bytes_done, self.bytes_total);
             let copied = loop {
                 let attempt = match item.metadata.kind {
@@ -854,8 +863,9 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         items.push(item);
     }
 
-    /// Reports that the job is at `current`, which goes to `target`.
-    fn progress(&self, current: &A::Path, target: &B::Path) {
+    /// Reports that the job is at `current`, which goes to `target`, with the bytes of its
+    /// `file` done.
+    fn progress(&self, current: &A::Path, target: &B::Path, file: Option<Tally>) {
         self.reporter.report(Event::Progress(Progress {
             current: (self.from.report)(current),
             target: Some((self.to.report)(target)),
@@ -867,6 +877,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             bytes_done: self.bytes_done,
             bytes_total: self.bytes_total,
             bytes_copied: self.bytes_copied,
+            file,
         }));
     }
 
@@ -935,7 +946,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                 Next::To(path) => {
                     *target = path;
                     // Until its first bytes arrive, if any, nothing else says the new name.
-                    self.progress(&item.source, target);
+                    self.progress(&item.source, target, data(item, 0));
                 }
             }
         }
@@ -1243,7 +1254,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             *counted += new;
             self.bytes_done += new;
             self.bytes_copied += new;
-            self.progress(&item.source, target);
+            self.progress(&item.source, target, data(item, *counted));
         }
     }
 

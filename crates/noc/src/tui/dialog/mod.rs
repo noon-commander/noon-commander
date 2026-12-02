@@ -224,6 +224,9 @@ pub(crate) enum Text {
     /// A gauge of `done` of `total`, as [`Text::Gauge`], faint, for what stands still where it
     /// is, such as a paused job.
     StillGauge(u64, u64),
+    /// A faint bar with no percentage that no shine crosses, for what has nothing to measure,
+    /// such as a directory among the files a job copies.
+    IdleGauge,
 }
 
 /// Something that went wrong, as a dialog shows it: what could not be done, what it was done

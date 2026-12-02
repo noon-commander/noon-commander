@@ -1046,7 +1046,7 @@ fn reports_of_counting_wait_for_their_batch_and_only_the_last_goes() {
 }
 
 /// A report of a job's progress at `path`, which goes to the same in `/to`, with `bytes` of a
-/// thousand done.
+/// thousand done, as many of them of the file of a thousand at hand.
 fn progress(path: &str, bytes: u64) -> Event<PathBuf> {
     Event::Progress(noc_ops::Progress {
         current: PathBuf::from(path),
@@ -1059,6 +1059,10 @@ fn progress(path: &str, bytes: u64) -> Event<PathBuf> {
         bytes_done: bytes,
         bytes_total: 1000,
         bytes_copied: bytes,
+        file: Some(noc_ops::Tally {
+            done: bytes,
+            total: 1000,
+        }),
     })
 }
 
@@ -1115,6 +1119,8 @@ async fn a_job_s_progress_goes_in_batches_before_what_it_reports_next() {
     let bytes: Vec<u64> = reports.iter().map(|report| report.1.bytes_done).collect();
     let expected: Vec<u64> = (1..=1000).chain([1000]).collect();
     assert_eq!(bytes, expected, "every report, in order");
+    let file = reports.iter().map(|report| report.1.file.unwrap().done);
+    assert!(file.eq(expected), "with the bytes of its file");
     assert!(reports.array_windows().all(|[a, b]| a.0 <= b.0));
     for (at, reports) in &batches[..batches.len() - 1] {
         let last = reports.last().unwrap().1.bytes_done;

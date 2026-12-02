@@ -148,6 +148,8 @@ pub(crate) struct Counts {
     pub(crate) bytes_total: u64,
     /// Bytes read and written, which the speed follows.
     pub(crate) bytes_copied: u64,
+    /// The bytes of the entry at hand done, of its size; `None` for one with no data to move.
+    pub(crate) file: Option<noc_ops::Tally>,
     pub(crate) setbacks: Setbacks,
 }
 
@@ -893,7 +895,18 @@ pub(crate) struct Look {
     from: String,
     /// Where a copy puts the entry at hand; while it waits or counts, its target.
     to: Option<String>,
+    /// The gauge of the file at hand, once it shows.
+    file: Option<FileGauge>,
     setbacks: Setbacks,
+}
+
+/// The gauge of the file at hand as its window shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileGauge {
+    /// How far it is, in whole percent.
+    Percent(u64),
+    /// The entry has no data to move.
+    Idle,
 }
 
 /// The stage of a job as its window shows it.
@@ -1012,10 +1025,12 @@ struct Data {
     pace: Option<Pace>,
 }
 
-/// What tells how far a job is and how fast it goes.
+/// What tells how far a job is and how fast it goes, and whether it has a gauge of the file at
+/// hand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Measure {
-    /// Its bytes, where it counts any; else its entries.
+    /// Its bytes, where it counts any; else its entries. A file takes as long as its bytes, so
+    /// the file at hand has a gauge of its own among more than one.
     Bytes,
     /// Its entries alone, though it counts bytes: removing a file takes as long whatever its
     /// size.
@@ -1075,6 +1090,10 @@ pub(crate) struct Summary {
 /// The window of a job, with Background, the default, Pause, and Abort: a dialog, which this
 /// wraps.
 #[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each tells a thing of its own about the job, not one state"
+)]
 pub(crate) struct JobView {
     title: String,
     /// What the job does, such as `Deleting`.
@@ -1094,6 +1113,9 @@ pub(crate) struct JobView {
     quiet: Option<(String, Instant)>,
     /// The job waits for an answer to a question.
     asking: bool,
+    /// The gauge of the file at hand shows, from its first report of work on once it has
+    /// counted more than one file: for one it would be the gauge of the job.
+    files: bool,
     clock: Stopwatch,
     samples: Samples,
     forecast: Forecast,
@@ -1101,8 +1123,9 @@ pub(crate) struct JobView {
     /// with every frame.
     held: Cell<Option<Held>>,
     /// Its lines, each one row, and its buttons; the lines follow the job as it draws: what it
-    /// does, the entry at hand, and for a copy `to` and where it puts it, then the gauge, the
-    /// count, the time, and what it skipped.
+    /// does, the entry at hand, and for a copy `to` and where it puts it, then the gauge of the
+    /// file at hand, which takes no row until it shows, the gauge, the count, the time, and what
+    /// it skipped.
     dialog: Dialog,
     /// For the waiting and the counting, whose gauge the shine crosses.
     wait: Wait,
@@ -1115,6 +1138,7 @@ impl JobView {
         let dialog = Dialog::question(&title, "", buttons, 0, Tone::Plain)
             .with_text(line())
             .with_text(line())
+            .with_text(NO_ROW)
             .with_text(Text::Gauge(None))
             .with_text(line())
             .with_text(line())
@@ -1131,6 +1155,7 @@ impl JobView {
             away: None,
             quiet: None,
             asking: false,
+            files: false,
             clock: Stopwatch::default(),
             samples: Samples::default(),
             forecast: Forecast::default(),
@@ -1236,6 +1261,9 @@ impl JobView {
         if let Some(held) = self.held.get().filter(|held| held.at > at + LATE) {
             self.held.set(Some(Held { late: true, ..held }));
         }
+        // Not while it cannot tell its files from its directories, as a move that renames.
+        let files = (counts.dirs).map(|dirs| counts.total.saturating_sub(dirs.total));
+        self.files |= self.measure == Measure::Bytes && files.is_some_and(|files| files > 1);
         self.forecast.note(at, &counts);
         // In the time it worked, so that its speed after standing still goes on from where it
         // was, rather than from what the stall left of it.
@@ -1404,17 +1432,11 @@ impl JobView {
                     total: Size(counts.bytes_total),
                     pace,
                 });
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    reason = "a ratio within 0 to 1"
-                )]
-                let percent = (self.ratio() * 100.0).round() as u64;
                 Seen::Working {
                     done: counts.done,
                     total: counts.total,
                     dirs: counts.dirs,
-                    percent,
+                    percent: percent(self.ratio()),
                     second: whole_seconds(timing.elapsed),
                     data,
                 }
@@ -1438,6 +1460,15 @@ impl JobView {
                 route.map(|(_, to)| to.clone()),
             ),
         };
+        let file = self.files.then(|| match &self.stage {
+            Stage::Working { counts, .. } => match counts.file {
+                Some(file) if file.total > 0 => {
+                    FileGauge::Percent(percent(ratio(file.done, file.total)))
+                }
+                _ => FileGauge::Idle,
+            },
+            Stage::Waiting | Stage::Scanning(_) => FileGauge::Idle,
+        });
         Look {
             aborting: self.aborting,
             paused,
@@ -1447,6 +1478,7 @@ impl JobView {
             stage,
             from,
             to,
+            file,
             setbacks,
         }
     }
@@ -1617,17 +1649,24 @@ impl JobView {
             }
             (None, None, None) => doing,
         };
-        // A paused job's gauge stands still, faint.
+        // A paused job's gauges stand still, faint.
+        let paused = look.paused.is_some();
         let gauge = match percent {
-            Some(percent) if look.paused.is_some() => Text::StillGauge(percent, 100),
+            Some(percent) if paused => Text::StillGauge(percent, 100),
             percent => Text::Gauge(percent.map(|percent| (percent, 100))),
+        };
+        let file = match look.file {
+            None => NO_ROW,
+            Some(FileGauge::Idle) => Text::IdleGauge,
+            Some(FileGauge::Percent(percent)) if paused => Text::StillGauge(percent, 100),
+            Some(FileGauge::Percent(percent)) => Text::Gauge(Some((percent, 100))),
         };
         let mut lines = vec![doing, Text::Line(look.from)];
         if let Some(to) = look.to {
             lines.extend([Text::Line(fl!("job-to")), Text::Line(to)]);
         }
         let setbacks = setbacks_line(look.setbacks);
-        lines.extend([gauge, Text::Line(count), Text::Line(time), setbacks]);
+        lines.extend([file, gauge, Text::Line(count), Text::Line(time), setbacks]);
         for (index, text) in lines.into_iter().enumerate() {
             self.dialog.replace_text(index, text);
         }
@@ -1635,6 +1674,21 @@ impl JobView {
         let shine = self.shining().and_then(|wait| spin.shine(wait));
         self.dialog.render_shining(frame, area, theme, shine);
     }
+}
+
+/// A line of the window that takes no row, as the gauge of the file at hand until it shows: a
+/// text that wraps into no lines.
+const NO_ROW: Text = Text::Wrap(String::new());
+
+/// A ratio within 0 to 1 in whole percent, to the nearest.
+fn percent(ratio: f64) -> u64 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a ratio within 0 to 1"
+    )]
+    let percent = (ratio * 100.0).round() as u64;
+    percent
 }
 
 /// What a job that counts has found: its files, its directories, and the bytes of the files.

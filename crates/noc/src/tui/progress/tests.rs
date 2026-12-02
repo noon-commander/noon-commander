@@ -81,7 +81,7 @@ fn until_how_far_it_is_is_known_the_gauge_is_a_skeleton_that_a_shine_crosses() {
 
 /// The style of the first cell of `text` in the window drawn at `now` in mc's colors.
 fn style_of(view: &mut JobView, now: Instant, text: &str) -> ratatui::style::Style {
-    let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
     terminal
         .draw(|frame| {
             let spin = Spin::new(now, now, false, Glyphs::PLAIN.spinners);
@@ -138,7 +138,7 @@ fn copying(done: u64, copied: u64) -> Counts {
 #[test]
 fn shows_counting_then_progress() {
     let start = Instant::now();
-    let mut view = JobView::new("Delete".to_owned(), "Deleting".to_owned());
+    let mut view = JobView::new("Delete".to_owned(), "Deleting".to_owned()).paced_by_entries();
     view.scanning(found(0), start);
     assert!(
         draw_at(&mut view, start).contains("║ Files 0   0B "),
@@ -184,7 +184,8 @@ fn shows_counting_then_progress() {
     );
     assert!(draw(&mut view).contains("║ 3 of 12 "));
 
-    // With bytes, the gauge follows them.
+    // With bytes, the gauge of a job that goes by them follows them.
+    let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
     let counts = Counts {
         done: 1,
         total: 2,
@@ -237,11 +238,121 @@ fn a_copy_shows_where_each_entry_goes() {
     // Then each entry, and where it goes, under the name it takes.
     let current = "/home/u/photos/2024/IMG_0001.jpg".to_owned();
     let target = "nas:/backup/2024/IMG_0001_2.jpg".to_owned();
-    view.working(current, Some(target), copying(25, 25), start);
-    insta::assert_snapshot!(draw_in(14, &mut view, start + secs(10)));
+    let counts = Counts {
+        file: Some(Tally { done: 3, total: 4 }),
+        ..copying(25, 25)
+    };
+    view.working(current, Some(target), counts, start);
+    insta::assert_snapshot!(draw_in(15, &mut view, start + secs(10)));
     // As it counts again, as a move does after its renames.
     view.scanning(found(3), start + secs(10));
     assert!(shows(&mut view, "Counting…"));
+}
+
+#[test]
+fn the_file_at_hand_has_a_gauge_of_its_own_among_more_files() {
+    let start = Instant::now();
+    let at = start + secs(10);
+    let with = |file| Counts {
+        file,
+        ..copying(25, 25)
+    };
+    let file = |done, total| Some(Tally { done, total });
+    // The rows of gauges that show how far they are, and of those with nothing to measure.
+    let gauges = |view: &mut JobView| {
+        let text = draw_in(15, view, at);
+        let rows = |part: &str| text.lines().filter(|line| line.contains(part)).count();
+        (rows("% ║"), rows("║ ▒"))
+    };
+    // Whether the gauge of the job comes right under `target`, alone, with no row left for the
+    // file.
+    let right_under = |view: &mut JobView, target: &str| {
+        let text = draw_in(15, view, at);
+        let lines: Vec<_> = text.lines().collect();
+        let row = lines
+            .iter()
+            .position(|line| line.contains(&format!("║ {target} ")));
+        let gauge = row.is_some_and(|row| lines[row + 1].contains("% ║"));
+        gauge && gauges(view) == (1, 0)
+    };
+    let copy = |by_bytes: bool| {
+        let view = JobView::new("Copy".to_owned(), "Copying".to_owned());
+        let view = if by_bytes {
+            view
+        } else {
+            view.paced_by_entries()
+        };
+        view.between("/src".to_owned(), "/dst".to_owned())
+    };
+    let at_entry = |view: &mut JobView, name: &str, file| {
+        let (current, target) = (format!("/src/{name}"), format!("/dst/{name}"));
+        view.working(current, Some(target), with(file), start);
+    };
+    // From its first report on, as it counted two files; faint and empty for what has no data,
+    // as a directory or an empty file.
+    let mut view = copy(true);
+    at_entry(&mut view, "dir", None);
+    assert_eq!(gauges(&mut view), (1, 1));
+    at_entry(&mut view, "dir/a.iso", file(55, 100));
+    insta::assert_snapshot!(draw_in(15, &mut view, at));
+    for file in [None, file(0, 0)] {
+        at_entry(&mut view, "dir/sub", file);
+        assert_eq!(gauges(&mut view), (1, 1), "{file:?}");
+    }
+    // A pause holds it still, faint.
+    at_entry(&mut view, "dir/a.iso", file(55, 100));
+    view.pause(true, at);
+    let style = style_of(&mut view, at, "█");
+    assert_eq!(style.fg, mc_colors().disabled.fg);
+    // As a move counts what it could not rename, it stays, so that the window keeps its size,
+    // and the shine crosses the gauge of the job alone.
+    view.pause(false, at);
+    view.scanning(found(3), at);
+    assert_eq!(gauges(&mut view), (0, 2));
+    let now = at + spinner::DELAY + secs(1) / 2;
+    let mut terminal = Terminal::new(TestBackend::new(80, 15)).unwrap();
+    terminal
+        .draw(|frame| {
+            let spin = Spin::new(now, now, true, Glyphs::PLAIN.spinners);
+            view.render(frame, frame.area(), &Theme::terminal(), (now, &spin));
+        })
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    let bars = (0..15).filter(|&y| (4..76).all(|x| buffer[(x, y)].symbol() == "▒"));
+    let still: Vec<bool> = bars
+        .map(|y| (4..76).all(|x| buffer[(x, y)].modifier.contains(Modifier::DIM)))
+        .collect();
+    assert_eq!(still, [true, false]);
+
+    // One file, alone or in a directory, would have the gauge of the job; a move cannot tell its
+    // files from its directories while it renames; and a job that goes by its entries, as a
+    // delete, has none, as its files take no longer for their bytes.
+    let one = Counts {
+        done: 0,
+        total: 1,
+        ..with(file(55, 100))
+    };
+    let in_a_dir = Counts {
+        dirs: Some(Tally { done: 1, total: 1 }),
+        ..with(file(55, 100))
+    };
+    let renaming = Counts {
+        total: 3,
+        dirs: None,
+        ..with(None)
+    };
+    let many = with(file(55, 100));
+    for (by_bytes, counts) in [
+        (true, one),
+        (true, in_a_dir),
+        (true, renaming),
+        (false, many),
+    ] {
+        let mut view = copy(by_bytes);
+        let (current, target) = ("/src/a.iso".to_owned(), "/dst/a.iso".to_owned());
+        view.working(current, Some(target), counts, start);
+        assert!(right_under(&mut view, "/dst/a.iso"), "{counts:?}");
+    }
 }
 
 #[test]
@@ -339,7 +450,13 @@ fn a_copy_shows_its_time_speed_and_time_left() {
     assert!(text.contains("Time 0:00   ETA -:--   -"), "{text}");
 
     for second in 1..=10 {
-        let counts = copying(2 * second, 2 * second);
+        let counts = Counts {
+            file: Some(Tally {
+                done: 2 * second,
+                total: 50,
+            }),
+            ..copying(2 * second, 2 * second)
+        };
         view.working("big".to_owned(), None, counts, start + secs(second));
     }
     insta::assert_snapshot!(draw_at(&mut view, start + secs(10)));

@@ -172,6 +172,10 @@ pub struct Progress<P> {
     /// only grows, so speeds follow it rather than `bytes_done`. Like `bytes_done`, it counts a
     /// byte written once it has arrived, which on a host is once the server has taken it.
     pub bytes_copied: u64,
+    /// The bytes of the entry at hand done, of its size, which grows as the file does, as
+    /// `bytes_total` does; a retry starts it over. `None` for an entry with no data to move, as
+    /// a directory or a symlink, and for jobs that move none.
+    pub file: Option<Tally>,
 }
 
 /// How many of something a job has done or skipped so far, of all.

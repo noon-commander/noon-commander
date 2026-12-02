@@ -454,6 +454,7 @@ impl<'r, L> Checksum<'r, L> {
     fn progress<V: Vfs>(&self, side: &Endpoint<'_, V, L>, current: &V::Path) {
         self.reporter.report(Event::Progress(Progress {
             current: (side.report)(current),
+            target: None,
             items_done: self.outcome.done + self.outcome.skipped,
             items_total: self.items_total,
             dirs: Some(Tally {

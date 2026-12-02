@@ -146,6 +146,8 @@ pub enum Rest {
 pub struct Progress<P> {
     /// What the job works on now.
     pub current: P,
+    /// Where a copy puts it, under the name it takes; `None` for jobs that put nothing anywhere.
+    pub target: Option<P>,
     /// Entries done or skipped so far.
     pub items_done: u64,
     /// Entries the job found to work on.

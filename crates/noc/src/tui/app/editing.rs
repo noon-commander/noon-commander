@@ -156,13 +156,12 @@ impl App {
         let id = self.last_job;
         let file = copy_path(&self.runtime_dir, id, host, name);
         let cancel = CancellationToken::new();
-        let mut job = Job::new(
-            id,
-            JobKind::Transfer(transfer::Kind::Copy),
-            Vec::new(),
-            cancel.clone(),
-        )
-        .then(Then::Edit);
+        let kind = JobKind::Transfer {
+            kind: transfer::Kind::Copy,
+            from: dir.clone(),
+            to: Location::Local(file.clone()),
+        };
+        let mut job = Job::new(id, kind, Vec::new(), cancel.clone()).then(Then::Edit);
         job.hosts.push(on);
         let pause = job.pause.subscribe();
         self.jobs.push(job);
@@ -277,13 +276,12 @@ impl App {
             remote: remote.clone(),
             dir: dir.clone(),
         };
-        let job = Job::new(
-            id,
-            JobKind::Transfer(transfer::Kind::Copy),
-            vec![dir],
-            cancel.clone(),
-        )
-        .then(then);
+        let kind = JobKind::Transfer {
+            kind: transfer::Kind::Copy,
+            from: Location::Local(copy.parent().map_or_default(Path::to_path_buf)),
+            to: remote.clone(),
+        };
+        let job = Job::new(id, kind, vec![dir], cancel.clone()).then(then);
         let pause = job.pause.subscribe();
         self.jobs.push(job);
         vec![Effect::Copy(CopyRequest {

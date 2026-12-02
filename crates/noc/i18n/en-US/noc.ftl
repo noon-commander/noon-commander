@@ -1189,6 +1189,10 @@ save-error = Cannot save the file
 
 # While a job counts what it has to do.
 job-scanning = Counting…
+# On a line of its own, between the entry a copy is at and where it puts it, as in Far:
+# /home/u/a.jpg, to, nas:/backup/a.jpg. Until the first entry, between the directory of what
+# it copies and where it copies it.
+job-to = to
 # Under it, the files found so far: any entry but a directory, symlinks among them. After them,
 # the size of the files, with its unit, such as 4.2G.
 job-found-files = Files { $count }

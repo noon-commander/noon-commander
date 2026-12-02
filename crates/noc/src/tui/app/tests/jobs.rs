@@ -546,7 +546,12 @@ fn a_job_counts_its_reports_and_questions_at_the_times_it_made_them() {
     for batch in reports.chunks(8) {
         let current = local("/srv/left/a");
         let reports = batch.to_vec();
-        app.job_event(id, JobEvent::Progress { current, reports });
+        let event = JobEvent::Progress {
+            current,
+            target: None,
+            reports,
+        };
+        app.job_event(id, event);
     }
     let text = screen_at(&mut app, 12, at(20_000));
     assert!(text.contains("Time 0:20   ETA 0:20"), "{text}");

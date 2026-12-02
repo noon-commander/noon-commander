@@ -264,9 +264,11 @@ pub(crate) enum JobEvent {
     /// said; `at` the first of them, made as the job started to count or went on counting.
     Scanning { at: Instant, found: Found },
     /// How far the job is: what it had behind it in reports it made one after another, each
-    /// with `at`, the last at `current`. A busy job sends a batch at most every `BATCH`.
+    /// with `at`, the last at `current`, which a copy puts at `target`. A busy job sends a
+    /// batch at most every `BATCH`.
     Progress {
         current: Location,
+        target: Option<Location>,
         reports: Vec<(Instant, Counts)>,
     },
     /// `step` failed at `path`, for `reason`; the job waits for `reply`. Retry would fail

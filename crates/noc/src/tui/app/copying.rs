@@ -172,11 +172,16 @@ impl App {
         let id = self.last_job;
         let cancel = CancellationToken::new();
         // Into the target, or to it as a new name in its parent; a move empties the source.
-        let changes = [Some(target.clone()), target.parent(), Some(dir)]
+        let changes = [Some(target.clone()), target.parent(), Some(dir.clone())]
             .into_iter()
             .flatten()
             .collect();
-        let job = Job::new(id, JobKind::Transfer(kind), changes, cancel.clone());
+        let job_kind = JobKind::Transfer {
+            kind,
+            from: dir,
+            to: target.clone(),
+        };
+        let job = Job::new(id, job_kind, changes, cancel.clone());
         let options = CopyOptions {
             preserve: self.copy_choices.preserve,
             atomic: self.copy_choices.atomic,

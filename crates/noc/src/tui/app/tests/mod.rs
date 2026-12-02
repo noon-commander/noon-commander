@@ -501,7 +501,11 @@ fn failed(path: Location, error: String, reply: oneshot::Sender<Resolution>) -> 
 /// A report of a job at `current`, with `counts` behind it, made now.
 fn report(current: Location, counts: Counts) -> JobEvent {
     let reports = vec![(Instant::now(), counts)];
-    JobEvent::Progress { current, reports }
+    JobEvent::Progress {
+        current,
+        target: None,
+        reports,
+    }
 }
 
 /// The delete jobs that `effects` start: their ids and targets.

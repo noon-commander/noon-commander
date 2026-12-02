@@ -42,6 +42,8 @@ struct Seen {
     dirs: Vec<Option<Tally>>,
     /// The entries skipped and the failures left, as the last report of progress said.
     setbacks: (u64, u64),
+    /// The entry of each report of progress, and where it goes.
+    at: Vec<(String, Option<String>)>,
     /// The largest `bytes_copied` reported.
     copied: u64,
     /// Each taken name: the target, and the sizes of the source and the target.
@@ -167,6 +169,8 @@ async fn listen(
                 seen.bytes.push((progress.bytes_done, progress.bytes_total));
                 seen.dirs.push(progress.dirs);
                 seen.setbacks = (progress.skipped, progress.errors);
+                seen.at
+                    .push((progress.current.clone(), progress.target.clone()));
                 assert!(progress.bytes_done <= progress.bytes_total, "{progress:?}");
                 assert!(progress.bytes_copied >= seen.copied, "it never goes back");
                 seen.copied = progress.bytes_copied;
@@ -615,6 +619,47 @@ async fn renaming_for_all_gives_the_rest_free_names_where_the_first_went() {
     assert_eq!(read(dst.join("c")), "new", "a free name stays");
 }
 
+/// Where the last report of progress at `source` said it goes.
+fn last_target(seen: &Seen, source: &Path) -> Option<String> {
+    let source = source.to_str().unwrap();
+    let at = seen.at.iter().rev().find(|(current, _)| current == source);
+    at.and_then(|(_, target)| target.clone())
+}
+
+#[tokio::test]
+async fn reports_say_where_each_entry_goes_under_its_new_name() {
+    let root = tempfile::tempdir().unwrap();
+    // An empty file and a symlink have no bytes to report after the question.
+    let files = [
+        ("empty", "", "old"),
+        ("full", "new", "old"),
+        ("free", "new", ""),
+    ];
+    let (src, dst) = both_sides(root.path(), &files);
+    symlink("full", src.join("link")).unwrap();
+    fs::write(dst.join("link"), "old").unwrap();
+    let path = dst.join("empty_2").as_os_str().as_bytes().to_vec();
+    let script = Script {
+        conflicts: &[all(Choice::Rename(path))],
+        ..Script::default()
+    };
+    let names = ["empty", "link", "full", "free"];
+    let sources = names.map(|name| src.join(name)).to_vec();
+    let (outcome, seen) =
+        run_script((&LocalFs, sources), (&LocalFs, dst.clone()), BOTH, script).await;
+    assert_eq!(outcome.done, 4, "{seen:?}");
+    let to = |name: &str| Some(dst.join(name).to_str().unwrap().to_owned());
+    for (name, target) in [
+        ("empty", "empty_2"),
+        ("link", "link_2"),
+        ("full", "full_2"),
+        ("free", "free"),
+    ] {
+        assert_eq!(last_target(&seen, &src.join(name)), to(target), "{name}");
+    }
+    assert!(seen.at.iter().all(|(_, target)| target.is_some()));
+}
+
 #[tokio::test]
 async fn a_move_renames_to_another_name() {
     let root = tempfile::tempdir().unwrap();
@@ -626,6 +671,8 @@ async fn a_move_renames_to_another_name() {
     let (outcome, seen) = run_move(&LocalFs, vec![src.join("a")], dst.clone(), script).await;
     assert_eq!(outcome.done, 1);
     assert_eq!(seen.free, ["a_2"]);
+    let a_2 = dst.join("a_2").to_str().map(str::to_owned);
+    assert_eq!(last_target(&seen, &src.join("a")), a_2);
     assert!(!src.join("a").exists());
     assert_eq!(fs::read_to_string(dst.join("a")).unwrap(), "old");
     assert_eq!(fs::read_to_string(dst.join("a_2")).unwrap(), "new");

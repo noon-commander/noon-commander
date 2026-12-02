@@ -21,7 +21,27 @@ fn f5_copies_to_the_other_panel_and_asks_about_taken_names() {
             overwrite: false,
         }
     );
-    assert!(screen(&mut app).contains("Counting"), "the job's window");
+    // The job's window, from the directory of what it copies to where it copies it, then from
+    // each entry to where it goes.
+    let text = screen_of(&mut app, 16);
+    assert!(text.contains("Counting"), "{text}");
+    let route = ["║ /srv ", "║ to ", "║ /srv/right "];
+    assert!(route.iter().all(|line| text.contains(line)), "{text}");
+    let event = JobEvent::Progress {
+        current: local("/srv/left/a"),
+        target: Some(local("/srv/right/left/a")),
+        reports: vec![(
+            Instant::now(),
+            Counts {
+                total: 2,
+                ..Counts::default()
+            },
+        )],
+    };
+    app.job_event(id, event);
+    let text = screen_of(&mut app, 16);
+    assert!(text.contains("║ /srv/left/a "), "{text}");
+    assert!(text.contains("║ /srv/right/left/a "), "{text}");
 
     // A taken name: the path of the file there, both files with their sizes and times,
     // and Skip as the default; Left goes to Overwrite.

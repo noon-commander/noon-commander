@@ -25,8 +25,8 @@ pub(super) struct Waiting<P> {
     /// those that wait with it.
     found: Option<(Instant, Found)>,
     reports: Vec<(Instant, Counts)>,
-    /// The entry at hand in the last of them.
-    current: Option<P>,
+    /// The entry at hand in the last of them, and where a copy puts it.
+    current: Option<(P, Option<P>)>,
     /// When the last batch went.
     sent: Option<Instant>,
 }
@@ -35,7 +35,7 @@ pub(super) struct Waiting<P> {
 /// time of the first report of it, then its reports of progress, the last at its entry.
 pub(super) type Batch<P> = (
     Option<(Instant, Found)>,
-    Option<(P, Vec<(Instant, Counts)>)>,
+    Option<((P, Option<P>), Vec<(Instant, Counts)>)>,
 );
 
 impl<P> Waiting<P> {
@@ -48,9 +48,9 @@ impl<P> Waiting<P> {
         }
     }
 
-    /// Takes a report made at `at`, at `current` with `counts`, and tells whether the batch
-    /// goes now: the first after none went for [`BATCH`] goes at once.
-    pub(super) fn take(&mut self, at: Instant, current: P, counts: Counts) -> bool {
+    /// Takes a report made at `at`, at `current` and where a copy puts it, with `counts`, and
+    /// tells whether the batch goes now: the first after none went for [`BATCH`] goes at once.
+    pub(super) fn take(&mut self, at: Instant, current: (P, Option<P>), counts: Counts) -> bool {
         self.reports.push((at, counts));
         self.current = Some(current);
         self.free(at)
@@ -131,9 +131,12 @@ pub(super) async fn forward<P>(
             let event = JobEvent::Scanning { at, found };
             let _ = done.send(Done::Job { id, event });
         }
-        if let Some((current, reports)) = progress {
-            let current = location(current);
-            let event = JobEvent::Progress { current, reports };
+        if let Some(((current, target), reports)) = progress {
+            let event = JobEvent::Progress {
+                current: location(current),
+                target: target.map(&location),
+                reports,
+            };
             let _ = done.send(Done::Job { id, event });
         }
     };
@@ -153,7 +156,7 @@ pub(super) async fn forward<P>(
             }
             Some(Event::Progress(progress)) => {
                 let counts = counts_of(&progress);
-                if waiting.take(at, progress.current, counts) {
+                if waiting.take(at, (progress.current, progress.target), counts) {
                     send(&mut waiting, at);
                 }
                 continue;

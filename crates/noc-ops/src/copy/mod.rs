@@ -66,7 +66,7 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
                     return Ok(());
                 }
                 Some(true) => {
-                    self.progress(source);
+                    self.progress(source, &target);
                     match self.rename_one(source, &target, true).await? {
                         Renamed::Done { .. } => self.outcome.done += 1,
                         Renamed::Skipped { .. } | Renamed::Copy(_) => self.outcome.skipped += 1,
@@ -85,8 +85,8 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
             if self.reporter.cancelled().await {
                 return Err(Aborted);
             }
-            self.progress(&source);
             let target = destination.path(source.name().unwrap_or_default());
+            self.progress(&source, &target);
             match self.rename_one(&source, &target, false).await? {
                 Renamed::Done { dir } => {
                     self.outcome.done += 1;
@@ -586,7 +586,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                     .await?;
                 continue;
             };
-            self.progress(&item.source);
+            self.progress(&item.source, &target);
             let (before, total) = (self.bytes_done, self.bytes_total);
             let copied = loop {
                 let attempt = match item.metadata.kind {
@@ -854,9 +854,11 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         items.push(item);
     }
 
-    fn progress(&self, current: &A::Path) {
+    /// Reports that the job is at `current`, which goes to `target`.
+    fn progress(&self, current: &A::Path, target: &B::Path) {
         self.reporter.report(Event::Progress(Progress {
             current: (self.from.report)(current),
+            target: Some((self.to.report)(target)),
             items_done: self.outcome.done + self.outcome.skipped,
             items_total: self.items_total,
             dirs: (!self.renaming).then_some(self.dirs),
@@ -930,7 +932,11 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             };
             match next {
                 Next::Plan(plan) => return Ok(plan),
-                Next::To(path) => *target = path,
+                Next::To(path) => {
+                    *target = path;
+                    // Until its first bytes arrive, if any, nothing else says the new name.
+                    self.progress(&item.source, target);
+                }
             }
         }
     }
@@ -1187,14 +1193,14 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             let Some(chunk) = chunk else { break };
             let wrote = self.reporter.unless_cancelled(writer.write(chunk)).await;
             // What the server took before a write it refused still counts.
-            self.arrived(item, &writer, &mut counted);
+            self.arrived((item, target), &writer, &mut counted);
             wrote
                 .ok_or(Stop::Aborted)?
                 .map_err(|error| self.at_target(target, Step::Write, error))?;
         }
         loop {
             let more = self.reporter.unless_cancelled(writer.settle()).await;
-            self.arrived(item, &writer, &mut counted);
+            self.arrived((item, target), &writer, &mut counted);
             let more = more
                 .ok_or(Stop::Aborted)?
                 .map_err(|error| self.at_target(target, Step::Write, error))?;
@@ -1221,9 +1227,14 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
     }
 
     /// Counts what has arrived through `writer` beyond the `counted` bytes of `item`, and
-    /// reports it if there is any. Bytes beyond the size the file had when it was counted add to
-    /// the total, so that the bytes done never go past it.
-    fn arrived(&mut self, item: &Item<A::Path>, writer: &B::Writer, counted: &mut u64) {
+    /// reports it if there is any, at `target`. Bytes beyond the size the file had when it was
+    /// counted add to the total, so that the bytes done never go past it.
+    fn arrived(
+        &mut self,
+        (item, target): (&Item<A::Path>, &B::Path),
+        writer: &B::Writer,
+        counted: &mut u64,
+    ) {
         let new = writer.written().saturating_sub(*counted);
         if new > 0 {
             let size = file_size(&item.metadata);
@@ -1232,7 +1243,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             *counted += new;
             self.bytes_done += new;
             self.bytes_copied += new;
-            self.progress(&item.source);
+            self.progress(&item.source, target);
         }
     }
 

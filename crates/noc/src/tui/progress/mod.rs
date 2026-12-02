@@ -108,8 +108,12 @@ enum Stage {
     Waiting,
     /// Counting what to do.
     Scanning(Found),
-    /// At `current`, with `counts` behind it.
-    Working { current: String, counts: Counts },
+    /// At `current`, which a copy puts at `target`, with `counts` behind it.
+    Working {
+        current: String,
+        target: Option<String>,
+        counts: Counts,
+    },
 }
 
 /// What a job found as it counts: entries, the directories among them, and the bytes of the
@@ -885,6 +889,10 @@ pub(crate) struct Look {
     /// The host whose server says nothing, and for how many whole seconds now.
     quiet: Option<(String, u64)>,
     stage: Seen,
+    /// The entry at hand; while a copy waits or counts, the directory of its sources.
+    from: String,
+    /// Where a copy puts the entry at hand; while it waits or counts, its target.
+    to: Option<String>,
     setbacks: Setbacks,
 }
 
@@ -898,7 +906,6 @@ enum Seen {
         bytes: Size,
     },
     Working {
-        current: String,
         done: u64,
         total: u64,
         dirs: Option<noc_ops::Tally>,
@@ -933,15 +940,10 @@ impl Look {
         let (phase, left, current) = match self.stage {
             Seen::Waiting => (Phase::Waiting, None, String::new()),
             Seen::Scanning { .. } => (Phase::Counting, None, String::new()),
-            Seen::Working {
-                current,
-                percent,
-                data,
-                ..
-            } => (
+            Seen::Working { percent, data, .. } => (
                 Phase::Working { percent },
                 data.and_then(|data| data.pace).and_then(|pace| pace.left),
-                current,
+                self.from,
             ),
         };
         RowLook {
@@ -1047,15 +1049,6 @@ impl PartialEq for Size {
     }
 }
 
-/// Where the lines of a job's window are among those of its dialog: what it does, the entry at
-/// hand, the gauge, the count, the time, and what it skipped.
-const DOING: usize = 0;
-const CURRENT: usize = 1;
-const GAUGE: usize = 2;
-const COUNT: usize = 3;
-const TIME: usize = 4;
-const SETBACKS: usize = 5;
-
 /// How the state of a job in the list of jobs stands out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Shade {
@@ -1086,6 +1079,8 @@ pub(crate) struct JobView {
     title: String,
     /// What the job does, such as `Deleting`.
     doing: String,
+    /// Where a copy goes: from the directory of its sources, to its target.
+    route: Option<(String, String)>,
     measure: Measure,
     stage: Stage,
     aborting: bool,
@@ -1105,7 +1100,9 @@ pub(crate) struct JobView {
     /// The speed and the time left change with the second that the time shows, rather than
     /// with every frame.
     held: Cell<Option<Held>>,
-    /// Its lines, each one row, and its buttons; the lines follow the job as it draws.
+    /// Its lines, each one row, and its buttons; the lines follow the job as it draws: what it
+    /// does, the entry at hand, and for a copy `to` and where it puts it, then the gauge, the
+    /// count, the time, and what it skipped.
     dialog: Dialog,
     /// For the waiting and the counting, whose gauge the shine crosses.
     wait: Wait,
@@ -1125,6 +1122,7 @@ impl JobView {
         Self {
             title,
             doing,
+            route: None,
             measure: Measure::Bytes,
             stage: Stage::Scanning(Found::default()),
             aborting: false,
@@ -1140,6 +1138,15 @@ impl JobView {
             dialog,
             wait: Wait::default(),
         }
+    }
+
+    /// Shows where a copy goes: each entry `to` where it puts it, and until the first, the
+    /// directory of its sources, `from`, and its target.
+    pub(crate) fn between(mut self, from: String, to: String) -> Self {
+        let line = || Text::Line(String::new());
+        self.dialog = self.dialog.with_text(line()).with_text(line());
+        self.route = Some((from, to));
+        self
     }
 
     /// Has its gauge follow the entries, with no speed nor time left, though it counts bytes,
@@ -1200,11 +1207,21 @@ impl JobView {
         self.stage = Stage::Scanning(found);
     }
 
-    /// The job is at `current`, shown as given, with `counts` behind it, as it was at `now`,
-    /// when it made the report, however long ago. Its clock starts with the first of these,
-    /// after the waiting and the counting.
-    pub(crate) fn working(&mut self, current: String, counts: Counts, now: Instant) {
-        self.stage = Stage::Working { current, counts };
+    /// The job is at `current`, which a copy puts at `target`, both shown as given, with
+    /// `counts` behind it, as it was at `now`, when it made the report, however long ago. Its
+    /// clock starts with the first of these, after the waiting and the counting.
+    pub(crate) fn working(
+        &mut self,
+        current: String,
+        target: Option<String>,
+        counts: Counts,
+        now: Instant,
+    ) {
+        self.stage = Stage::Working {
+            current,
+            target,
+            counts,
+        };
         self.passed(counts, now);
     }
 
@@ -1373,7 +1390,7 @@ impl JobView {
                 dirs: found.dirs,
                 bytes: Size(found.bytes),
             },
-            Stage::Working { current, counts } => {
+            Stage::Working { counts, .. } => {
                 let timing = self.timing_of(counts, now);
                 let pace = self.paced(counts).then_some(Pace {
                     speed: timing.speed,
@@ -1394,7 +1411,6 @@ impl JobView {
                 )]
                 let percent = (self.ratio() * 100.0).round() as u64;
                 Seen::Working {
-                    current: current.clone(),
                     done: counts.done,
                     total: counts.total,
                     dirs: counts.dirs,
@@ -1409,6 +1425,19 @@ impl JobView {
             (host.clone(), seconds)
         });
         let paused = (self.paused).map(|since| whole_seconds(now.saturating_duration_since(since)));
+        let route = self.route.as_ref();
+        let (from, to) = match &self.stage {
+            Stage::Working {
+                current, target, ..
+            } => (
+                current.clone(),
+                route.map(|(_, to)| target.as_ref().unwrap_or(to).clone()),
+            ),
+            Stage::Waiting | Stage::Scanning(_) => (
+                route.map_or_default(|(from, _)| from.clone()),
+                route.map(|(_, to)| to.clone()),
+            ),
+        };
         Look {
             aborting: self.aborting,
             paused,
@@ -1416,6 +1445,8 @@ impl JobView {
             away: self.away.clone(),
             quiet,
             stage,
+            from,
+            to,
             setbacks,
         }
     }
@@ -1544,23 +1575,20 @@ impl JobView {
         (now, spin): (Instant, &Spin),
     ) {
         let look = self.look(now);
-        let (doing, current, percent, count, time) = match look.stage {
+        let (doing, percent, count, time) = match look.stage {
             Seen::Waiting => (
                 Text::Faint(fl!("job-waiting")),
-                String::new(),
                 None,
                 String::new(),
                 String::new(),
             ),
             Seen::Scanning { items, dirs, bytes } => (
                 Text::Line(fl!("job-scanning")),
-                String::new(),
                 None,
                 found_line(items, dirs, bytes),
                 String::new(),
             ),
             Seen::Working {
-                current,
                 done,
                 total,
                 dirs,
@@ -1571,7 +1599,7 @@ impl JobView {
                 let count = count_line((done, total), dirs, data);
                 let time = time_line(second, data.and_then(|data| data.pace));
                 let doing = Text::Line(self.doing.clone());
-                (doing, current, Some(percent), count, time)
+                (doing, Some(percent), count, time)
             }
         };
         // What is wrong with a host stands out, and so does a pause; what does nothing and
@@ -1594,15 +1622,13 @@ impl JobView {
             Some(percent) if look.paused.is_some() => Text::StillGauge(percent, 100),
             percent => Text::Gauge(percent.map(|percent| (percent, 100))),
         };
-        let lines = [
-            (DOING, doing),
-            (CURRENT, Text::Line(current)),
-            (GAUGE, gauge),
-            (COUNT, Text::Line(count)),
-            (TIME, Text::Line(time)),
-            (SETBACKS, setbacks_line(look.setbacks)),
-        ];
-        for (index, text) in lines {
+        let mut lines = vec![doing, Text::Line(look.from)];
+        if let Some(to) = look.to {
+            lines.extend([Text::Line(fl!("job-to")), Text::Line(to)]);
+        }
+        let setbacks = setbacks_line(look.setbacks);
+        lines.extend([gauge, Text::Line(count), Text::Line(time), setbacks]);
+        for (index, text) in lines.into_iter().enumerate() {
             self.dialog.replace_text(index, text);
         }
         // A stop leaves it still: nothing more is to come.

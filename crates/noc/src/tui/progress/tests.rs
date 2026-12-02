@@ -11,7 +11,12 @@ use crate::tui::keymap::{Extra, Resolved};
 use crate::tui::spinner;
 
 fn draw_at(view: &mut JobView, now: Instant) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+    draw_in(12, view, now)
+}
+
+/// The window drawn at `now` on a terminal `height` rows high.
+fn draw_in(height: u16, view: &mut JobView, now: Instant) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(80, height)).unwrap();
     terminal
         .draw(|frame| {
             let spin = Spin::new(now, now, false, Glyphs::PLAIN.spinners);
@@ -69,7 +74,7 @@ fn until_how_far_it_is_is_known_the_gauge_is_a_skeleton_that_a_shine_crosses() {
     let (_, _, dim) = busy_lines(&mut view, start + spinner::DELAY + secs(1) / 2);
     assert!(dim.iter().all(|dim| *dim), "{dim:?}");
     // Once it is known, the gauge fills, with its percentage.
-    view.working("/srv/a".to_owned(), Counts::default(), start);
+    view.working("/srv/a".to_owned(), None, Counts::default(), start);
     let (_, gauge, _) = busy_lines(&mut view, start + secs(1));
     assert!(gauge.contains('%'), "{gauge}");
 }
@@ -162,14 +167,15 @@ fn shows_counting_then_progress() {
         dirs: Some(Tally { done: 1, total: 2 }),
         ..Counts::default()
     };
-    view.working("/srv/www/index.html".to_owned(), counts, start);
+    view.working("/srv/www/index.html".to_owned(), None, counts, start);
     insta::assert_snapshot!(draw_at(&mut view, start + secs(75)));
     // Dirs alone, and entries while it cannot tell them apart, as a move renames.
     let dirs = Some(Tally { done: 3, total: 12 });
-    view.working(String::new(), Counts { dirs, ..counts }, start);
+    view.working(String::new(), None, Counts { dirs, ..counts }, start);
     assert!(draw(&mut view).contains("║ Dirs 3 of 12 "));
     view.working(
         String::new(),
+        None,
         Counts {
             dirs: None,
             ..counts
@@ -188,7 +194,7 @@ fn shows_counting_then_progress() {
         bytes_copied: 1536,
         ..Counts::default()
     };
-    view.working("big".to_owned(), counts, start);
+    view.working("big".to_owned(), None, counts, start);
     let text = draw(&mut view);
     assert!(text.contains("║ Files 1 of 2   1.5K of 2.0K "), "{text}");
     assert!(text.contains(" 75%"), "{text}");
@@ -210,10 +216,39 @@ fn shows_counting_then_progress() {
 }
 
 #[test]
+fn a_copy_shows_where_each_entry_goes() {
+    let start = Instant::now();
+    let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned())
+        .between("/home/u/photos".to_owned(), "nas:/backup".to_owned());
+    // Until the first entry, from the directory of what it copies to where it copies it, under
+    // what it does.
+    let shows = |view: &mut JobView, doing: &str| {
+        let text = draw_in(14, view, start);
+        let at: Vec<_> = [doing, "/home/u/photos", "to", "nas:/backup"]
+            .iter()
+            .map(|line| text.find(&format!("║ {line} ")))
+            .collect();
+        at.iter().all(Option::is_some) && at.is_sorted()
+    };
+    view.wait();
+    assert!(shows(&mut view, "Waiting for other jobs to finish…"));
+    view.scanning(found(3), start);
+    assert!(shows(&mut view, "Counting…"));
+    // Then each entry, and where it goes, under the name it takes.
+    let current = "/home/u/photos/2024/IMG_0001.jpg".to_owned();
+    let target = "nas:/backup/2024/IMG_0001_2.jpg".to_owned();
+    view.working(current, Some(target), copying(25, 25), start);
+    insta::assert_snapshot!(draw_in(14, &mut view, start + secs(10)));
+    // As it counts again, as a move does after its renames.
+    view.scanning(found(3), start + secs(10));
+    assert!(shows(&mut view, "Counting…"));
+}
+
+#[test]
 fn what_a_job_left_shows_under_its_time_and_its_failures_stand_out() {
     let start = Instant::now();
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
-    view.working("a".to_owned(), copying(1, 1), start);
+    view.working("a".to_owned(), None, copying(1, 1), start);
     let text = draw(&mut view);
     assert!(
         !text.contains("Skipped") && !text.contains("Errors"),
@@ -228,7 +263,7 @@ fn what_a_job_left_shows_under_its_time_and_its_failures_stand_out() {
         setbacks,
         ..copying(1, 1)
     };
-    view.working("a".to_owned(), counts, start);
+    view.working("a".to_owned(), None, counts, start);
     let text = draw(&mut view);
     assert!(text.contains("║ Skipped 12 "), "{text}");
     let warning = mc_colors().dialog_warning_text.fg;
@@ -239,7 +274,7 @@ fn what_a_job_left_shows_under_its_time_and_its_failures_stand_out() {
         errors: 2,
         ..setbacks
     };
-    view.working("a".to_owned(), Counts { setbacks, ..counts }, start);
+    view.working("a".to_owned(), None, Counts { setbacks, ..counts }, start);
     assert!(draw(&mut view).contains("║ Skipped 12   Errors 2 "));
     let style = style_of(&mut view, start, "Skipped");
     assert_eq!(style.fg, warning);
@@ -278,7 +313,7 @@ fn a_delete_counts_bytes_but_goes_by_its_entries() {
             bytes_copied: 0,
             ..Counts::default()
         };
-        view.working("a".to_owned(), counts, start + secs(second));
+        view.working("a".to_owned(), None, counts, start + secs(second));
     }
     let text = draw_at(&mut view, start + secs(10));
     assert!(
@@ -299,13 +334,13 @@ fn a_delete_counts_bytes_but_goes_by_its_entries() {
 fn a_copy_shows_its_time_speed_and_time_left() {
     let start = Instant::now();
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
-    view.working("big".to_owned(), copying(0, 0), start);
+    view.working("big".to_owned(), None, copying(0, 0), start);
     let text = draw_at(&mut view, start + Duration::from_millis(400));
     assert!(text.contains("Time 0:00   ETA -:--   -"), "{text}");
 
     for second in 1..=10 {
         let counts = copying(2 * second, 2 * second);
-        view.working("big".to_owned(), counts, start + secs(second));
+        view.working("big".to_owned(), None, counts, start + secs(second));
     }
     insta::assert_snapshot!(draw_at(&mut view, start + secs(10)));
     let summary = view.summary(start + secs(10));
@@ -318,13 +353,13 @@ fn time_waiting_for_an_answer_does_not_count() {
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
     for second in 0..=5 {
         let counts = copying(second, second);
-        view.working("a".to_owned(), counts, start + secs(second));
+        view.working("a".to_owned(), None, counts, start + secs(second));
     }
     // A question after 5 seconds stays open for an hour.
     view.ask(start + secs(5));
     assert!(!view.ticking());
     // Reports that were on their way change nothing.
-    view.working("a".to_owned(), copying(5, 5), start + secs(6));
+    view.working("a".to_owned(), None, copying(5, 5), start + secs(6));
     assert!(!view.ticking());
     let open = start + secs(3605);
     let timing = view.timing(open).unwrap();
@@ -334,7 +369,7 @@ fn time_waiting_for_an_answer_does_not_count() {
 
     for second in 6..=10 {
         let counts = copying(second, second);
-        view.working("a".to_owned(), counts, open + secs(second - 5));
+        view.working("a".to_owned(), None, counts, open + secs(second - 5));
     }
     let timing = view.timing(open + secs(5)).unwrap();
     assert_eq!(timing.elapsed, secs(10));
@@ -354,15 +389,16 @@ fn skipped_and_retried_bytes_do_not_bend_the_speed() {
     for second in 0..=10 {
         view.working(
             "a".to_owned(),
+            None,
             copying(second, second),
             start + secs(second),
         );
     }
-    view.working("b".to_owned(), copying(25, 10), start + secs(10));
+    view.working("b".to_owned(), None, copying(25, 10), start + secs(10));
     let timing = view.timing(start + secs(10)).unwrap();
     assert!((timing.speed.unwrap() - 1024.0 * 1024.0).abs() < 1.0);
     assert_eq!(timing.left.map(whole_seconds), Some(75));
-    view.working("c".to_owned(), copying(14, 11), start + secs(11));
+    view.working("c".to_owned(), None, copying(14, 11), start + secs(11));
     let timing = view.timing(start + secs(11)).unwrap();
     assert!((timing.speed.unwrap() - 1024.0 * 1024.0).abs() < 1.0);
     let forecast = view.forecast.left(secs(11), &copying(14, 11));
@@ -378,6 +414,7 @@ fn the_speed_and_the_time_left_change_with_the_second_shown() {
     for second in 0..=10 {
         view.working(
             "a".to_owned(),
+            None,
             copying(second, second),
             start + secs(second),
         );
@@ -385,7 +422,7 @@ fn the_speed_and_the_time_left_change_with_the_second_shown() {
     let shown = view.timing(start + secs(10)).unwrap();
     // A burst of 3 MiB within the second that shows changes neither.
     let burst = start + Duration::from_millis(10_300);
-    view.working("a".to_owned(), copying(13, 13), burst);
+    view.working("a".to_owned(), None, copying(13, 13), burst);
     let timing = view.timing(start + Duration::from_millis(10_400)).unwrap();
     assert_eq!((timing.speed, timing.left), (shown.speed, shown.left));
     assert_eq!(timing.elapsed, Duration::from_millis(10_400));
@@ -423,13 +460,13 @@ fn a_batch_of_reports_counts_as_its_reports_one_by_one() {
     let mut batched = JobView::new("Copy".to_owned(), "Copying".to_owned());
     for batch in reports.chunks(5) {
         for &(at, counts) in batch {
-            one_by_one.working("a".to_owned(), counts, at);
+            one_by_one.working("a".to_owned(), None, counts, at);
         }
         let (&(at, counts), before) = batch.split_last().unwrap();
         for &(at, counts) in before {
             batched.passed(counts, at);
         }
-        batched.working("a".to_owned(), counts, at);
+        batched.working("a".to_owned(), None, counts, at);
         let now = at + Duration::from_millis(5);
         assert_eq!(batched.look(now), one_by_one.look(now));
     }
@@ -446,7 +483,7 @@ fn reports_taken_late_count_when_they_were_made_and_show_at_once() {
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
     for second in 0..=10 {
         let counts = copying(second, second);
-        view.working("a".to_owned(), counts, start + secs(second));
+        view.working("a".to_owned(), None, counts, start + secs(second));
     }
     // The window is drawn 30 seconds later, as the terminal comes back from another
     // program, before the reports the job made meanwhile: it looks still.
@@ -455,7 +492,7 @@ fn reports_taken_late_count_when_they_were_made_and_show_at_once() {
     assert_eq!((timing.speed, timing.left), (None, None));
     for second in 11..=40 {
         let counts = copying(second, second);
-        view.working("a".to_owned(), counts, start + secs(second));
+        view.working("a".to_owned(), None, counts, start + secs(second));
     }
     // They count at the times the job made them, and show within the same second: the
     // pace of a mebibyte a second, no stall, 60 MiB left.
@@ -466,6 +503,7 @@ fn reports_taken_late_count_when_they_were_made_and_show_at_once() {
     // A report that comes in time leaves the second as it is.
     view.working(
         "a".to_owned(),
+        None,
         copying(41, 41),
         back + Duration::from_millis(100),
     );
@@ -479,7 +517,7 @@ fn a_report_taken_late_leaves_the_count_down_where_it_was() {
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
     for second in 0..=20 {
         let now = start + secs(second);
-        view.working("a".to_owned(), copying(second, second), now);
+        view.working("a".to_owned(), None, copying(second, second), now);
         view.timing(now);
     }
     let shown = view
@@ -492,7 +530,7 @@ fn a_report_taken_late_leaves_the_count_down_where_it_was() {
     // second was worked out: the forecast grows by a twentieth, and the time left worked out
     // again keeps counting down, rather than show the forecast as it is.
     let late = start + Duration::from_millis(20_700);
-    view.working("a".to_owned(), copying(20, 20), late);
+    view.working("a".to_owned(), None, copying(20, 20), late);
     let forecast = view.forecast.left(secs(21), &copying(20, 20));
     assert!(forecast.is_some_and(|left| left > secs(83)), "{forecast:?}");
     let timing = view.timing(start + secs(21)).unwrap();
@@ -512,7 +550,7 @@ fn the_look_changes_only_with_what_the_window_shows() {
             bytes_copied: bytes,
             ..Counts::default()
         };
-        view.working("a".to_owned(), counts, now);
+        view.working("a".to_owned(), None, counts, now);
         view.look(now)
     }
     let start = Instant::now();
@@ -540,7 +578,7 @@ fn the_time_draws_again_when_the_second_it_shows_changes() {
     let at = |millis| start + Duration::from_millis(millis);
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
     assert_eq!(view.next_tick(start), None, "nothing to time yet");
-    view.working("a".to_owned(), copying(0, 0), start);
+    view.working("a".to_owned(), None, copying(0, 0), start);
     assert_eq!(view.next_tick(at(200)), Some(at(500)));
     assert_eq!(view.next_tick(at(500)), Some(at(1_500)));
     assert_eq!(view.next_tick(at(1_499)), Some(at(1_500)));
@@ -553,7 +591,7 @@ fn a_host_that_says_nothing_shows_with_its_time_in_place_of_what_the_job_does() 
     let start = Instant::now();
     let at = |millis| start + Duration::from_millis(millis);
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
-    view.working("/srv/a".to_owned(), copying(10, 10), start);
+    view.working("/srv/a".to_owned(), None, copying(10, 10), start);
     view.quiet(Some(("web".to_owned(), at(700))));
     let text = draw_at(&mut view, at(25_700));
     assert!(text.contains("web has not answered for 0:25"), "{text}");
@@ -598,6 +636,7 @@ fn a_host_that_says_nothing_shows_with_its_time_in_place_of_what_the_job_does() 
     for second in 0..=10 {
         view.working(
             "a".to_owned(),
+            None,
             copying(second, second),
             start + secs(second),
         );
@@ -609,7 +648,7 @@ fn a_host_that_says_nothing_shows_with_its_time_in_place_of_what_the_job_does() 
     assert!(view.timing(start + secs(12)).unwrap().speed.is_some());
 
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
-    view.working("/srv/a".to_owned(), copying(10, 10), start);
+    view.working("/srv/a".to_owned(), None, copying(10, 10), start);
     view.quiet(Some(("web".to_owned(), start)));
     view.quiet(None);
     assert!(draw_at(&mut view, at(5_000)).contains("Copying"));
@@ -751,7 +790,7 @@ fn a_slow_start_is_soon_behind_the_speed() {
     };
     for second in 0..=20 {
         let counts = copying(copied(second), copied(second));
-        view.working("a".to_owned(), counts, start + secs(second));
+        view.working("a".to_owned(), None, counts, start + secs(second));
     }
     let timing = view.timing(start + secs(20)).unwrap();
     let speed = timing.speed.unwrap();
@@ -772,6 +811,7 @@ fn while_no_data_moves_the_speed_stays_then_both_are_unknown_and_it_goes_on_from
     for second in 0..=10 {
         view.working(
             "a".to_owned(),
+            None,
             copying(second, second),
             start + secs(second),
         );
@@ -794,7 +834,7 @@ fn while_no_data_moves_the_speed_stays_then_both_are_unknown_and_it_goes_on_from
     // as the time it stood still is not in it: not a 26th of it.
     for second in 35..=36 {
         let counts = copying(second - 24, second - 24);
-        view.working("a".to_owned(), counts, start + secs(second));
+        view.working("a".to_owned(), None, counts, start + secs(second));
     }
     let speed = view.timing(start + secs(36)).unwrap().speed.unwrap();
     assert!(speed > 0.8 * 1024.0 * 1024.0, "{speed}");
@@ -837,7 +877,7 @@ impl Run {
 
     fn report(&mut self) {
         let now = self.now();
-        self.view.working("f".to_owned(), self.counts, now);
+        self.view.working("f".to_owned(), None, self.counts, now);
     }
 
     /// Moves `bytes` at `speed` bytes a second, within an entry.
@@ -1907,7 +1947,7 @@ fn a_question_before_the_work_does_not_start_the_clock() {
     view.ask(start);
     view.answered(start + secs(5));
     assert!(!view.ticking(), "still counting");
-    view.working("a".to_owned(), copying(0, 0), start + secs(7));
+    view.working("a".to_owned(), None, copying(0, 0), start + secs(7));
     assert_eq!(view.timing(start + secs(9)).unwrap().elapsed, secs(2));
 }
 
@@ -1924,7 +1964,7 @@ fn the_clock_stands_while_a_job_counts_after_some_work() {
             total: 20,
             ..Counts::default()
         };
-        view.working("a".to_owned(), renames, start + secs(second));
+        view.working("a".to_owned(), None, renames, start + secs(second));
     }
     view.scanning(found(0), start + secs(10));
     assert!(!view.ticking(), "it counts");
@@ -1934,7 +1974,7 @@ fn the_clock_stands_while_a_job_counts_after_some_work() {
     view.scanning(found(5), start + secs(50));
     for second in 0..=5 {
         let counts = copying(second, second);
-        view.working("b".to_owned(), counts, start + secs(70 + second));
+        view.working("b".to_owned(), None, counts, start + secs(70 + second));
     }
     assert_eq!(view.timing(start + secs(75)).unwrap().elapsed, secs(15));
 }
@@ -1948,7 +1988,7 @@ fn jobs_without_data_show_only_their_time() {
         total: 4,
         ..Counts::default()
     };
-    view.working("a".to_owned(), counts, start);
+    view.working("a".to_owned(), None, counts, start);
     let text = draw_at(&mut view, start + secs(3_725));
     assert!(text.contains("Time 1:02:05"), "{text}");
     assert!(!text.contains("ETA"), "{text}");
@@ -2025,6 +2065,7 @@ fn pause_holds_the_clock_and_says_so_until_resume() {
     for second in 0..=5 {
         view.working(
             "a".to_owned(),
+            None,
             copying(second, second),
             start + secs(second),
         );
@@ -2033,7 +2074,7 @@ fn pause_holds_the_clock_and_says_so_until_resume() {
     view.pause(true, start + secs(5));
     assert!(!view.ticking());
     // A report on its way, and an answer, start nothing.
-    view.working("a".to_owned(), copying(6, 6), start + secs(6));
+    view.working("a".to_owned(), None, copying(6, 6), start + secs(6));
     view.ask(start + secs(7));
     view.answered(start + secs(8));
     assert!(!view.ticking());
@@ -2109,7 +2150,7 @@ fn the_list_sets_apart_what_waits_for_the_user_and_what_does_nothing() {
     view.ask(now);
     assert_eq!(state(&view), row("asking", Shade::Warning));
     view.answered(now);
-    view.working("a".to_owned(), copying(37, 37), now);
+    view.working("a".to_owned(), None, copying(37, 37), now);
     assert_eq!(state(&view), row("37%", Shade::Plain));
     view.failed(now);
     view.pause(true, now);
@@ -2136,7 +2177,7 @@ fn the_ratio_follows_bytes_or_entries() {
         total: 4,
         ..Counts::default()
     };
-    view.working(String::new(), counts, now);
+    view.working(String::new(), None, counts, now);
     assert!((view.ratio() - 0.25).abs() < f64::EPSILON);
     let counts = Counts {
         done: 1,
@@ -2146,6 +2187,6 @@ fn the_ratio_follows_bytes_or_entries() {
         bytes_copied: 3,
         ..Counts::default()
     };
-    view.working(String::new(), counts, now);
+    view.working(String::new(), None, counts, now);
     assert!((view.ratio() - 0.75).abs() < f64::EPSILON);
 }

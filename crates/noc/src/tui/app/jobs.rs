@@ -286,12 +286,18 @@ impl App {
         };
         match event {
             JobEvent::Scanning { at, found } => job.view.scanning(found, at),
-            JobEvent::Progress { current, reports } => {
+            JobEvent::Progress {
+                current,
+                target,
+                reports,
+            } => {
                 if let Some((&(at, counts), before)) = reports.split_last() {
                     for &(at, counts) in before {
                         job.view.passed(counts, at);
                     }
-                    job.view.working(location_text(&current), counts, at);
+                    let target = target.as_ref().map(location_text);
+                    job.view
+                        .working(location_text(&current), target, counts, at);
                 }
             }
             JobEvent::Exists { at, taken } => {

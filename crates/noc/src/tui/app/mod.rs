@@ -856,10 +856,15 @@ fn choices_for(completion: &mut Option<Completing>, target: Completes) -> Option
 }
 
 /// What a job does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum JobKind {
     Delete,
-    Transfer(transfer::Kind),
+    /// From the directory of its sources to its target.
+    Transfer {
+        kind: transfer::Kind,
+        from: Location,
+        to: Location,
+    },
     Checksum,
 }
 
@@ -997,7 +1002,8 @@ impl Job {
             JobKind::Delete => {
                 JobView::new(fl!("delete-title"), fl!("delete-deleting")).paced_by_entries()
             }
-            JobKind::Transfer(kind) => JobView::new(kind.title(), kind.working()),
+            JobKind::Transfer { kind, from, to } => JobView::new(kind.title(), kind.working())
+                .between(location_text(&from), location_text(&to)),
             JobKind::Checksum => JobView::new(fl!("checksum-title"), fl!("checksum-hashing")),
         };
         Self {

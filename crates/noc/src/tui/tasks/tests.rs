@@ -994,20 +994,22 @@ fn reports_of_progress_wait_for_their_batch() {
     let mut waiting = Waiting::new();
     assert_eq!(waiting.due(), None);
     // The first goes at once.
-    assert!(waiting.take(at(0), "a", counts(1)));
+    assert!(waiting.take(at(0), ("a", Some("/to/a")), counts(1)));
     let batch = vec![(at(0), counts(1))];
-    assert_eq!(waiting.send(at(0)), (None, Some(("a", batch))));
+    let at_a = ("a", Some("/to/a"));
+    assert_eq!(waiting.send(at(0)), (None, Some((at_a, batch))));
     assert_eq!(waiting.due(), None, "none waits");
     // Those that come within BATCH wait for it.
-    assert!(!waiting.take(at(5), "a", counts(2)));
-    assert!(!waiting.take(at(15), "b", counts(3)));
+    assert!(!waiting.take(at(5), ("a", Some("/to/a")), counts(2)));
+    assert!(!waiting.take(at(15), ("b", Some("/to/b")), counts(3)));
     assert_eq!(waiting.due(), Some(at(20)));
-    // One that comes after it goes with them, at its entry.
-    assert!(waiting.take(at(25), "c", counts(4)));
+    // One that comes after it goes with them, at its entry and where it goes.
+    assert!(waiting.take(at(25), ("c", Some("/to/c")), counts(4)));
     let batch = vec![(at(5), counts(2)), (at(15), counts(3)), (at(25), counts(4))];
-    assert_eq!(waiting.send(at(25)), (None, Some(("c", batch))));
+    let at_c = ("c", Some("/to/c"));
+    assert_eq!(waiting.send(at(25)), (None, Some((at_c, batch))));
     // After a quiet spell, the next goes at once.
-    assert!(waiting.take(at(100), "d", counts(5)));
+    assert!(waiting.take(at(100), ("d", Some("/to/d")), counts(5)));
 }
 
 #[test]
@@ -1035,18 +1037,20 @@ fn reports_of_counting_wait_for_their_batch_and_only_the_last_goes() {
     // Progress that comes after a count goes after it.
     assert!(!waiting.count(at(25), found(4)));
     let counts = Counts::default();
-    assert!(waiting.take(at(40), "a", counts));
+    assert!(waiting.take(at(40), ("a", None), counts));
     let batch = vec![(at(40), counts)];
     assert_eq!(
         waiting.send(at(40)),
-        (Some((at(25), found(4))), Some(("a", batch)))
+        (Some((at(25), found(4))), Some((("a", None), batch)))
     );
 }
 
-/// A report of a job's progress at `path`, with `bytes` of a thousand done.
+/// A report of a job's progress at `path`, which goes to the same in `/to`, with `bytes` of a
+/// thousand done.
 fn progress(path: &str, bytes: u64) -> Event<PathBuf> {
     Event::Progress(noc_ops::Progress {
         current: PathBuf::from(path),
+        target: Some(Path::new("/to").join(path.trim_start_matches('/'))),
         items_done: 0,
         items_total: 1,
         dirs: Some(noc_ops::Tally::default()),
@@ -1083,7 +1087,11 @@ async fn a_job_s_progress_goes_in_batches_before_what_it_reports_next() {
     let mut asked = None;
     while let Ok(Done::Job { id: 7, event }) = forwarded.try_recv() {
         match event {
-            JobEvent::Progress { current, reports } => batches.push((current, reports)),
+            JobEvent::Progress {
+                current,
+                target,
+                reports,
+            } => batches.push(((current, target), reports)),
             JobEvent::Failed { .. } => asked = Some(batches.len()),
             other => panic!("{other:?}"),
         }
@@ -1097,9 +1105,10 @@ async fn a_job_s_progress_goes_in_batches_before_what_it_reports_next() {
         .map(|batch| batch.1.len())
         .sum();
     assert_eq!(before, 1000);
+    let to = |path: &str| Some(Location::Local(PathBuf::from(path)));
     assert_eq!(
         batches.last().unwrap().0,
-        Location::Local(PathBuf::from("/g"))
+        (Location::Local(PathBuf::from("/g")), to("/to/g"))
     );
     let reports: Vec<(Instant, Counts)> =
         batches.iter().flat_map(|batch| batch.1.clone()).collect();
@@ -1107,12 +1116,10 @@ async fn a_job_s_progress_goes_in_batches_before_what_it_reports_next() {
     let expected: Vec<u64> = (1..=1000).chain([1000]).collect();
     assert_eq!(bytes, expected, "every report, in order");
     assert!(reports.array_windows().all(|[a, b]| a.0 <= b.0));
-    for (current, reports) in &batches[..batches.len() - 1] {
+    for (at, reports) in &batches[..batches.len() - 1] {
         let last = reports.last().unwrap().1.bytes_done;
-        assert_eq!(
-            *current,
-            Location::Local(PathBuf::from(format!("/f{last}")))
-        );
+        let current = Location::Local(PathBuf::from(format!("/f{last}")));
+        assert_eq!(*at, (current, to(&format!("/to/f{last}"))));
     }
 }
 

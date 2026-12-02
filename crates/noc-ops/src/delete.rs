@@ -171,6 +171,7 @@ async fn remove<V: Vfs>(
         if removed {
             reporter.report(Event::Progress(Progress {
                 current: item.path.clone(),
+                target: None,
                 items_done: outcome.done + outcome.skipped,
                 items_total: total,
                 dirs: Some(dirs),

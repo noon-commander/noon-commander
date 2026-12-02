@@ -573,12 +573,29 @@ fn jobs_wait_their_turn() {
     app.handle(action(Action::Confirm));
     assert!(screen(&mut app).contains(" 2 jobs 0% "));
 
-    // A third waits too; Abort takes it away at once, as it has not started.
+    // A third waits too; Abort asks first, as it does of one that runs: No lets it wait, and Yes
+    // takes it away.
     app.handle(action(Action::Delete));
     assert!(app.handle(action(Action::Confirm)).is_empty());
     app.handle(action(Action::Cancel));
+    let text = screen_of(&mut app, 12);
+    assert!(text.contains("It has not started yet."), "{text}");
+    assert!(text.contains("[ Yes ] { No }"), "{text}");
+    app.handle(action(Action::Confirm));
+    assert_eq!(app.jobs.len(), 3);
+    assert!(app.in_front().is_some(), "its window is back");
+    app.handle(action(Action::Cancel));
+    app.handle(Resolved::Hotkey('y'));
     assert_eq!(app.context(), Context::Panel);
     assert_eq!(app.jobs.len(), 2);
+
+    // Abort of the second, which waits, asks again once it starts, about one that runs, with
+    // No as the default again.
+    app.handle(action(Action::Jobs));
+    app.handle(action(Action::Down));
+    app.handle(Resolved::Hotkey('a'));
+    assert!(screen_of(&mut app, 12).contains("It has not started yet."));
+    app.handle(action(Action::Left));
 
     // When the first ends, the second starts.
     let effects = app.job_event(first, JobEvent::Finished { complete: true });
@@ -586,6 +603,11 @@ fn jobs_wait_their_turn() {
     assert_eq!(started.len(), 1, "{effects:?}");
     let (second, targets) = &started[0];
     assert_eq!(targets, &[local("/srv/right")]);
+    let text = screen_of(&mut app, 12);
+    assert!(text.contains("What it has done is not undone."), "{text}");
+    assert!(text.contains("[ Yes ] { No }"), "{text}");
+    app.handle(action(Action::Confirm));
+    assert!(!app.jobs[0].cancel.is_cancelled(), "No lets it go on");
     let effects = app.job_event(*second, JobEvent::Finished { complete: true });
     assert_eq!(deletes(&effects), [] as [(u64, Vec<Location>); 0]);
     assert!(app.jobs.is_empty());
@@ -648,14 +670,15 @@ fn ctrl_x_j_lists_the_jobs_to_show_or_abort() {
     assert!(!held(&app, first));
     assert!(screen_of(&mut app, 12).contains("[ Pause ]"));
 
-    // Abort takes the waiting one away at once, and asks before it stops the running one.
+    // Abort asks before it takes the waiting one away, as before it stops the running one.
     // Right leaves the rows for Show, then goes to Pause and to Abort: `3l` goes there, as the
     // dialog counts the moves.
     keys(&mut app, &["j", "3", "l", "enter"]);
+    assert!(screen_of(&mut app, 12).contains("It has not started yet."));
+    app.handle(Resolved::Hotkey('y'));
     assert_eq!(app.jobs.len(), 1);
-    assert!(app.dialogs.is_empty(), "nothing to lose, no question");
     app.handle(action(Action::Confirm));
-    assert!(screen_of(&mut app, 12).contains("Abort the job?"));
+    assert!(screen_of(&mut app, 12).contains("What it has done is not undone."));
     app.handle(Resolved::Hotkey('y'));
     assert!(cancel.is_cancelled());
     // Aborting, it has no Pause, and the focus stays on Abort.

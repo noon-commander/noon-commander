@@ -13,7 +13,7 @@ The failure of a job and the question about a taken name end in Abort too, which
 ## Decision
 
 - **Abort of a job that runs asks first**, in the window of the job and in the list of jobs, whether by the button, a key, or the mouse: the job's title, `Abort the job? What it has done is not undone.`, and Yes and No, No the default, in the colors of warnings (`Purpose::Abort`). Yes aborts it; No, as Esc, lets it go on.
-- **A job that waits its turn goes at once**, as it has done nothing. One that is aborting already asks nothing more.
+- **A job that waits its turn goes at once**, as it has done nothing. One that is aborting already asks nothing more. [ADR 0108](0108-a-job-that-waits-asks-too.md) has a job that waits ask too.
 - **A job that ends takes the question with it**, as it does its other questions.
 - **The questions of a job stay as they are**: Abort in a failure or a taken name answers at once.
 

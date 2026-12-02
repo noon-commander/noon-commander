@@ -83,24 +83,17 @@ impl App {
     }
 
     /// Asks before Abort stops the job `id`, with No as the default, so that a stray Esc or
-    /// `q` does not throw its work away (ADR 0102). One that waits goes at once, as it has
-    /// done nothing; one already aborting is left as it is.
+    /// `q` does not throw its work away, nor a job that waits its turn (ADR 0102, ADR 0108);
+    /// one already aborting is left as it is.
     fn ask_abort(&mut self, id: u64) {
         let Some(job) = self.jobs.iter().find(|job| job.id == id) else {
             return;
         };
-        if job.queued.is_some() {
-            self.abort_job(id);
-            return;
-        }
         if job.cancel.is_cancelled() {
             return;
         }
-        let buttons = vec![Button::Yes, Button::No];
-        let message = fl!("job-abort-ask");
-        let dialog = Dialog::question(job.view.title(), &message, buttons, 1, Tone::Warning);
         self.dialogs.push_front(Open {
-            dialog,
+            dialog: abort_question(job),
             purpose: Purpose::Abort { job: id },
         });
     }
@@ -234,7 +227,8 @@ impl App {
         Vec::new()
     }
 
-    /// Starts the jobs that wait, the oldest first, as far as `transfer.parallel_jobs` allows.
+    /// Starts the jobs that wait, the oldest first, as far as `transfer.parallel_jobs` allows;
+    /// Abort, if it asks about one of them, asks again about a job that runs, with No.
     pub(super) fn start_queued(&mut self) -> Vec<Effect> {
         let mut running = self.jobs.iter().filter(|job| job.queued.is_none()).count();
         let mut effects = Vec::new();
@@ -246,6 +240,11 @@ impl App {
                 job.view.scanning(0, Instant::now());
                 effects.push(effect);
                 running += 1;
+                for open in &mut self.dialogs {
+                    if matches!(open.purpose, Purpose::Abort { job: asked } if asked == job.id) {
+                        open.dialog = abort_question(job);
+                    }
+                }
             }
         }
         effects
@@ -521,6 +520,18 @@ impl App {
             job.cancel.cancel();
         }
     }
+}
+
+/// The question before Abort stops `job`, under its title, with Yes and No, No the default:
+/// whether it has started tells what is lost.
+fn abort_question(job: &Job) -> Dialog {
+    let message = if job.queued.is_some() {
+        fl!("job-abort-ask-waiting")
+    } else {
+        fl!("job-abort-ask")
+    };
+    let buttons = vec![Button::Yes, Button::No];
+    Dialog::question(job.view.title(), &message, buttons, 1, Tone::Warning)
 }
 
 /// What a job could not do, over the path it could not do it to.

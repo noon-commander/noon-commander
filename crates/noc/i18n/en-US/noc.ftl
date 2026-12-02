@@ -1199,6 +1199,9 @@ job-aborting = Aborting…
 # Abort, or Esc, in the window of a running job or the list of jobs, under the job's title: Yes
 # aborts it, No, the default, lets it go on.
 job-abort-ask = Abort the job? What it has done is not undone.
+# The same, for a job that waits for other jobs to finish: Yes takes it away, No, the default,
+# lets it wait. Once it starts, the question above takes its place.
+job-abort-ask-waiting = Abort the job? It has not started yet.
 # In place of what the job does while it waits for a host whose connection was lost.
 job-away = Waiting for { $host } to connect…
 # In place of what the job does while the SFTP server of a host it works on has sent nothing

@@ -53,6 +53,15 @@ pub(crate) fn gauge(ratio: f64, width: usize, theme: &Theme) -> Line<'static> {
     Line::from(vec![Span::styled(text, theme.gauge), Span::raw(percent)])
 }
 
+/// The gauge of what stands still where it is, as a paused job: as [`gauge`], faint.
+pub(crate) fn still_gauge(ratio: f64, width: usize, theme: &Theme) -> Line<'static> {
+    let mut line = gauge(ratio, width, theme);
+    for span in &mut line.spans {
+        span.style = theme.disabled;
+    }
+    line
+}
+
 /// The gauge of what does not know yet how far it is: a faint bar of `width` cells, with no
 /// percentage, over which a `shine`, if any, the one of the skeleton of rows, runs to and fro.
 pub(crate) fn unknown_gauge(width: u16, shine: Option<Shine<'_>>, theme: &Theme) -> Line<'static> {

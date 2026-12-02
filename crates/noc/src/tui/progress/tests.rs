@@ -156,6 +156,12 @@ fn shows_counting_then_progress() {
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
     view.wait();
     assert!(draw(&mut view).contains("Waiting for other jobs"));
+    let style = style_of(&mut view, Instant::now(), "Waiting for other jobs");
+    assert_eq!(
+        style.fg,
+        mc_colors().disabled.fg,
+        "faint, as it does nothing"
+    );
     assert!(view.ratio() < f64::EPSILON);
     assert!(!view.ticking(), "nothing to time yet");
 }
@@ -451,7 +457,9 @@ fn a_host_that_says_nothing_shows_with_its_time_in_place_of_what_the_job_does() 
     );
     view.abort();
     assert!(draw_at(&mut view, at(9_000)).contains("Aborting"));
-    assert_ne!(style_of(&mut view, at(9_000), "Aborting").fg, warning);
+    // What does nothing and asks nothing is faint.
+    let faint = mc_colors().disabled.fg;
+    assert_eq!(style_of(&mut view, at(9_000), "Aborting").fg, faint);
     assert_eq!(view.summary(at(9_000)).shade, Shade::Faint);
 
     // The speed and the time left are unknown at once, before the job would stand still.
@@ -1900,13 +1908,19 @@ fn pause_holds_the_clock_and_says_so_until_resume() {
     assert!(!view.ticking());
     let text = draw_at(&mut view, start + secs(65));
     assert!(
-        text.contains("Paused") && !text.contains("Copying"),
+        text.contains("Paused for 1:00") && !text.contains("Copying"),
         "{text}"
     );
-    // It stands out, as what is wrong with a host does.
+    // It stands out, as what is wrong with a host does, and its gauge is faint.
     let style = style_of(&mut view, start + secs(65), "Paused");
     assert_eq!(style.fg, mc_colors().dialog_warning_text.fg);
     assert!(style.add_modifier.contains(Modifier::BOLD));
+    let faint = mc_colors().disabled.fg;
+    assert_eq!(style_of(&mut view, start + secs(65), "█").fg, faint);
+    assert_eq!(style_of(&mut view, start + secs(65), " 6%").fg, faint);
+    // Its time runs on its own seconds, while that of the job stands.
+    let later = start + secs(65) + Duration::from_millis(200);
+    assert_eq!(view.next_tick(later), Some(start + secs(65) + secs(1) / 2));
     assert!(
         text.contains("{ Background } [ Resume ] [ Abort ]"),
         "{text}"
@@ -1922,7 +1936,22 @@ fn pause_holds_the_clock_and_says_so_until_resume() {
     view.pause(false, start + secs(65));
     assert!(view.ticking());
     assert_eq!(view.timing(start + secs(67)).unwrap().elapsed, secs(7));
-    assert!(draw_at(&mut view, start + secs(67)).contains("Copying"));
+    let text = draw_at(&mut view, start + secs(67));
+    assert!(
+        text.contains("Copying") && text.contains("[ Pause ]"),
+        "{text}"
+    );
+    assert_ne!(style_of(&mut view, start + secs(67), "█").fg, faint);
+
+    // While it aborts, a pause would do nothing: Pause goes, and Resume too.
+    for paused in [false, true] {
+        view.pause(paused, start + secs(67));
+        view.abort();
+        let text = draw_at(&mut view, start + secs(67));
+        assert!(text.contains("{ Background } [ Abort ]"), "{text}");
+        assert_eq!(hotkey(&mut view, 'p'), None);
+        assert_eq!(hotkey(&mut view, 'r'), None);
+    }
 
     // While it counts, a pause leaves the gauge still.
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());

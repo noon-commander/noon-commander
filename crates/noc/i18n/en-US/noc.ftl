@@ -1217,8 +1217,9 @@ job-speed = { $size }/s
 job-percent = { $percent }%
 # While a job waits for others to finish, as transfer.parallel_jobs allows.
 job-waiting = Waiting for other jobs to finish…
-# In place of what the job does while Pause holds it, until Resume.
-job-paused = Paused
+# In place of what the job does while Pause holds it, until Resume: for how long, as M:SS or
+# H:MM:SS, which runs.
+job-paused = Paused for { $time }
 
 ## The list of jobs, f j (src/tui/jobs), as mc's Background jobs. Prefix: jobs-.
 
@@ -1250,6 +1251,17 @@ jobs-running = { $count ->
         [one] { $count } job
        *[other] { $count } jobs
     } { $percent }%
+# After jobs-running, while jobs in the background wait for the user or a host: how many of
+# them wait for the most pressing of what they wait for, in the words of the list of jobs;
+# $state is away, quiet, asking, or paused.
+jobs-awaits = { $state ->
+        [away] { $count } offline
+        [quiet] { $count } no answer
+        [asking] { $count } asking
+       *[paused] { $count } paused
+    }
+# Both, which then stand out in bold and the colors of warnings.
+jobs-running-awaits = { $running }, { $awaits }
 # F10 and Z Z.
 quit-title = Quit
 quit-ask = Quit Noon Commander?

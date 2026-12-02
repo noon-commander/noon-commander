@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A click on the jobs in the top right corner opens the list of background jobs, as `f j` does.
 - Pause in the window of a job holds it between two chunks or two entries, and Resume lets it go on; meanwhile the window says `Paused`, the list of jobs `paused`, both in the colors of warnings, and its time, speed, and time left stand ([ADR 0104](docs/adr/0104-pause-holds-a-job-between-its-steps.md)).
 - The list of jobs (`f j`) says `asking` for a job whose question waits for an answer, where it said how far the job was; `waiting` and `aborting` are faint there, as they ask nothing ([ADR 0105](docs/adr/0105-the-states-of-jobs-stand-out-by-what-they-ask.md)).
+- The window of a job says how long it has been paused, `Paused for 1:20`, with its gauge faint; `Waiting for other jobs to finish…` and `Aborting…` are faint, and Pause goes while the job aborts. The jobs in the top right corner say how many of them wait for the user or a host, `2 jobs 37%, 1 asking`, in the colors of warnings ([ADR 0106](docs/adr/0106-the-window-and-the-corner-speak-as-the-list-of-jobs.md)).
 - Ctrl+g in a panel says where it is on the line of the mode, as vim's: its directory, the row under the cursor of the rows, and how far down (`"~/src" 5/42 11%`); after a count, the whole path, without `~`.
 
 ### Changed

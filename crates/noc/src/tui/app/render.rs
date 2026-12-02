@@ -21,6 +21,7 @@ use crate::tui::jump::JumpMenu;
 use crate::tui::keymap::{Action, Context, Mode};
 use crate::tui::menu::LocationMenu;
 use crate::tui::panel::{HostState, Panel, View};
+use crate::tui::progress::Awaits;
 use crate::tui::pulldown::{self};
 use crate::tui::reading::Reading;
 use crate::tui::spinner::{self, Spin, Wait};
@@ -472,9 +473,10 @@ impl App {
         })
     }
 
-    /// What the corner shows of the jobs in the background: how many, and how far they are
-    /// together, in percent; nothing without any, or while the viewer covers the panels.
-    pub(super) fn corner(&self) -> Option<(usize, u64)> {
+    /// What the corner shows of the jobs in the background: how many, how far they are
+    /// together, in percent, and what the most pressing of those that wait for the user or a
+    /// host waits for; nothing without any, or while the viewer covers the panels.
+    pub(super) fn corner(&self) -> Option<Corner> {
         if self.viewing.is_some() {
             return None;
         }
@@ -490,21 +492,51 @@ impl App {
             reason = "a few jobs, each at 0 to 1"
         )]
         let percent = (ratio / behind.len() as f64 * 100.0).round() as u64;
-        Some((behind.len(), percent))
+        let now = Instant::now();
+        let waits: Vec<Awaits> = behind
+            .iter()
+            .filter_map(|job| job.view.awaits(now))
+            .collect();
+        let awaits = waits.iter().min().map(|&most| {
+            let count = waits.iter().filter(|&&awaits| awaits == most).count();
+            (most, count)
+        });
+        Some(Corner {
+            count: behind.len(),
+            percent,
+            awaits,
+        })
     }
 
     /// The jobs in the background at the top right of `area`, where Far has its clock: how
-    /// many, and how far they are together. Returns where it drew them.
+    /// many, and how far they are together; and how many wait for the user or a host, and for
+    /// what, in bold and the colors of warnings. Returns where it drew them.
     fn render_jobs(&self, frame: &mut Frame<'_>, area: Rect) -> Option<Rect> {
-        let (count, percent) = self.corner()?;
-        let text = format!(
-            " {} ",
-            fl!("jobs-running", count = count, percent = percent)
+        let corner = self.corner()?;
+        let running = fl!(
+            "jobs-running",
+            count = corner.count,
+            percent = corner.percent
         );
+        let (text, styles) = match corner.awaits {
+            None => {
+                let styles = (self.theme.panel_title_active, self.theme.truncated_cursor);
+                (running, styles)
+            }
+            Some((awaits, count)) => {
+                let awaits = fl!("jobs-awaits", state = awaits.key(), count = count);
+                let text = fl!("jobs-running-awaits", running = running, awaits = awaits);
+                let styles = (
+                    self.theme.warning_title.bold(),
+                    self.theme.truncated_warning,
+                );
+                (text, styles)
+            }
+        };
+        let text = format!(" {text} ");
         // Inside the corner of the right panel's frame.
         let room = usize::from(area.width.saturating_sub(2));
         let width = cells::width(&text).min(room);
-        let styles = (self.theme.panel_title_active, self.theme.truncated_cursor);
         let text = cells::fit(&text, width, Align::Left, styles, self.theme.glyphs.marks);
         let width = u16::try_from(width).unwrap_or(0);
         let x = area.right().saturating_sub(width + 1);
@@ -837,4 +869,15 @@ fn render_side(
         }
         None => Vec::new(),
     }
+}
+
+/// What the corner shows of the jobs in the background.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Corner {
+    count: usize,
+    /// How far they are together.
+    percent: u64,
+    /// What the most pressing of those that wait for the user or a host waits for, and how
+    /// many wait for it.
+    awaits: Option<(Awaits, usize)>,
 }

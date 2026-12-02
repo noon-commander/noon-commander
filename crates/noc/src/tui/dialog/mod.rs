@@ -205,6 +205,9 @@ pub(crate) enum Text {
     /// A line as [`Text::Line`], in bold and the color of what warns, such as that a host does
     /// not answer.
     Warning(String),
+    /// A line as [`Text::Line`], faint, for what does nothing and asks nothing, such as that a
+    /// job waits its turn.
+    Faint(String),
     /// Text that wraps at its blanks as the message does, such as why something failed.
     Wrap(String),
     /// A label and its value, in bold after it, such as the code of a failure.
@@ -218,6 +221,9 @@ pub(crate) enum Text {
     /// that is not known, a faint bar that the shine its owner gives crosses
     /// ([`Dialog::render_shining`]).
     Gauge(Option<(u64, u64)>),
+    /// A gauge of `done` of `total`, as [`Text::Gauge`], faint, for what stands still where it
+    /// is, such as a paused job.
+    StillGauge(u64, u64),
 }
 
 /// Something that went wrong, as a dialog shows it: what could not be done, what it was done

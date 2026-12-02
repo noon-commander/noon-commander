@@ -14,7 +14,7 @@ use crate::tui::spinner::{Shine, Spin};
 use crate::tui::theme::Theme;
 use crate::tui::window::{
     self, Colors, button_line, button_spots, draw_box, draw_separator, draw_title_dots, gauge,
-    ratio, right_frame, unknown_gauge,
+    ratio, right_frame, still_gauge, unknown_gauge,
 };
 
 use super::{
@@ -229,9 +229,11 @@ impl Dialog {
                 }
                 Text::Line(_)
                 | Text::Warning(_)
+                | Text::Faint(_)
                 | Text::Pair { .. }
                 | Text::Verdict { .. }
-                | Text::Gauge(_) => 1,
+                | Text::Gauge(_)
+                | Text::StillGauge(..) => 1,
             },
             Part::Picker => picker,
             Part::ComboBox(_)
@@ -251,24 +253,16 @@ impl Dialog {
         (colors, theme): (Colors, &Theme),
         shine: Option<Shine<'_>>,
     ) -> Vec<Line<'static>> {
+        let (body, mark) = colors.body_styles();
+        let line = |text: &str, body| {
+            let marks = theme.glyphs.marks;
+            let cut = cells::fit(text, width, cells::Align::Left, (body, mark), marks);
+            vec![Line::from(cut)]
+        };
         match &self.texts[index] {
-            Text::Line(text) => {
-                let marks = theme.glyphs.marks;
-                let cut = cells::fit(text, width, cells::Align::Left, colors.body_styles(), marks);
-                vec![Line::from(cut)]
-            }
-            Text::Warning(text) => {
-                let (body, mark) = colors.body_styles();
-                let styles = (body.patch(theme.dialog_warning_text).bold(), mark);
-                let marks = theme.glyphs.marks;
-                vec![Line::from(cells::fit(
-                    text,
-                    width,
-                    cells::Align::Left,
-                    styles,
-                    marks,
-                ))]
-            }
+            Text::Line(text) => line(text, body),
+            Text::Warning(text) => line(text, body.patch(theme.dialog_warning_text).bold()),
+            Text::Faint(text) => line(text, body.patch(theme.disabled)),
             Text::Pair { label, value } => {
                 let value = Span::styled(format!(" {value}"), colors.body.bold());
                 let line = Line::from(vec![Span::styled(label.clone(), colors.body), value]);
@@ -291,6 +285,7 @@ impl Dialog {
                 ))]
             }
             &Text::Gauge(Some((done, total))) => vec![gauge(ratio(done, total), width, theme)],
+            &Text::StillGauge(done, total) => vec![still_gauge(ratio(done, total), width, theme)],
             Text::Gauge(None) => {
                 let width = u16::try_from(width).unwrap_or(u16::MAX);
                 vec![unknown_gauge(width, shine, theme)]

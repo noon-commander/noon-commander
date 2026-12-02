@@ -143,6 +143,43 @@ fn pause_holds_a_job_and_resume_lets_it_go_on() {
     app.handle(Resolved::Hotkey('r'));
     assert!(!*pause.borrow());
     assert!(screen_of(&mut app, 12).contains("[ Pause ]"));
+
+    // Behind the panels, the corner says so, and stands out.
+    app.handle(Resolved::Hotkey('p'));
+    app.handle(Resolved::Hotkey('b'));
+    assert_eq!(app.context(), Context::Panel);
+    assert!(screen(&mut app).contains(" 1 job 0%, 1 paused "));
+    let colors = |style: ratatui::style::Style| (style.fg, style.bg);
+    let style = style_of(&mut app, "1 job 0%, 1 paused");
+    assert_eq!(colors(style), colors(app.theme.warning_title));
+    assert!(style.add_modifier.contains(ratatui::style::Modifier::BOLD));
+    app.handle(action(Action::Jobs));
+    app.handle(Resolved::Hotkey('s'));
+    app.handle(Resolved::Hotkey('r'));
+    app.handle(Resolved::Hotkey('b'));
+    assert!(screen(&mut app).contains(" 1 job 0% "));
+    let style = style_of(&mut app, "1 job 0%");
+    assert_eq!(colors(style), colors(app.theme.panel_title_active));
+}
+
+/// The style of the first cell of `text` on the screen drawn now.
+fn style_of(app: &mut App, text: &str) -> ratatui::style::Style {
+    let mut terminal = Terminal::new(TestBackend::new(160, 9)).unwrap();
+    terminal
+        .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    for y in 0..buffer.area.height {
+        let cells: Vec<&str> = (0..buffer.area.width)
+            .map(|x| buffer[(x, y)].symbol())
+            .collect();
+        let line = cells.concat();
+        if let Some(at) = line.find(text) {
+            let x = u16::try_from(line[..at].chars().count()).unwrap();
+            return buffer[(x, y)].style();
+        }
+    }
+    panic!("{text:?} not drawn");
 }
 
 #[test]
@@ -166,8 +203,10 @@ fn a_job_behind_the_panels_that_asks_says_so_in_the_list() {
     let (reply, _decision) = oneshot::channel();
     app.job_event(id, failed(local("/srv/left/b"), "busy".to_owned(), reply));
     assert_eq!(state(&app), ("asking".to_owned(), Shade::Warning));
+    assert!(screen(&mut app).contains(" 1 job 50%, 1 asking "));
     app.handle(Resolved::Hotkey('s'));
     assert_eq!(state(&app), ("50%".to_owned(), Shade::Plain), "answered");
+    assert!(screen(&mut app).contains(" 1 job 50% "));
 }
 
 #[test]

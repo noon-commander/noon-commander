@@ -27,6 +27,7 @@ mod menu;
 mod mouse;
 mod output;
 mod panel;
+mod parked;
 mod pattern;
 mod picker;
 mod places;
@@ -67,9 +68,9 @@ use jiff::tz::TimeZone;
 use noc_locale::Formats;
 use noc_tools::ToolError;
 use noc_tools::editor::Editor;
-use ratatui::backend::{Backend as _, ClearType};
+use ratatui::Terminal;
+use ratatui::backend::{Backend as _, ClearType, CrosstermBackend};
 use ratatui::widgets::Clear;
-use ratatui::{DefaultTerminal, Frame};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::mpsc;
 
@@ -79,6 +80,7 @@ use dialog::Problem;
 use help::{About, Files};
 use keymap::{KeyState, Keyboard, Keymap, Mode};
 use mouse::{Clicks, Press};
+use parked::Parked;
 use tasks::{Done, Tasks};
 use told::Told;
 
@@ -89,6 +91,9 @@ use crate::logging::Failure;
 
 pub(crate) use places::read_volumes;
 pub(crate) use theme::ColorDepth;
+
+/// The terminal the TUI draws on.
+type Tty = Terminal<Parked<CrosstermBackend<io::Stdout>>>;
 
 /// Whether `name` is a built-in theme, for `ui.theme`; and the names there are.
 pub(crate) fn is_valid_theme(name: &str) -> bool {
@@ -345,7 +350,7 @@ pub(crate) async fn run(
     // Reads the macOS version or the Linux distribution, for the About page of the help.
     let system = tokio::task::spawn_blocking(System::current).await?;
     let restore = Restore::default();
-    let mut terminal = ratatui::try_init()?;
+    let mut terminal = take_terminal()?;
     release_mouse_on_panic();
     // A terminal that goes away before it answers leaves the reader that waits for the answer
     // spinning at the end of its input, for good (crossterm-rs/crossterm#793); it is left
@@ -408,7 +413,7 @@ pub(crate) async fn run(
         app.set_hints(&keys);
         if !std::mem::take(&mut idle) {
             app.frame_for_time(!std::mem::take(&mut news));
-            if let Err(error) = draw_whole(&mut terminal, |frame| app.render(frame, now, &tz)) {
+            if let Err(error) = draw_whole(&mut terminal, &mut app, (now, &tz)) {
                 break Err(error.into());
             }
             drawn = now;
@@ -453,7 +458,7 @@ pub(crate) async fn run(
 /// Gives the terminal back first, so a slow shutdown does not look like a hang; then stops the
 /// jobs, which clean up before the connections go.
 async fn shut_down(
-    (terminal, restore, asked): (DefaultTerminal, Restore, &mut Asked),
+    (terminal, restore, asked): (Tty, Restore, &mut Asked),
     app: &mut App,
     mut tasks: Tasks,
 ) {
@@ -466,10 +471,18 @@ async fn shut_down(
     tasks.shutdown().await;
 }
 
+/// Puts the terminal in raw mode on the alternate screen, as `ratatui::try_init` does, for a
+/// backend of our own; [`Restore`] and the hook of [`release_mouse_on_panic`] take it back.
+fn take_terminal() -> io::Result<Tty> {
+    crossterm::terminal::enable_raw_mode()?;
+    crossterm::execute!(io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
+    Terminal::new(Parked::new(CrosstermBackend::new(io::stdout())))
+}
+
 /// Drops `terminal`, which shows the cursor again. Where the terminal went away, ratatui's drop
 /// prints that it could not to stderr, the same terminal, and printing there panics; so then the
 /// terminal goes without its drop.
-fn give_back(mut terminal: DefaultTerminal) {
+fn give_back(mut terminal: Tty) {
     if terminal.show_cursor().is_err() {
         std::mem::forget(terminal);
     }
@@ -573,7 +586,7 @@ async fn edit(
 /// terminal came back, and then all be counted at once. The rest of what background work sends
 /// waits, in the order it came, until the app has taken the program's end.
 async fn hand_over(
-    (terminal, asked, told): (&mut DefaultTerminal, &mut Asked, &mut Told),
+    (terminal, asked, told): (&mut Tty, &mut Asked, &mut Told),
     events: EventStream,
     (app, tasks, done): (&mut App, &mut Tasks, &mut mpsc::UnboundedReceiver<Done>),
     handover: Handover,
@@ -678,7 +691,7 @@ async fn meanwhile<T, R>(
 
 /// Hands the terminal over to another program as the shell has it: with the cursor and the
 /// mouse, on the main screen, and out of raw mode.
-fn suspend(terminal: &mut DefaultTerminal, modes: Modes) -> io::Result<()> {
+fn suspend(terminal: &mut Tty, modes: Modes) -> io::Result<()> {
     modes.leave()?;
     capture_mouse(false)?;
     terminal.show_cursor()?;
@@ -688,7 +701,7 @@ fn suspend(terminal: &mut DefaultTerminal, modes: Modes) -> io::Result<()> {
 
 /// Takes the terminal back after a program had it: raw mode, the alternate screen, and a
 /// full redraw; the next draw hides the cursor.
-fn resume(terminal: &mut DefaultTerminal, modes: Modes) -> io::Result<()> {
+fn resume(terminal: &mut Tty, modes: Modes) -> io::Result<()> {
     crossterm::terminal::enable_raw_mode()?;
     crossterm::execute!(io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
     modes.enter()?;
@@ -795,11 +808,7 @@ fn take_requests(app: &mut App, tasks: &mut Tasks) {
 /// the mouse or releasing it, as `ui.mouse` says, the window's title, as `ui.terminal_title`
 /// says, and the shape of the cursor, a bar in Insert mode and a block in the others, as vim
 /// has it in terminals that can.
-fn take_terminal_requests(
-    terminal: &mut DefaultTerminal,
-    app: &mut App,
-    asked: &mut Asked,
-) -> io::Result<()> {
+fn take_terminal_requests(terminal: &mut Tty, app: &mut App, asked: &mut Asked) -> io::Result<()> {
     if app.take_redraw() {
         repaint(terminal)?;
     }
@@ -884,16 +893,17 @@ fn take_mouse(
     true
 }
 
-/// Releases the mouse and the modes on a panic: the hook of `ratatui::try_init`, which this
-/// one calls, restores the terminal but leaves them on. A panic in the middle of a frame would
-/// also leave the terminal holding back what it shows, until it gives up waiting. All are
-/// harmless to turn off when they are not on.
+/// Releases the mouse and the modes on a panic, and leaves raw mode and the alternate screen,
+/// before the hook that was there. A panic in the middle of a frame would also leave the
+/// terminal holding back what it shows, until it gives up waiting. All are harmless to turn off
+/// when they are not on.
 fn release_mouse_on_panic() {
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = crossterm::execute!(io::stdout(), EndSynchronizedUpdate);
         let _ = capture_mouse(false);
         let _ = Modes { keyboard: true }.leave();
+        let _ = ratatui::try_restore();
         hook(info);
     }));
 }
@@ -907,23 +917,26 @@ fn capture_mouse(on: bool) -> io::Result<()> {
     }
 }
 
-/// Draws a frame between the marks of synchronized output, so that the terminal shows it whole.
-/// Without them the cursor of a field shows on its way through the cells that change, such as
-/// those a shine crosses every 40 ms, before it is put back. Terminals that do not know the
-/// marks ignore them. The first mark is only queued: it leaves with the frame, in one write.
+/// Draws a frame of `app` as of `now` between the marks of synchronized output, so that the
+/// terminal shows it whole. Without them the cursor of a field shows on its way through the
+/// cells that change, such as those a shine crosses every 40 ms, before it is put back.
+/// Terminals that do not know the marks ignore them. The first mark is only queued: it leaves
+/// with the frame, in one write. A frame that hides the cursor leaves it where the app says.
 fn draw_whole(
-    terminal: &mut DefaultTerminal,
-    render: impl FnOnce(&mut Frame<'_>),
+    terminal: &mut Tty,
+    app: &mut App,
+    (now, tz): (Instant, &TimeZone),
 ) -> io::Result<()> {
     crossterm::queue!(terminal.backend_mut(), BeginSynchronizedUpdate)?;
-    let drawn = terminal.draw(render).map(drop);
+    let drawn = terminal.draw(|frame| app.render(frame, now, tz)).map(drop);
+    let parked = drawn.and_then(|()| terminal.backend_mut().park(app.park()));
     crossterm::execute!(terminal.backend_mut(), EndSynchronizedUpdate)?;
-    drawn
+    parked
 }
 
 /// Makes the next draw write every cell. Unlike `Terminal::clear`, this does not ask the
 /// terminal for the cursor position, which fails where no answer comes.
-fn repaint(terminal: &mut DefaultTerminal) -> io::Result<()> {
+fn repaint(terminal: &mut Tty) -> io::Result<()> {
     terminal.backend_mut().clear_region(ClearType::All)?;
     terminal.draw(|frame| frame.render_widget(Clear, frame.area()))?;
     Ok(())
@@ -932,7 +945,7 @@ fn repaint(terminal: &mut DefaultTerminal) -> io::Result<()> {
 /// Asks the terminal to put `text` on the system clipboard with OSC 52 (ADR 0008). Nothing
 /// tells whether it did: terminals that do not know the sequence, or do not allow it, ignore
 /// it.
-fn copy_to_clipboard(terminal: &mut DefaultTerminal, text: &str) -> io::Result<()> {
+fn copy_to_clipboard(terminal: &mut Tty, text: &str) -> io::Result<()> {
     use crossterm::clipboard::CopyToClipboard;
 
     crossterm::execute!(
@@ -1019,7 +1032,7 @@ impl Pace {
 }
 
 /// Releases the mouse and leaves raw mode and the alternate screen however [`run`] ends.
-/// Panics are covered by the hook that `ratatui::try_init` installs, and the one around it.
+/// Panics are covered by the hook of [`release_mouse_on_panic`].
 #[derive(Default)]
 struct Restore {
     /// The modes the terminal is in.

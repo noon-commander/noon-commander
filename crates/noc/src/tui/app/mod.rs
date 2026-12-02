@@ -14,7 +14,7 @@ use noc_ops::{Algorithm, Conflict, CopyOptions, Resolution, Sum};
 use noc_vfs::{DirEntry, Location, RemotePath, Volume};
 use noc_viewer::{Command as ViewerCommand, Styles as ViewerStyles, Viewer, Want};
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -1347,6 +1347,9 @@ pub(crate) struct App {
     registers: Registers,
     /// Where the last render drew what the mouse can press.
     spots: Spots,
+    /// Where the last render leaves the cursor if it hides it: after the mode, or the message
+    /// in its place, as the line above the F-key bar shows them.
+    park: Position,
     /// What was in front after the last click, if that click left it there: a double click
     /// counts only then.
     clicked: Option<Front>,
@@ -1523,6 +1526,7 @@ impl App {
             extra: Extra::default(),
             registers: Registers::default(),
             spots: Spots::default(),
+            park: Position::ORIGIN,
             clicked: None,
             grab: None,
             frames: render::Frames::default(),

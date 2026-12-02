@@ -8,7 +8,7 @@ use jiff::tz::TimeZone;
 use noc_config::{MenuBar, TabBar};
 use ratatui::Frame;
 use ratatui::buffer::{Buffer, Cell};
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
@@ -239,6 +239,12 @@ impl App {
         if let Some(hints) = &self.hints {
             which_key::render(frame, panels, hints, &self.theme);
         }
+    }
+
+    /// Where the last render leaves the cursor if it hides it: after the mode, where macOS then
+    /// shows the indicator of the input source.
+    pub(crate) fn park(&self) -> Position {
+        self.park
     }
 
     /// The spinners as of `at`, counted from the first frame drawn.
@@ -579,7 +585,7 @@ impl App {
                 let panel = self.panel(self.active);
                 self.spots.search = panel.render_search(frame, area, &self.theme);
             }
-            _ => self.render_mode(frame, area),
+            _ => self.park = self.render_mode(frame, area),
         }
     }
 
@@ -622,10 +628,11 @@ impl App {
     }
 
     /// The mode and the window that has the keys on the left of `area`, and on the right what
-    /// the pending command has typed, as vim's `showcmd` shows it, then who is where.
-    fn render_mode(&self, frame: &mut Frame<'_>, area: Rect) {
+    /// the pending command has typed, as vim's `showcmd` shows it, then who is where. Returns
+    /// the cell after the mode, or the message, as far as it shows.
+    fn render_mode(&self, frame: &mut Frame<'_>, area: Rect) -> Position {
         if area.is_empty() {
-            return;
+            return area.as_position();
         }
         let editor = self.focused_editor();
         let mut typed = format!(
@@ -689,6 +696,8 @@ impl App {
         };
         let typed_area = Rect::new(x, area.y, u16::try_from(shown).unwrap_or(0), 1);
         frame.render_widget(Line::raw(typed), typed_area);
+        let after = u16::try_from(left_width.min(room)).unwrap_or(0);
+        Position::new(area.x + after, area.y)
     }
 
     /// What F1 … F10 do now, each with its label on the F-key bar; `None` for a key that does

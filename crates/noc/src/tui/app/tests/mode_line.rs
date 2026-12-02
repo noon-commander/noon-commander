@@ -113,6 +113,18 @@ fn what_a_command_tells_is_plain_and_warnings_in_their_color_as_vims() {
 }
 
 #[test]
+fn the_hidden_cursor_rests_after_the_mode_or_the_message_in_its_place() {
+    let cases: &[&[&str]] = &[&[], &["j", "f8"], &["n"]];
+    for typed in cases {
+        let mut app = with_files(&["a", "b"]);
+        keys(&mut app, typed);
+        let shown = mode_of(&mut app);
+        let after = u16::try_from(shown.chars().count()).unwrap();
+        assert_eq!(app.park(), Position::new(after, 7), "after {shown:?}");
+    }
+}
+
+#[test]
 fn the_command_line_takes_the_line_of_the_mode_while_it_has_the_keys() {
     let mut app = with_files(&["a"]);
     keys(&mut app, &["!", "l", "s"]);

@@ -419,7 +419,7 @@ impl App {
         }
     }
 
-    /// On the line of the mode, left of what is typed: the glyph of root while Noon Commander
+    /// In the right corner of the line of the mode: the glyph of root while Noon Commander
     /// runs as root, whichever panel is active, and `user@host` of the active panel.
     pub(super) fn mode_who(&self) -> Vec<Span<'static>> {
         let mut spans = Vec::new();

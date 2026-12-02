@@ -621,8 +621,8 @@ impl App {
         (spans, mode_width)
     }
 
-    /// The mode and the window that has the keys on the left of `area`, and what the pending
-    /// command has typed, as vim's `showcmd` shows it, on the right.
+    /// The mode and the window that has the keys on the left of `area`, and on the right what
+    /// the pending command has typed, as vim's `showcmd` shows it, then who is where.
     fn render_mode(&self, frame: &mut Frame<'_>, area: Rect) {
         if area.is_empty() {
             return;
@@ -674,20 +674,21 @@ impl App {
             frame.render_widget(Line::from(mode_line), area);
             left_width
         };
-        // Left of the cells of what is typed, as long as it fits after the mode or message.
+        // In the right corner, where vim has its ruler, while it fits after the mode or message;
+        // what is typed then starts its cells left of it, as vim's, so that it stays in place.
         let who = self.mode_who();
         let who_width = cells::width(&cells::text_of(&who));
-        let reserved = SHOWCMD_WIDTH + 1;
-        if who_width > 0 && left_width + 1 + who_width + reserved <= width {
-            let end = area.right() - u16::try_from(reserved).unwrap_or(0);
-            let x = end - u16::try_from(who_width).unwrap_or(0);
-            frame.render_widget(Line::from(who), Rect::new(x, area.y, end - x, 1));
-        }
-        let x = area
-            .right()
-            .saturating_sub(u16::try_from(shown).unwrap_or(0));
-        let right = Rect::new(x, area.y, area.right() - x, 1);
-        frame.render_widget(Line::raw(typed), right);
+        let slot = shown.max(SHOWCMD_WIDTH);
+        let x = if who_width > 0 && left_width + 1 + slot + 1 + who_width <= width {
+            let x = area.right() - u16::try_from(who_width).unwrap_or(0);
+            frame.render_widget(Line::from(who), Rect::new(x, area.y, area.right() - x, 1));
+            x - 1 - u16::try_from(slot).unwrap_or(0)
+        } else {
+            area.right()
+                .saturating_sub(u16::try_from(shown).unwrap_or(0))
+        };
+        let typed_area = Rect::new(x, area.y, u16::try_from(shown).unwrap_or(0), 1);
+        frame.render_widget(Line::raw(typed), typed_area);
     }
 
     /// What F1 … F10 do now, each with its label on the F-key bar; `None` for a key that does

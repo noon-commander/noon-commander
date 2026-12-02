@@ -189,12 +189,22 @@ fn the_line_of_the_mode_says_who_is_where_while_it_fits() {
     app.set_machine(alice_on_mac());
     let line = mode_line(&mut app, 60);
     assert!(line.starts_with("NORMAL "), "{line}");
+    assert!(line.ends_with(" alice@mac"), "{line}");
+    assert_eq!(line.chars().count(), 60, "in the right corner");
+    let start = 60 - "alice@mac".len() - 1 - SHOWCMD_WIDTH;
+    app.showcmd = "2".to_owned();
+    assert_eq!(mode_line(&mut app, 60).find('2'), Some(start));
+    app.showcmd = "2\"a".to_owned();
+    let line = mode_line(&mut app, 60);
+    assert_eq!(line.find('2'), Some(start), "what is typed stays: {line}");
+    assert!(line.ends_with(" alice@mac"), "{line}");
+    let line = mode_line(&mut app, 26);
     assert!(
-        line.ends_with(" alice@mac"),
-        "left of what is typed: {line}"
+        line.ends_with(" 2\"a") && !line.contains("mac"),
+        "no room: {line}"
     );
-    assert_eq!(line.chars().count(), 60 - SHOWCMD_WIDTH - 1);
-    assert_eq!(mode_line(&mut app, 26), "NORMAL", "no room");
+    app.showcmd.clear();
+    assert_eq!(mode_line(&mut app, 26), "NORMAL");
     app.set_machine(root_on_mac());
     assert!(mode_line(&mut app, 60).ends_with(" # root@mac"));
 }

@@ -22,4 +22,5 @@ A job already stops where it checks for a cancel: between two entries, between t
 
 - A paused job holds its files open as long as it is held. A host lost meanwhile shows over `Paused`, and the job waits for it as any job does, held still once it is back.
 - `Reporter::cancelled` is async, so every check for a cancel in `noc-ops` is a point where a job can be held.
+- Debug builds take `--slow-jobs SECONDS`: a job waits that long at each of those points, before a pause holds it (`Reporter::paced_by`), so that its counting, its gauge, Pause, and Abort can be watched on a fast disk; a cancel ends the wait. Release builds have neither the flag nor the code, in `noc-ops` too.
 - Pause is only in the window of a job; the list of jobs shows a paused one but has no Pause. [ADR 0107](0107-the-list-of-jobs-pauses-the-selected-one.md) gives the list Pause too.

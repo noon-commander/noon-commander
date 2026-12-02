@@ -891,6 +891,16 @@ async fn on_a_host_without_fd_fdfind_runs_in_its_place() {
     assert_eq!(host.await.unwrap(), ["fd", "fdfind"]);
 }
 
+/// What stops a job, `cancel`, never paused nor slowed.
+fn controls(cancel: CancellationToken) -> Controls {
+    Controls {
+        cancel,
+        pause: watch::channel(false).1,
+        #[cfg(debug_assertions)]
+        slow: None,
+    }
+}
+
 #[tokio::test]
 async fn a_checksum_job_reports_its_sums_then_its_end() {
     let tmp = tempfile::tempdir().unwrap();
@@ -898,13 +908,11 @@ async fn a_checksum_job_reports_its_sums_then_its_end() {
     std::fs::write(&file, "abc").unwrap();
     let (done, mut reports) = mpsc::unbounded_channel();
     let targets = vec![(vec![Location::Local(file.clone())], None)];
-    let cancel = CancellationToken::new();
     let end = run_checksum(
         7,
         targets,
         Algorithm::Sha256,
-        cancel,
-        watch::channel(false).1,
+        controls(CancellationToken::new()),
         &done,
     )
     .await;
@@ -937,15 +945,7 @@ async fn a_checksum_job_reports_its_sums_then_its_end() {
     let cancel = CancellationToken::new();
     cancel.cancel();
     let targets = vec![(vec![Location::Local(tmp.path().join("abc"))], None)];
-    run_checksum(
-        8,
-        targets,
-        Algorithm::Sha256,
-        cancel,
-        watch::channel(false).1,
-        &done,
-    )
-    .await;
+    run_checksum(8, targets, Algorithm::Sha256, controls(cancel), &done).await;
     while let Ok(report) = reports.try_recv() {
         assert!(
             !matches!(

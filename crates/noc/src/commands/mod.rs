@@ -34,6 +34,7 @@ pub(crate) async fn run(cli: Cli) -> Result<ExitCode> {
                     slow_spinners: cli.slow_spinners,
                     slow_connections: cli.slow_connections,
                     slow_volumes: cli.slow_volumes,
+                    slow_jobs: cli.slow_jobs,
                     slow_windows: cli.slow_windows,
                     show_sizes: cli.show_sizes,
                     host_name: cli.host_name,

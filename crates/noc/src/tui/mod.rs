@@ -243,6 +243,8 @@ pub(crate) struct DebugOptions {
     /// The answer of every volume in the location menu, as if none answered in time
     /// (`--slow-volumes`).
     pub(crate) slow_volumes: Option<Duration>,
+    /// Each step of a job (`--slow-jobs`).
+    pub(crate) slow_jobs: Option<Duration>,
     /// A window growing or shrinking, from start to end (`--slow-windows`).
     pub(crate) slow_windows: Option<Duration>,
     /// Each window writes its size on its frame (`--show-sizes`).
@@ -251,12 +253,13 @@ pub(crate) struct DebugOptions {
     pub(crate) host_name: Option<String>,
 }
 
-/// Debug builds only: slows down the windows of `app` and the answers of volumes in `tasks`,
-/// has windows show their sizes, and renames this machine, as `debug` says.
+/// Debug builds only: slows down the windows of `app` and the answers of volumes and the jobs in
+/// `tasks`, has windows show their sizes, and renames this machine, as `debug` says.
 #[cfg(debug_assertions)]
 fn debug_app(app: &mut App, tasks: &mut Tasks, debug: DebugOptions) {
     app.debug_windows(&debug);
     tasks.slow_volumes(debug.slow_volumes);
+    tasks.slow_jobs(debug.slow_jobs);
     if let Some(host) = debug.host_name {
         app.set_machine(machine::Machine {
             host: Some(cells::sanitize(host.as_bytes())),

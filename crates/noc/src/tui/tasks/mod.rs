@@ -56,7 +56,7 @@ mod tests;
 use batching::forward;
 pub(crate) use host::{HostHandle, HostLink, HostRequest, Relink};
 use host::{HostTask, Rejoin, prepare_ssh, resolve_address, share};
-use jobs::{CopyJob, rename, run_checksum, run_delete, write_file};
+use jobs::{Controls, CopyJob, rename, run_checksum, run_delete, write_file};
 use saving::{
     change_history, change_recent, change_workspaces, discard, make_private_dir, save_configs,
 };
@@ -376,6 +376,9 @@ pub(crate) struct Tasks {
     /// Debug builds only: how long the answer of every volume is held back (`--slow-volumes`).
     #[cfg(debug_assertions)]
     slow_volumes: Option<Duration>,
+    /// Debug builds only: how long every job waits before each step (`--slow-jobs`).
+    #[cfg(debug_assertions)]
+    slow_jobs: Option<Duration>,
 }
 
 /// The answer of a volume that did not answer in time, once it comes.
@@ -411,6 +414,8 @@ impl Tasks {
             resolve: None,
             #[cfg(debug_assertions)]
             slow_volumes: None,
+            #[cfg(debug_assertions)]
+            slow_jobs: None,
         }
     }
 
@@ -419,6 +424,26 @@ impl Tasks {
     #[cfg(debug_assertions)]
     pub(crate) fn slow_volumes(&mut self, delay: Option<Duration>) {
         self.slow_volumes = delay;
+    }
+
+    /// Debug builds only: holds every job by `delay` before each step (`--slow-jobs`).
+    #[cfg(debug_assertions)]
+    pub(crate) fn slow_jobs(&mut self, delay: Option<Duration>) {
+        self.slow_jobs = delay;
+    }
+
+    /// What stops a job, `cancel`, and what holds it, `pause`, and in debug builds `--slow-jobs`.
+    #[cfg_attr(
+        not(debug_assertions),
+        expect(clippy::unused_self, reason = "only debug builds slow jobs down")
+    )]
+    fn controls(&self, cancel: CancellationToken, pause: watch::Receiver<bool>) -> Controls {
+        Controls {
+            cancel,
+            pause,
+            #[cfg(debug_assertions)]
+            slow: self.slow_jobs,
+        }
     }
 
     /// Makes `dir` the working directory of the process, after the changes before.
@@ -538,6 +563,7 @@ impl Tasks {
             pause,
         } = request;
         let done = self.done.clone();
+        let controls = self.controls(cancel, pause);
         self.reap_jobs();
         let kind = if options.remove_sources {
             "move"
@@ -553,8 +579,7 @@ impl Tasks {
                 let job = CopyJob {
                     id,
                     options,
-                    cancel,
-                    pause,
+                    controls,
                     done: &done,
                 };
                 let finished = job.run(sources, target, hosts).await;
@@ -1023,6 +1048,7 @@ impl Tasks {
             }
         }
         let done = self.done.clone();
+        let controls = self.controls(cancel, pause);
         self.reap_jobs();
         let span = tracing::info_span!("job", id, kind = "delete");
         self.jobs.spawn(
@@ -1032,18 +1058,9 @@ impl Tasks {
                         host: on.clone(),
                         path,
                     };
-                    run_delete(
-                        &Rejoin::new(link),
-                        remote,
-                        cancel,
-                        pause,
-                        id,
-                        &done,
-                        location,
-                    )
-                    .await
+                    run_delete(&Rejoin::new(link), remote, controls, id, &done, location).await
                 } else {
-                    run_delete(&LocalFs, local, cancel, pause, id, &done, Location::Local).await
+                    run_delete(&LocalFs, local, controls, id, &done, Location::Local).await
                 };
                 let _ = done.send(finished);
             }
@@ -1061,11 +1078,12 @@ impl Tasks {
         pause: watch::Receiver<bool>,
     ) {
         let done = self.done.clone();
+        let controls = self.controls(cancel, pause);
         self.reap_jobs();
         let span = tracing::info_span!("job", id, kind = "checksum");
         self.jobs.spawn(
             async move {
-                let finished = run_checksum(id, targets, algorithm, cancel, pause, &done).await;
+                let finished = run_checksum(id, targets, algorithm, controls, &done).await;
                 let _ = done.send(finished);
             }
             .instrument(span),

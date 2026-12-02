@@ -211,6 +211,9 @@ pub struct Reporter<P> {
     cancel: CancellationToken,
     /// While it holds `true`, the job waits between operations.
     pause: Option<watch::Receiver<bool>>,
+    /// Debug builds only: how long the job waits before each operation.
+    #[cfg(debug_assertions)]
+    pace: Duration,
     skip_all: bool,
     /// The codes of the failures to leave without asking.
     skip_codes: Vec<Code>,
@@ -222,6 +225,8 @@ impl<P> Reporter<P> {
             events,
             cancel,
             pause: None,
+            #[cfg(debug_assertions)]
+            pace: Duration::ZERO,
             skip_all: false,
             skip_codes: Vec::new(),
         }
@@ -234,9 +239,27 @@ impl<P> Reporter<P> {
         self
     }
 
+    /// Debug builds only: holds the job for `pace` before each operation, so that a job on a
+    /// fast disk runs long enough to watch.
+    #[cfg(debug_assertions)]
+    #[must_use]
+    pub fn paced_by(mut self, pace: Duration) -> Self {
+        self.pace = pace;
+        self
+    }
+
     /// Whether the job should stop: it was cancelled, or no one listens any more. A paused job
     /// waits here first, until it goes on or stops: what it holds open stays so meanwhile.
     pub(crate) async fn cancelled(&self) -> bool {
+        // Before the pause, so that a pause asked for meanwhile holds the next operation.
+        #[cfg(debug_assertions)]
+        if !self.pace.is_zero() {
+            tokio::select! {
+                () = tokio::time::sleep(self.pace) => {}
+                () = self.cancel.cancelled() => {}
+                () = self.events.closed() => {}
+            }
+        }
         if let Some(pause) = self.pause.as_ref().filter(|pause| *pause.borrow()) {
             let mut pause = pause.clone();
             tokio::select! {
@@ -371,6 +394,25 @@ mod tests {
             cancel.cancel();
         };
         assert_eq!(tokio::join!(reporter.cancelled(), stopping), (true, ()));
+    }
+
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn a_paced_job_waits_at_each_step_unless_cancelled() {
+        let (events, _incoming) = mpsc::unbounded_channel::<Event<String>>();
+        let cancel = CancellationToken::new();
+        let reporter = Reporter::new(events, cancel.clone()).paced_by(SHORT * 2);
+        let held = tokio::time::timeout(SHORT, reporter.cancelled()).await;
+        assert!(held.is_err(), "it waits its pace");
+        assert!(!reporter.cancelled().await, "then goes on");
+        let stopping = async {
+            tokio::time::sleep(SHORT / 5).await;
+            cancel.cancel();
+        };
+        let stopped = tokio::time::timeout(SHORT, async {
+            tokio::join!(reporter.cancelled(), stopping).0
+        });
+        assert_eq!(stopped.await, Ok(true), "a cancel ends the wait");
     }
 
     #[tokio::test]

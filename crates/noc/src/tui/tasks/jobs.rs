@@ -1,8 +1,10 @@
 //! Running jobs: copying, deleting, checksums, renaming, and writing files.
 
 use std::path::PathBuf;
+#[cfg(debug_assertions)]
+use std::time::Duration;
 
-use noc_ops::{Algorithm, Checksum, CopyOptions, Endpoint, Files, RenameError, Reporter};
+use noc_ops::{Algorithm, Checksum, CopyOptions, Endpoint, Event, Files, RenameError, Reporter};
 use noc_vfs::{
     FileKind, FileWriter as _, LocalFs, Location, RemotePath, Vfs, VfsError, VfsPath as _,
 };
@@ -16,24 +18,42 @@ use super::{
     Done, HostHandle, HostLink, JobEvent, Refused, Rejoin, TakenFile, finished, forward, share,
 };
 
+/// What stops a job and what holds it: a cancel, a pause, and in debug builds a wait before each
+/// step (`--slow-jobs`).
+pub(super) struct Controls {
+    pub(super) cancel: CancellationToken,
+    pub(super) pause: watch::Receiver<bool>,
+    #[cfg(debug_assertions)]
+    pub(super) slow: Option<Duration>,
+}
+
+impl Controls {
+    /// The reporter of a job that sends its events to `events`.
+    fn reporter<P>(&self, events: mpsc::UnboundedSender<Event<P>>) -> Reporter<P> {
+        let reporter = Reporter::new(events, self.cancel.clone());
+        #[cfg(debug_assertions)]
+        let reporter = reporter.paced_by(self.slow.unwrap_or_default());
+        reporter.paused_by(self.pause.clone())
+    }
+}
+
 /// Runs the delete job `id` on `targets` with `vfs`, passing its reports on to `done` with
 /// paths made locations by `location`, and returns its end.
 pub(super) async fn run_delete<V: Vfs>(
     vfs: &V,
     targets: Vec<V::Path>,
-    cancel: CancellationToken,
-    pause: watch::Receiver<bool>,
+    controls: Controls,
     id: u64,
     done: &mpsc::UnboundedSender<Done>,
     location: impl Fn(V::Path) -> Location,
 ) -> Done {
     let (events, incoming) = mpsc::unbounded_channel();
-    let reporter = Reporter::new(events, cancel.clone()).paused_by(pause);
+    let reporter = controls.reporter(events);
     let work = async move {
         let mut reporter = reporter;
         noc_ops::delete(vfs, targets, &mut reporter).await
     };
-    let work = noc_ops::in_time(&cancel, work);
+    let work = noc_ops::in_time(&controls.cancel, work);
     let (outcome, ()) = tokio::join!(work, forward(incoming, id, done, location));
     finished(id, outcome)
 }
@@ -50,8 +70,7 @@ pub(super) async fn run_checksum(
     id: u64,
     targets: Vec<(Vec<Location>, Option<HostLink>)>,
     algorithm: Algorithm,
-    cancel: CancellationToken,
-    pause: watch::Receiver<bool>,
+    controls: Controls,
     done: &mpsc::UnboundedSender<Done>,
 ) -> Done {
     let sessions: Vec<_> = targets
@@ -59,7 +78,7 @@ pub(super) async fn run_checksum(
         .map(|(group, link)| (group, link.map(Rejoin::new)))
         .collect();
     let (events, incoming) = mpsc::unbounded_channel();
-    let reporter = Reporter::new(events, cancel.clone()).paused_by(pause);
+    let reporter = controls.reporter(events);
     let work = async move {
         let mut reporter = reporter;
         let mut job = Checksum::new(algorithm, &mut reporter);
@@ -124,7 +143,7 @@ pub(super) async fn run_checksum(
         }
         job.finish()
     };
-    let work = noc_ops::in_time(&cancel, work);
+    let work = noc_ops::in_time(&controls.cancel, work);
     let (ended, ()) = tokio::join!(work, forward(incoming, id, done, |path| path));
     let Some((outcome, sums)) = ended else {
         return finished(id, None);
@@ -252,8 +271,7 @@ pub(super) type Report<'a, P> = &'a (dyn Fn(&P) -> Location + Send + Sync);
 pub(super) struct CopyJob<'a> {
     pub(super) id: u64,
     pub(super) options: CopyOptions,
-    pub(super) cancel: CancellationToken,
-    pub(super) pause: watch::Receiver<bool>,
+    pub(super) controls: Controls,
     pub(super) done: &'a mpsc::UnboundedSender<Done>,
 }
 
@@ -325,7 +343,7 @@ impl CopyJob<'_> {
         report: Report<'_, V::Path>,
     ) -> Done {
         let (events, incoming) = mpsc::unbounded_channel();
-        let reporter = Reporter::new(events, self.cancel.clone()).paused_by(self.pause.clone());
+        let reporter = self.controls.reporter(events);
         let options = self.options;
         let work = async move {
             let mut reporter = reporter;
@@ -336,7 +354,7 @@ impl CopyJob<'_> {
                 noc_ops::copy_within(side, sources, target, options, &mut reporter).await
             }
         };
-        let work = noc_ops::in_time(&self.cancel, work);
+        let work = noc_ops::in_time(&self.controls.cancel, work);
         let (outcome, ()) = tokio::join!(work, forward(incoming, self.id, self.done, |path| path));
         finished(self.id, outcome)
     }
@@ -347,7 +365,7 @@ impl CopyJob<'_> {
         (to, target, to_report): (&B, B::Path, Report<'_, B::Path>),
     ) -> Done {
         let (events, incoming) = mpsc::unbounded_channel();
-        let reporter = Reporter::new(events, self.cancel.clone()).paused_by(self.pause.clone());
+        let reporter = self.controls.reporter(events);
         let options = self.options;
         let work = async move {
             let mut reporter = reporter;
@@ -361,7 +379,7 @@ impl CopyJob<'_> {
             };
             noc_ops::copy(from, sources, to, target, options, &mut reporter).await
         };
-        let work = noc_ops::in_time(&self.cancel, work);
+        let work = noc_ops::in_time(&self.controls.cancel, work);
         let (outcome, ()) = tokio::join!(work, forward(incoming, self.id, self.done, |path| path));
         finished(self.id, outcome)
     }

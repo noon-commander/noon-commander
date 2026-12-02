@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use noc_vfs::{Code, Metadata, VfsError};
+use noc_vfs::{Code, FileKind, Metadata, VfsError};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -150,7 +150,7 @@ pub struct Progress<P> {
     pub items_done: u64,
     /// Entries the job found to work on.
     pub items_total: u64,
-    /// Bytes of files done or skipped so far; zero for jobs that do not move data.
+    /// Bytes of files done or skipped so far; zero for jobs that do not count them.
     pub bytes_done: u64,
     /// The sizes of the files the job found as it counted, each taking what the file holds once
     /// it is read, so that `bytes_done` comes to it and never goes past it.
@@ -164,9 +164,11 @@ pub struct Progress<P> {
 /// A report from a running job.
 #[derive(Debug)]
 pub enum Event<P> {
-    /// The job counts what it has to do; `items` found so far.
+    /// The job counts what it has to do; `items` found so far, and the `bytes` of the files
+    /// among them.
     Scanning {
         items: u64,
+        bytes: u64,
     },
     Progress(Progress<P>),
     /// An operation on `path` failed at `step`; the job waits for an answer on `reply`.
@@ -324,6 +326,14 @@ impl<P> Reporter<P> {
             (Later::Ask | Later::SkipSame, _) => {}
         }
         answer.this
+    }
+}
+
+/// The bytes an entry adds to a job's total: those of a file, none for anything else.
+pub(crate) fn file_size(metadata: &Metadata) -> u64 {
+    match metadata.kind {
+        FileKind::File | FileKind::Unknown => metadata.size.unwrap_or(0),
+        _ => 0,
     }
 }
 

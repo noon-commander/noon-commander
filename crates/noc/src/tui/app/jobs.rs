@@ -14,6 +14,7 @@ use crate::tui::dialog::{Button, Dialog, Problem};
 use crate::tui::jobs::{JobsEvent, Row};
 use crate::tui::keymap::{Resolved, Typed};
 use crate::tui::panel::{child, location_text};
+use crate::tui::progress::Found;
 use crate::tui::tasks::{HostHandle, HostLink, JobEvent, Relink};
 use crate::tui::window::Tone;
 
@@ -237,7 +238,7 @@ impl App {
                 break;
             }
             if let Some(effect) = job.queued.take() {
-                job.view.scanning(0, Instant::now());
+                job.view.scanning(Found::default(), Instant::now());
                 effects.push(effect);
                 running += 1;
                 for open in &mut self.dialogs {
@@ -284,7 +285,7 @@ impl App {
             return Vec::new();
         };
         match event {
-            JobEvent::Scanning { at, items } => job.view.scanning(items, at),
+            JobEvent::Scanning { at, found } => job.view.scanning(found, at),
             JobEvent::Progress { current, reports } => {
                 if let Some((&(at, counts), before)) = reports.split_last() {
                     for &(at, counts) in before {

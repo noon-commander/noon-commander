@@ -1,7 +1,7 @@
 use std::assert_matches;
 
 use super::*;
-use crate::tui::progress::Shade;
+use crate::tui::progress::{Found, Shade};
 
 #[test]
 fn f8_asks_deletes_and_reads_the_directory_again() {
@@ -28,25 +28,32 @@ fn f8_asks_deletes_and_reads_the_directory_again() {
     );
     let counting = JobEvent::Scanning {
         at: Instant::now(),
-        items: 3,
+        found: Found {
+            items: 3,
+            bytes: 2048,
+        },
     };
     app.job_event(id, counting);
-    assert!(screen(&mut app).contains("3 found"));
+    assert!(screen(&mut app).contains("3 found, 2.0K"));
     let current = local("/srv/left/a");
     let progress = report(
         current,
         Counts {
             done: 1,
             total: 3,
+            bytes_done: 1024,
+            bytes_total: 2048,
             ..Counts::default()
         },
     );
     app.job_event(id, progress);
-    let text = screen(&mut app);
+    let text = screen_of(&mut app, 12);
     assert!(
-        text.contains("/srv/left/a") && text.contains("1 of 3"),
+        text.contains("/srv/left/a") && text.contains("1 of 3, 1.0K of 2.0K"),
         "{text}"
     );
+    // Its gauge follows the entries, with no time left: removing takes no longer for bytes.
+    assert!(text.contains(" 33%") && !text.contains("ETA"), "{text}");
 
     // A failure waits for an answer: what failed, the path, and why, each on a line of its
     // own, with the code of the system; what to do about the failures after it; and Retry
@@ -369,10 +376,9 @@ fn a_job_in_the_background_draws_when_its_percentage_changes() {
 
 #[test]
 fn the_list_of_jobs_draws_for_a_job_behind_only_when_its_row_changes() {
-    let mut app = loaded();
-    app.handle(action(Action::Down));
-    app.handle(action(Action::Delete));
-    let (id, _, _, _) = delete_job(app.handle(action(Action::Confirm)));
+    let mut app = two_directories();
+    app.handle(action(Action::Copy));
+    let (id, ..) = copy_job(app.handle(action(Action::Confirm)));
     app.handle(action(Action::Confirm));
     app.handle(action(Action::Jobs));
     let changes = |app: &mut App, current: &str, done, bytes_total| {
@@ -404,10 +410,9 @@ fn the_list_of_jobs_draws_for_a_job_behind_only_when_its_row_changes() {
 #[test]
 fn a_job_in_front_draws_only_when_its_window_changes() {
     const MIB: u64 = 1024 * 1024;
-    let mut app = loaded();
-    app.handle(action(Action::Down));
-    app.handle(action(Action::Delete));
-    let (id, _, _, _) = delete_job(app.handle(action(Action::Confirm)));
+    let mut app = two_directories();
+    app.handle(action(Action::Copy));
+    let (id, ..) = copy_job(app.handle(action(Action::Confirm)));
     let mut changes = |done, bytes_done| {
         let progress = report(
             local("/srv/left/a"),
@@ -511,10 +516,9 @@ fn the_clock_of_a_job_stands_while_its_question_is_open() {
 #[test]
 fn a_job_counts_its_reports_and_questions_at_the_times_it_made_them() {
     const MIB: u64 = 1024 * 1024;
-    let mut app = loaded();
-    app.handle(action(Action::Down));
-    app.handle(action(Action::Delete));
-    let (id, _, _, _) = delete_job(app.handle(action(Action::Confirm)));
+    let mut app = two_directories();
+    app.handle(action(Action::Copy));
+    let (id, ..) = copy_job(app.handle(action(Action::Confirm)));
     // Twenty seconds of work at a mebibyte a second that began half a minute ago, taken
     // only now, as by an event loop held up, in batches of eight reports: no stall, and
     // 20 MiB left.

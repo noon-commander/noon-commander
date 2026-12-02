@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use noc_vfs::{FileKind, FileReader as _, FileWriter as _, Metadata, Vfs, VfsError, VfsPath};
 
 use crate::free_name::{free_name, numbered};
-use crate::job::{Choice, Conflict, Decision, Event, Outcome, Progress, Reporter, Rest, Step};
+use crate::job::{
+    Choice, Conflict, Decision, Event, Outcome, Progress, Reporter, Rest, Step, file_size,
+};
 use crate::spelling::spelled_otherwise;
 
 /// How to copy.
@@ -100,7 +102,10 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
         }
         // Counting is reported even where it lists no directory, as for files alone: the copy
         // that follows has totals of its own, and the renames tell nothing of its pace.
-        self.reporter.report(Event::Scanning { items: 0 });
+        self.reporter.report(Event::Scanning {
+            items: 0,
+            bytes: self.bytes_total,
+        });
         let items = self.scan(left).await?;
         self.copy_items(&items, &destination).await
     }
@@ -545,7 +550,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                         .unwrap_or_else(|| destination.path(&item.name)),
                 ),
             };
-            let size = file_size(item);
+            let size = file_size(&item.metadata);
             let Some(target) = target.filter(|_| !item.skip) else {
                 self.outcome.skipped += 1;
                 self.bytes_done += size;
@@ -754,6 +759,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             self.add(&mut items, &mut dirs, source, None, name, metadata);
             self.reporter.report(Event::Scanning {
                 items: items.len() as u64,
+                bytes: self.bytes_total,
             });
             while let Some(index) = dirs.pop() {
                 let entries = loop {
@@ -783,6 +789,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                 }
                 self.reporter.report(Event::Scanning {
                     items: items.len() as u64,
+                    bytes: self.bytes_total,
                 });
             }
         }
@@ -808,7 +815,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             metadata,
             skip: false,
         };
-        self.bytes_total += file_size(&item);
+        self.bytes_total += file_size(&item.metadata);
         items.push(item);
     }
 
@@ -1175,7 +1182,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
     fn arrived(&mut self, item: &Item<A::Path>, writer: &B::Writer, counted: &mut u64) {
         let new = writer.written().saturating_sub(*counted);
         if new > 0 {
-            let size = file_size(item);
+            let size = file_size(&item.metadata);
             let beyond = |bytes: u64| bytes.saturating_sub(size);
             self.bytes_total += beyond(*counted + new) - beyond(*counted);
             *counted += new;
@@ -1211,14 +1218,6 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                 Decision::Abort => return Err(Aborted),
             }
         }
-    }
-}
-
-/// The bytes an entry adds to the total: those of files.
-fn file_size<P>(item: &Item<P>) -> u64 {
-    match item.metadata.kind {
-        FileKind::File | FileKind::Unknown => item.metadata.size.unwrap_or(0),
-        _ => 0,
     }
 }
 

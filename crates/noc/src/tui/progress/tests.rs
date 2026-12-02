@@ -49,7 +49,7 @@ fn busy_lines(view: &mut JobView, now: Instant) -> (String, String, Vec<bool>) {
 fn until_how_far_it_is_is_known_the_gauge_is_a_skeleton_that_a_shine_crosses() {
     let start = Instant::now();
     let mut view = JobView::new("Delete".to_owned(), "Deleting".to_owned());
-    view.scanning(42, start);
+    view.scanning(found(42), start);
     let (title, gauge, dim) = busy_lines(&mut view, start);
     assert!(title.contains("═ Delete ═"), "{title}");
     assert!(gauge.contains("▒▒▒▒▒▒") && !gauge.contains('%'), "{gauge}");
@@ -107,6 +107,11 @@ fn secs(seconds: u64) -> Duration {
     Duration::from_secs(seconds)
 }
 
+/// `items` found as a job counts, with no bytes.
+fn found(items: u64) -> Found {
+    Found { items, bytes: 0 }
+}
+
 /// A copy of 100 MiB, with `done` and `copied` MiB of it.
 fn copying(done: u64, copied: u64) -> Counts {
     const MIB: u64 = 1024 * 1024;
@@ -123,10 +128,19 @@ fn copying(done: u64, copied: u64) -> Counts {
 fn shows_counting_then_progress() {
     let start = Instant::now();
     let mut view = JobView::new("Delete".to_owned(), "Deleting".to_owned());
-    view.scanning(42, start);
+    view.scanning(found(0), start);
+    assert!(
+        draw_at(&mut view, start).contains("0 found, 0B"),
+        "a size, even of none"
+    );
+    let found = Found {
+        items: 42,
+        bytes: 1536,
+    };
+    view.scanning(found, start);
     let text = draw_at(&mut view, start);
     assert!(text.contains("Counting"), "{text}");
-    assert!(text.contains("42 found"), "{text}");
+    assert!(text.contains("42 found, 1.5K"), "{text}");
     assert!(!text.contains("Time"), "{text}");
 
     let counts = Counts {
@@ -164,6 +178,34 @@ fn shows_counting_then_progress() {
     );
     assert!(view.ratio() < f64::EPSILON);
     assert!(!view.ticking(), "nothing to time yet");
+}
+
+#[test]
+fn a_delete_counts_bytes_but_goes_by_its_entries() {
+    // Removing a big file takes no longer than a small one: the bytes say how much has gone,
+    // but the gauge follows the entries, and there is no speed nor time left.
+    let start = Instant::now();
+    let mut view = JobView::new("Delete".to_owned(), "Deleting".to_owned()).paced_by_entries();
+    for second in 0..=10 {
+        let counts = Counts {
+            done: second,
+            total: 40,
+            bytes_done: second * 300 * 1024,
+            bytes_total: 4096 * 1024,
+            bytes_copied: 0,
+        };
+        view.working("a".to_owned(), counts, start + secs(second));
+    }
+    let text = draw_at(&mut view, start + secs(10));
+    assert!(text.contains("10 of 40, 2.9M of 4.0M"), "{text}");
+    assert!(text.contains(" 25%"), "by entries: {text}");
+    assert!(
+        text.contains("Time 0:10") && !text.contains("ETA") && !text.contains("/s"),
+        "{text}"
+    );
+    assert!((view.ratio() - 0.25).abs() < f64::EPSILON);
+    assert!(!view.moves_data(), "no time left in the list of jobs");
+    assert_eq!(view.summary(start + secs(10)).left, "");
 }
 
 #[test]
@@ -1172,7 +1214,7 @@ fn counting_after_some_work_starts_the_time_left_over() {
         run.counts.done += 1;
         run.report();
     }
-    run.view.scanning(1_001, run.now());
+    run.view.scanning(found(1_001), run.now());
     run.at += 4.0;
     run.counts.total = 400 + 1_001;
     run.counts.bytes_total = 1_000 * 64 * 1024;
@@ -1203,7 +1245,7 @@ fn the_entries_a_move_renamed_are_no_small_files_behind_its_copy() {
         run.counts.done += 1;
         run.report();
     }
-    run.view.scanning(1_001, run.now());
+    run.view.scanning(found(1_001), run.now());
     run.counts.total = 1_000 + 1_001;
     run.counts.bytes_total = 1_000 * MIB;
     run.file(0, speed, (0.01, 0.0));
@@ -1795,12 +1837,12 @@ fn the_clock_stands_while_a_job_counts_after_some_work() {
         };
         view.working("a".to_owned(), renames, start + secs(second));
     }
-    view.scanning(0, start + secs(10));
+    view.scanning(found(0), start + secs(10));
     assert!(!view.ticking(), "it counts");
     view.failed(start + secs(30));
     view.answered(start + secs(40));
     assert!(!view.ticking(), "still counting");
-    view.scanning(5, start + secs(50));
+    view.scanning(found(5), start + secs(50));
     for second in 0..=5 {
         let counts = copying(second, second);
         view.working("b".to_owned(), counts, start + secs(70 + second));
@@ -1955,7 +1997,7 @@ fn pause_holds_the_clock_and_says_so_until_resume() {
 
     // While it counts, a pause leaves the gauge still.
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
-    view.scanning(3, start);
+    view.scanning(found(3), start);
     assert!(view.shining().is_some());
     view.pause(true, start);
     assert!(view.shining().is_none());
@@ -1972,7 +2014,7 @@ fn the_list_sets_apart_what_waits_for_the_user_and_what_does_nothing() {
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
     view.wait();
     assert_eq!(state(&view), row("waiting", Shade::Faint));
-    view.scanning(3, now);
+    view.scanning(found(3), now);
     assert_eq!(state(&view), row("counting", Shade::Plain));
     // A question before the first report too.
     view.ask(now);

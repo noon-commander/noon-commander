@@ -1,18 +1,5 @@
 use super::*;
 
-/// An app on `/srv` with the right panel in `/srv/right` and the cursor of the left one
-/// on `left`.
-fn two_directories() -> App {
-    let mut app = loaded();
-    app.active = Side::Right;
-    app.handle(action(Action::End));
-    let effects = app.handle(action(Action::Enter));
-    answer(&mut app, effects, &Listing::Dir(vec![file("old", 1)]));
-    app.active = Side::Left;
-    app.handle(action(Action::Down));
-    app
-}
-
 #[test]
 fn f5_copies_to_the_other_panel_and_asks_about_taken_names() {
     let mut app = two_directories();

@@ -1015,25 +1015,29 @@ fn reports_of_counting_wait_for_their_batch_and_only_the_last_goes() {
     let start = Instant::now();
     let at = |millis| start + Duration::from_millis(millis);
     let mut waiting = Waiting::<&str>::new();
+    let found = |items| Found {
+        items,
+        bytes: items * 100,
+    };
     // The first goes at once.
-    assert!(waiting.count(at(0), 1));
-    assert_eq!(waiting.send(at(0)), (Some((at(0), 1)), None));
+    assert!(waiting.count(at(0), found(1)));
+    assert_eq!(waiting.send(at(0)), (Some((at(0), found(1))), None));
     // Those that come within BATCH wait for it, the last in place of the others, with the
     // time of the first.
-    assert!(!waiting.count(at(5), 2));
-    assert!(!waiting.count(at(15), 3));
+    assert!(!waiting.count(at(5), found(2)));
+    assert!(!waiting.count(at(15), found(3)));
     assert!(!waiting.progress());
     assert_eq!(waiting.due(), Some(at(20)));
-    assert_eq!(waiting.send(at(20)), (Some((at(5), 3)), None));
+    assert_eq!(waiting.send(at(20)), (Some((at(5), found(3))), None));
     assert_eq!(waiting.due(), None, "none waits");
     // Progress that comes after a count goes after it.
-    assert!(!waiting.count(at(25), 4));
+    assert!(!waiting.count(at(25), found(4)));
     let counts = Counts::default();
     assert!(waiting.take(at(40), "a", counts));
     let batch = vec![(at(40), counts)];
     assert_eq!(
         waiting.send(at(40)),
-        (Some((at(25), 4)), Some(("a", batch)))
+        (Some((at(25), found(4))), Some(("a", batch)))
     );
 }
 
@@ -1113,7 +1117,8 @@ async fn a_job_s_counting_goes_in_batches_in_order_with_its_progress() {
     let (events, incoming) = mpsc::unbounded_channel();
     events.send(progress("/a", 0)).unwrap();
     for items in 1..=1000 {
-        events.send(Event::Scanning { items }).unwrap();
+        let bytes = items * 10;
+        events.send(Event::Scanning { items, bytes }).unwrap();
     }
     events.send(progress("/b", 1)).unwrap();
     drop(events);
@@ -1123,7 +1128,7 @@ async fn a_job_s_counting_goes_in_batches_in_order_with_its_progress() {
     let mut seen = Vec::new();
     while let Ok(Done::Job { id: 7, event }) = forwarded.try_recv() {
         seen.push(match event {
-            JobEvent::Scanning { items, .. } => Some(items),
+            JobEvent::Scanning { found, .. } => Some(found),
             JobEvent::Progress { .. } => None,
             other => panic!("{other:?}"),
         });
@@ -1131,13 +1136,18 @@ async fn a_job_s_counting_goes_in_batches_in_order_with_its_progress() {
     // The rename first, then a few counts, the last of all of them, then the copy.
     assert_eq!(seen.first(), Some(&None), "{seen:?}");
     assert_eq!(seen.last(), Some(&None), "{seen:?}");
-    let counts: Vec<u64> = seen[1..seen.len() - 1]
+    let counts: Vec<Found> = seen[1..seen.len() - 1]
         .iter()
         .map(|count| count.expect("a count"))
         .collect();
     assert!(counts.len() < 10, "{counts:?}");
-    assert!(counts.array_windows().all(|[a, b]| a < b), "{counts:?}");
-    assert_eq!(counts.last(), Some(&1000));
+    assert!(
+        counts.array_windows().all(|[a, b]| a.items < b.items),
+        "{counts:?}"
+    );
+    // The bytes go with the entries they were found with.
+    assert!(counts.iter().all(|found| found.bytes == found.items * 10));
+    assert_eq!(counts.last().map(|found| found.items), Some(1000));
 }
 
 #[tokio::test]

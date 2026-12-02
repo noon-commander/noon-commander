@@ -297,6 +297,19 @@ fn loaded() -> App {
     app
 }
 
+/// An app on `/srv` with the right panel in `/srv/right` and the cursor of the left one
+/// on `left`.
+fn two_directories() -> App {
+    let mut app = loaded();
+    app.active = Side::Right;
+    app.handle(action(Action::End));
+    let effects = app.handle(action(Action::Enter));
+    answer(&mut app, effects, &Listing::Dir(vec![file("old", 1)]));
+    app.active = Side::Left;
+    app.handle(action(Action::Down));
+    app
+}
+
 /// The places of the location menu: no volumes, and the hosts `web` and `worker`, in the order of
 /// their names, which the menu shows them in.
 fn places() -> Places {

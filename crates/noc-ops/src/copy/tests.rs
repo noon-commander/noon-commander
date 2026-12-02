@@ -45,8 +45,8 @@ struct Seen {
     /// The free name each question offered.
     free: Vec<String>,
     /// Each report of counting: how many reports of progress came before it, and how many
-    /// entries it had found.
-    scanned: Vec<(usize, u64)>,
+    /// entries it had found, with their bytes.
+    scanned: Vec<(usize, u64, u64)>,
 }
 
 /// The answers a copy gets, in turn, and whether it is cancelled once data has moved.
@@ -154,7 +154,9 @@ async fn listen(
     let mut conflicts = script.conflicts.iter();
     while let Some(event) = incoming.recv().await {
         match event {
-            Event::Scanning { items } => seen.scanned.push((seen.bytes.len(), items)),
+            Event::Scanning { items, bytes } => {
+                seen.scanned.push((seen.bytes.len(), items, bytes));
+            }
             Event::Progress(progress) => {
                 seen.bytes.push((progress.bytes_done, progress.bytes_total));
                 assert!(progress.bytes_done <= progress.bytes_total, "{progress:?}");
@@ -1526,7 +1528,8 @@ async fn a_move_counts_what_it_could_not_rename_before_it_copies() {
     // A report as it tries each rename, with no data; then the copy, with its own.
     let copying = seen.bytes.iter().position(|&(_, total)| total > 0);
     assert_eq!(copying, Some(2), "{seen:?}");
-    assert_eq!(seen.scanned, [(2, 0), (2, 1), (2, 2)], "{seen:?}");
+    let scanned = [(2, 0, 0), (2, 1, 1), (2, 2, 3)];
+    assert_eq!(seen.scanned, scanned, "{seen:?}");
     assert_eq!(fs::read_to_string(dst.join("two")).unwrap(), "22");
     assert_eq!(fs::read_dir(&src).unwrap().count(), 0, "all of it moved");
 }

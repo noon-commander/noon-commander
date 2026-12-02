@@ -107,9 +107,16 @@ enum Stage {
     /// Waiting for other jobs to finish.
     Waiting,
     /// Counting what to do.
-    Scanning { items: u64 },
+    Scanning(Found),
     /// At `current`, with `counts` behind it.
     Working { current: String, counts: Counts },
+}
+
+/// What a job found as it counts: entries, and the bytes of the files among them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Found {
+    pub(crate) items: u64,
+    pub(crate) bytes: u64,
 }
 
 /// How far a job is, for its window.
@@ -117,7 +124,7 @@ enum Stage {
 pub(crate) struct Counts {
     pub(crate) done: u64,
     pub(crate) total: u64,
-    /// Bytes done and in all; both zero for jobs that move no data.
+    /// Bytes done and in all; both zero for jobs that count none.
     pub(crate) bytes_done: u64,
     pub(crate) bytes_total: u64,
     /// Bytes read and written, which the speed follows.
@@ -870,6 +877,7 @@ enum Seen {
     Waiting,
     Scanning {
         items: u64,
+        bytes: Size,
     },
     Working {
         current: String,
@@ -879,7 +887,7 @@ enum Seen {
         percent: u64,
         /// The whole seconds that its time shows.
         second: u64,
-        /// For jobs that move data.
+        /// For jobs that count bytes.
         data: Option<Data>,
     },
 }
@@ -913,7 +921,7 @@ impl Look {
                 ..
             } => (
                 Phase::Working { percent },
-                data.and_then(|data| data.left),
+                data.and_then(|data| data.pace).and_then(|pace| pace.left),
                 current,
             ),
         };
@@ -974,11 +982,28 @@ impl Awaits {
     }
 }
 
-/// What the window of a job that moves data shows of it.
+/// What the window of a job that counts bytes shows of them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Data {
     done: Size,
     total: Size,
+    /// For a job whose bytes tell its pace.
+    pace: Option<Pace>,
+}
+
+/// What tells how far a job is and how fast it goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Measure {
+    /// Its bytes, where it counts any; else its entries.
+    Bytes,
+    /// Its entries alone, though it counts bytes: removing a file takes as long whatever its
+    /// size.
+    Entries,
+}
+
+/// How fast a job goes, and the time left, once known.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Pace {
     speed: Option<f64>,
     left: Option<Duration>,
 }
@@ -1041,6 +1066,7 @@ pub(crate) struct JobView {
     title: String,
     /// What the job does, such as `Deleting`.
     doing: String,
+    measure: Measure,
     stage: Stage,
     aborting: bool,
     /// Pause holds it, since then, until Resume.
@@ -1078,7 +1104,8 @@ impl JobView {
         Self {
             title,
             doing,
-            stage: Stage::Scanning { items: 0 },
+            measure: Measure::Bytes,
+            stage: Stage::Scanning(Found::default()),
             aborting: false,
             paused: None,
             front: false,
@@ -1092,6 +1119,13 @@ impl JobView {
             dialog,
             wait: Wait::default(),
         }
+    }
+
+    /// Has its gauge follow the entries, with no speed nor time left, though it counts bytes,
+    /// for a job whose bytes do not tell how long it takes, as removing files.
+    pub(crate) fn paced_by_entries(mut self) -> Self {
+        self.measure = Measure::Entries;
+        self
     }
 
     /// Leaves Abort the only button, for a job that must stay in front.
@@ -1131,18 +1165,18 @@ impl JobView {
         self.stage = Stage::Waiting;
     }
 
-    /// The job counts what to do, `items` so far, as it has since `now`. Counting after some
-    /// work, as a move does before it copies what it could not rename, is no work of what
+    /// The job counts what to do, what it `found` so far, as it has since `now`. Counting after
+    /// some work, as a move does before it copies what it could not rename, is no work of what
     /// follows, which has totals of its own: the speed and the time left start over, and the
     /// clock stands while it counts, as it does before the first report.
-    pub(crate) fn scanning(&mut self, items: u64, now: Instant) {
+    pub(crate) fn scanning(&mut self, found: Found, now: Instant) {
         if matches!(self.stage, Stage::Working { .. }) {
             self.clock.stop(now);
             self.samples = Samples::default();
             self.forecast = Forecast::default();
             self.held.set(None);
         }
-        self.stage = Stage::Scanning { items };
+        self.stage = Stage::Scanning(found);
     }
 
     /// The job is at `current`, shown as given, with `counts` behind it, as it was at `now`,
@@ -1216,7 +1250,7 @@ impl JobView {
     pub(crate) fn more(&self) -> bool {
         match &self.stage {
             Stage::Working { counts, .. } => counts.done + 1 < counts.total,
-            Stage::Waiting | Stage::Scanning { .. } => true,
+            Stage::Waiting | Stage::Scanning(_) => true,
         }
     }
 
@@ -1257,11 +1291,17 @@ impl JobView {
         matches!(self.stage, Stage::Working { .. })
     }
 
-    /// How far the job is, from 0 to 1: by bytes if it moves data, else by entries.
+    /// Whether its bytes tell how far it is and how fast it goes: it counts some, and its pace
+    /// does not follow its entries alone.
+    fn paced(&self, counts: &Counts) -> bool {
+        counts.bytes_total > 0 && self.measure == Measure::Bytes
+    }
+
+    /// How far the job is, from 0 to 1: by bytes if they tell its pace, else by entries.
     pub(crate) fn ratio(&self) -> f64 {
         match &self.stage {
-            Stage::Waiting | Stage::Scanning { .. } => 0.0,
-            Stage::Working { counts, .. } if counts.bytes_total > 0 => {
+            Stage::Waiting | Stage::Scanning(_) => 0.0,
+            Stage::Working { counts, .. } if self.paced(counts) => {
                 ratio(counts.bytes_done, counts.bytes_total)
             }
             Stage::Working { counts, .. } => ratio(counts.done, counts.total),
@@ -1273,7 +1313,7 @@ impl JobView {
     fn timing(&self, now: Instant) -> Option<Timing> {
         match &self.stage {
             Stage::Working { counts, .. } => Some(self.timing_of(counts, now)),
-            Stage::Waiting | Stage::Scanning { .. } => None,
+            Stage::Waiting | Stage::Scanning(_) => None,
         }
     }
 
@@ -1302,18 +1342,23 @@ impl JobView {
     pub(crate) fn look(&self, now: Instant) -> Look {
         let stage = match &self.stage {
             Stage::Waiting => Seen::Waiting,
-            &Stage::Scanning { items } => Seen::Scanning { items },
+            &Stage::Scanning(found) => Seen::Scanning {
+                items: found.items,
+                bytes: Size(found.bytes),
+            },
             Stage::Working { current, counts } => {
                 let timing = self.timing_of(counts, now);
-                // Data takes the time, so the gauge follows the bytes, if there are any.
-                let data = (counts.bytes_total > 0).then_some(Data {
-                    done: Size(counts.bytes_done),
-                    total: Size(counts.bytes_total),
+                let pace = self.paced(counts).then_some(Pace {
                     speed: timing.speed,
                     // As it reads.
                     left: timing
                         .left
                         .map(|left| Duration::from_secs(whole_seconds(left))),
+                });
+                let data = (counts.bytes_total > 0).then_some(Data {
+                    done: Size(counts.bytes_done),
+                    total: Size(counts.bytes_total),
+                    pace,
                 });
                 #[expect(
                     clippy::cast_possible_truncation,
@@ -1359,7 +1404,7 @@ impl JobView {
         };
         // Since the job first reported, or reported again after counting.
         let worked = elapsed.saturating_sub(self.forecast.began().unwrap_or_default());
-        let (speed, left) = if counts.bytes_total > 0 && worked >= SETTLED {
+        let (speed, left) = if self.paced(counts) && worked >= SETTLED {
             // Unknown while the job stands still, as the time left is, and while a host it
             // works on says nothing; it stays as it was meanwhile (ADR 0100).
             let quiet = self.quiet.is_some();
@@ -1419,7 +1464,7 @@ impl JobView {
     /// Whether it moves data, so that its row in the list of jobs shows the time left, which
     /// changes as time passes.
     pub(crate) fn moves_data(&self) -> bool {
-        matches!(&self.stage, Stage::Working { counts, .. } if counts.bytes_total > 0)
+        matches!(&self.stage, Stage::Working { counts, .. } if self.paced(counts))
     }
 
     /// Takes a key as its dialog does: Enter or Space presses the button with the focus, the
@@ -1478,11 +1523,11 @@ impl JobView {
                 String::new(),
                 String::new(),
             ),
-            Seen::Scanning { items } => (
+            Seen::Scanning { items, bytes } => (
                 Text::Line(fl!("job-scanning")),
                 String::new(),
                 None,
-                fl!("job-found", items = items),
+                fl!("job-found", items = items, size = short_size(bytes.0)),
                 String::new(),
             ),
             Seen::Working {
@@ -1503,7 +1548,7 @@ impl JobView {
                     ),
                     None => fl!("job-count", done = done, total = total),
                 };
-                let time = time_line(second, data.as_ref());
+                let time = time_line(second, data.and_then(|data| data.pace));
                 let doing = Text::Line(self.doing.clone());
                 (doing, current, Some(percent), count, time)
             }
@@ -1554,14 +1599,15 @@ fn awaits_state(awaits: Awaits) -> String {
     }
 }
 
-/// The `second`s a job has worked, and for one that moves `data` the time left and the speed.
-fn time_line(second: u64, data: Option<&Data>) -> String {
+/// The `second`s a job has worked, and for one whose bytes tell its `pace` the time left and
+/// the speed.
+fn time_line(second: u64, pace: Option<Pace>) -> String {
     let elapsed = duration(Duration::from_secs(second));
-    let Some(data) = data else {
+    let Some(pace) = pace else {
         return fl!("job-elapsed", elapsed = elapsed);
     };
-    let left = data.left.map_or_else(|| fl!("job-unknown-time"), duration);
-    let speed = data.speed.map_or_else(
+    let left = pace.left.map_or_else(|| fl!("job-unknown-time"), duration);
+    let speed = pace.speed.map_or_else(
         || fl!("job-unknown-speed"),
         |speed| fl!("job-speed", size = speed_size(speed)),
     );

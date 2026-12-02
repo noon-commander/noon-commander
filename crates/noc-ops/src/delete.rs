@@ -2,12 +2,14 @@
 
 use noc_vfs::{FileKind, Vfs, VfsError, VfsPath as _};
 
-use crate::job::{Decision, Event, Outcome, Progress, Reporter, Step};
+use crate::job::{Decision, Event, Outcome, Progress, Reporter, Step, file_size};
 
 /// An entry to remove, found while counting.
 struct Item<P> {
     path: P,
     dir: bool,
+    /// Its bytes, if it is a file.
+    size: u64,
     /// The directory it is in, unless it is a target.
     parent: Option<usize>,
     /// Stays: it could not be read, or something in it stays.
@@ -18,9 +20,10 @@ struct Item<P> {
 struct Aborted;
 
 /// Deletes `targets`: files, symlinks (never what they point to), and directories with
-/// everything in them. It counts the entries first, so that progress has a total, then removes
-/// the deepest ones first. When an operation fails it asks `reporter` what to do; a directory
-/// that keeps an entry is left alone. Entries that are already gone count as deleted.
+/// everything in them. It counts the entries and the bytes of the files first, so that progress
+/// has totals, then removes the deepest ones first. When an operation fails it asks `reporter`
+/// what to do; a directory that keeps an entry is left alone. Entries that are already gone
+/// count as deleted.
 pub async fn delete<V: Vfs>(
     vfs: &V,
     targets: Vec<V::Path>,
@@ -41,8 +44,8 @@ pub async fn delete<V: Vfs>(
 }
 
 /// Lists the trees under `targets` into `items`, parents before what they hold, reporting how
-/// many entries it has found after each target and each directory. Symlinks are entries of
-/// their own: listings report them without following them.
+/// many entries it has found, and their bytes, after each target and each directory. Symlinks
+/// are entries of their own: listings report them without following them.
 async fn scan<V: Vfs>(
     vfs: &V,
     targets: Vec<V::Path>,
@@ -51,6 +54,7 @@ async fn scan<V: Vfs>(
     outcome: &mut Outcome,
 ) -> Result<(), Aborted> {
     let mut dirs = Vec::new();
+    let mut bytes = 0;
     for path in targets {
         let metadata = loop {
             if reporter.cancelled().await {
@@ -74,14 +78,18 @@ async fn scan<V: Vfs>(
         if dir {
             dirs.push(items.len());
         }
+        let size = file_size(&metadata);
+        bytes += size;
         items.push(Item {
             path,
             dir,
+            size,
             parent: None,
             kept: false,
         });
         reporter.report(Event::Scanning {
             items: items.len() as u64,
+            bytes,
         });
         while let Some(index) = dirs.pop() {
             let entries = loop {
@@ -110,15 +118,19 @@ async fn scan<V: Vfs>(
                 if dir {
                     dirs.push(items.len());
                 }
+                let size = file_size(&entry.metadata);
+                bytes += size;
                 items.push(Item {
                     path: items[index].path.join_name(&entry.name),
                     dir,
+                    size,
                     parent: Some(index),
                     kept: false,
                 });
             }
             reporter.report(Event::Scanning {
                 items: items.len() as u64,
+                bytes,
             });
         }
     }
@@ -126,6 +138,8 @@ async fn scan<V: Vfs>(
 }
 
 /// Removes `items` from the last to the first, so that a directory goes after what it holds.
+/// Its bytes are those of the files removed or skipped: removing a file takes no longer for its
+/// size, but they say how much has gone.
 async fn remove<V: Vfs>(
     vfs: &V,
     reporter: &mut Reporter<V::Path>,
@@ -133,6 +147,8 @@ async fn remove<V: Vfs>(
     outcome: &mut Outcome,
 ) -> Result<(), Aborted> {
     let total = items.len() as u64 + outcome.skipped;
+    let bytes_total = items.iter().map(|item| item.size).sum();
+    let mut bytes_done = 0;
     for index in (0..items.len()).rev() {
         if reporter.cancelled().await {
             return Err(Aborted);
@@ -144,8 +160,8 @@ async fn remove<V: Vfs>(
                 current: item.path.clone(),
                 items_done: outcome.done + outcome.skipped,
                 items_total: total,
-                bytes_done: 0,
-                bytes_total: 0,
+                bytes_done,
+                bytes_total,
                 bytes_copied: 0,
             }));
             loop {
@@ -169,6 +185,7 @@ async fn remove<V: Vfs>(
                 }
             }
         }
+        bytes_done += item.size;
         if removed {
             outcome.done += 1;
         } else {
@@ -196,14 +213,20 @@ mod tests {
     use crate::testing;
 
     /// Deletes `targets` with `vfs`, answering failures with `answers` in turn, and returns
-    /// the outcome, the paths that failed with their steps, the totals that progress reported,
-    /// and the entries found as counting reported them.
+    /// the outcome, the paths that failed with their steps, what progress reported (the
+    /// entries in all, the bytes done, and the bytes in all), and the entries found as
+    /// counting reported them, with their bytes.
     async fn run<V: Vfs>(
         vfs: &V,
         targets: Vec<V::Path>,
         answers: &[Resolution],
         cancel: CancellationToken,
-    ) -> (Outcome, Vec<(V::Path, Step)>, Vec<u64>, Vec<u64>) {
+    ) -> (
+        Outcome,
+        Vec<(V::Path, Step)>,
+        Vec<(u64, u64, u64)>,
+        Vec<(u64, u64)>,
+    ) {
         let (events, mut incoming) = mpsc::unbounded_channel();
         let mut reporter = Reporter::new(events, cancel);
         let job = async {
@@ -216,8 +239,12 @@ mod tests {
             let mut answers = answers.iter();
             while let Some(event) = incoming.recv().await {
                 match event {
-                    Event::Scanning { items } => found.push(items),
-                    Event::Progress(progress) => totals.push(progress.items_total),
+                    Event::Scanning { items, bytes } => found.push((items, bytes)),
+                    Event::Progress(progress) => totals.push((
+                        progress.items_total,
+                        progress.bytes_done,
+                        progress.bytes_total,
+                    )),
                     Event::Failed {
                         path, step, reply, ..
                     } => {
@@ -280,8 +307,9 @@ mod tests {
         let (outcome, failed, totals, found) =
             run(&LocalFs, targets, &[], CancellationToken::new()).await;
         assert!(failed.is_empty(), "{failed:?}");
-        // dir as it is found; each directory as it is listed: dir, sub, deeper; then file.
-        assert_eq!(found, [1, 4, 7, 8, 9]);
+        // dir as it is found; each directory as it is listed: dir, sub, deeper; then file. The
+        // bytes are those of a, b, c, and file, a byte each; links and directories have none.
+        assert_eq!(found, [(1, 0), (4, 1), (7, 2), (8, 3), (9, 4)]);
         // dir, a, dangling, sub, b, out, deeper, c, and file.
         assert_eq!(
             outcome,
@@ -291,8 +319,17 @@ mod tests {
                 aborted: false
             }
         );
-        assert!(totals.iter().all(|total| *total == 9), "{totals:?}");
+        assert!(
+            totals
+                .iter()
+                .all(|&(items, _, bytes)| (items, bytes) == (9, 4)),
+            "{totals:?}"
+        );
         assert_eq!(totals.len(), 9);
+        // From none, as file goes first, to all of them, as dir goes last, after its files.
+        let done: Vec<u64> = totals.iter().map(|&(_, done, _)| done).collect();
+        assert!(done.is_sorted(), "{done:?}");
+        assert_eq!((done[0], done[8]), (0, 4), "{done:?}");
         assert!(!dir.exists());
         assert!(!root.path().join("file").exists());
         let keep = fs::read_to_string(root.path().join("outside/keep")).unwrap();

@@ -284,7 +284,7 @@ impl<'r, L> Checksum<'r, L> {
                                 metadata: child.metadata,
                             });
                         }
-                        self.reporter.report(Event::Scanning { items: self.found });
+                        self.scanning();
                     }
                     FileKind::Fifo
                     | FileKind::Socket
@@ -292,7 +292,7 @@ impl<'r, L> Checksum<'r, L> {
                     | FileKind::CharDevice => {}
                 }
             }
-            self.reporter.report(Event::Scanning { items: self.found });
+            self.scanning();
         }
         Ok(())
     }
@@ -326,6 +326,14 @@ impl<'r, L> Checksum<'r, L> {
                 },
             }
         }
+    }
+
+    /// Reports the files found so far, with their bytes.
+    fn scanning(&self) {
+        self.reporter.report(Event::Scanning {
+            items: self.found,
+            bytes: self.bytes_total,
+        });
     }
 
     fn add<P>(&mut self, files: &mut Vec<File<P>>, path: P, name: Vec<u8>, metadata: &Metadata) {
@@ -503,7 +511,8 @@ mod tests {
         steps: Vec<Step>,
         progress: Vec<Progress<String>>,
         /// The files found, as each report of counting said.
-        scanned: Vec<u64>,
+        /// With their bytes.
+        scanned: Vec<(u64, u64)>,
     }
 
     /// Takes the reports of a job and answers its failures with `answers` in turn.
@@ -515,10 +524,10 @@ mod tests {
         let mut answers = answers.iter();
         while let Some(event) = incoming.recv().await {
             match event {
-                Event::Scanning { items } => {
+                Event::Scanning { items, bytes } => {
                     let last = seen.scanned.last().copied().unwrap_or_default();
-                    assert!(items >= last, "it never goes back");
-                    seen.scanned.push(items);
+                    assert!(items >= last.0 && bytes >= last.1, "it never goes back");
+                    seen.scanned.push((items, bytes));
                 }
                 Event::Progress(progress) => {
                     if let Some(last) = seen.progress.last() {
@@ -659,7 +668,7 @@ mod tests {
             assert_eq!(sum.digest.as_deref(), Some(&expected[..]));
         }
         assert_eq!(sums[0].path, report(&dir.join("a/sub/y")));
-        assert_eq!(seen.scanned.last(), Some(&5));
+        assert_eq!(seen.scanned.last(), Some(&(5, 13)));
         let last = seen.progress.last().unwrap();
         assert!(
             seen.progress
@@ -684,7 +693,7 @@ mod tests {
             .collect();
         let (outcome, _, seen) = run(&LocalFs, targets, &[], CancellationToken::new()).await;
         assert_eq!(outcome.done, 3);
-        assert_eq!(seen.scanned, [1, 2, 3]);
+        assert_eq!(seen.scanned, [(1, 1), (2, 2), (3, 3)]);
     }
 
     #[tokio::test]

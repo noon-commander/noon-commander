@@ -994,7 +994,9 @@ impl Job {
             })
             .collect();
         let view = match kind {
-            JobKind::Delete => JobView::new(fl!("delete-title"), fl!("delete-deleting")),
+            JobKind::Delete => {
+                JobView::new(fl!("delete-title"), fl!("delete-deleting")).paced_by_entries()
+            }
             JobKind::Transfer(kind) => JobView::new(kind.title(), kind.working()),
             JobKind::Checksum => JobView::new(fl!("checksum-title"), fl!("checksum-hashing")),
         };

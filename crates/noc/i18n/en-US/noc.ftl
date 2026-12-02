@@ -1189,11 +1189,12 @@ save-error = Cannot save the file
 
 # While a job counts what it has to do.
 job-scanning = Counting…
-job-found = { $items } found
+# Entries found so far, and the size of the files among them, with its unit, such as 4.2G.
+job-found = { $items } found, { $size }
 # Entries done or skipped, of all.
 job-count = { $done } of { $total }
-# The same, for jobs that move data, with the sizes done and in all, each with its unit, such as
-# 1.5M of 4.2G.
+# The same, for jobs that count bytes, with the sizes done and in all, each with its unit, such
+# as 1.5M of 4.2G: those copied or hashed, or those of the files removed.
 job-count-bytes = { $done } of { $total }, { $bytes_done } of { $bytes_total }
 job-aborting = Aborting…
 # Abort, or Esc, in the window of a running job or the list of jobs, under the job's title: Yes

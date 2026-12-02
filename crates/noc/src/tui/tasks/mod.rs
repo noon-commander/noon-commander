@@ -38,7 +38,7 @@ use super::find::{FindQuery, FindSummary, Finding};
 use super::machine::{Identity, Names};
 use super::panel::{ListError, ListRequest, Listed, Listing};
 use super::places::{self, Places};
-use super::progress::Counts;
+use super::progress::{Counts, Found};
 use super::tabs::PanelId;
 use crate::about::{self, Detected, Tool};
 use crate::context::Context;
@@ -260,9 +260,9 @@ pub(crate) enum Done {
 /// handed over to another program.
 #[derive(Debug)]
 pub(crate) enum JobEvent {
-    /// Counting what to do: `items` found so far, as the last of the reports it stands for
+    /// Counting what to do: what it `found` so far, as the last of the reports it stands for
     /// said; `at` the first of them, made as the job started to count or went on counting.
-    Scanning { at: Instant, items: u64 },
+    Scanning { at: Instant, found: Found },
     /// How far the job is: what it had behind it in reports it made one after another, each
     /// with `at`, the last at `current`. A busy job sends a batch at most every `BATCH`.
     Progress {

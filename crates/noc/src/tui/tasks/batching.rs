@@ -7,7 +7,7 @@ use noc_vfs::{Location, VfsError};
 use tokio::sync::mpsc;
 
 use crate::tui::describe;
-use crate::tui::progress::Counts;
+use crate::tui::progress::{Counts, Found};
 
 use super::{Done, JobEvent, TakenName};
 
@@ -20,10 +20,10 @@ pub(super) const BATCH: Duration = Duration::from_millis(20);
 /// A job's reports of how far it is that wait to go to the UI together: of its counting, the
 /// last, with the time of the first, and of its progress, each with the time the job made it.
 pub(super) struct Waiting<P> {
-    /// When the first report of counting that waits was made, and the entries found, as the
-    /// last said. Reports of progress that came before it went before it waited, so it goes
-    /// before those that wait with it.
-    found: Option<(Instant, u64)>,
+    /// When the first report of counting that waits was made, and what was found, as the last
+    /// said. Reports of progress that came before it went before it waited, so it goes before
+    /// those that wait with it.
+    found: Option<(Instant, Found)>,
     reports: Vec<(Instant, Counts)>,
     /// The entry at hand in the last of them.
     current: Option<P>,
@@ -31,9 +31,12 @@ pub(super) struct Waiting<P> {
     sent: Option<Instant>,
 }
 
-/// What goes to the UI at once of what a job reported: the entries found as it counts, with
-/// the time of the first report of them, then its reports of progress, the last at its entry.
-pub(super) type Batch<P> = (Option<(Instant, u64)>, Option<(P, Vec<(Instant, Counts)>)>);
+/// What goes to the UI at once of what a job reported: what it found as it counts, with the
+/// time of the first report of it, then its reports of progress, the last at its entry.
+pub(super) type Batch<P> = (
+    Option<(Instant, Found)>,
+    Option<(P, Vec<(Instant, Counts)>)>,
+);
 
 impl<P> Waiting<P> {
     pub(super) fn new() -> Self {
@@ -53,12 +56,12 @@ impl<P> Waiting<P> {
         self.free(at)
     }
 
-    /// Takes a report of counting made at `at`, with `items` found, in place of one that
+    /// Takes a report of counting made at `at`, with what it `found`, in place of one that
     /// waits, whose time it keeps, and tells whether the batch goes now. Reports of progress
     /// that wait must go first ([`progress`](Self::progress)).
-    pub(super) fn count(&mut self, at: Instant, items: u64) -> bool {
+    pub(super) fn count(&mut self, at: Instant, found: Found) -> bool {
         let first = self.found.map_or(at, |(first, _)| first);
-        self.found = Some((first, items));
+        self.found = Some((first, found));
         self.free(at)
     }
 
@@ -108,8 +111,8 @@ pub(super) async fn forward<P>(
     let mut waiting = Waiting::new();
     let send = |waiting: &mut Waiting<P>, now| {
         let (found, progress) = waiting.send(now);
-        if let Some((at, items)) = found {
-            let event = JobEvent::Scanning { at, items };
+        if let Some((at, found)) = found {
+            let event = JobEvent::Scanning { at, found };
             let _ = done.send(Done::Job { id, event });
         }
         if let Some((current, reports)) = progress {
@@ -145,13 +148,13 @@ pub(super) async fn forward<P>(
                 }
                 continue;
             }
-            Some(Event::Scanning { items }) => {
+            Some(Event::Scanning { items, bytes }) => {
                 // Counting after some work starts the window's speed and time left over: the
                 // work goes first.
                 if waiting.progress() {
                     send(&mut waiting, at);
                 }
-                if waiting.count(at, items) {
+                if waiting.count(at, Found { items, bytes }) {
                     send(&mut waiting, at);
                 }
                 continue;

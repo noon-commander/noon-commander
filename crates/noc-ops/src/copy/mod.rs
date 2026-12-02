@@ -7,7 +7,7 @@ use noc_vfs::{FileKind, FileReader as _, FileWriter as _, Metadata, Vfs, VfsErro
 
 use crate::free_name::{free_name, numbered};
 use crate::job::{
-    Choice, Conflict, Decision, Event, Outcome, Progress, Reporter, Rest, Step, file_size,
+    Choice, Conflict, Decision, Event, Outcome, Progress, Reporter, Rest, Step, Tally, file_size,
 };
 use crate::spelling::spelled_otherwise;
 
@@ -57,6 +57,7 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
         target: V::Path,
         count: usize,
     ) -> Result<(), Aborted> {
+        self.renaming = true;
         // One source to its own name spelled otherwise: the rename gives it that spelling.
         if let [source] = sources.as_slice() {
             match self.respelled(source, &target).await? {
@@ -67,8 +68,8 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
                 Some(true) => {
                     self.progress(source);
                     match self.rename_one(source, &target, true).await? {
-                        Renamed::Done => self.outcome.done += 1,
-                        Renamed::Skipped | Renamed::Copy(_) => self.outcome.skipped += 1,
+                        Renamed::Done { .. } => self.outcome.done += 1,
+                        Renamed::Skipped { .. } | Renamed::Copy(_) => self.outcome.skipped += 1,
                     }
                     return Ok(());
                 }
@@ -87,8 +88,14 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
             self.progress(&source);
             let target = destination.path(source.name().unwrap_or_default());
             match self.rename_one(&source, &target, false).await? {
-                Renamed::Done => self.outcome.done += 1,
-                Renamed::Skipped => self.outcome.skipped += 1,
+                Renamed::Done { dir } => {
+                    self.outcome.done += 1;
+                    self.count_dir(dir);
+                }
+                Renamed::Skipped { dir } => {
+                    self.outcome.skipped += 1;
+                    self.count_dir(dir);
+                }
                 Renamed::Copy(answered) => {
                     if let Some(answered) = answered {
                         self.answered.push((source.clone(), answered));
@@ -104,8 +111,10 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
         // that follows has totals of its own, and the renames tell nothing of its pace.
         self.reporter.report(Event::Scanning {
             items: 0,
+            dirs: 0,
             bytes: self.bytes_total,
         });
+        self.renaming = false;
         let items = self.scan(left).await?;
         self.copy_items(&items, &destination).await
     }
@@ -184,7 +193,7 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
                 Err(Stop::Failed(path, step, error)) => {
                     match self.reporter.ask(path, step, error).await {
                         Decision::Retry => {}
-                        Decision::Skip => return Ok(Renamed::Skipped),
+                        Decision::Skip => return Ok(Renamed::Skipped { dir: false }),
                         Decision::Abort => return Err(Aborted),
                     }
                 }
@@ -206,13 +215,14 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
             return vfs
                 .rename(source, target)
                 .await
-                .map(|()| Renamed::Done)
+                .map(|()| Renamed::Done { dir: false })
                 .map_err(|error| self.at_source(source, Step::Rename, error));
         }
         let metadata = vfs
             .symlink_metadata(source)
             .await
             .map_err(|error| self.at_source(source, Step::Inspect, error))?;
+        let dir = metadata.kind == FileKind::Dir;
         let mut target = target.clone();
         let replace = match vfs.symlink_metadata(&target).await {
             Err(VfsError::NotFound(..)) => false,
@@ -221,7 +231,7 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
                 let error = VfsError::SameFile(target.display());
                 return Err(self.at_target(&target, Step::Create, error));
             }
-            Ok(existing) if existing.kind == FileKind::Dir && metadata.kind == FileKind::Dir => {
+            Ok(existing) if existing.kind == FileKind::Dir && dir => {
                 return Ok(Renamed::Copy(None));
             }
             Ok(_) => {
@@ -234,7 +244,7 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
                 };
                 match self.plan(&item, &mut target).await? {
                     Plan::New => false,
-                    Plan::Skip => return Ok(Renamed::Skipped),
+                    Plan::Skip => return Ok(Renamed::Skipped { dir }),
                     Plan::Replace(_) => true,
                 }
             }
@@ -243,7 +253,7 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
         let target = &target;
         let renaming = |error| self.at_source(source, Step::Rename, error);
         let stop = match vfs.rename(source, target).await {
-            Ok(()) => return Ok(Renamed::Done),
+            Ok(()) => return Ok(Renamed::Done { dir }),
             Err(error) if error.is_cross_device() => {
                 let answered = Answered {
                     target: target.clone(),
@@ -259,7 +269,7 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
             Err(error) => Some(renaming(error)),
         };
         match stop {
-            None => Ok(Renamed::Done),
+            None => Ok(Renamed::Done { dir }),
             Some(stop) => Err(stop),
         }
     }
@@ -443,10 +453,16 @@ pub async fn move_within<V: Vfs, L>(
     job.outcome
 }
 
-/// What a rename did.
+/// What a rename did, and whether its source is a directory, as far as the job knows: it does
+/// not look at the only source it respells, the last of the job, nor at one whose rename it
+/// skips after a failure.
 enum Renamed<Q> {
-    Done,
-    Skipped,
+    Done {
+        dir: bool,
+    },
+    Skipped {
+        dir: bool,
+    },
     /// It cannot rename this one; a copy has to move it, where the question about a taken name
     /// said, if it asked.
     Copy(Option<Answered<Q>>),
@@ -467,6 +483,10 @@ struct Job<'a, 'r, A: Vfs, B: Vfs, L> {
     reporter: &'r mut Reporter<L>,
     outcome: Outcome,
     items_total: u64,
+    /// The directories among the entries, those a move renamed or left among them.
+    dirs: Tally,
+    /// While a move renames what it was given, whose kinds it learns only as it renames each.
+    renaming: bool,
     bytes_done: u64,
     bytes_total: u64,
     /// Bytes that arrived where they were written, for speeds: unlike `bytes_done`, it neither
@@ -497,6 +517,8 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             reporter,
             outcome: Outcome::default(),
             items_total: 0,
+            dirs: Tally::default(),
+            renaming: false,
             bytes_done: 0,
             bytes_total: 0,
             bytes_copied: 0,
@@ -551,8 +573,10 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                 ),
             };
             let size = file_size(&item.metadata);
+            let dir = item.metadata.kind == FileKind::Dir;
             let Some(target) = target.filter(|_| !item.skip) else {
                 self.outcome.skipped += 1;
+                self.dirs.done += u64::from(dir);
                 self.bytes_done += size;
                 keep(&mut kept, items, index);
                 targets.push(None);
@@ -592,13 +616,13 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                     }
                 }
             };
+            self.dirs.done += u64::from(dir);
             if copied {
                 self.outcome.done += 1;
                 // A file that shrank since it was counted held less than the total said; one
                 // that grew has added to it as its bytes arrived.
                 let moved = self.bytes_done - before;
                 self.bytes_total -= size.saturating_sub(moved);
-                let dir = item.metadata.kind == FileKind::Dir;
                 if self.options.remove_sources && !dir && !self.remove_source(item).await? {
                     keep(&mut kept, items, index);
                 }
@@ -728,12 +752,14 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
     }
 
     /// Lists the trees under `sources`, parents before what they hold, and counts their
-    /// bytes, reporting how many entries it has found after each source and each directory.
-    /// Listings report symlinks without following them.
+    /// bytes, reporting how many entries it has found, and the directories among them, after
+    /// each source and each directory. Listings report symlinks without following them.
     async fn scan(&mut self, sources: Vec<A::Path>) -> Result<Vec<Item<A::Path>>, Aborted> {
         let from = self.from.vfs;
         let mut items: Vec<Item<A::Path>> = Vec::new();
         let mut dirs = Vec::new();
+        // Those a move renamed come before.
+        let before = self.dirs.total;
         for source in sources {
             let metadata = loop {
                 if self.reporter.cancelled().await {
@@ -759,6 +785,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             self.add(&mut items, &mut dirs, source, None, name, metadata);
             self.reporter.report(Event::Scanning {
                 items: items.len() as u64,
+                dirs: self.dirs.total - before,
                 bytes: self.bytes_total,
             });
             while let Some(index) = dirs.pop() {
@@ -789,6 +816,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                 }
                 self.reporter.report(Event::Scanning {
                     items: items.len() as u64,
+                    dirs: self.dirs.total - before,
                     bytes: self.bytes_total,
                 });
             }
@@ -807,6 +835,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
     ) {
         if metadata.kind == FileKind::Dir {
             dirs.push(items.len());
+            self.dirs.total += 1;
         }
         let item = Item {
             source,
@@ -824,10 +853,17 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             current: (self.from.report)(current),
             items_done: self.outcome.done + self.outcome.skipped,
             items_total: self.items_total,
+            dirs: (!self.renaming).then_some(self.dirs),
             bytes_done: self.bytes_done,
             bytes_total: self.bytes_total,
             bytes_copied: self.bytes_copied,
         }));
+    }
+
+    /// Counts an entry a move renamed or left as it renames them, if it is a directory.
+    fn count_dir(&mut self, dir: bool) {
+        self.dirs.done += u64::from(dir);
+        self.dirs.total += u64::from(dir);
     }
 
     fn at_source(&self, path: &A::Path, step: Step, error: VfsError) -> Stop<L> {

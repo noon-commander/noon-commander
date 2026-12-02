@@ -1,5 +1,7 @@
 use std::assert_matches;
 
+use noc_ops::Tally;
+
 use super::*;
 use crate::tui::progress::{Found, Shade};
 
@@ -30,17 +32,19 @@ fn f8_asks_deletes_and_reads_the_directory_again() {
         at: Instant::now(),
         found: Found {
             items: 3,
+            dirs: 1,
             bytes: 2048,
         },
     };
     app.job_event(id, counting);
-    assert!(screen(&mut app).contains("3 found, 2.0K"));
+    assert!(screen(&mut app).contains("Files 2   Dirs 1   2.0K"));
     let current = local("/srv/left/a");
     let progress = report(
         current,
         Counts {
             done: 1,
             total: 3,
+            dirs: Some(Tally { done: 0, total: 1 }),
             bytes_done: 1024,
             bytes_total: 2048,
             ..Counts::default()
@@ -49,7 +53,7 @@ fn f8_asks_deletes_and_reads_the_directory_again() {
     app.job_event(id, progress);
     let text = screen_of(&mut app, 12);
     assert!(
-        text.contains("/srv/left/a") && text.contains("1 of 3, 1.0K of 2.0K"),
+        text.contains("/srv/left/a") && text.contains("Files 1 of 2   Dirs 0 of 1   1.0K of 2.0K"),
         "{text}"
     );
     // Its gauge follows the entries, with no time left: removing takes no longer for bytes.
@@ -422,6 +426,7 @@ fn a_job_in_front_draws_only_when_its_window_changes() {
                 bytes_done,
                 bytes_total: 100 * MIB,
                 bytes_copied: bytes_done,
+                ..Counts::default()
             },
         );
         app.job_report(id, progress).1

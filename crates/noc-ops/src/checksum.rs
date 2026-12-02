@@ -8,7 +8,7 @@ use sha2::Digest as _;
 use tokio::task::{JoinError, JoinHandle};
 
 use crate::copy::Endpoint;
-use crate::job::{Decision, Event, Outcome, Progress, Reporter, Step};
+use crate::job::{Decision, Event, Outcome, Progress, Reporter, Step, Tally};
 
 /// Data gathered before it goes to a hasher off the async thread: enough that the trip there
 /// costs little next to the hashing.
@@ -178,6 +178,8 @@ pub struct Checksum<'r, L> {
     /// Files found by every scan so far.
     found: u64,
     items_total: u64,
+    /// Directories it could not list, the only ones among the entries: it hashes files.
+    dirs_skipped: u64,
     bytes_done: u64,
     bytes_total: u64,
     /// Bytes read, for speeds: unlike `bytes_done`, it neither jumps on a skip nor goes back
@@ -194,6 +196,7 @@ impl<'r, L> Checksum<'r, L> {
             sums: Vec::new(),
             found: 0,
             items_total: 0,
+            dirs_skipped: 0,
             bytes_done: 0,
             bytes_total: 0,
             bytes_copied: 0,
@@ -320,6 +323,7 @@ impl<'r, L> Checksum<'r, L> {
                     Decision::Skip => {
                         self.outcome.skipped += 1;
                         self.items_total += 1;
+                        self.dirs_skipped += u64::from(step == Step::List);
                         return Ok(None);
                     }
                     Decision::Abort => return Err(Aborted),
@@ -332,6 +336,7 @@ impl<'r, L> Checksum<'r, L> {
     fn scanning(&self) {
         self.reporter.report(Event::Scanning {
             items: self.found,
+            dirs: 0,
             bytes: self.bytes_total,
         });
     }
@@ -449,6 +454,10 @@ impl<'r, L> Checksum<'r, L> {
             current: (side.report)(current),
             items_done: self.outcome.done + self.outcome.skipped,
             items_total: self.items_total,
+            dirs: Some(Tally {
+                done: self.dirs_skipped,
+                total: self.dirs_skipped,
+            }),
             bytes_done: self.bytes_done,
             bytes_total: self.bytes_total,
             bytes_copied: self.bytes_copied,
@@ -524,7 +533,8 @@ mod tests {
         let mut answers = answers.iter();
         while let Some(event) = incoming.recv().await {
             match event {
-                Event::Scanning { items, bytes } => {
+                Event::Scanning { items, dirs, bytes } => {
+                    assert_eq!(dirs, 0, "it hashes files alone");
                     let last = seen.scanned.last().copied().unwrap_or_default();
                     assert!(items >= last.0 && bytes >= last.1, "it never goes back");
                     seen.scanned.push((items, bytes));
@@ -670,11 +680,10 @@ mod tests {
         assert_eq!(sums[0].path, report(&dir.join("a/sub/y")));
         assert_eq!(seen.scanned.last(), Some(&(5, 13)));
         let last = seen.progress.last().unwrap();
-        assert!(
-            seen.progress
-                .iter()
-                .all(|progress| progress.items_total == 5 && progress.bytes_total == 13)
-        );
+        assert!(seen.progress.iter().all(|progress| {
+            let none = Some(Tally::default());
+            (progress.items_total, progress.dirs, progress.bytes_total) == (5, none, 13)
+        }));
         assert_eq!((last.bytes_done, last.bytes_copied), (13, 13));
     }
 
@@ -815,10 +824,12 @@ mod tests {
                 aborted: false
             }
         );
+        // The directory it could not list is the only one it tells.
+        let skipped = Some(Tally { done: 1, total: 1 });
         assert!(
             seen.progress
                 .iter()
-                .all(|progress| progress.items_total == 2)
+                .all(|progress| progress.items_total == 2 && progress.dirs == skipped)
         );
     }
 

@@ -112,18 +112,24 @@ enum Stage {
     Working { current: String, counts: Counts },
 }
 
-/// What a job found as it counts: entries, and the bytes of the files among them.
+/// What a job found as it counts: entries, the directories among them, and the bytes of the
+/// files among them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Found {
     pub(crate) items: u64,
+    pub(crate) dirs: u64,
     pub(crate) bytes: u64,
 }
 
 /// How far a job is, for its window.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Counts {
+    /// Entries done or skipped, and in all.
     pub(crate) done: u64,
     pub(crate) total: u64,
+    /// The directories among them; the others are files. `None` while the job cannot tell
+    /// them apart, as a move that renames what it was given.
+    pub(crate) dirs: Option<noc_ops::Tally>,
     /// Bytes done and in all; both zero for jobs that count none.
     pub(crate) bytes_done: u64,
     pub(crate) bytes_total: u64,
@@ -877,12 +883,14 @@ enum Seen {
     Waiting,
     Scanning {
         items: u64,
+        dirs: u64,
         bytes: Size,
     },
     Working {
         current: String,
         done: u64,
         total: u64,
+        dirs: Option<noc_ops::Tally>,
         /// How far it is in whole percent, which the bar of the gauge follows too.
         percent: u64,
         /// The whole seconds that its time shows.
@@ -1344,6 +1352,7 @@ impl JobView {
             Stage::Waiting => Seen::Waiting,
             &Stage::Scanning(found) => Seen::Scanning {
                 items: found.items,
+                dirs: found.dirs,
                 bytes: Size(found.bytes),
             },
             Stage::Working { current, counts } => {
@@ -1370,6 +1379,7 @@ impl JobView {
                     current: current.clone(),
                     done: counts.done,
                     total: counts.total,
+                    dirs: counts.dirs,
                     percent,
                     second: whole_seconds(timing.elapsed),
                     data,
@@ -1523,31 +1533,23 @@ impl JobView {
                 String::new(),
                 String::new(),
             ),
-            Seen::Scanning { items, bytes } => (
+            Seen::Scanning { items, dirs, bytes } => (
                 Text::Line(fl!("job-scanning")),
                 String::new(),
                 None,
-                fl!("job-found", items = items, size = short_size(bytes.0)),
+                found_line(items, dirs, bytes),
                 String::new(),
             ),
             Seen::Working {
                 current,
                 done,
                 total,
+                dirs,
                 percent,
                 second,
                 data,
             } => {
-                let count = match data {
-                    Some(data) => fl!(
-                        "job-count-bytes",
-                        done = done,
-                        total = total,
-                        bytes_done = short_size(data.done.0),
-                        bytes_total = short_size(data.total.0)
-                    ),
-                    None => fl!("job-count", done = done, total = total),
-                };
+                let count = count_line((done, total), dirs, data);
                 let time = time_line(second, data.and_then(|data| data.pace));
                 let doing = Text::Line(self.doing.clone());
                 (doing, current, Some(percent), count, time)
@@ -1587,6 +1589,57 @@ impl JobView {
         let shine = self.shining().and_then(|wait| spin.shine(wait));
         self.dialog.render_shining(frame, area, theme, shine);
     }
+}
+
+/// What a job that counts has found: its files, its directories, and the bytes of the files.
+fn found_line(items: u64, dirs: u64, bytes: Size) -> String {
+    let files = items.saturating_sub(dirs);
+    let mut parts = Vec::new();
+    // A kind it has none of is left out; files stay if it has none of either.
+    if files > 0 || dirs == 0 {
+        parts.push(fl!("job-found-files", count = files));
+    }
+    if dirs > 0 {
+        parts.push(fl!("job-found-dirs", count = dirs));
+    }
+    parts.push(short_size(bytes.0));
+    count_parts(parts)
+}
+
+/// How far a working job is: its files and its directories done of all, or its entries while it
+/// cannot tell them apart; then the bytes of a job that counts them.
+fn count_line(
+    (done, total): (u64, u64),
+    dirs: Option<noc_ops::Tally>,
+    data: Option<Data>,
+) -> String {
+    let mut parts = Vec::new();
+    match dirs {
+        None => parts.push(fl!("job-count", done = done, total = total)),
+        Some(dirs) => {
+            let files = total.saturating_sub(dirs.total);
+            if files > 0 || dirs.total == 0 {
+                let done = done.saturating_sub(dirs.done);
+                parts.push(fl!("job-files", done = done, total = files));
+            }
+            if dirs.total > 0 {
+                parts.push(fl!("job-dirs", done = dirs.done, total = dirs.total));
+            }
+        }
+    }
+    if let Some(data) = data {
+        let (done, total) = (short_size(data.done.0), short_size(data.total.0));
+        parts.push(fl!("job-count", done = done, total = total));
+    }
+    count_parts(parts)
+}
+
+/// The parts of the line of a job's counts, one after the other.
+fn count_parts(parts: Vec<String>) -> String {
+    parts
+        .into_iter()
+        .reduce(|first, second| fl!("job-parts", first = first, second = second))
+        .unwrap_or_default()
 }
 
 /// The word of the list of jobs for what a job waits for.

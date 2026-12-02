@@ -38,6 +38,8 @@ struct Seen {
     /// `bytes_copied` as each failure came.
     copied_at_failures: Vec<u64>,
     bytes: Vec<(u64, u64)>,
+    /// The directories of each report of progress.
+    dirs: Vec<Option<Tally>>,
     /// The largest `bytes_copied` reported.
     copied: u64,
     /// Each taken name: the target, and the sizes of the source and the target.
@@ -45,8 +47,8 @@ struct Seen {
     /// The free name each question offered.
     free: Vec<String>,
     /// Each report of counting: how many reports of progress came before it, and how many
-    /// entries it had found, with their bytes.
-    scanned: Vec<(usize, u64, u64)>,
+    /// entries it had found, with the directories among them and their bytes.
+    scanned: Vec<(usize, u64, u64, u64)>,
 }
 
 /// The answers a copy gets, in turn, and whether it is cancelled once data has moved.
@@ -154,11 +156,12 @@ async fn listen(
     let mut conflicts = script.conflicts.iter();
     while let Some(event) = incoming.recv().await {
         match event {
-            Event::Scanning { items, bytes } => {
-                seen.scanned.push((seen.bytes.len(), items, bytes));
+            Event::Scanning { items, dirs, bytes } => {
+                seen.scanned.push((seen.bytes.len(), items, dirs, bytes));
             }
             Event::Progress(progress) => {
                 seen.bytes.push((progress.bytes_done, progress.bytes_total));
+                seen.dirs.push(progress.dirs);
                 assert!(progress.bytes_done <= progress.bytes_total, "{progress:?}");
                 assert!(progress.bytes_copied >= seen.copied, "it never goes back");
                 seen.copied = progress.bytes_copied;
@@ -310,6 +313,13 @@ async fn copies_trees_into_a_directory_with_links_and_attributes() {
     );
     assert_eq!(seen.bytes.iter().map(|(done, _)| *done).max(), Some(total));
     assert_eq!(seen.copied, total);
+    // dir and sub, done before file, the last.
+    assert!(
+        seen.dirs
+            .iter()
+            .all(|dirs| dirs.is_some_and(|dirs| dirs.total == 2))
+    );
+    assert_eq!(seen.dirs.last(), Some(&Some(Tally { done: 2, total: 2 })));
 }
 
 #[tokio::test]
@@ -1528,10 +1538,32 @@ async fn a_move_counts_what_it_could_not_rename_before_it_copies() {
     // A report as it tries each rename, with no data; then the copy, with its own.
     let copying = seen.bytes.iter().position(|&(_, total)| total > 0);
     assert_eq!(copying, Some(2), "{seen:?}");
-    let scanned = [(2, 0, 0), (2, 1, 1), (2, 2, 3)];
+    let scanned = [(2, 0, 0, 0), (2, 1, 0, 1), (2, 2, 0, 3)];
     assert_eq!(seen.scanned, scanned, "{seen:?}");
     assert_eq!(fs::read_to_string(dst.join("two")).unwrap(), "22");
     assert_eq!(fs::read_dir(&src).unwrap().count(), 0, "all of it moved");
+}
+
+#[tokio::test]
+async fn a_move_tells_the_directories_once_it_copies() {
+    // As it renames, it knows the kind of each source only once it has renamed it, so it
+    // tells none; the copy that follows counts those it renamed among its own.
+    let root = tempfile::tempdir().unwrap();
+    let src = root.path().join("src");
+    fs::create_dir_all(src.join("whole")).unwrap();
+    fs::create_dir_all(src.join("merge")).unwrap();
+    fs::write(src.join("merge/x"), "x").unwrap();
+    let dst = root.path().join("dst");
+    fs::create_dir_all(dst.join("merge")).unwrap();
+    let moving = vec![src.join("whole"), src.join("merge")];
+    let (outcome, seen) = run_move(&LocalFs, moving, dst.clone(), Script::default()).await;
+    assert_eq!(outcome.done, 3, "whole, merge, and x: {seen:?}");
+    // As it renames whole and tries merge; then at merge, at x, and as the data of x arrives.
+    let renaming = [None, None];
+    let copying = [(1, 2), (2, 2), (2, 2)].map(|(done, total)| Some(Tally { done, total }));
+    assert_eq!(seen.dirs, [&renaming[..], &copying].concat(), "{seen:?}");
+    assert_eq!(seen.scanned, [(2, 0, 0, 0), (2, 1, 1, 0), (2, 2, 1, 1)]);
+    assert!(dst.join("whole").is_dir() && dst.join("merge/x").is_file());
 }
 
 #[tokio::test]

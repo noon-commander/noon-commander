@@ -1189,13 +1189,22 @@ save-error = Cannot save the file
 
 # While a job counts what it has to do.
 job-scanning = Counting…
-# Entries found so far, and the size of the files among them, with its unit, such as 4.2G.
-job-found = { $items } found, { $size }
-# Entries done or skipped, of all.
+# Under it, the files found so far: any entry but a directory, symlinks among them. After them,
+# the size of the files, with its unit, such as 4.2G.
+job-found-files = Files { $count }
+# The directories found so far.
+job-found-dirs = Dirs { $count }
+# As the job works, the files done or skipped, of all.
+job-files = Files { $done } of { $total }
+# The directories done or skipped, of all.
+job-dirs = Dirs { $done } of { $total }
+# The bytes done of all, for jobs that count them, each with its unit, such as 1.5M of 4.2G:
+# those copied or hashed, or those of the files removed. And the entries done or skipped, of
+# all, while a move renames what it was given, whose kinds it learns only as it renames each.
 job-count = { $done } of { $total }
-# The same, for jobs that count bytes, with the sizes done and in all, each with its unit, such
-# as 1.5M of 4.2G: those copied or hashed, or those of the files removed.
-job-count-bytes = { $done } of { $total }, { $bytes_done } of { $bytes_total }
+# Two parts of the line of the counts, such as Files 150 of 1,000 and Dirs 12 of 234, or those
+# and 1.2G of 4.2G. A kind there is none of is left out; files stay if there is none of either.
+job-parts = { $first }   { $second }
 job-aborting = Aborting…
 # Abort, or Esc, in the window of a running job or the list of jobs, under the job's title: Yes
 # aborts it, No, the default, lets it go on.

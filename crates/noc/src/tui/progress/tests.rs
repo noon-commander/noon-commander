@@ -1,5 +1,6 @@
 use std::assert_matches;
 
+use noc_ops::Tally;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::style::Modifier;
@@ -107,9 +108,12 @@ fn secs(seconds: u64) -> Duration {
     Duration::from_secs(seconds)
 }
 
-/// `items` found as a job counts, with no bytes.
+/// `items` found as a job counts, with no directories nor bytes.
 fn found(items: u64) -> Found {
-    Found { items, bytes: 0 }
+    Found {
+        items,
+        ..Found::default()
+    }
 }
 
 /// A copy of 100 MiB, with `done` and `copied` MiB of it.
@@ -118,6 +122,7 @@ fn copying(done: u64, copied: u64) -> Counts {
     Counts {
         done: 1,
         total: 2,
+        dirs: Some(Tally::default()),
         bytes_done: done * MIB,
         bytes_total: 100 * MIB,
         bytes_copied: copied * MIB,
@@ -130,38 +135,59 @@ fn shows_counting_then_progress() {
     let mut view = JobView::new("Delete".to_owned(), "Deleting".to_owned());
     view.scanning(found(0), start);
     assert!(
-        draw_at(&mut view, start).contains("0 found, 0B"),
-        "a size, even of none"
+        draw_at(&mut view, start).contains("║ Files 0   0B "),
+        "files and a size, even of none"
     );
     let found = Found {
         items: 42,
+        dirs: 2,
         bytes: 1536,
     };
     view.scanning(found, start);
     let text = draw_at(&mut view, start);
     assert!(text.contains("Counting"), "{text}");
-    assert!(text.contains("42 found, 1.5K"), "{text}");
+    assert!(text.contains("║ Files 40   Dirs 2   1.5K "), "{text}");
     assert!(!text.contains("Time"), "{text}");
+    // A kind it has none of is left out.
+    view.scanning(Found { dirs: 42, ..found }, start);
+    assert!(draw_at(&mut view, start).contains("║ Dirs 42   1.5K "));
+    view.scanning(Found { dirs: 0, ..found }, start);
+    assert!(draw_at(&mut view, start).contains("║ Files 42   1.5K "));
 
     let counts = Counts {
         done: 3,
         total: 12,
+        dirs: Some(Tally { done: 1, total: 2 }),
         ..Counts::default()
     };
     view.working("/srv/www/index.html".to_owned(), counts, start);
     insta::assert_snapshot!(draw_at(&mut view, start + secs(75)));
+    // Dirs alone, and entries while it cannot tell them apart, as a move renames.
+    let dirs = Some(Tally { done: 3, total: 12 });
+    view.working(String::new(), Counts { dirs, ..counts }, start);
+    assert!(draw(&mut view).contains("║ Dirs 3 of 12 "));
+    view.working(
+        String::new(),
+        Counts {
+            dirs: None,
+            ..counts
+        },
+        start,
+    );
+    assert!(draw(&mut view).contains("║ 3 of 12 "));
 
     // With bytes, the gauge follows them.
     let counts = Counts {
         done: 1,
         total: 2,
+        dirs: Some(Tally::default()),
         bytes_done: 1536,
         bytes_total: 2048,
         bytes_copied: 1536,
     };
     view.working("big".to_owned(), counts, start);
     let text = draw(&mut view);
-    assert!(text.contains("1 of 2, 1.5K of 2.0K"), "{text}");
+    assert!(text.contains("║ Files 1 of 2   1.5K of 2.0K "), "{text}");
     assert!(text.contains(" 75%"), "{text}");
 
     view.abort();
@@ -190,6 +216,7 @@ fn a_delete_counts_bytes_but_goes_by_its_entries() {
         let counts = Counts {
             done: second,
             total: 40,
+            dirs: Some(Tally { done: 0, total: 4 }),
             bytes_done: second * 300 * 1024,
             bytes_total: 4096 * 1024,
             bytes_copied: 0,
@@ -197,7 +224,10 @@ fn a_delete_counts_bytes_but_goes_by_its_entries() {
         view.working("a".to_owned(), counts, start + secs(second));
     }
     let text = draw_at(&mut view, start + secs(10));
-    assert!(text.contains("10 of 40, 2.9M of 4.0M"), "{text}");
+    assert!(
+        text.contains("Files 10 of 36   Dirs 0 of 4   2.9M of 4.0M"),
+        "{text}"
+    );
     assert!(text.contains(" 25%"), "by entries: {text}");
     assert!(
         text.contains("Time 0:10") && !text.contains("ETA") && !text.contains("/s"),
@@ -326,6 +356,7 @@ fn a_batch_of_reports_counts_as_its_reports_one_by_one() {
                 bytes_done: bytes,
                 bytes_total: 60 * MIB,
                 bytes_copied: bytes,
+                ..Counts::default()
             };
             reports.push((at, counts));
             at += Duration::from_millis(if chunk == 0 { 100 } else { 50 });
@@ -422,6 +453,7 @@ fn the_look_changes_only_with_what_the_window_shows() {
             bytes_done: bytes,
             bytes_total: 100 * MIB,
             bytes_copied: bytes,
+            ..Counts::default()
         };
         view.working("a".to_owned(), counts, now);
         view.look(now)
@@ -2055,6 +2087,7 @@ fn the_ratio_follows_bytes_or_entries() {
         bytes_done: 3,
         bytes_total: 4,
         bytes_copied: 3,
+        ..Counts::default()
     };
     view.working(String::new(), counts, now);
     assert!((view.ratio() - 0.75).abs() < f64::EPSILON);

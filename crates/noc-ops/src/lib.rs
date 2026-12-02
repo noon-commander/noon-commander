@@ -19,6 +19,6 @@ pub use delete::delete;
 pub use free_name::free_name;
 pub use job::{
     Choice, Conflict, Decision, Event, Later, Outcome, Progress, Reporter, Resolution, Rest, Step,
-    in_time,
+    Tally, in_time,
 };
 pub use rename::{RenameError, rename};

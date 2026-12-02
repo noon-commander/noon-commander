@@ -1017,6 +1017,7 @@ fn reports_of_counting_wait_for_their_batch_and_only_the_last_goes() {
     let mut waiting = Waiting::<&str>::new();
     let found = |items| Found {
         items,
+        dirs: items / 2,
         bytes: items * 100,
     };
     // The first goes at once.
@@ -1047,6 +1048,7 @@ fn progress(path: &str, bytes: u64) -> Event<PathBuf> {
         current: PathBuf::from(path),
         items_done: 0,
         items_total: 1,
+        dirs: Some(noc_ops::Tally::default()),
         bytes_done: bytes,
         bytes_total: 1000,
         bytes_copied: bytes,
@@ -1117,8 +1119,8 @@ async fn a_job_s_counting_goes_in_batches_in_order_with_its_progress() {
     let (events, incoming) = mpsc::unbounded_channel();
     events.send(progress("/a", 0)).unwrap();
     for items in 1..=1000 {
-        let bytes = items * 10;
-        events.send(Event::Scanning { items, bytes }).unwrap();
+        let (dirs, bytes) = (items / 10, items * 10);
+        events.send(Event::Scanning { items, dirs, bytes }).unwrap();
     }
     events.send(progress("/b", 1)).unwrap();
     drop(events);
@@ -1145,8 +1147,12 @@ async fn a_job_s_counting_goes_in_batches_in_order_with_its_progress() {
         counts.array_windows().all(|[a, b]| a.items < b.items),
         "{counts:?}"
     );
-    // The bytes go with the entries they were found with.
-    assert!(counts.iter().all(|found| found.bytes == found.items * 10));
+    // The directories and the bytes go with the entries they were found with.
+    assert!(
+        counts
+            .iter()
+            .all(|found| (found.dirs, found.bytes) == (found.items / 10, found.items * 10))
+    );
     assert_eq!(counts.last().map(|found| found.items), Some(1000));
 }
 

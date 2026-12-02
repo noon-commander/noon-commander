@@ -139,6 +139,7 @@ pub(super) async fn forward<P>(
                 let counts = Counts {
                     done: progress.items_done,
                     total: progress.items_total,
+                    dirs: progress.dirs,
                     bytes_done: progress.bytes_done,
                     bytes_total: progress.bytes_total,
                     bytes_copied: progress.bytes_copied,
@@ -148,13 +149,13 @@ pub(super) async fn forward<P>(
                 }
                 continue;
             }
-            Some(Event::Scanning { items, bytes }) => {
+            Some(Event::Scanning { items, dirs, bytes }) => {
                 // Counting after some work starts the window's speed and time left over: the
                 // work goes first.
                 if waiting.progress() {
                     send(&mut waiting, at);
                 }
-                if waiting.count(at, Found { items, bytes }) {
+                if waiting.count(at, Found { items, dirs, bytes }) {
                     send(&mut waiting, at);
                 }
                 continue;

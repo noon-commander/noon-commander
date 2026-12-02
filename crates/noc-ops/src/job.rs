@@ -150,6 +150,10 @@ pub struct Progress<P> {
     pub items_done: u64,
     /// Entries the job found to work on.
     pub items_total: u64,
+    /// The directories among the entries, done or skipped and in all; the others are files,
+    /// symlinks among them, and so are those it could not look at. `None` while a move renames
+    /// what it was given, whose kinds it learns only as it renames each.
+    pub dirs: Option<Tally>,
     /// Bytes of files done or skipped so far; zero for jobs that do not count them.
     pub bytes_done: u64,
     /// The sizes of the files the job found as it counted, each taking what the file holds once
@@ -161,13 +165,21 @@ pub struct Progress<P> {
     pub bytes_copied: u64,
 }
 
+/// How many of something a job has done or skipped so far, of all.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub done: u64,
+    pub total: u64,
+}
+
 /// A report from a running job.
 #[derive(Debug)]
 pub enum Event<P> {
-    /// The job counts what it has to do; `items` found so far, and the `bytes` of the files
-    /// among them.
+    /// The job counts what it has to do; `items` found so far, the `dirs` among them, and the
+    /// `bytes` of the files among them.
     Scanning {
         items: u64,
+        dirs: u64,
         bytes: u64,
     },
     Progress(Progress<P>),

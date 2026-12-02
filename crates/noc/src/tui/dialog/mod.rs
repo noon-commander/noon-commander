@@ -770,14 +770,18 @@ impl Dialog {
     }
 
     /// Puts `buttons` in place of the buttons, the first the default; the focus on one of them
-    /// stays on one.
+    /// stays on it where it is still there, else on the one in its place, as Resume in that of
+    /// Pause.
     pub(crate) fn set_buttons(&mut self, buttons: Vec<Button>) {
         let last = buttons.len().saturating_sub(1);
+        if let Focus::Button(index) = &mut self.focus {
+            let focused = self.buttons.get(*index).copied();
+            *index = focused
+                .and_then(|focused| buttons.iter().position(|&button| button == focused))
+                .unwrap_or((*index).min(last));
+        }
         self.buttons = buttons;
         self.default = self.default.min(last);
-        if let Focus::Button(index) = &mut self.focus {
-            *index = (*index).min(last);
-        }
     }
 
     /// The index of the choice of combo box `index`.

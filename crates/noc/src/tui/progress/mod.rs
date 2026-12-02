@@ -1100,21 +1100,30 @@ impl JobView {
         self.dialog.set_buttons(self.buttons());
     }
 
-    /// Its buttons: Abort alone in front; Background and Abort while it aborts, as a pause
-    /// would do nothing then; else Pause between them, or Resume while paused.
+    /// Its buttons: Abort alone in front; else Background, Pause or Resume
+    /// ([`pause_button`](Self::pause_button)), and Abort.
     fn buttons(&self) -> Vec<Button> {
         if self.front {
             return vec![Button::Abort];
         }
-        let pause = match self.paused {
-            _ if self.aborting => None,
+        [
+            Some(Button::Background),
+            self.pause_button(),
+            Some(Button::Abort),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// Resume while paused, else Pause; neither in front, nor while it aborts, as a pause would
+    /// do nothing then. Its window and the list of jobs show it.
+    pub(crate) fn pause_button(&self) -> Option<Button> {
+        match self.paused {
+            _ if self.front || self.aborting => None,
             Some(_) => Some(Button::Resume),
             None => Some(Button::Pause),
-        };
-        [Some(Button::Background), pause, Some(Button::Abort)]
-            .into_iter()
-            .flatten()
-            .collect()
+        }
     }
 
     /// The job waits its turn.

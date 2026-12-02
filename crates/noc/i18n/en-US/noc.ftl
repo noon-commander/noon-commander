@@ -1243,7 +1243,8 @@ jobs-state-percent = { $percent }%
 jobs-left = ETA { $left }
 # The button that sends the job behind the panels, where it goes on.
 job-background = &Background
-# The button that holds the job between operations, and in its place the one that lets it go on.
+# The button that holds the job between operations, and in its place the one that lets it go on,
+# in the window of a job and in the list of jobs.
 job-pause = &Pause
 job-resume = &Resume
 # At the top right while jobs run in the background: how many, and how far they are together.

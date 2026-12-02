@@ -626,18 +626,44 @@ fn ctrl_x_j_lists_the_jobs_to_show_or_abort() {
         "{text}"
     );
     assert!(text.contains("waiting"), "{text}");
+    assert!(
+        text.contains("{ Show } [ Pause ] [ Abort ] [ OK ]"),
+        "{text}"
+    );
+
+    // Pause holds the selected job, and Resume, in its place, lets it go on; the list stays.
+    app.handle(Resolved::Hotkey('p'));
+    let text = screen_of(&mut app, 12);
+    assert!(
+        text.contains("paused") && text.contains("[ Resume ]"),
+        "{text}"
+    );
+    let held = |app: &App, id| {
+        app.jobs
+            .iter()
+            .any(|job| job.id == id && *job.pause.borrow())
+    };
+    assert!(held(&app, first));
+    app.handle(Resolved::Hotkey('r'));
+    assert!(!held(&app, first));
+    assert!(screen_of(&mut app, 12).contains("[ Pause ]"));
 
     // Abort takes the waiting one away at once, and asks before it stops the running one.
-    // Right leaves the rows for Show, and again for Abort: `2l` goes there, as the dialog
-    // counts the moves.
-    keys(&mut app, &["j", "2", "l", "enter"]);
+    // Right leaves the rows for Show, then goes to Pause and to Abort: `3l` goes there, as the
+    // dialog counts the moves.
+    keys(&mut app, &["j", "3", "l", "enter"]);
     assert_eq!(app.jobs.len(), 1);
     assert!(app.dialogs.is_empty(), "nothing to lose, no question");
     app.handle(action(Action::Confirm));
     assert!(screen_of(&mut app, 12).contains("Abort the job?"));
     app.handle(Resolved::Hotkey('y'));
     assert!(cancel.is_cancelled());
-    assert!(screen_of(&mut app, 12).contains("aborting"));
+    // Aborting, it has no Pause, and the focus stays on Abort.
+    let text = screen_of(&mut app, 12);
+    assert!(text.contains("aborting"), "{text}");
+    assert!(text.contains("{ Show } [ Abort ] [ OK ]"), "{text}");
+    app.handle(Resolved::Hotkey('p'));
+    assert!(!held(&app, first), "nothing to pause");
 
     // Show brings it to the front, in place of the list.
     app.handle(action(Action::Left));

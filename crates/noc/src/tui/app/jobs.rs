@@ -40,17 +40,24 @@ impl App {
             }
             Some(Button::Background) => job.background = true,
             Some(button @ (Button::Pause | Button::Resume)) => {
-                let paused = button == Button::Pause;
-                job.pause.send_replace(paused);
-                job.view.pause(paused, Instant::now());
+                let id = job.id;
+                self.pause_job(id, button == Button::Pause);
             }
             _ => {}
         }
         true
     }
 
+    /// Pause holds the job `id`, if `paused`, and Resume lets it go on.
+    fn pause_job(&mut self, id: u64, paused: bool) {
+        if let Some(job) = self.jobs.iter_mut().find(|job| job.id == id) {
+            job.pause.send_replace(paused);
+            job.view.pause(paused, Instant::now());
+        }
+    }
+
     /// Gives a key to the list of jobs, if it is open, with its count: Show brings a job to the
-    /// front, in place of the list.
+    /// front, in place of the list; Pause and Resume hold the selected job and let it go on.
     pub(super) fn handle_jobs_list(&mut self, input: Resolved) -> bool {
         let rows = self.job_rows();
         let typed = Typed {
@@ -68,6 +75,7 @@ impl App {
                 }
                 self.jobs_list = None;
             }
+            JobsEvent::Pause { id, paused } => self.pause_job(id, paused),
             JobsEvent::Abort(id) => self.ask_abort(id),
             JobsEvent::Closed => self.jobs_list = None,
         }
@@ -124,6 +132,7 @@ impl App {
                     shade: summary.shade,
                     left: summary.left,
                     current: summary.current,
+                    pause: job.view.pause_button(),
                 }
             })
             .collect()

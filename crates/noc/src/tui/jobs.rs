@@ -39,6 +39,8 @@ pub(crate) struct Row {
     pub(crate) left: String,
     /// The entry at hand.
     pub(crate) current: String,
+    /// Pause or Resume, where either does something.
+    pub(crate) pause: Option<Button>,
 }
 
 /// What a key did in the list.
@@ -47,6 +49,11 @@ pub(crate) enum JobsEvent {
     Pending,
     /// Bring the job to the front, in its window.
     Show(u64),
+    /// Hold the job, if `paused`, or let it go on.
+    Pause {
+        id: u64,
+        paused: bool,
+    },
     Abort(u64),
     Closed,
 }
@@ -59,7 +66,7 @@ pub(crate) struct JobsList {
     selected: Option<u64>,
     /// Its row, for when it has gone: the row after it is selected then.
     row: usize,
-    /// The rows, and Show, the default, Abort, and OK.
+    /// The rows, and Show, the default, Pause or Resume of the selected job, Abort, and OK.
     dialog: Dialog,
 }
 
@@ -88,14 +95,23 @@ impl JobsList {
         self.selected = rows.get(index).map(|row| row.id);
     }
 
-    /// Gives the picker a row for each of `rows`, with the cursor on the selected job; the row
-    /// it is on.
+    /// Gives the picker a row for each of `rows`, with the cursor on the selected job, and the
+    /// buttons Pause or Resume of that job; the row it is on.
     fn put_cursor(&mut self, rows: &[Row]) -> usize {
         let index = self.index(rows);
         if let Some(picker) = self.dialog.picker_mut() {
             picker.set_rows(vec![Vec::new(); rows.len()]);
             picker.set_cursor(index);
         }
+        let pause = rows.get(index).and_then(|row| row.pause);
+        let buttons = [
+            Some(Button::Show),
+            pause,
+            Some(Button::Abort),
+            Some(Button::Ok),
+        ];
+        self.dialog
+            .set_buttons(buttons.into_iter().flatten().collect());
         index
     }
 
@@ -126,8 +142,12 @@ impl JobsList {
         let id = rows.get(self.index(rows)).map(|row| row.id);
         match (button, id) {
             (Button::Show, Some(id)) => JobsEvent::Show(id),
+            (Button::Pause, Some(id)) => JobsEvent::Pause { id, paused: true },
+            (Button::Resume, Some(id)) => JobsEvent::Pause { id, paused: false },
             (Button::Abort, Some(id)) => JobsEvent::Abort(id),
-            (Button::Show | Button::Abort, None) => JobsEvent::Pending,
+            (Button::Show | Button::Pause | Button::Resume | Button::Abort, None) => {
+                JobsEvent::Pending
+            }
             _ => JobsEvent::Closed,
         }
     }
@@ -265,6 +285,7 @@ mod tests {
                     String::new()
                 },
                 current: format!("/srv/file{id}"),
+                pause: None,
             })
             .collect()
     }
@@ -383,6 +404,35 @@ mod tests {
         assert_eq!(hotkey(&mut list, 'o', &rows), JobsEvent::Closed);
         assert_eq!(hotkey(&mut list, 'x', &rows), JobsEvent::Pending);
         assert_eq!(hotkey(&mut list, 's', &[]), JobsEvent::Pending);
+    }
+
+    #[test]
+    fn pause_or_resume_is_that_of_the_selected_job() {
+        let mut rows = rows(&[1, 2, 3]);
+        rows[0].pause = Some(Button::Pause);
+        rows[1].pause = Some(Button::Resume);
+        let mut list = JobsList::new();
+        let hotkey = |list: &mut JobsList, c, rows: &[Row]| {
+            list.handle(Typed::from(Resolved::Hotkey(c)), rows)
+        };
+        assert!(draw(&mut list, &rows, 9).contains("{ Show } [ Pause ] [ Abort ] [ OK ]"));
+        let pause = JobsEvent::Pause {
+            id: 1,
+            paused: true,
+        };
+        assert_eq!(hotkey(&mut list, 'p', &rows), pause);
+        assert_eq!(hotkey(&mut list, 'r', &rows), JobsEvent::Pending);
+        press(&mut list, Action::Down, &rows);
+        assert!(draw(&mut list, &rows, 9).contains("{ Show } [ Resume ] [ Abort ] [ OK ]"));
+        let resume = JobsEvent::Pause {
+            id: 2,
+            paused: false,
+        };
+        assert_eq!(hotkey(&mut list, 'r', &rows), resume);
+        // A job that nothing would pause, as one that aborts, has neither.
+        press(&mut list, Action::Down, &rows);
+        assert!(draw(&mut list, &rows, 9).contains("{ Show } [ Abort ] [ OK ]"));
+        assert_eq!(hotkey(&mut list, 'p', &rows), JobsEvent::Pending);
     }
 
     #[test]

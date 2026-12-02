@@ -93,6 +93,8 @@ async fn scan<V: Vfs>(
             items: items.len() as u64,
             dirs: found_dirs,
             bytes,
+            skipped: outcome.skipped,
+            errors: reporter.errors(),
         });
         while let Some(index) = dirs.pop() {
             let entries = loop {
@@ -136,6 +138,8 @@ async fn scan<V: Vfs>(
                 items: items.len() as u64,
                 dirs: found_dirs,
                 bytes,
+                skipped: outcome.skipped,
+                errors: reporter.errors(),
             });
         }
     }
@@ -170,6 +174,8 @@ async fn remove<V: Vfs>(
                 items_done: outcome.done + outcome.skipped,
                 items_total: total,
                 dirs: Some(dirs),
+                skipped: outcome.skipped,
+                errors: reporter.errors(),
                 bytes_done,
                 bytes_total,
                 bytes_copied: 0,
@@ -250,7 +256,9 @@ mod tests {
             let mut answers = answers.iter();
             while let Some(event) = incoming.recv().await {
                 match event {
-                    Event::Scanning { items, dirs, bytes } => found.push((items, dirs, bytes)),
+                    Event::Scanning {
+                        items, dirs, bytes, ..
+                    } => found.push((items, dirs, bytes)),
                     Event::Progress(progress) => totals.push((
                         progress.items_total,
                         progress.dirs,

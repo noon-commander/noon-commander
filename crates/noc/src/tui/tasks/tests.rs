@@ -1019,6 +1019,7 @@ fn reports_of_counting_wait_for_their_batch_and_only_the_last_goes() {
         items,
         dirs: items / 2,
         bytes: items * 100,
+        ..Found::default()
     };
     // The first goes at once.
     assert!(waiting.count(at(0), found(1)));
@@ -1049,6 +1050,8 @@ fn progress(path: &str, bytes: u64) -> Event<PathBuf> {
         items_done: 0,
         items_total: 1,
         dirs: Some(noc_ops::Tally::default()),
+        skipped: 0,
+        errors: 0,
         bytes_done: bytes,
         bytes_total: 1000,
         bytes_copied: bytes,
@@ -1119,8 +1122,15 @@ async fn a_job_s_counting_goes_in_batches_in_order_with_its_progress() {
     let (events, incoming) = mpsc::unbounded_channel();
     events.send(progress("/a", 0)).unwrap();
     for items in 1..=1000 {
-        let (dirs, bytes) = (items / 10, items * 10);
-        events.send(Event::Scanning { items, dirs, bytes }).unwrap();
+        let (dirs, bytes, errors) = (items / 10, items * 10, items / 100);
+        let scanning = Event::Scanning {
+            items,
+            dirs,
+            bytes,
+            skipped: errors * 2,
+            errors,
+        };
+        events.send(scanning).unwrap();
     }
     events.send(progress("/b", 1)).unwrap();
     drop(events);
@@ -1147,12 +1157,12 @@ async fn a_job_s_counting_goes_in_batches_in_order_with_its_progress() {
         counts.array_windows().all(|[a, b]| a.items < b.items),
         "{counts:?}"
     );
-    // The directories and the bytes go with the entries they were found with.
-    assert!(
-        counts
-            .iter()
-            .all(|found| (found.dirs, found.bytes) == (found.items / 10, found.items * 10))
-    );
+    // The directories, the bytes, and what it left go with the entries they were found with.
+    assert!(counts.iter().all(|found| {
+        let (errors, left) = (found.items / 100, found.setbacks);
+        (found.dirs, found.bytes) == (found.items / 10, found.items * 10)
+            && (left.skipped, left.errors) == (errors * 2, errors)
+    }));
     assert_eq!(counts.last().map(|found| found.items), Some(1000));
 }
 

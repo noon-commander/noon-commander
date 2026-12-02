@@ -113,6 +113,8 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
             items: 0,
             dirs: 0,
             bytes: self.bytes_total,
+            skipped: self.outcome.skipped,
+            errors: self.reporter.errors(),
         });
         self.renaming = false;
         let items = self.scan(left).await?;
@@ -787,6 +789,8 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                 items: items.len() as u64,
                 dirs: self.dirs.total - before,
                 bytes: self.bytes_total,
+                skipped: self.outcome.skipped,
+                errors: self.reporter.errors(),
             });
             while let Some(index) = dirs.pop() {
                 let entries = loop {
@@ -818,6 +822,8 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                     items: items.len() as u64,
                     dirs: self.dirs.total - before,
                     bytes: self.bytes_total,
+                    skipped: self.outcome.skipped,
+                    errors: self.reporter.errors(),
                 });
             }
         }
@@ -854,6 +860,8 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             items_done: self.outcome.done + self.outcome.skipped,
             items_total: self.items_total,
             dirs: (!self.renaming).then_some(self.dirs),
+            skipped: self.outcome.skipped,
+            errors: self.reporter.errors(),
             bytes_done: self.bytes_done,
             bytes_total: self.bytes_total,
             bytes_copied: self.bytes_copied,

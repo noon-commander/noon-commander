@@ -1202,8 +1202,14 @@ job-dirs = Dirs { $done } of { $total }
 # those copied or hashed, or those of the files removed. And the entries done or skipped, of
 # all, while a move renames what it was given, whose kinds it learns only as it renames each.
 job-count = { $done } of { $total }
+# Under the time, once a job has left something: the entries it left as they were, skipped
+# after a failure or as their names were taken, or directories kept as something in them was.
+job-skipped = Skipped { $count }
+# The failures it skipped, asked about or not; one that a retry put right is none.
+job-errors = Errors { $count }
 # Two parts of the line of the counts, such as Files 150 of 1,000 and Dirs 12 of 234, or those
 # and 1.2G of 4.2G. A kind there is none of is left out; files stay if there is none of either.
+# The same joins Skipped 3 and Errors 2, either of which is left out while it is zero.
 job-parts = { $first }   { $second }
 job-aborting = Aborting…
 # Abort, or Esc, in the window of a running job or the list of jobs, under the job's title: Yes

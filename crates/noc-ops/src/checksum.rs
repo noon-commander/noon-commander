@@ -338,6 +338,8 @@ impl<'r, L> Checksum<'r, L> {
             items: self.found,
             dirs: 0,
             bytes: self.bytes_total,
+            skipped: self.outcome.skipped,
+            errors: self.reporter.errors(),
         });
     }
 
@@ -458,6 +460,8 @@ impl<'r, L> Checksum<'r, L> {
                 done: self.dirs_skipped,
                 total: self.dirs_skipped,
             }),
+            skipped: self.outcome.skipped,
+            errors: self.reporter.errors(),
             bytes_done: self.bytes_done,
             bytes_total: self.bytes_total,
             bytes_copied: self.bytes_copied,
@@ -533,7 +537,9 @@ mod tests {
         let mut answers = answers.iter();
         while let Some(event) = incoming.recv().await {
             match event {
-                Event::Scanning { items, dirs, bytes } => {
+                Event::Scanning {
+                    items, dirs, bytes, ..
+                } => {
                     assert_eq!(dirs, 0, "it hashes files alone");
                     let last = seen.scanned.last().copied().unwrap_or_default();
                     assert!(items >= last.0 && bytes >= last.1, "it never goes back");

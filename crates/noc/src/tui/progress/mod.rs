@@ -119,6 +119,15 @@ pub(crate) struct Found {
     pub(crate) items: u64,
     pub(crate) dirs: u64,
     pub(crate) bytes: u64,
+    pub(crate) setbacks: Setbacks,
+}
+
+/// What a job left so far: the entries it skipped, and the failures it skipped, asked about or
+/// not, as `noc_ops::Progress` has them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Setbacks {
+    pub(crate) skipped: u64,
+    pub(crate) errors: u64,
 }
 
 /// How far a job is, for its window.
@@ -135,6 +144,7 @@ pub(crate) struct Counts {
     pub(crate) bytes_total: u64,
     /// Bytes read and written, which the speed follows.
     pub(crate) bytes_copied: u64,
+    pub(crate) setbacks: Setbacks,
 }
 
 /// The time a job has worked. It stands while the job waits for an answer, so that a question
@@ -875,6 +885,7 @@ pub(crate) struct Look {
     /// The host whose server says nothing, and for how many whole seconds now.
     quiet: Option<(String, u64)>,
     stage: Seen,
+    setbacks: Setbacks,
 }
 
 /// The stage of a job as its window shows it.
@@ -1037,12 +1048,13 @@ impl PartialEq for Size {
 }
 
 /// Where the lines of a job's window are among those of its dialog: what it does, the entry at
-/// hand, the gauge, the count, and the time.
+/// hand, the gauge, the count, the time, and what it skipped.
 const DOING: usize = 0;
 const CURRENT: usize = 1;
 const GAUGE: usize = 2;
 const COUNT: usize = 3;
 const TIME: usize = 4;
+const SETBACKS: usize = 5;
 
 /// How the state of a job in the list of jobs stands out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1107,6 +1119,7 @@ impl JobView {
             .with_text(line())
             .with_text(line())
             .with_text(Text::Gauge(None))
+            .with_text(line())
             .with_text(line())
             .with_text(line());
         Self {
@@ -1348,6 +1361,11 @@ impl JobView {
 
     /// What its window shows at `now`.
     pub(crate) fn look(&self, now: Instant) -> Look {
+        let setbacks = match &self.stage {
+            Stage::Waiting => Setbacks::default(),
+            Stage::Scanning(found) => found.setbacks,
+            Stage::Working { counts, .. } => counts.setbacks,
+        };
         let stage = match &self.stage {
             Stage::Waiting => Seen::Waiting,
             &Stage::Scanning(found) => Seen::Scanning {
@@ -1398,6 +1416,7 @@ impl JobView {
             away: self.away.clone(),
             quiet,
             stage,
+            setbacks,
         }
     }
 
@@ -1581,6 +1600,7 @@ impl JobView {
             (GAUGE, gauge),
             (COUNT, Text::Line(count)),
             (TIME, Text::Line(time)),
+            (SETBACKS, setbacks_line(look.setbacks)),
         ];
         for (index, text) in lines {
             self.dialog.replace_text(index, text);
@@ -1632,6 +1652,24 @@ fn count_line(
         parts.push(fl!("job-count", done = done, total = total));
     }
     count_parts(parts)
+}
+
+/// What a job left so far, in its line of the window, empty while it left nothing: the entries
+/// it skipped, and its failures, which stand out.
+fn setbacks_line(setbacks: Setbacks) -> Text {
+    let mut parts = Vec::new();
+    if setbacks.skipped > 0 {
+        parts.push(fl!("job-skipped", count = setbacks.skipped));
+    }
+    if setbacks.errors > 0 {
+        parts.push(fl!("job-errors", count = setbacks.errors));
+    }
+    let line = count_parts(parts);
+    if setbacks.errors > 0 {
+        Text::Warning(line)
+    } else {
+        Text::Line(line)
+    }
 }
 
 /// The parts of the line of a job's counts, one after the other.

@@ -40,6 +40,8 @@ struct Seen {
     bytes: Vec<(u64, u64)>,
     /// The directories of each report of progress.
     dirs: Vec<Option<Tally>>,
+    /// The entries skipped and the failures left, as the last report of progress said.
+    setbacks: (u64, u64),
     /// The largest `bytes_copied` reported.
     copied: u64,
     /// Each taken name: the target, and the sizes of the source and the target.
@@ -156,12 +158,15 @@ async fn listen(
     let mut conflicts = script.conflicts.iter();
     while let Some(event) = incoming.recv().await {
         match event {
-            Event::Scanning { items, dirs, bytes } => {
+            Event::Scanning {
+                items, dirs, bytes, ..
+            } => {
                 seen.scanned.push((seen.bytes.len(), items, dirs, bytes));
             }
             Event::Progress(progress) => {
                 seen.bytes.push((progress.bytes_done, progress.bytes_total));
                 seen.dirs.push(progress.dirs);
+                seen.setbacks = (progress.skipped, progress.errors);
                 assert!(progress.bytes_done <= progress.bytes_total, "{progress:?}");
                 assert!(progress.bytes_copied >= seen.copied, "it never goes back");
                 seen.copied = progress.bytes_copied;
@@ -816,6 +821,43 @@ async fn unreadable_and_special_files_fail_alone() {
     assert!(!dst.join("fifo").exists());
     assert_eq!((outcome.done, outcome.skipped), (2, 2));
     assert_eq!(leftovers(&dst), Vec::<PathBuf>::new());
+}
+
+#[tokio::test]
+async fn reports_tell_the_entries_skipped_from_the_failures_left() {
+    let root = tempfile::tempdir().unwrap();
+    let src = root.path().join("src");
+    fs::create_dir_all(src.join("locked")).unwrap();
+    let names = ["taken", "locked/stays", "last"];
+    for name in names {
+        fs::write(src.join(name), name).unwrap();
+    }
+    let dst = root.path().join("dst");
+    fs::create_dir(&dst).unwrap();
+    fs::write(dst.join("taken"), "there").unwrap();
+    let locked = src.join("locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    let script = Script {
+        failures: &[Decision::Skip],
+        conflicts: &[Conflict::once(Choice::Skip)],
+        ..Script::default()
+    };
+    let options = CopyOptions {
+        remove_sources: true,
+        ..BOTH
+    };
+    let sources = names.map(|name| src.join(name)).to_vec();
+    let (outcome, seen) = run_script((&LocalFs, sources), (&LocalFs, dst), options, script).await;
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    if seen.failed.is_empty() {
+        // Root removes it anyway.
+        return;
+    }
+    // The taken name is skipped, with no failure; `stays` is moved but for its source, which
+    // fails to go: a failure, with nothing skipped.
+    assert_eq!(seen.steps, [Step::Remove]);
+    assert_eq!((outcome.done, outcome.skipped), (2, 1));
+    assert_eq!(seen.setbacks, (1, 1), "as `last` goes");
 }
 
 #[tokio::test]

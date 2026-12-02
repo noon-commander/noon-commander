@@ -34,6 +34,7 @@ fn f8_asks_deletes_and_reads_the_directory_again() {
             items: 3,
             dirs: 1,
             bytes: 2048,
+            ..Found::default()
         },
     };
     app.job_event(id, counting);

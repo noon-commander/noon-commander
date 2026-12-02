@@ -11,7 +11,7 @@ use crate::tui::keymap::{Extra, Resolved};
 use crate::tui::spinner;
 
 fn draw_at(view: &mut JobView, now: Instant) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(80, 11)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
     terminal
         .draw(|frame| {
             let spin = Spin::new(now, now, false, Glyphs::PLAIN.spinners);
@@ -24,7 +24,7 @@ fn draw_at(view: &mut JobView, now: Instant) -> String {
 /// The title line of the window drawn at `now` with turning spinners, the gauge line, and
 /// which cells of the gauge are dim.
 fn busy_lines(view: &mut JobView, now: Instant) -> (String, String, Vec<bool>) {
-    let mut terminal = Terminal::new(TestBackend::new(80, 11)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
     terminal
         .draw(|frame| {
             let spin = Spin::new(now, now, true, Glyphs::PLAIN.spinners);
@@ -76,7 +76,7 @@ fn until_how_far_it_is_is_known_the_gauge_is_a_skeleton_that_a_shine_crosses() {
 
 /// The style of the first cell of `text` in the window drawn at `now` in mc's colors.
 fn style_of(view: &mut JobView, now: Instant, text: &str) -> ratatui::style::Style {
-    let mut terminal = Terminal::new(TestBackend::new(80, 11)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
     terminal
         .draw(|frame| {
             let spin = Spin::new(now, now, false, Glyphs::PLAIN.spinners);
@@ -126,6 +126,7 @@ fn copying(done: u64, copied: u64) -> Counts {
         bytes_done: done * MIB,
         bytes_total: 100 * MIB,
         bytes_copied: copied * MIB,
+        ..Counts::default()
     }
 }
 
@@ -142,6 +143,7 @@ fn shows_counting_then_progress() {
         items: 42,
         dirs: 2,
         bytes: 1536,
+        ..Found::default()
     };
     view.scanning(found, start);
     let text = draw_at(&mut view, start);
@@ -184,6 +186,7 @@ fn shows_counting_then_progress() {
         bytes_done: 1536,
         bytes_total: 2048,
         bytes_copied: 1536,
+        ..Counts::default()
     };
     view.working("big".to_owned(), counts, start);
     let text = draw(&mut view);
@@ -207,6 +210,59 @@ fn shows_counting_then_progress() {
 }
 
 #[test]
+fn what_a_job_left_shows_under_its_time_and_its_failures_stand_out() {
+    let start = Instant::now();
+    let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
+    view.working("a".to_owned(), copying(1, 1), start);
+    let text = draw(&mut view);
+    assert!(
+        !text.contains("Skipped") && !text.contains("Errors"),
+        "{text}"
+    );
+    // Names skipped as they were taken are no failures, and do not stand out.
+    let setbacks = Setbacks {
+        skipped: 12,
+        errors: 0,
+    };
+    let counts = Counts {
+        setbacks,
+        ..copying(1, 1)
+    };
+    view.working("a".to_owned(), counts, start);
+    let text = draw(&mut view);
+    assert!(text.contains("║ Skipped 12 "), "{text}");
+    let warning = mc_colors().dialog_warning_text.fg;
+    assert_ne!(style_of(&mut view, start, "Skipped").fg, warning);
+    // Failures do, with the entries they left; one that left none, as a source a move could
+    // not remove, alone. As the job counts too.
+    let setbacks = Setbacks {
+        errors: 2,
+        ..setbacks
+    };
+    view.working("a".to_owned(), Counts { setbacks, ..counts }, start);
+    assert!(draw(&mut view).contains("║ Skipped 12   Errors 2 "));
+    let style = style_of(&mut view, start, "Skipped");
+    assert_eq!(style.fg, warning);
+    assert!(style.add_modifier.contains(Modifier::BOLD));
+    let setbacks = Setbacks {
+        skipped: 0,
+        errors: 1,
+    };
+    view.scanning(
+        Found {
+            setbacks,
+            ..found(3)
+        },
+        start,
+    );
+    let text = draw(&mut view);
+    assert!(
+        text.contains("Counting") && text.contains("║ Errors 1 "),
+        "{text}"
+    );
+}
+
+#[test]
 fn a_delete_counts_bytes_but_goes_by_its_entries() {
     // Removing a big file takes no longer than a small one: the bytes say how much has gone,
     // but the gauge follows the entries, and there is no speed nor time left.
@@ -220,6 +276,7 @@ fn a_delete_counts_bytes_but_goes_by_its_entries() {
             bytes_done: second * 300 * 1024,
             bytes_total: 4096 * 1024,
             bytes_copied: 0,
+            ..Counts::default()
         };
         view.working("a".to_owned(), counts, start + secs(second));
     }

@@ -154,6 +154,13 @@ pub struct Progress<P> {
     /// symlinks among them, and so are those it could not look at. `None` while a move renames
     /// what it was given, whose kinds it learns only as it renames each.
     pub dirs: Option<Tally>,
+    /// The entries among those done that the job left as they were: skipped, or kept because
+    /// something in them was.
+    pub skipped: u64,
+    /// The failures the job left so far, skipped as an answer said, asked or not; one that a
+    /// retry put right is none. Not all leave an entry skipped: a copy whose source a move
+    /// could not remove is done.
+    pub errors: u64,
     /// Bytes of files done or skipped so far; zero for jobs that do not count them.
     pub bytes_done: u64,
     /// The sizes of the files the job found as it counted, each taking what the file holds once
@@ -176,11 +183,14 @@ pub struct Tally {
 #[derive(Debug)]
 pub enum Event<P> {
     /// The job counts what it has to do; `items` found so far, the `dirs` among them, and the
-    /// `bytes` of the files among them.
+    /// `bytes` of the files among them; the entries it `skipped` and the `errors` it left so
+    /// far, as [`Progress`] has them.
     Scanning {
         items: u64,
         dirs: u64,
         bytes: u64,
+        skipped: u64,
+        errors: u64,
     },
     Progress(Progress<P>),
     /// An operation on `path` failed at `step`; the job waits for an answer on `reply`.
@@ -231,6 +241,8 @@ pub struct Reporter<P> {
     skip_all: bool,
     /// The codes of the failures to leave without asking.
     skip_codes: Vec<Code>,
+    /// The failures skipped so far.
+    errors: u64,
 }
 
 impl<P> Reporter<P> {
@@ -243,6 +255,7 @@ impl<P> Reporter<P> {
             pace: Duration::ZERO,
             skip_all: false,
             skip_codes: Vec::new(),
+            errors: 0,
         }
     }
 
@@ -317,8 +330,15 @@ impl<P> Reporter<P> {
 
     /// Asks what to do about `error` on `path` at `step`, unless an earlier answer said to skip
     /// it: after [`Later::SkipAll`] every failure, after [`Later::SkipSame`] each with that
-    /// code. Cancellation, and a reply that never comes, abort.
+    /// code. Cancellation, and a reply that never comes, abort. A failure skipped counts among
+    /// the [`errors`](Self::errors).
     pub(crate) async fn ask(&mut self, path: P, step: Step, error: VfsError) -> Decision {
+        let decision = self.decide(path, step, error).await;
+        self.errors += u64::from(decision == Decision::Skip);
+        decision
+    }
+
+    async fn decide(&mut self, path: P, step: Step, error: VfsError) -> Decision {
         let code = error.code();
         if self.skip_all || code.is_some_and(|code| self.skip_codes.contains(&code)) {
             return Decision::Skip;
@@ -338,6 +358,11 @@ impl<P> Reporter<P> {
             (Later::Ask | Later::SkipSame, _) => {}
         }
         answer.this
+    }
+
+    /// The failures skipped so far, asked about or not.
+    pub(crate) fn errors(&self) -> u64 {
+        self.errors
     }
 }
 
@@ -491,5 +516,10 @@ mod tests {
         assert_eq!(asked, [1, 3, 5, 6]);
         let (retry, skip) = (Decision::Retry, Decision::Skip);
         assert_eq!(decisions, [skip, skip, retry, skip, skip, skip, skip]);
+        assert_eq!(
+            reporter.errors(),
+            6,
+            "each skipped, asked or not; the retry not"
+        );
     }
 }

@@ -2,12 +2,12 @@
 
 use std::time::{Duration, Instant};
 
-use noc_ops::Event;
+use noc_ops::{Event, Progress};
 use noc_vfs::{Location, VfsError};
 use tokio::sync::mpsc;
 
 use crate::tui::describe;
-use crate::tui::progress::{Counts, Found};
+use crate::tui::progress::{Counts, Found, Setbacks};
 
 use super::{Done, JobEvent, TakenName};
 
@@ -97,6 +97,22 @@ impl<P> Waiting<P> {
     }
 }
 
+/// How far a job is, as its report of progress says, for its window.
+fn counts_of<P>(progress: &Progress<P>) -> Counts {
+    Counts {
+        done: progress.items_done,
+        total: progress.items_total,
+        dirs: progress.dirs,
+        bytes_done: progress.bytes_done,
+        bytes_total: progress.bytes_total,
+        bytes_copied: progress.bytes_copied,
+        setbacks: Setbacks {
+            skipped: progress.skipped,
+            errors: progress.errors,
+        },
+    }
+}
+
 /// Passes the reports of the job `id` on to `done`, with paths made locations by `location`
 /// and errors in words. It runs in the job's task, so the time it takes a report is the time
 /// the job made it. Reports of how far the job is go in batches, at most one each [`BATCH`],
@@ -136,26 +152,32 @@ pub(super) async fn forward<P>(
                 return;
             }
             Some(Event::Progress(progress)) => {
-                let counts = Counts {
-                    done: progress.items_done,
-                    total: progress.items_total,
-                    dirs: progress.dirs,
-                    bytes_done: progress.bytes_done,
-                    bytes_total: progress.bytes_total,
-                    bytes_copied: progress.bytes_copied,
-                };
+                let counts = counts_of(&progress);
                 if waiting.take(at, progress.current, counts) {
                     send(&mut waiting, at);
                 }
                 continue;
             }
-            Some(Event::Scanning { items, dirs, bytes }) => {
+            Some(Event::Scanning {
+                items,
+                dirs,
+                bytes,
+                skipped,
+                errors,
+            }) => {
                 // Counting after some work starts the window's speed and time left over: the
                 // work goes first.
                 if waiting.progress() {
                     send(&mut waiting, at);
                 }
-                if waiting.count(at, Found { items, dirs, bytes }) {
+                let setbacks = Setbacks { skipped, errors };
+                let found = Found {
+                    items,
+                    dirs,
+                    bytes,
+                    setbacks,
+                };
+                if waiting.count(at, found) {
                     send(&mut waiting, at);
                 }
                 continue;

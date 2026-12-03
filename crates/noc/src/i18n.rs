@@ -22,11 +22,16 @@ pub(crate) static LOADER: LazyLock<FluentLanguageLoader> = LazyLock::new(|| {
 });
 
 /// Fluent wraps arguments in Unicode bidi isolation marks, which a terminal shows as garbage,
-/// and writes numbers as Rust does; they take the formats of the region instead. Both settings
-/// apply to loaded bundles only, so they are renewed after every load.
+/// and writes numbers as Rust does; they take the formats of the region instead, with the digits
+/// after the separator that `NUMBER` asks for. These settings apply to loaded bundles only, so
+/// they are renewed after every load.
 fn plain_arguments(loader: &FluentLanguageLoader) {
     loader.set_use_isolating(false);
-    loader.with_bundles_mut(|bundle| bundle.set_formatter(Some(noc_locale::fluent)));
+    loader.with_bundles_mut(|bundle| {
+        bundle.set_formatter(Some(noc_locale::fluent));
+        // It fails only where the functions are there already.
+        let _ = bundle.add_builtins();
+    });
 }
 
 /// Whether `language` is valid for `ui.language`: `auto`, or a language tag such as `en-US`.
@@ -84,6 +89,13 @@ mod tests {
     #[test]
     fn reads_messages() {
         assert_eq!(fl!("fkey-quit"), "Quit");
+    }
+
+    #[test]
+    fn percentages_have_a_tenth() {
+        assert_eq!(fl!("job-percent", percent = 42.0), "42.0%");
+        assert_eq!(fl!("job-percent", percent = 99.9), "99.9%");
+        assert_eq!(fl!("job-percent", percent = 100.0), "100.0%");
     }
 
     #[test]

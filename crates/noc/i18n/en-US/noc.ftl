@@ -1255,8 +1255,9 @@ job-speed = { $size }/s
 # of sizes with their units, such as 25.0M/100M: those copied or hashed, or those of the files
 # removed; under the gauge of the file at hand over it, those of the file, its size for the
 # second. As the job counts, no percentage, and the size of the files found so far alone, such
-# as 4.2G, where the pair will be. In the list of jobs too, as its state, once it works.
-job-percent = { $percent }%
+# as 4.2G, where the pair will be. In the list of jobs too, as its state, once it works. With a
+# tenth, which 100.0 has only once the job or the file is done.
+job-percent = { NUMBER($percent, minimumFractionDigits: 1, maximumFractionDigits: 1) }%
 # While a job waits for others to finish, as transfer.parallel_jobs allows.
 job-waiting = Waiting for other jobs to finish…
 # In place of what the job does while Pause holds it, until Resume: for how long, as M:SS or
@@ -1288,11 +1289,12 @@ job-background = &Background
 # in the window of a job and in the list of jobs.
 job-pause = &Pause
 job-resume = &Resume
-# At the top right while jobs run in the background: how many, and how far they are together.
+# At the top right while jobs run in the background: how many, and how far they are together,
+# with a tenth, as job-percent.
 jobs-running = { $count ->
         [one] { $count } job
        *[other] { $count } jobs
-    } { $percent }%
+    } { NUMBER($percent, minimumFractionDigits: 1, maximumFractionDigits: 1) }%
 # After jobs-running, while jobs in the background wait for the user or a host: how many of
 # them wait for the most pressing of what they wait for, in the words of the list of jobs;
 # $state is away, quiet, asking, or paused.

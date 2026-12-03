@@ -285,7 +285,7 @@ mod tests {
             .map(|&id| Row {
                 id,
                 title: "Copy".to_owned(),
-                state: format!("{id}0%"),
+                state: format!("{id}0.0%"),
                 shade: Shade::Plain,
                 speed: if id == 1 {
                     "2.0M/s".to_owned()

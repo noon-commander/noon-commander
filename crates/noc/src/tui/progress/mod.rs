@@ -15,7 +15,7 @@ use super::mouse::Pointer;
 use super::panel::short_size;
 use super::spinner::{Spin, Wait};
 use super::theme::Theme;
-use super::window::{Tone, ratio};
+use super::window::{Tone, in_percent, ratio, tenths};
 use crate::i18n::fl;
 
 /// Work the speed needs behind it before it means anything.
@@ -978,9 +978,10 @@ pub(crate) struct Look {
 /// The gauge of the file at hand as its window shows it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum FileGauge {
-    /// How far it is, in whole percent, by its bytes done of its size, and how fast it goes.
+    /// How far it is, in tenths of a percent, by its bytes done of its size, and how fast it
+    /// goes.
     Data {
-        percent: u64,
+        tenths: u32,
         done: Size,
         total: Size,
         pace: Pace,
@@ -1006,8 +1007,8 @@ enum Seen {
         done: u64,
         total: u64,
         dirs: Option<noc_ops::Tally>,
-        /// How far it is in whole percent, which the bar of the gauge follows too.
-        percent: u64,
+        /// How far it is in tenths of a percent, which the bar of the gauge follows too.
+        tenths: u32,
         /// The whole seconds that its time shows.
         second: u64,
         /// For jobs that count bytes.
@@ -1037,8 +1038,8 @@ impl Look {
         let (phase, pace, current) = match self.stage {
             Seen::Waiting => (Phase::Waiting, None, String::new()),
             Seen::Scanning { .. } => (Phase::Counting, None, String::new()),
-            Seen::Working { percent, data, .. } => (
-                Phase::Working { percent },
+            Seen::Working { tenths, data, .. } => (
+                Phase::Working { tenths },
                 data.and_then(|data| data.pace),
                 self.from,
             ),
@@ -1073,7 +1074,7 @@ pub(crate) struct RowLook {
 enum Phase {
     Waiting,
     Counting,
-    Working { percent: u64 },
+    Working { tenths: u32 },
 }
 
 /// What a job waits for beyond its work, which stands out, the most pressing first.
@@ -1607,7 +1608,7 @@ impl JobView {
                     done: counts.done,
                     total: counts.total,
                     dirs: counts.dirs,
-                    percent: percent(self.ratio()),
+                    tenths: tenths(self.ratio()),
                     second: whole_seconds(self.time(now)),
                     data,
                 }
@@ -1634,7 +1635,7 @@ impl JobView {
         let file = self.files.then(|| match &self.stage {
             Stage::Working { counts, .. } => match counts.file {
                 Some(file) if file.total > 0 => FileGauge::Data {
-                    percent: percent(ratio(file.done, file.total)),
+                    tenths: tenths(ratio(file.done, file.total)),
                     done: Size(file.done),
                     total: Size(file.total),
                     pace: file_pace.unwrap_or_default(),
@@ -1749,9 +1750,10 @@ impl JobView {
             (Some(awaits), _) => (awaits_state(awaits), Shade::Warning),
             (None, Phase::Waiting) => (fl!("jobs-state-waiting"), Shade::Faint),
             (None, Phase::Counting) => (fl!("jobs-state-counting"), Shade::Plain),
-            (None, Phase::Working { percent }) => {
-                (fl!("job-percent", percent = percent), Shade::Plain)
-            }
+            (None, Phase::Working { tenths }) => (
+                fl!("job-percent", percent = in_percent(tenths)),
+                Shade::Plain,
+            ),
         };
         let speed = row.speed.map_or_default(speed_text);
         let left = row
@@ -1904,7 +1906,7 @@ fn gauges(look: &Look) -> ([Text; 4], String) {
     let paused = look.paused.is_some();
     let sizes =
         |done: u64, total: u64| fl!("pair", first = short_size(done), second = short_size(total));
-    let (second, job_line, percent) = match &look.stage {
+    let (second, job_line, job_fill) = match &look.stage {
         Seen::Waiting => (None, None, None),
         &Seen::Scanning { bytes, second, .. } => {
             (Some(second), Some((short_size(bytes.0), None)), None)
@@ -1913,7 +1915,7 @@ fn gauges(look: &Look) -> ([Text; 4], String) {
             dirs,
             data,
             second,
-            percent,
+            tenths,
             ..
         } => {
             let job = match data {
@@ -1921,7 +1923,7 @@ fn gauges(look: &Look) -> ([Text; 4], String) {
                 None if dirs.is_none() => None,
                 None => Some((sizes(0, 0), None)),
             };
-            (Some(*second), job, Some((*percent, 100)))
+            (Some(*second), job, Some((u64::from(*tenths), 1000)))
         }
     };
     let file_line = look.file.map(|file| match file {
@@ -1936,7 +1938,7 @@ fn gauges(look: &Look) -> ([Text; 4], String) {
     // Nothing to measure in the file stands still too.
     let file = look.file.map_or(NO_ROW, |file| {
         let known = match file {
-            FileGauge::Data { percent, .. } => Some((percent, 100)),
+            FileGauge::Data { tenths, .. } => Some((u64::from(tenths), 1000)),
             FileGauge::Empty | FileGauge::Idle => None,
         };
         Text::Gauge {
@@ -1945,21 +1947,10 @@ fn gauges(look: &Look) -> ([Text; 4], String) {
         }
     });
     let job = Text::Gauge {
-        fill: percent,
-        still: paused && percent.is_some(),
+        fill: job_fill,
+        still: paused && job_fill.is_some(),
     };
     ([file, file_line, job, job_line], time)
-}
-
-/// A ratio within 0 to 1 in whole percent, to the nearest.
-fn percent(ratio: f64) -> u64 {
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "a ratio within 0 to 1"
-    )]
-    let percent = (ratio * 100.0).round() as u64;
-    percent
 }
 
 /// What a job that counts has found: its files and its directories. The bytes of the files go

@@ -363,7 +363,7 @@ fn a_read_that_takes_long_shows_a_window_that_stops_it() {
         },
     );
     let text = screen_of(&mut app, 16);
-    assert!(text.contains("25%"), "{text}");
+    assert!(text.contains("25.0%"), "{text}");
 
     // Esc stops the read and keeps what it has read.
     app.handle(action(Action::Cancel));
@@ -399,13 +399,13 @@ fn the_window_of_a_read_ends_full_and_then_goes() {
     };
     app.read_progress(id, progress);
     let text = screen_at(&mut app, 16, at(200));
-    assert!(text.contains("98%"), "{text}");
+    assert!(text.contains("98.0%"), "{text}");
 
     // The part comes before a report of its end: the window shows it full, over the text,
     // and leaves the keys to the viewer.
     app.read(id, Ok(part_of_big(want, b"one\ntwo\n")));
     let text = screen_at(&mut app, 16, at(300));
-    assert!(text.contains("100%") && text.contains("two"), "{text}");
+    assert!(text.contains("100.0%") && text.contains("two"), "{text}");
     assert_eq!(app.context(), Context::Viewer);
     let goes = app.spin_due(at(300)).unwrap();
     assert_eq!(goes, at(300) + spinner::DELAY);

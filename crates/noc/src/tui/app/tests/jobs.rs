@@ -61,7 +61,7 @@ fn f8_asks_deletes_and_reads_the_directory_again() {
         "{text}"
     );
     // Its gauge follows the entries, with no time left: removing takes no longer for bytes.
-    assert!(text.contains(" 33%") && !text.contains("ETA"), "{text}");
+    assert!(text.contains(" 33.3%") && !text.contains("ETA"), "{text}");
 
     // A failure waits for an answer: what failed, the path, and why, each on a line of its
     // own, with the code of the system; what to do about the failures after it; and Retry
@@ -163,17 +163,17 @@ fn pause_holds_a_job_and_resume_lets_it_go_on() {
     app.handle(Resolved::Hotkey('p'));
     app.handle(Resolved::Hotkey('b'));
     assert_eq!(app.context(), Context::Panel);
-    assert!(screen(&mut app).contains(" 1 job 0%, 1 paused "));
+    assert!(screen(&mut app).contains(" 1 job 0.0%, 1 paused "));
     let colors = |style: ratatui::style::Style| (style.fg, style.bg);
-    let style = style_of(&mut app, "1 job 0%, 1 paused");
+    let style = style_of(&mut app, "1 job 0.0%, 1 paused");
     assert_eq!(colors(style), colors(app.theme.warning_title));
     assert!(style.add_modifier.contains(ratatui::style::Modifier::BOLD));
     app.handle(action(Action::Jobs));
     app.handle(Resolved::Hotkey('s'));
     app.handle(Resolved::Hotkey('r'));
     app.handle(Resolved::Hotkey('b'));
-    assert!(screen(&mut app).contains(" 1 job 0% "));
-    let style = style_of(&mut app, "1 job 0%");
+    assert!(screen(&mut app).contains(" 1 job 0.0% "));
+    let style = style_of(&mut app, "1 job 0.0%");
     assert_eq!(colors(style), colors(app.theme.panel_title_active));
 }
 
@@ -214,14 +214,14 @@ fn a_job_behind_the_panels_that_asks_says_so_in_the_list() {
         let rows = app.job_rows();
         (rows[0].state.clone(), rows[0].shade)
     };
-    assert_eq!(state(&app), ("50%".to_owned(), Shade::Plain));
+    assert_eq!(state(&app), ("50.0%".to_owned(), Shade::Plain));
     let (reply, _decision) = oneshot::channel();
     app.job_event(id, failed(local("/srv/left/b"), "busy".to_owned(), reply));
     assert_eq!(state(&app), ("asking".to_owned(), Shade::Warning));
-    assert!(screen(&mut app).contains(" 1 job 50%, 1 asking "));
+    assert!(screen(&mut app).contains(" 1 job 50.0%, 1 asking "));
     app.handle(Resolved::Hotkey('s'));
-    assert_eq!(state(&app), ("50%".to_owned(), Shade::Plain), "answered");
-    assert!(screen(&mut app).contains(" 1 job 50% "));
+    assert_eq!(state(&app), ("50.0%".to_owned(), Shade::Plain), "answered");
+    assert!(screen(&mut app).contains(" 1 job 50.0% "));
 }
 
 #[test]
@@ -298,7 +298,7 @@ fn enter_sends_a_job_to_the_background_where_others_join_it() {
     );
     app.job_event(first, progress);
     let text = screen(&mut app);
-    assert!(text.contains(" 1 job 25% ╗"), "{text}");
+    assert!(text.contains(" 1 job 25.0% ╗"), "{text}");
 
     // Another job starts in front, and goes behind too.
     app.handle(action(Action::Down));
@@ -306,7 +306,7 @@ fn enter_sends_a_job_to_the_background_where_others_join_it() {
     let (second, _, _, _) = delete_job(app.handle(action(Action::Confirm)));
     assert_eq!(app.context(), Context::Dialog);
     app.handle(action(Action::Confirm));
-    assert!(screen(&mut app).contains(" 2 jobs 13% "));
+    assert!(screen(&mut app).contains(" 2 jobs 12.5% "));
 
     // A question from behind shows over the panels.
     let (reply, mut decision) = oneshot::channel();
@@ -330,7 +330,7 @@ fn enter_sends_a_job_to_the_background_where_others_join_it() {
     // A job that ends reads its directory again.
     let effects = app.job_event(first, JobEvent::Finished { complete: true });
     assert_eq!(effects.len(), 2, "both panels show /srv");
-    assert!(screen(&mut app).contains(" 1 job 0% "));
+    assert!(screen(&mut app).contains(" 1 job 0.0% "));
     app.job_event(second, JobEvent::Finished { complete: true });
     assert!(!screen(&mut app).contains(" job"));
     app.handle(action(Action::Quit));
@@ -351,7 +351,7 @@ fn a_job_in_the_background_draws_when_its_percentage_changes() {
             local("/srv/left/a"),
             Counts {
                 done,
-                total: 1000,
+                total: 10_000,
                 ..Counts::default()
             },
         );
@@ -363,16 +363,16 @@ fn a_job_in_the_background_draws_when_its_percentage_changes() {
     assert!(changes(&mut app, 2));
 
     app.handle(action(Action::Confirm));
-    assert!(screen(&mut app).contains(" 1 job 0% "));
-    assert!(!changes(&mut app, 3), "still 0%");
+    assert!(screen(&mut app).contains(" 1 job 0.0% "));
+    assert!(!changes(&mut app, 3), "still 0.0%");
     assert!(changes(&mut app, 10));
-    assert!(screen(&mut app).contains(" 1 job 1% "));
+    assert!(screen(&mut app).contains(" 1 job 0.1% "));
     assert!(!changes(&mut app, 11));
 
     app.handle(action(Action::Jobs));
     assert!(
         !changes(&mut app, 12),
-        "its row shows 1%, as the corner does"
+        "its row shows 0.1%, as the corner does"
     );
     app.handle(action(Action::Cancel));
     assert!(app.jobs_list.is_none());
@@ -394,7 +394,7 @@ fn the_list_of_jobs_draws_for_a_job_behind_only_when_its_row_changes() {
             local(current),
             Counts {
                 done,
-                total: 1000,
+                total: 10_000,
                 bytes_total,
                 ..Counts::default()
             },
@@ -436,7 +436,7 @@ fn a_job_in_front_draws_only_when_its_window_changes() {
         app.job_report(id, progress).1
     };
     assert!(changes(0, 20 * MIB), "how far it is shows");
-    assert!(!changes(0, 20 * MIB + 1_000), "still 20.0M/100M, 20%");
+    assert!(!changes(0, 20 * MIB + 1_000), "still 20.0M/100M, 20.0%");
     assert!(changes(0, 20 * MIB + 200 * 1024), "20.2M");
     assert!(changes(1, 20 * MIB + 200 * 1024), "1/2");
 }
@@ -590,7 +590,7 @@ fn jobs_wait_their_turn() {
     let text = screen_of(&mut app, 12);
     assert!(text.contains("Waiting for other jobs to finish"), "{text}");
     app.handle(action(Action::Confirm));
-    assert!(screen(&mut app).contains(" 2 jobs 0% "));
+    assert!(screen(&mut app).contains(" 2 jobs 0.0% "));
 
     // A third waits too; Abort asks first, as it does of one that runs: No lets it wait, and Yes
     // takes it away.
@@ -663,7 +663,7 @@ fn ctrl_x_j_lists_the_jobs_to_show_or_abort() {
     assert_eq!(app.context(), Context::Dialog);
     let text = screen_of(&mut app, 12);
     assert!(
-        text.contains("Delete") && text.contains("50%") && text.contains("/srv/left/a"),
+        text.contains("Delete") && text.contains("50.0%") && text.contains("/srv/left/a"),
         "{text}"
     );
     assert!(text.contains("waiting"), "{text}");

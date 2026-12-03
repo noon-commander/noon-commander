@@ -45,7 +45,7 @@ fn f5_copies_to_the_other_panel_and_asks_about_taken_names() {
     assert!(text.contains("║ /srv/left/a "), "{text}");
     assert!(text.contains("║ /srv/right/left/a "), "{text}");
     assert!(
-        text.contains(" 25% ║") && text.contains("║ 1B/4B "),
+        text.contains(" 25.0% ║") && text.contains("║ 1B/4B "),
         "{text}"
     );
 

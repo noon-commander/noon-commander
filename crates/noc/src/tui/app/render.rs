@@ -27,6 +27,7 @@ use crate::tui::reading::Reading;
 use crate::tui::spinner::{self, Spin, Wait};
 use crate::tui::tabs::{self, Bar, Tabs};
 use crate::tui::which_key;
+use crate::tui::window;
 use crate::tui::zoom::{self, Grows, Stage};
 
 use super::{
@@ -491,13 +492,8 @@ impl App {
             return None;
         }
         let ratio = behind.iter().map(|job| job.view.ratio()).sum::<f64>();
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::cast_precision_loss,
-            reason = "a few jobs, each at 0 to 1"
-        )]
-        let percent = (ratio / behind.len() as f64 * 100.0).round() as u64;
+        #[expect(clippy::cast_precision_loss, reason = "a few jobs")]
+        let tenths = window::tenths(ratio / behind.len() as f64);
         let now = Instant::now();
         let waits: Vec<Awaits> = behind
             .iter()
@@ -509,7 +505,7 @@ impl App {
         });
         Some(Corner {
             count: behind.len(),
-            percent,
+            tenths,
             awaits,
         })
     }
@@ -522,7 +518,7 @@ impl App {
         let running = fl!(
             "jobs-running",
             count = corner.count,
-            percent = corner.percent
+            percent = window::in_percent(corner.tenths)
         );
         let (text, styles) = match corner.awaits {
             None => {
@@ -885,8 +881,8 @@ fn render_side(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Corner {
     count: usize,
-    /// How far they are together.
-    percent: u64,
+    /// How far they are together, in tenths of a percent.
+    tenths: u32,
     /// What the most pressing of those that wait for the user or a host waits for, and how
     /// many wait for it.
     awaits: Option<(Awaits, usize)>,

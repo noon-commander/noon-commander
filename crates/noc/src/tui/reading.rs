@@ -252,7 +252,7 @@ mod tests {
         reading.progress(progress, start);
         let text = draw(&mut reading, start, start + DELAY);
         assert!(text.contains("At 32.0M/100M"), "{text}");
-        assert!(text.contains(" 25% ║"), "{text}");
+        assert!(text.contains(" 25.0% ║"), "{text}");
         assert!(text.contains("║ 4.0M/16.0M "), "under its gauge: {text}");
         assert!(text.contains("{ Cancel }"), "{text}");
     }

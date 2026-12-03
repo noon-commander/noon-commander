@@ -24,30 +24,46 @@ pub(crate) fn ratio(done: u64, total: u64) -> f64 {
     ratio.clamp(0.0, 1.0)
 }
 
-/// A bar of `width` cells, filled for `ratio`, with the percentage after it. Block characters
-/// show in any theme, where colors alone would not.
-pub(crate) fn gauge(ratio: f64, width: usize, theme: &Theme) -> Line<'static> {
+/// `ratio`, from 0 to 1, in tenths of a percent, to the nearest, but all of it only once it is
+/// whole: the last twentieth of a percent of a large file can take minutes.
+pub(crate) fn tenths(ratio: f64) -> u32 {
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "`ratio` is within 0 to 1"
     )]
-    let percent = (ratio * 100.0).round() as u64;
+    let tenths = (ratio * 1000.0).round() as u32;
+    if ratio < 1.0 { tenths.min(999) } else { tenths }
+}
+
+/// The number that `job-percent` writes for `tenths` of a percent.
+pub(crate) fn in_percent(tenths: u32) -> f64 {
+    f64::from(tenths) / 10.0
+}
+
+/// A bar of `width` cells, filled for `ratio`, with the percentage after it. Block characters
+/// show in any theme, where colors alone would not. Neither is full before `ratio` is.
+pub(crate) fn gauge(ratio: f64, width: usize, theme: &Theme) -> Line<'static> {
     let percent = cells::fit_cut(
-        &fl!("job-percent", percent = percent),
+        &fl!("job-percent", percent = in_percent(tenths(ratio))),
         percent_width() - 1,
         Align::Right,
         Cut::End,
     );
     let right = format!(" {}", percent.head);
     let bar = width.saturating_sub(cells::width(&right));
+    let most = if ratio < 1.0 {
+        bar.saturating_sub(1)
+    } else {
+        bar
+    };
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         clippy::cast_precision_loss,
         reason = "`ratio` is within 0 to 1, and bars are a few dozen cells"
     )]
-    let filled = ((bar as f64 * ratio).round() as usize).min(bar);
+    let filled = ((bar as f64 * ratio).round() as usize).min(most);
     let done = glyphs::GAUGE_DONE.repeat(filled);
     let text = format!("{done}{}", glyphs::GAUGE_LEFT.repeat(bar - filled));
     Line::from(vec![Span::styled(text, theme.gauge), Span::raw(right)])
@@ -56,7 +72,7 @@ pub(crate) fn gauge(ratio: f64, width: usize, theme: &Theme) -> Line<'static> {
 /// The cells of the percentage after a bar, a blank before it: as many as the widest takes, so
 /// that the bar keeps its length.
 fn percent_width() -> usize {
-    1 + cells::width(&fl!("job-percent", percent = 100))
+    1 + cells::width(&fl!("job-percent", percent = in_percent(1000)))
 }
 
 /// The gauge of what stands still where it is, as a paused job: as [`gauge`], faint.
@@ -99,10 +115,23 @@ mod tests {
     #[test]
     fn the_gauge_fills_by_ratio() {
         let theme = Theme::terminal();
-        let text = |ratio| gauge(ratio, 15, &theme).to_string();
-        assert_eq!(text(0.0), "░░░░░░░░░░   0%");
-        assert_eq!(text(0.5), "█████░░░░░  50%");
-        assert_eq!(text(1.0), "██████████ 100%");
+        let text = |ratio| gauge(ratio, 17, &theme).to_string();
+        assert_eq!(text(0.0), "░░░░░░░░░░   0.0%");
+        assert_eq!(text(0.5), "█████░░░░░  50.0%");
+        assert_eq!(text(0.1234), "█░░░░░░░░░  12.3%");
+        assert_eq!(text(1.0), "██████████ 100.0%");
+    }
+
+    #[test]
+    fn the_gauge_is_full_only_once_it_is_done() {
+        let theme = Theme::terminal();
+        let text = |ratio| gauge(ratio, 17, &theme).to_string();
+        assert_eq!(text(0.9996), "█████████░  99.9%");
+        assert_eq!(text(0.999_999), "█████████░  99.9%");
+        assert_eq!(text(1.0), "██████████ 100.0%");
+        assert_eq!(tenths(0.9994), 999);
+        assert_eq!(tenths(0.0004), 0);
+        assert_eq!(tenths(0.0005), 1);
     }
 
     #[test]

@@ -255,7 +255,7 @@ fn shows_counting_then_progress() {
     view.working("big".to_owned(), None, counts, start);
     let text = draw(&mut view);
     assert!(text.contains("║ F: 1/2   D: 0/0 "), "{text}");
-    assert!(text.contains(" 75% ║"), "{text}");
+    assert!(text.contains(" 75.0% ║"), "{text}");
     let under = under_job(&text);
     assert!(under.starts_with("1.5K/2.0K     Speed: - "), "{text}");
     assert!(under.ends_with(" ETA: -:--"), "{text}");
@@ -404,7 +404,7 @@ fn the_file_at_hand_has_a_gauge_of_its_own_among_more_files() {
     // The file's ends where a gauge with its percentage does; the job's runs across, the size it
     // found under it.
     let ends: Vec<_> = bars.iter().map(|&y| bar(y).next_back()).collect();
-    assert_eq!(ends, [Some(70), Some(75)]);
+    assert_eq!(ends, [Some(68), Some(75)]);
 
     // One file, alone or in a directory, would have the gauge of the job; a move cannot tell its
     // files from its directories while it renames; and a job that goes by its entries, as a
@@ -594,7 +594,7 @@ fn a_delete_counts_bytes_but_goes_by_its_entries() {
     }
     let text = draw_at(&mut view, start + secs(10));
     assert!(text.contains("║ F: 10/36   D: 0/4 "), "{text}");
-    assert!(text.contains(" 25% ║"), "by entries: {text}");
+    assert!(text.contains(" 25.0% ║"), "by entries: {text}");
     assert_eq!(under_job(&text), "2.9M/4.0M", "{text}");
     assert!(
         text.contains("Time: 0:10") && !text.contains("ETA") && !text.contains("Speed"),
@@ -1049,7 +1049,7 @@ fn a_host_that_says_nothing_shows_with_its_time_in_place_of_what_the_job_does() 
     view.quiet(Some(("web".to_owned(), start)));
     view.quiet(None);
     assert!(draw_at(&mut view, at(5_000)).contains("Copying"));
-    assert_eq!(view.summary(at(5_000)).state, "10%");
+    assert_eq!(view.summary(at(5_000)).state, "10.0%");
 }
 
 #[test]
@@ -2496,7 +2496,7 @@ fn pause_holds_the_clock_and_says_so_until_resume() {
     assert!(style.add_modifier.contains(Modifier::BOLD));
     let faint = mc_colors().disabled.fg;
     assert_eq!(style_of(&mut view, start + secs(65), "█").fg, faint);
-    assert_eq!(style_of(&mut view, start + secs(65), " 6%").fg, faint);
+    assert_eq!(style_of(&mut view, start + secs(65), " 6.0%").fg, faint);
     // Its time runs on its own seconds, while that of the job stands.
     let later = start + secs(65) + Duration::from_millis(200);
     assert_eq!(view.next_tick(later), Some(start + secs(65) + secs(1) / 2));
@@ -2558,7 +2558,7 @@ fn the_list_sets_apart_what_waits_for_the_user_and_what_does_nothing() {
     assert_eq!(state(&view), row("asking", Shade::Warning));
     view.answered(now);
     view.working("a".to_owned(), None, copying(37, 37), now);
-    assert_eq!(state(&view), row("37%", Shade::Plain));
+    assert_eq!(state(&view), row("37.0%", Shade::Plain));
     view.failed(now);
     view.pause(true, now);
     assert_eq!(

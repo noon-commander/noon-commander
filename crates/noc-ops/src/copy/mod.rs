@@ -558,8 +558,9 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
     }
 
     /// Copies `items`, as counted, to `destination`; when moving, removes each source once
-    /// all of it is copied. A directory is finished once all in it is done: the copy gets the
-    /// attributes of its source, and a move removes the source.
+    /// all of it is copied, and reports where each source it was given went once it is gone. A
+    /// directory is finished once all in it is done: the copy gets the attributes of its
+    /// source, and a move removes the source.
     async fn copy_items(
         &mut self,
         items: &[Item<A::Path>],
@@ -637,11 +638,12 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                 // that grew has added to it as its bytes arrived.
                 let moved = self.bytes_done - before;
                 self.bytes_total -= size.saturating_sub(moved);
-                if self.options.remove_sources && item.parent.is_none() {
-                    self.placed(&item.source, &target);
-                }
-                if self.options.remove_sources && !dir && !self.remove_source(item).await? {
-                    keep(&mut kept, items, index);
+                if self.options.remove_sources && !dir {
+                    if !self.remove_source(item).await? {
+                        keep(&mut kept, items, index);
+                    } else if item.parent.is_none() {
+                        self.placed(&item.source, &target);
+                    }
                 }
                 // Only directories have entries to go into them.
                 targets.push(dir.then_some(target));
@@ -695,8 +697,14 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             {
                 self.attributes(target, &item.metadata).await?;
             }
-            if self.options.remove_sources && !kept[at] && !self.remove_source(item).await? {
-                keep(kept, items, at);
+            if self.options.remove_sources && !kept[at] {
+                if !self.remove_source(item).await? {
+                    keep(kept, items, at);
+                } else if item.parent.is_none()
+                    && let Some(target) = &targets[at]
+                {
+                    self.placed(&item.source, target);
+                }
             }
             dir = item.parent;
         }

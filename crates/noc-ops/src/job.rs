@@ -220,9 +220,9 @@ pub enum Event<P> {
         reply: oneshot::Sender<Conflict>,
     },
     /// A move has put `source`, one of those it was given, at `target`: where it went, under
-    /// the name it took after a question about a taken name. A directory it copies comes once
-    /// it is made, or found to merge into, before what it holds. Copies that keep their sources
-    /// send none.
+    /// the name it took after a question about a taken name. One it copies comes once its
+    /// source is removed, a directory after all it holds; none comes for one that stays, as the
+    /// job skipped some of it or was aborted. Copies that keep their sources send none.
     Placed {
         source: P,
         target: P,

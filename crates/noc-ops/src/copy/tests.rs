@@ -1111,8 +1111,8 @@ async fn a_copy_that_removes_its_sources_keeps_what_it_skips() {
     .await;
     assert!(seen.failed.is_empty(), "{seen:?}");
     assert!(!outcome.aborted);
-    let sources = ["dir", "file"].map(|name| placed(&src.join(name), &dst.join(name)));
-    assert_eq!(seen.placed, sources, "not what is within them");
+    let file = placed(&src.join("file"), &dst.join("file"));
+    assert_eq!(seen.placed, [file], "not `dir`, which stays with `a`");
     // `a` stays, and with it `dir`; the rest has moved.
     assert_eq!(fs::read_to_string(src.join("dir/a")).unwrap(), "0123456789");
     assert!(!src.join("dir/sub").exists(), "all of it moved");
@@ -1120,6 +1120,32 @@ async fn a_copy_that_removes_its_sources_keeps_what_it_skips() {
     assert!(!src.join("file").exists());
     assert_eq!(fs::read_to_string(dst.join("file")).unwrap(), "f");
     assert_eq!(fs::read(dst.join("dir/sub/b")).unwrap(), vec![7; 100_000]);
+}
+
+#[tokio::test]
+async fn a_copy_that_removes_its_sources_places_a_directory_once_it_is_gone() {
+    let root = tempfile::tempdir().unwrap();
+    let src = sources(root.path());
+    let options = CopyOptions {
+        remove_sources: true,
+        ..BOTH
+    };
+    // Aborted once data has moved: `dir` stays, and nothing says it went.
+    let half = root.path().join("half");
+    fs::create_dir(&half).unwrap();
+    let from = (&LocalFs, vec![src.join("dir")]);
+    let (outcome, seen) = run(from, (&LocalFs, half), options, &[], true).await;
+    assert!(outcome.aborted);
+    assert!(seen.placed.is_empty(), "{seen:?}");
+    assert!(src.join("dir/sub/b").exists());
+
+    let dst = root.path().join("dst");
+    fs::create_dir(&dst).unwrap();
+    let from = (&LocalFs, vec![src.join("dir")]);
+    let (outcome, seen) = run(from, (&LocalFs, dst.clone()), options, &[], false).await;
+    assert!(!outcome.aborted && seen.failed.is_empty(), "{seen:?}");
+    assert_eq!(seen.placed, [placed(&src.join("dir"), &dst.join("dir"))]);
+    assert!(!src.join("dir").exists());
 }
 
 #[tokio::test]
@@ -1170,9 +1196,8 @@ async fn moving_asks_about_taken_names_and_merges_directories() {
     assert!(seen.failed.is_empty(), "{seen:?}");
     assert_eq!(seen.exists.len(), 3);
     assert!(!outcome.aborted);
-    // The rename first, then the copy, of `dir` alone and not of what is within it.
-    let went = ["file", "dir"].map(|name| placed(&src.join(name), &dst.join(name)));
-    assert_eq!(seen.placed, went);
+    // The rename; not `dir`, which stays with `a`.
+    assert_eq!(seen.placed, [placed(&src.join("file"), &dst.join("file"))]);
     assert_eq!(fs::read_to_string(dst.join("file")).unwrap(), "f");
     assert!(!src.join("file").exists());
     assert_eq!(fs::read_to_string(dst.join("dir/a")).unwrap(), "older");

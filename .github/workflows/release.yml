@@ -117,7 +117,7 @@ jobs:
       - if: runner.os == 'Linux'
         name: Check that noc is static
         run: |
-          if readelf --program-headers "target/$TARGET/release/noc" | grep -q INTERP; then
+          if readelf --program-headers "target/$TARGET/release/noc" | grep INTERP >/dev/null; then
             echo "::error::noc for $TARGET is linked dynamically"
             exit 1
           fi

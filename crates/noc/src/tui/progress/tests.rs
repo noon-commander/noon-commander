@@ -27,7 +27,7 @@ fn draw_in(height: u16, view: &mut JobView, now: Instant) -> String {
 }
 
 /// The title line of the window drawn at `now` with turning spinners, the gauge line, and
-/// which cells of the gauge are dim.
+/// which cells of the bar of a gauge not known yet are dim.
 fn busy_lines(view: &mut JobView, now: Instant) -> (String, String, Vec<bool>) {
     let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
     terminal
@@ -44,8 +44,9 @@ fn busy_lines(view: &mut JobView, now: Instant) -> (String, String, Vec<bool>) {
             .trim()
             .to_owned()
     };
-    // The gauge, inside the frame and its margin.
+    // The bar, inside the frame and its margin.
     let dim = (4..76)
+        .filter(|&x| buffer[(x, 4)].symbol() == "▒")
         .map(|x| buffer[(x, 4)].modifier.contains(Modifier::DIM))
         .collect();
     (line(1), line(4), dim)
@@ -64,11 +65,13 @@ fn until_how_far_it_is_is_known_the_gauge_is_a_skeleton_that_a_shine_crosses() {
     let (title, _, dim) = busy_lines(&mut view, start + spinner::DELAY + secs(1) / 2);
     assert!(title.contains("═ Delete ═"), "{title}");
     assert_eq!(dim.iter().filter(|dim| !**dim).count(), 9, "{dim:?}");
-    // It turns at the end of the bar of 72 cells and runs back: eight cells after the last.
-    let back = start + spinner::DELAY + Duration::from_millis(40) * 79;
+    // It turns at the end of the bar of 35 cells, short of the size and the pace, and runs
+    // back: eight cells after the last.
+    let back = start + spinner::DELAY + Duration::from_millis(40) * 42;
     let (_, _, dim) = busy_lines(&mut view, back);
+    assert_eq!(dim.len(), 35);
     let lit: Vec<usize> = (0..dim.len()).filter(|x| !dim[*x]).collect();
-    assert_eq!(lit, (59..=67).collect::<Vec<_>>());
+    assert_eq!(lit, (22..=30).collect::<Vec<_>>());
     // A stop leaves it still.
     view.abort();
     let (_, _, dim) = busy_lines(&mut view, start + spinner::DELAY + secs(1) / 2);
@@ -235,7 +238,12 @@ fn shows_counting_then_progress() {
 
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
     view.wait();
-    assert!(draw(&mut view).contains("Waiting for other jobs"));
+    let text = draw(&mut view);
+    assert!(text.contains("Waiting for other jobs"), "{text}");
+    // Nothing known yet, but nothing left either.
+    assert!(text.contains("║ F: -   D: -   S: 0   E: 0 "), "{text}");
+    assert!(text.contains(" Time: -:-- ║"), "{text}");
+    assert!(gauge_ends(&text, " -        -      -:-- ║"), "{text}");
     let style = style_of(&mut view, Instant::now(), "Waiting for other jobs");
     assert_eq!(
         style.fg,

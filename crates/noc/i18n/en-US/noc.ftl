@@ -1202,6 +1202,8 @@ job-to = to
 job-found-files = F: { $count }
 # The directories found so far, 0 too.
 job-found-dirs = D: { $count }
+# In place of the number of each, while a job waits its turn: F: -   D: -.
+job-unknown-count = -
 # As the job works, the files done or skipped, of all, as a pair: F: 150/1,000. While a move
 # renames what it was given, whose kinds it learns only as it renames each, the entries done or
 # skipped, of all, alone: 3/5.
@@ -1240,7 +1242,8 @@ job-elapsed = Time: { $elapsed }
 job-unknown-time = -:--
 job-unknown-speed = -
 # In place of each of the bytes done and of all after the gauge of a job, -/-, while a move
-# renames what it was given, whose sizes it learns only for what it copies.
+# renames what it was given, whose sizes it learns only for what it copies; alone, in place of
+# the size of the files found, while a job waits its turn.
 job-unknown-size = -
 # The speed over the last few seconds: the size with its unit, such as 1.5M.
 job-speed = { $size }/s

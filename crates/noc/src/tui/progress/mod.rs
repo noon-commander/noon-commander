@@ -1793,14 +1793,24 @@ impl JobView {
     ) {
         let look = self.look(now);
         let (file, gauge) = gauges(&look);
+        let unknown_time = || fl!("job-elapsed", elapsed = fl!("job-unknown-time"));
         let (doing, count) = match look.stage {
-            Seen::Waiting => (Text::Faint(fl!("job-waiting")), Text::Line(String::new())),
+            Seen::Waiting => {
+                let unknown = fl!("job-unknown-count");
+                let parts = vec![
+                    fl!("job-found-files", count = unknown.as_str()),
+                    fl!("job-found-dirs", count = unknown.as_str()),
+                ];
+                (
+                    Text::Faint(fl!("job-waiting")),
+                    counts_line(parts, look.setbacks, unknown_time()),
+                )
+            }
             Seen::Scanning { items, dirs, .. } => {
-                let time = fl!("job-elapsed", elapsed = fl!("job-unknown-time"));
                 let parts = found_parts(items, dirs);
                 (
                     Text::Line(fl!("job-scanning")),
-                    counts_line(parts, look.setbacks, time),
+                    counts_line(parts, look.setbacks, unknown_time()),
                 )
             }
             Seen::Working {
@@ -1864,8 +1874,8 @@ fn job_dialog(title: &str, top: usize) -> Dialog {
 }
 
 /// The gauges of the file at hand and of the job, as `look` has them; a paused job's stand
-/// still, faint. As the job counts, the size it found follows its gauge, where the size of all
-/// will stand ([`found_after`]). At work, the bytes of each, done of all, follow its percentage:
+/// still, faint. As the job waits or counts, the size it found follows its gauge, where the
+/// size of all will stand ([`found_after`]). At work, the bytes of each, done of all, follow its percentage:
 /// those of the job, of nothing for a job of empty files, unknown while a move renames what it
 /// was given; of the file, of nothing for an empty one, and none for a directory or a symlink.
 /// For a job that goes by its bytes, the speed and the time left of each follow its bytes, a
@@ -1922,14 +1932,15 @@ fn gauges(look: &Look) -> (Text, Text) {
     (file, job)
 }
 
-/// What follows the gauge of a job as `look` has it while it counts: the size of the files it
-/// found so far, where the size of all will stand, then, for a job that goes by its bytes, its
-/// speed and its time left, not known yet. Nothing while it waits.
+/// What follows the gauge of a job as `look` has it while it waits its turn or counts: the size
+/// of the files it found so far, or a dash while it waits, where the size of all will stand,
+/// then, for a job that goes by its bytes, its speed and its time left, not known yet.
 fn found_after(look: &Look) -> String {
-    let &Seen::Scanning { bytes, .. } = &look.stage else {
-        return String::new();
+    let size = match look.stage {
+        Seen::Scanning { bytes, .. } => short_size(bytes.0),
+        _ => fl!("job-unknown-size"),
     };
-    let mut after = whole_amount(short_size(bytes.0));
+    let mut after = whole_amount(size);
     if look.measure == Measure::Bytes {
         let [pace] = paces([Some(Pace::default())]);
         after.push_str(&pace);

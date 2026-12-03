@@ -163,6 +163,11 @@ fn take_done(app: &mut App, tasks: &mut Tasks, done: Done) -> bool {
             connection,
             identity,
         } => app.identified(&host, connection, identity),
+        Done::Home {
+            host,
+            connection,
+            home,
+        } => app.home_found(&host, connection, home),
         Done::Resolved {
             host,
             address,
@@ -288,7 +293,9 @@ fn slow_down(
             let mut delay = slow_spinners.unwrap_or_default();
             let queue = if matches!(
                 result,
+                // The home directory comes after the connection, not ahead of it.
                 Done::Connected { .. }
+                    | Done::Home { .. }
                     | Done::Quiet { .. }
                     | Done::Silent { .. }
                     | Done::Heard { .. }

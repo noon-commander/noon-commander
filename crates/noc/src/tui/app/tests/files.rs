@@ -284,6 +284,22 @@ fn f7_works_on_hosts() {
     let (_, location, host) = create_dir(app.handle(action(Action::Confirm)));
     assert_eq!(location, remote("web", "/home/deploy/www"));
     assert!(host.is_some(), "through the host's task");
+
+    // `~` is the remote home directory, absolute once the host says where it is, so that the
+    // panel on it reads it again.
+    app.handle(action(Action::Mkdir));
+    type_text(&mut app, "~/x");
+    let (_, location, _) = create_dir(app.handle(action(Action::Confirm)));
+    assert_eq!(location, remote("web", "x"));
+    app.home_found("web", connection, Some(RemotePath::from("/home/deploy")));
+    app.handle(action(Action::Mkdir));
+    type_text(&mut app, "~/y");
+    let (panel, location, _) = create_dir(app.handle(action(Action::Confirm)));
+    assert_eq!(location, remote("web", "/home/deploy/y"));
+    let Effect::List { request, .. } = one(app.created(panel, &location, Ok(()))) else {
+        panic!("expected the home directory again");
+    };
+    assert_eq!(request.location, remote("web", "/home/deploy"));
 }
 
 #[test]

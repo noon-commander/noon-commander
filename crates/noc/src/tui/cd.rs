@@ -18,8 +18,9 @@ use noc_vfs::{Location, RemotePath};
 /// - `/…` is absolute on the panel's side: local, or on its host;
 /// - anything else is relative to `here`; from the volumes and hosts, to `home`.
 ///
-/// `.` and `..` are resolved by name, as a shell's `cd` does by default. `None` for empty
-/// text, and for `-` without a directory before.
+/// `.` and `..` are resolved by name, as a shell's `cd` does by default. A remote path from the
+/// home directory stays relative, `.` for the home directory itself, as only the server knows
+/// where that is ([`from_home`]). `None` for empty text, and for `-` without a directory before.
 pub(crate) fn target(
     text: &str,
     here: &Location,
@@ -85,24 +86,36 @@ fn local(dir: &Path, home: &Path, text: &str) -> PathBuf {
     path
 }
 
-/// `text` from the directory `dir` on `host`; the empty path is its home directory.
+/// `text` from the directory `dir` on `host`; `~` and `~/…` from its home directory.
 fn remote(host: &str, dir: &RemotePath, text: &[u8]) -> Location {
-    let (mut parts, rest): (Vec<&[u8]>, &[u8]) = match text {
-        b"~" => (Vec::new(), b""),
-        _ if text.starts_with(b"~/") => (Vec::new(), &text[2..]),
-        _ if text.starts_with(b"/") => (Vec::new(), text),
-        _ => (components(dir.as_bytes()), text),
+    let path = match text.strip_prefix(b"~") {
+        Some(rest) if rest.is_empty() || rest.starts_with(b"/") => by_name(b"", rest),
+        _ if text.starts_with(b"/") => by_name(b"/", text),
+        _ => by_name(dir.as_bytes(), text),
     };
-    let absolute = if text.starts_with(b"/") {
-        true
-    } else {
-        text != b"~" && !text.starts_with(b"~/") && dir.is_absolute()
-    };
-    for part in components(rest) {
+    Location::Remote {
+        host: host.to_owned(),
+        path,
+    }
+}
+
+/// `path` on a host whose home directory is `home`, absolute: a relative one starts there.
+pub(crate) fn from_home(home: &RemotePath, path: &RemotePath) -> RemotePath {
+    if path.is_absolute() {
+        return path.clone();
+    }
+    by_name(home.as_bytes(), path.as_bytes())
+}
+
+/// `path` from the directory `dir`, `.` and `..` resolved by name; `..` above the start of a
+/// relative `dir` stays, for the server, and nothing left of one is the home directory, `.`.
+fn by_name(dir: &[u8], path: &[u8]) -> RemotePath {
+    let absolute = dir.starts_with(b"/");
+    let mut parts: Vec<&[u8]> = Vec::new();
+    for part in components(dir).chain(components(path)) {
         match part {
             b"." => {}
-            // Above the start of a relative path, the server finds out where that is.
-            b".." if parts.last().is_none_or(|last| *last == b"..") && !absolute => {
+            b".." if !absolute && parts.last().is_none_or(|last| *last == b"..") => {
                 parts.push(part);
             }
             b".." => {
@@ -111,22 +124,21 @@ fn remote(host: &str, dir: &RemotePath, text: &[u8]) -> Location {
             name => parts.push(name),
         }
     }
-    let mut path = Vec::new();
+    let mut bytes = Vec::new();
     if absolute {
-        path.push(b'/');
+        bytes.push(b'/');
     }
-    path.extend_from_slice(&parts.join(&b'/'));
-    Location::Remote {
-        host: host.to_owned(),
-        path: RemotePath::from(path),
+    bytes.extend_from_slice(&parts.join(&b'/'));
+    if bytes.is_empty() {
+        bytes.push(b'.');
     }
+    RemotePath::from(bytes)
 }
 
 /// The names in a path, without empty ones.
-fn components(path: &[u8]) -> Vec<&[u8]> {
+fn components(path: &[u8]) -> impl Iterator<Item = &[u8]> {
     path.split(|&byte| byte == b'/')
         .filter(|part| !part.is_empty())
-        .collect()
 }
 
 #[cfg(test)]
@@ -181,12 +193,12 @@ mod tests {
     #[test]
     fn host_prefixes_open_hosts_scp_style() {
         let here = local_at("/srv");
-        assert_eq!(cd("web:", &here), Some(remote_at("web", "")));
+        assert_eq!(cd("web:", &here), Some(remote_at("web", ".")));
         assert_eq!(
             cd("web:/var/log", &here),
             Some(remote_at("web", "/var/log"))
         );
-        assert_eq!(cd("web:~", &here), Some(remote_at("web", "")));
+        assert_eq!(cd("web:~", &here), Some(remote_at("web", ".")));
         assert_eq!(cd("web:~/app", &here), Some(remote_at("web", "app")));
         assert_eq!(cd("web:app/../lib", &here), Some(remote_at("web", "lib")));
         assert_eq!(
@@ -202,14 +214,39 @@ mod tests {
         assert_eq!(cd("../log", &here), Some(remote_at("web", "/var/log")));
         assert_eq!(cd("/etc", &here), Some(remote_at("web", "/etc")));
         assert_eq!(cd("../../..", &here), Some(remote_at("web", "/")));
-        assert_eq!(cd("~", &here), Some(remote_at("web", "")));
+        // The home directory, not where the host opens, which the empty path is.
+        assert_eq!(cd("~", &here), Some(remote_at("web", ".")));
+        assert_eq!(cd("~/", &here), Some(remote_at("web", ".")));
         assert_eq!(cd("~/app", &here), Some(remote_at("web", "app")));
+        assert_eq!(cd("~//app", &here), Some(remote_at("web", "app")));
+        assert_eq!(cd("~/..", &here), Some(remote_at("web", "..")));
         assert_eq!(cd("db:/srv", &here), Some(remote_at("db", "/srv")));
         // From the remote home directory, before the server says where it is.
         let home = remote_at("web", "");
         assert_eq!(cd("app", &home), Some(remote_at("web", "app")));
+        assert_eq!(cd("app/..", &home), Some(remote_at("web", ".")));
         assert_eq!(cd("..", &home), Some(remote_at("web", "..")));
         assert_eq!(cd("../../x/..", &home), Some(remote_at("web", "../..")));
+    }
+
+    #[test]
+    fn paths_from_the_home_directory_become_absolute_once_it_is_known() {
+        let home = RemotePath::from("/home/me");
+        for (path, expected) in [
+            ("", "/home/me"),
+            (".", "/home/me"),
+            ("..", "/home"),
+            ("../../../..", "/"),
+            ("app/./x/..", "/home/me/app"),
+            ("../other", "/home/other"),
+            ("/etc/../var", "/etc/../var"),
+        ] {
+            assert_eq!(
+                from_home(&home, &RemotePath::from(path)),
+                RemotePath::from(expected),
+                "{path}"
+            );
+        }
     }
 
     #[test]

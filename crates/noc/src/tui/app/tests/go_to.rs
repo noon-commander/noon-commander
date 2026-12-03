@@ -100,6 +100,40 @@ fn g_d_with_a_colon_leaves_a_host_for_the_last_local_directory() {
 }
 
 #[test]
+fn g_d_on_a_host_goes_from_its_home_directory() {
+    // The left panel is on web, at /home/deploy, its home directory.
+    let (mut app, connection) = on_a_host();
+    let listing_of = |effects: &[Effect]| match effects {
+        [Effect::List { request, .. }] => request.location.clone(),
+        other => panic!("expected one listing, got {other:?}"),
+    };
+    // Before the host says where that is, its task finds out; not where the host opens.
+    assert_eq!(listing_of(&go_to_dir(&mut app, "~")), remote("web", "."));
+    app.panel_mut(Side::Left).cancel();
+    assert_eq!(
+        listing_of(&go_to_dir(&mut app, "~/..")),
+        remote("web", "..")
+    );
+    app.panel_mut(Side::Left).cancel();
+
+    app.home_found("web", connection + 1, Some(RemotePath::from("/elsewhere")));
+    assert_eq!(
+        listing_of(&go_to_dir(&mut app, "~/..")),
+        remote("web", ".."),
+        "not from another connection"
+    );
+    app.panel_mut(Side::Left).cancel();
+    app.home_found("web", connection, Some(RemotePath::from("/home/deploy")));
+    assert_eq!(
+        listing_of(&go_to_dir(&mut app, "~/..")),
+        remote("web", "/home")
+    );
+    app.panel_mut(Side::Left).cancel();
+    assert!(go_to_dir(&mut app, "~").is_empty(), "already there");
+    assert!(go_to_dir(&mut app, "web:").is_empty(), "web: alone too");
+}
+
+#[test]
 fn g_d_completes_local_paths_after_a_colon_on_a_host() {
     let (mut app, _) = on_a_host();
     app.handle(action(Action::GoToDir));

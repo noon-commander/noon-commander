@@ -6,11 +6,12 @@ use std::time::Instant;
 use noc_config::{HostConfig, Hosts, SftpHost};
 use noc_ops::Algorithm;
 use noc_ssh::askpass::PromptKind;
-use noc_vfs::Location;
+use noc_vfs::{Location, RemotePath};
 use secrecy::SecretString;
 use tokio_util::sync::CancellationToken;
 
 use crate::i18n::fl;
+use crate::tui::cd;
 use crate::tui::cells::{self};
 use crate::tui::configuration::{run_of, run_text};
 use crate::tui::describe::Reason;
@@ -458,6 +459,35 @@ impl App {
         }
     }
 
+    /// Takes the home directory of the connection `connection` to `host`, from which paths
+    /// typed with `~` on it start.
+    pub(crate) fn home_found(&mut self, host: &str, connection: u64, home: Option<RemotePath>) {
+        if let Some(Host::Connected {
+            connection: current,
+            home: known,
+            ..
+        }) = self.hosts.get_mut(host)
+            && *current == connection
+        {
+            *known = home;
+        }
+    }
+
+    /// `location` with a path from the home directory of its host made absolute, where that is
+    /// known, so that it compares with the paths of panels and jobs, which are absolute.
+    pub(super) fn absolute(&self, location: Location) -> Location {
+        let Location::Remote { host, path } = location else {
+            return location;
+        };
+        let path = match self.hosts.get(&host) {
+            Some(Host::Connected {
+                home: Some(home), ..
+            }) => cd::from_home(home, &path),
+            _ => path,
+        };
+        Location::Remote { host, path }
+    }
+
     /// Takes the result of an [`Effect::List`]. A failure asks what to do, unless the panel
     /// went up past a directory that is not there either, on its way to one that is.
     pub(crate) fn listed(
@@ -665,6 +695,7 @@ impl App {
             stop: stop.clone(),
             handle,
             identity: None,
+            home: None,
             quiet: None,
         };
         self.recent.use_host(host);

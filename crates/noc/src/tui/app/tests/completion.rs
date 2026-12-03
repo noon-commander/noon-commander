@@ -194,7 +194,7 @@ fn f5_completes_files_and_connected_hosts_and_f7_takes_no_hosts() {
     assert_eq!(field(&app), "web:|");
     type_text(&mut app, "no");
     let (generation, dir, through, _) = names_request(&app.handle(action(Action::Complete)));
-    assert_eq!((dir, through), (remote("web", ""), true));
+    assert_eq!((dir, through), (remote("web", "."), true));
     app.names(generation, Ok(names_of(&[("notes", false)])), &[]);
     assert_eq!(field(&app), "web:notes|");
     app.handle(action(Action::Cancel));
@@ -365,7 +365,7 @@ fn colon_completes_after_its_bang_and_a_host_completes_files_there() {
     assert_eq!(line_text(&app), "notes|");
     type_text(&mut app, " ~/s");
     let (_, dir, ..) = names_request(&keys(&mut app, &["tab"]));
-    assert_eq!(dir, remote("web", ""));
+    assert_eq!(dir, remote("web", "."));
 }
 
 #[test]

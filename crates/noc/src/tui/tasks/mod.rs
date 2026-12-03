@@ -136,6 +136,13 @@ pub(crate) enum Done {
         connection: u64,
         identity: Option<Identity>,
     },
+    /// The home directory of the connection `connection` to `host`, as its SFTP server told it;
+    /// `None` where it did not.
+    Home {
+        host: String,
+        connection: u64,
+        home: Option<RemotePath>,
+    },
     /// ssh asks something.
     Ask(Ask),
     /// ssh tells something that needs no answer, until [`Done::PromptClosed`].

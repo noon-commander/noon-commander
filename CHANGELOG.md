@@ -63,6 +63,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A connection that died while idle is found within a minute and a half: after 30 seconds without traffic, it asks the server something small, which the same timeout then holds for ([ADR 0099](docs/adr/0099-connection-asks-about-a-host-that-says-nothing.md)).
 - A panel that goes to another directory while a job, F7, or Shift+F6 ends in the one it leaves gets there: the end of that work no longer reads the directory it left again in its place.
 - The indicator of the input source that macOS shows on a switch of the keyboard layout, and the window of an input method, no longer show wherever the last frame happened to end: while no field has the cursor, the hidden cursor rests right after the mode, or the message in its place, on the line above the F-key bar.
+- On a host, Go to directory (`g d`) with `~/..`, `~/app`, or `web:app` shows the directory by its whole path; the panel said `..` or `app`, and Up from `..` led back to where the host opens. `~`, `~/`, and `web:` alone go to the home directory of the host, not to its `start_dir` or its last directory, and no longer send the other panel to its `other_dir`.
+- F5 and F6 to `web:~/…` copy into the home directory of `web`; they made a directory named `~` there. Targets from the home directory of a host, in F5, F6, F7, and Save, are read again in the panels on them once done, and F5 and F6 refuse to put a directory into itself there too.
 
 ## [0.3.2] - 2026-11-16
 

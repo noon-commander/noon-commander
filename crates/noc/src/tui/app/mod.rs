@@ -402,6 +402,8 @@ enum Host {
         handle: HostHandle,
         /// Who the connection runs as on the host, once `id` told it.
         identity: Option<Identity>,
+        /// Its home directory, once its SFTP server told it.
+        home: Option<RemotePath>,
         /// Since when its SFTP server has said nothing while requests wait, once that has
         /// lasted a few seconds (ADR 0099).
         quiet: Option<Instant>,

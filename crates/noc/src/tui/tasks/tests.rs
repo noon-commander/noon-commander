@@ -353,11 +353,21 @@ async fn opened(
     fs: &SftpFs,
     resume: Option<&Path>,
 ) -> Result<String, Option<String>> {
+    listed_at(task, fs, "", resume).await
+}
+
+/// Where listing `path` on `web` lands, as [`opened`] says.
+async fn listed_at(
+    task: &HostTask,
+    fs: &SftpFs,
+    path: &str,
+    resume: Option<&Path>,
+) -> Result<String, Option<String>> {
     let request = ListRequest {
         generation: 1,
         location: Location::Remote {
             host: "web".to_owned(),
-            path: RemotePath::from(""),
+            path: RemotePath::from(path),
         },
         resume: resume.map(|path| RemotePath::from(path.to_str().unwrap())),
     };
@@ -411,6 +421,35 @@ async fn a_host_opens_where_it_left_off_else_at_its_start_dir_else_at_home() {
             "{start_dir}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_relative_path_lists_from_the_home_directory_as_an_absolute_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let home = root.join("home/me");
+    std::fs::create_dir_all(home.join("app")).unwrap();
+    let Some((_child, fs)) = local_sftp(&home).await else {
+        return;
+    };
+    let text = |path: &Path| path.to_str().unwrap().to_owned();
+    let task = task(&root, Some("app"));
+    for (path, expected) in [
+        (".", home.clone()),
+        ("..", root.join("home")),
+        ("app/../app", home.join("app")),
+    ] {
+        assert_eq!(
+            listed_at(&task, &fs, path, None).await,
+            Ok(text(&expected)),
+            "{path}: from home, not start_dir"
+        );
+    }
+    assert_eq!(
+        listed_at(&task, &fs, "gone", None).await,
+        Err(Some(text(&home.join("gone")))),
+        "a failure names it too"
+    );
 }
 
 #[tokio::test]

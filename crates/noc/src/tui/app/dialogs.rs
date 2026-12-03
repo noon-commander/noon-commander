@@ -207,7 +207,7 @@ impl App {
             Purpose::Mkdir { panel } if ok && !dialog.text().is_empty() => {
                 let resolved = self.panel_of(panel).map(|p| p.resolve(dialog.text()));
                 if let Some(location) = resolved {
-                    return self.create_dir(panel, location);
+                    return self.create_dir(panel, self.absolute(location));
                 }
             }
             Purpose::Delete { dir, names } if yes => return self.start_delete(dir, &names),
@@ -259,7 +259,7 @@ impl App {
                 expect,
             } if ok => return self.start_checksum(dialog, dir, &names, other, expect),
             Purpose::SaveFile { dir, bytes } if ok && !dialog.text().is_empty() => {
-                let location = panel::resolve(&dir, &self.home, dialog.text());
+                let location = self.absolute(panel::resolve(&dir, &self.home, dialog.text()));
                 return self.write_file(location, bytes, false);
             }
             Purpose::GoToDir { panel } if ok => return self.cd(panel, dialog.text()),

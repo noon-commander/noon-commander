@@ -46,6 +46,7 @@ impl App {
         let Some(location) = cd::target(text, here, &self.home, &dir, tab.previous.as_ref()) else {
             return Vec::new();
         };
+        let location = self.absolute(location);
         if location == *here {
             return Vec::new();
         }

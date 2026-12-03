@@ -20,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::context::Context;
 use crate::i18n::fl;
+use crate::tui::cd;
 use crate::tui::describe;
 use crate::tui::dialog::{Ask, Reply};
 use crate::tui::machine::{Identity, Names};
@@ -450,6 +451,7 @@ impl HostTask {
         });
         let mut running: FuturesUnordered<Pin<Box<dyn Future<Output = Done> + Send + '_>>> =
             FuturesUnordered::new();
+        running.push(Box::pin(self.find_home(&fs)));
         // Without the master, each command would connect, and may ask, again.
         if session.is_multiplexed() {
             running.push(self.identify(&session));
@@ -598,6 +600,15 @@ impl HostTask {
         })
     }
 
+    /// The home directory of the connection, from which the app reads paths with `~` on it.
+    async fn find_home(&self, fs: &SftpFs) -> Done {
+        Done::Home {
+            host: self.host.clone(),
+            connection: self.connection,
+            home: fs.home().await.ok(),
+        }
+    }
+
     async fn create_dir(&self, fs: &SftpFs, panel: PanelId, path: RemotePath) -> Done {
         let result = fs
             .create_dir(&path)
@@ -615,18 +626,25 @@ impl HostTask {
     }
 
     /// Lists a remote directory. The empty path is where the host opens: the directory to
-    /// resume, if it is still there, else its `start_dir`, else the remote home directory; the
-    /// reply, or the failure, names it as an absolute path.
+    /// resume, if it is still there, else its `start_dir`, else the remote home directory; a
+    /// relative path starts at the home directory. The reply, or the failure, names it as an
+    /// absolute path.
     pub(super) async fn list(&self, fs: &SftpFs, panel: PanelId, request: ListRequest) -> Done {
         let result = async {
             let Location::Remote { path, .. } = &request.location else {
                 return Err(ListError::other(fl!("error-connection-closed")));
             };
             if !path.as_bytes().is_empty() {
+                let path = if path.is_absolute() {
+                    path.clone()
+                } else {
+                    let home = fs.home().await.map_err(|error| ListError::vfs(&error))?;
+                    cd::from_home(&home, path)
+                };
                 return self
                     .list_dir(fs, path.clone())
                     .await
-                    .map_err(|error| ListError::vfs(&error));
+                    .map_err(|error| ListError::vfs(&error).at(self.remote(path)));
             }
             if let Some(dir) = &request.resume
                 && let Ok(listed) = self.list_dir(fs, dir.clone()).await

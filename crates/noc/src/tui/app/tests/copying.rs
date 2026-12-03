@@ -449,6 +449,7 @@ fn f5_takes_typed_targets_and_remembers_preserve() {
         stop,
         handle,
         identity: None,
+        home: Some(RemotePath::from("/home/me")),
         quiet: None,
     };
     app.hosts.insert("web".to_owned(), web);
@@ -463,6 +464,17 @@ fn f5_takes_typed_targets_and_remembers_preserve() {
     let (_, _, target, ends, _) = copy_job(copy_to(&mut app, "web:/var/www"));
     assert_eq!((target, ends), (remote("web", "/var/www"), (false, true)));
     app.jobs.clear();
+    // From the home directory of the host, as the server would read them.
+    for (text, path) in [
+        ("web:", "/home/me"),
+        ("web:~", "/home/me"),
+        ("web:~/app", "/home/me/app"),
+        ("web:app/../lib", "/home/me/lib"),
+    ] {
+        let (_, _, target, _, _) = copy_job(copy_to(&mut app, text));
+        assert_eq!(target, remote("web", path), "{text}");
+        app.jobs.clear();
+    }
     let (_, _, target, _, _) = copy_job(copy_to(&mut app, "x:y"));
     assert_eq!(target, local("/srv/x:y"), "no host called x");
     app.jobs.clear();

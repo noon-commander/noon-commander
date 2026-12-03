@@ -461,12 +461,79 @@ fn shift_f6_on_the_parent_row_renames_the_directory_shown_and_its_panels_go_with
     assert_eq!(app.panel(Side::Left).position().0, 1, "on `..`");
     app.handle(action(Action::Cancel));
 
-    // Both panels on it go where it went.
+    // Both panels on it go where it went, one as it reads it again, one as it goes into it.
+    app.handle(action(Action::Reload));
+    app.active = Side::Right;
+    app.handle(action(Action::GoToDir));
+    type_text(&mut app, "/srv/app/lib");
+    app.handle(action(Action::Confirm));
     let effects = app.entry_renamed(panel, &from, &to, Ok(()));
     let renamed = local("/srv/renamed");
     assert_eq!(
         listings(&effects),
         [(Side::Left, renamed.clone()), (Side::Right, renamed)]
+    );
+}
+
+#[test]
+fn shift_f6_does_not_cancel_a_later_change_of_directory() {
+    let (mut app, effects) = App::new(Path::new("/srv/app"), Path::new("/home/me"), &config());
+    answer_in(&mut app, effects, &Listing::Dir(vec![file("a", 1)]));
+    app.handle(action(Action::Rename));
+    retype(&mut app, "renamed");
+    let rename = one(app.handle(action(Action::Confirm)));
+    let Effect::Rename {
+        panel, from, to, ..
+    } = rename
+    else {
+        panic!("expected a rename, got {rename:?}");
+    };
+
+    // The newer request is still waiting when the rename ends.
+    assert!(app.handle(action(Action::GoToDir)).is_empty());
+    type_text(&mut app, "/tmp");
+    let going = app.handle(action(Action::Confirm));
+    assert_eq!(listings(&going), [(Side::Left, local("/tmp"))]);
+    let effects = app.entry_renamed(panel, &from, &to, Ok(()));
+    assert_eq!(listings(&effects), [(Side::Right, local("/srv/renamed"))]);
+    assert_eq!(
+        app.panel(Side::Left)
+            .pending_request()
+            .map(|request| request.location),
+        Some(local("/tmp"))
+    );
+
+    // Its answer still reaches the panel.
+    answer(&mut app, going, &Listing::Dir(Vec::new()));
+    assert_eq!(app.panel(Side::Left).location(), &local("/tmp"));
+}
+
+#[test]
+fn shift_f6_on_a_file_does_not_cancel_a_later_change_of_directory() {
+    let (mut app, effects) = App::new(Path::new("/srv"), Path::new("/home/me"), &config());
+    answer(&mut app, effects, &Listing::Dir(vec![file("a", 1)]));
+    app.handle(action(Action::Down));
+    app.handle(action(Action::Rename));
+    retype(&mut app, "b");
+    let rename = one(app.handle(action(Action::Confirm)));
+    let Effect::Rename {
+        panel, from, to, ..
+    } = rename
+    else {
+        panic!("expected a rename, got {rename:?}");
+    };
+    app.handle(action(Action::GoToDir));
+    type_text(&mut app, "/tmp");
+    app.handle(action(Action::Confirm));
+
+    // Only the other panel on the directory reads it again.
+    let effects = app.entry_renamed(panel, &from, &to, Ok(()));
+    assert_eq!(listings(&effects), [(Side::Right, local("/srv"))]);
+    assert_eq!(
+        app.panel(Side::Left)
+            .pending_request()
+            .map(|request| request.location),
+        Some(local("/tmp"))
     );
 }
 

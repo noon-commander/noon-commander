@@ -159,8 +159,8 @@ impl App {
         }
     }
 
-    /// Panels on the directory that holds the new `location` read it again, `panel` with the
-    /// cursor on it, and hidden tabs once they show.
+    /// Panels on the directory that holds the new `location`, and going nowhere else, read it
+    /// again, `panel` with the cursor on it, and hidden tabs once they show.
     fn show_new(&mut self, panel: PanelId, location: &Location) -> Vec<Effect> {
         let parent = location.parent();
         let name = file_name(location);
@@ -170,7 +170,10 @@ impl App {
             let Some(tab) = self.tab_mut(id) else {
                 continue;
             };
-            if Some(tab.panel.location()) != parent.as_ref() {
+            if !parent
+                .as_ref()
+                .is_some_and(|parent| tab.panel.stays_on(parent))
+            {
                 continue;
             }
             let request = match &name {

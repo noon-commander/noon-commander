@@ -174,6 +174,29 @@ fn f8_on_the_parent_row_deletes_the_directory_shown_and_its_panels_go_up() {
 }
 
 #[test]
+fn a_job_that_ends_does_not_cancel_a_later_change_of_directory() {
+    let (mut app, effects) = App::new(Path::new("/srv"), Path::new("/home/me"), &config());
+    answer(&mut app, effects, &Listing::Dir(vec![file("a", 1)]));
+    app.handle(action(Action::Down));
+    app.handle(action(Action::Delete));
+    let (id, ..) = delete_job(app.handle(action(Action::Confirm)));
+    app.handle(Resolved::Hotkey('b'));
+    app.handle(action(Action::GoToDir));
+    type_text(&mut app, "/tmp");
+    app.handle(action(Action::Confirm));
+
+    // Only the other panel on the directory reads it again.
+    let effects = app.job_event(id, JobEvent::Finished { complete: true });
+    assert_eq!(listings(&effects), [(Side::Right, local("/srv"))]);
+    assert_eq!(
+        app.panel(Side::Left)
+            .pending_request()
+            .map(|request| request.location),
+        Some(local("/tmp"))
+    );
+}
+
+#[test]
 fn pause_holds_a_job_and_resume_lets_it_go_on() {
     let mut app = loaded();
     app.handle(action(Action::Down));

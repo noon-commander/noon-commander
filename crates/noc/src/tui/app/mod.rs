@@ -1992,6 +1992,24 @@ fn sums_file(lines: &[(Vec<u8>, Option<String>)]) -> Vec<u8> {
     text
 }
 
+/// Whether `inner` is `outer` or in it, on the same file system.
+fn within(outer: &Location, inner: &Location) -> bool {
+    match (outer, inner) {
+        (Location::Local(outer), Location::Local(inner)) => inner.starts_with(outer),
+        (
+            Location::Remote {
+                host: outer_host,
+                path: outer,
+            },
+            Location::Remote {
+                host: inner_host,
+                path: inner,
+            },
+        ) => outer_host == inner_host && remote_within(outer, inner),
+        _ => false,
+    }
+}
+
 /// Whether the remote path `inner` is `outer` or in it, by their components.
 fn remote_within(outer: &RemotePath, inner: &RemotePath) -> bool {
     let components = |path: &RemotePath| {

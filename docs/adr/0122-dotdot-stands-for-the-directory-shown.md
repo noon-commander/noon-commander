@@ -20,6 +20,6 @@ The first row of a panel, `..`, led up and did nothing else. Its row showed `UP-
 
 - The directory one is in is copied, moved, renamed, deleted, hashed, and opened in place, and F6 or Shift+F6 on `..` with a new name renames it and stays in it.
 - In a directory reached through a symlink, `..` is the link: F5 copies the link, F8 deletes it, as on the link's row in its parent.
-- A panel deeper inside a directory that a job moves or deletes does not follow it; it finds out at its next reading. Nor does one on a source that no panel showed as the job started. One that went to a source a panel showed then goes with it too, and one that left it stays where it went.
+- A panel deeper inside a directory that a job moves or deletes does not follow it; it finds out at its next reading. Nor does one on a source that no panel showed as the job started. One that went to a source a panel showed then goes with it too, and one that left it stays where it went, even while it still waits for that listing, unless it went into the source; should that listing fail, it stays on the source that is gone.
 - A selection of Visual mode on `..` alone acts on the directory shown, as Normal mode does, though the line of the mode counts no entry.
 - This supersedes ADR 0021 in part: `..` is still no entry, but it is no longer a row that every command but Enter passes by.

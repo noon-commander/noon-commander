@@ -20,7 +20,7 @@ use crate::tui::window::Tone;
 
 use super::{
     Again, App, Effect, Handover, Host, Job, JobKind, Open, Purpose, Shown, Sight, Then,
-    files_and_dirs,
+    files_and_dirs, within,
 };
 
 impl App {
@@ -234,7 +234,8 @@ impl App {
     }
 
     /// Takes the panels that show `source`, which a job or Shift+F6 moved or deleted, along: to
-    /// where it was `placed`, or else up past it once a reading finds it gone.
+    /// where it was `placed`, or else up past it once a reading finds it gone. A panel already
+    /// going elsewhere, not into `source`, keeps that newer request.
     pub(super) fn take_along(
         &mut self,
         source: &Location,
@@ -242,7 +243,14 @@ impl App {
     ) -> Vec<Effect> {
         let mut effects = Vec::new();
         for id in self.panel_ids() {
-            let Some(panel) = self.panel_of(id).filter(|panel| panel.location() == source) else {
+            // shortcut: a panel whose newer request fails stays on the gone source, upgrade if
+            // users hit it.
+            let Some(panel) = self.panel_of(id).filter(|panel| {
+                panel.location() == source
+                    && panel
+                        .pending_request()
+                        .is_none_or(|request| within(source, &request.location))
+            }) else {
                 continue;
             };
             let destination = placed.map_or_else(|| panel.here(), |to| Destination::to(to.clone()));
@@ -519,8 +527,8 @@ impl App {
         }
     }
 
-    /// Reads `dir` again in the panels that show it, with their cursors where they were;
-    /// hidden tabs read it once they show.
+    /// Reads `dir` again in the panels that show it and go nowhere else, with their cursors
+    /// where they were; hidden tabs read it once they show.
     pub(super) fn reload(&mut self, dir: &Location) -> Vec<Effect> {
         let mut effects = Vec::new();
         for id in self.panel_ids() {
@@ -528,7 +536,7 @@ impl App {
             let Some(tab) = self.tab_mut(id) else {
                 continue;
             };
-            if tab.panel.location() != dir {
+            if !tab.panel.stays_on(dir) {
                 continue;
             }
             if shown {

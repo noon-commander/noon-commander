@@ -20,7 +20,7 @@ use crate::tui::window::Tone;
 
 use super::{
     Again, Answer, App, Change, CopyRequest, Effect, Job, JobKind, Open, Purpose, Way, file_name,
-    files_and_dirs, remote_within,
+    files_and_dirs, within,
 };
 
 impl App {
@@ -478,24 +478,6 @@ fn rest_of(dialog: &Dialog) -> Rest {
         Rest::OverwriteSizeDiffers,
     ];
     RESTS.get(dialog.chosen(0)).copied().unwrap_or(Rest::Ask)
-}
-
-/// Whether `inner` is `outer` or in it, on the same file system.
-fn within(outer: &Location, inner: &Location) -> bool {
-    match (outer, inner) {
-        (Location::Local(outer), Location::Local(inner)) => inner.starts_with(outer),
-        (
-            Location::Remote {
-                host: outer_host,
-                path: outer,
-            },
-            Location::Remote {
-                host: inner_host,
-                path: inner,
-            },
-        ) => outer_host == inner_host && remote_within(outer, inner),
-        _ => false,
-    }
 }
 
 /// A name for the prompt of a dialog, where `&` marks the letter of the field; a name's is a

@@ -711,6 +711,16 @@ impl Panel {
         })
     }
 
+    /// Whether the panel shows `location` and waits for no listing elsewhere, which reading it
+    /// again would cancel.
+    pub(crate) fn stays_on(&self, location: &Location) -> bool {
+        self.location == *location
+            && self
+                .pending
+                .as_ref()
+                .is_none_or(|pending| pending.location == *location)
+    }
+
     /// The wait for a listing or for work, whose dots the title shows.
     pub(crate) fn wait(&self) -> Option<&Wait> {
         self.waits().then_some(&self.wait)

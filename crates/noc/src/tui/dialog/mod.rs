@@ -1,7 +1,8 @@
 //! Modal dialogs: prompts from ssh (passwords and passphrases, host keys, confirmations, and
-//! notices), the app's own questions, and the search of a whole tree, whose dialog has rows (a picker without a filter).
-//! As in mc and Far, Alt and the letter that an `&` marks in a label act on what it labels:
-//! press a button, switch a check box, open a combo box, or put the focus in a field.
+//! notices), the app's own questions, and the search of a whole tree, whose dialog has rows (a
+//! picker without a filter). As in mc and Far, Alt and the letter that an `&` marks in a label
+//! act on what it labels: press a button, switch a check box, open a combo box, or put the focus
+//! in a field.
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -225,21 +226,18 @@ pub(crate) enum Text {
     /// What the dialog comes to, after ✓ if `good` and ✗ if not, bold, in the color of titles
     /// if good and of errors if not.
     Verdict { text: String, good: bool },
-    /// How far something is, `done` of `total`, as a bar filled for it, its percentage, and the
-    /// text after it, such as the bytes done of all.
-    Gauge(u64, u64, String),
-    /// While how far something is is not known yet: a faint bar that the shine its owner gives
-    /// crosses ([`Dialog::render_shining`]), as long as the bar of a gauge with the same text
-    /// after it, such as the size of all found so far, which follows it; without, the whole
-    /// width.
-    UnknownGauge(String),
-    /// A gauge of `done` of `total`, and the text after it, as [`Text::Gauge`], faint, for what
-    /// stands still where it is, such as a paused job.
-    StillGauge(u64, u64, String),
-    /// A faint bar with no percentage that no shine crosses, for what has nothing to measure,
-    /// such as a directory among the files a job copies: as long as the bar of a gauge with the
-    /// same text after it, which follows it; without, the whole width.
-    IdleGauge(String),
+    /// How far something is. With `fill`, `done` of `total`: a bar filled for it and its
+    /// percentage. Without, while that is not known yet or there is nothing to measure: a faint
+    /// bar with no percentage, as long as the bar of a gauge with the same `after`, or, with no
+    /// `after`, the whole width, which the shine its owner gives crosses
+    /// ([`Dialog::render_shining`]). Then `after`, such as the bytes done of all. A gauge `still`
+    /// stands still where it is: faint, such as that of a paused job, and crossed by no shine,
+    /// such as that of a directory among the files a job copies.
+    Gauge {
+        fill: Option<(u64, u64)>,
+        after: String,
+        still: bool,
+    },
 }
 
 /// Something that went wrong, as a dialog shows it: what could not be done, what it was done

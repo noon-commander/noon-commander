@@ -16,7 +16,7 @@ use super::edit::Registers;
 use super::keymap::{Action, Resolved, Typed};
 use super::mouse::Pointer;
 use super::panel::short_size;
-use super::progress::{Pacer, paces};
+use super::progress::{Pacer, with_paces};
 use super::spinner::{DELAY, Spin, Wait};
 use super::theme::Theme;
 use super::window::{Tone, amounts};
@@ -55,7 +55,11 @@ impl Reading {
         let title = fl!("viewer-reading");
         let dialog = Dialog::question(&title, "", vec![Button::Cancel], 0, Tone::Plain)
             .with_text(Text::Line(String::new()))
-            .with_text(Text::UnknownGauge(String::new()));
+            .with_text(Text::Gauge {
+                fill: None,
+                after: String::new(),
+                still: false,
+            });
         Self {
             want,
             stop,
@@ -86,14 +90,19 @@ impl Reading {
             }
             None => fl!("viewer-read-at-unknown", offset = offset),
         };
-        let gauge = self
-            .progress
-            .map_or(Text::UnknownGauge(String::new()), |progress| {
-                let read = (short_size(progress.read), short_size(progress.total));
-                let [amount] = amounts([Some(read)]);
-                let [timing] = paces([Some(self.pacer.pace(progress.total, now))]);
-                Text::Gauge(progress.read, progress.total, amount + &timing)
-            });
+        let after = self.progress.map_or_default(|progress| {
+            let read = (short_size(progress.read), short_size(progress.total));
+            let paces = [Some(self.pacer.pace(progress.total, now))];
+            let [after] = with_paces(amounts([Some(read)]), paces);
+            after
+        });
+        let gauge = Text::Gauge {
+            fill: self
+                .progress
+                .map(|progress| (progress.read, progress.total)),
+            after,
+            still: false,
+        };
         self.dialog.replace_text(PLACE, Text::Line(place));
         self.dialog.replace_text(GAUGE, gauge);
     }

@@ -14,7 +14,7 @@ use super::edit::Registers;
 use super::keymap::{Action, Resolved, Typed};
 use super::mouse::{Pointer, Scroll};
 use super::picker::{Body, MenuLine, Picker};
-use super::progress::Shade;
+use super::progress::{Shade, speed_room};
 use super::theme::Theme;
 use super::window::{Colors, Tone};
 use crate::i18n::fl;
@@ -222,8 +222,7 @@ impl JobsList {
             message: rows.is_empty().then(|| fl!("jobs-none")),
             ..Body::default()
         };
-        let widest = cells::short_size_width(&noc_locale::current());
-        let speed = cells::width(&fl!("jobs-speed", size = "0".repeat(widest)));
+        let speed = speed_room();
         let widths = rows
             .iter()
             .fold((TITLE, STATE, speed, LEFT), |widths, row| {

@@ -1190,11 +1190,7 @@ fn size_columns<'a>(sizes: impl Iterator<Item = &'a Sizes>) -> PairColumns {
         }
     }
     if waiting && known.is_empty() {
-        let widest = cells::short_size_width(&noc_locale::current());
-        return PairColumns {
-            first: widest,
-            second: widest,
-        };
+        return PairColumns::widest_sizes(&noc_locale::current());
     }
     PairColumns::of(known)
 }

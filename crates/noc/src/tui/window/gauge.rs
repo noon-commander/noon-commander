@@ -77,12 +77,7 @@ pub(crate) fn whole_amount(size: String) -> String {
 
 /// The room of the column of [`amounts`]: that of the widest pair of sizes.
 fn amount_room() -> usize {
-    let widest = cells::short_size_width(&noc_locale::current());
-    PairColumns {
-        first: widest,
-        second: widest,
-    }
-    .width()
+    PairColumns::widest_sizes(&noc_locale::current()).width()
 }
 
 /// A column after gauges in rows, as their speeds after their sizes: each text right-aligned in
@@ -131,11 +126,6 @@ pub(crate) fn unknown_gauge(
     line
 }
 
-/// The gauge of what has nothing to measure: as [`unknown_gauge`], with no shine.
-pub(crate) fn idle_gauge(width: usize, after: &str, theme: &Theme) -> Line<'static> {
-    unknown_gauge(width, after, None, theme)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,14 +144,14 @@ mod tests {
     }
 
     #[test]
-    fn an_idle_gauge_is_as_long_as_the_bar_of_a_gauge_with_the_same_text_after_it() {
+    fn an_unknown_gauge_is_as_long_as_the_bar_of_a_gauge_with_the_same_text_after_it() {
         let theme = Theme::terminal();
-        let idle = idle_gauge(20, "  1/2", &theme).to_string();
+        let idle = unknown_gauge(20, "  1/2", None, &theme).to_string();
         assert_eq!(
             idle,
             format!("{}       1/2", glyphs::GAUGE_UNKNOWN.repeat(10))
         );
-        let whole = idle_gauge(20, "", &theme).to_string();
+        let whole = unknown_gauge(20, "", None, &theme).to_string();
         assert_eq!(whole, glyphs::GAUGE_UNKNOWN.repeat(20));
     }
 

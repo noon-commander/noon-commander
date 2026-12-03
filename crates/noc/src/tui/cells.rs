@@ -96,6 +96,15 @@ pub(crate) struct PairColumns {
 }
 
 impl PairColumns {
+    /// Each column as wide as the widest size that [`short_size`] writes in `formats`.
+    pub(crate) fn widest_sizes(formats: &Formats) -> Self {
+        let widest = short_size_width(formats);
+        Self {
+            first: widest,
+            second: widest,
+        }
+    }
+
     /// Each column as wide as the widest of `pairs`.
     pub(crate) fn of<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
         (pairs.into_iter()).fold(Self::default(), |columns, (first, second)| Self {

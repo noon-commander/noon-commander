@@ -2365,7 +2365,7 @@ fn durations_and_speeds_read_short() {
     assert_eq!(duration(Duration::from_millis(59_600)), "1:00");
     assert_eq!(duration(secs(754)), "12:34");
     assert_eq!(duration(secs(36_000)), "10:00:00");
-    assert_eq!(speed_size(1536.0), "1.5K");
+    assert_eq!(speed_text(Size::of_speed(1536.4)), "1.5K/s");
 }
 
 #[test]

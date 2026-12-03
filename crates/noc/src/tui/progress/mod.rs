@@ -1016,6 +1016,15 @@ enum Seen {
 }
 
 impl Look {
+    /// `amounts` after the gauges of rows, followed by the `paces` of each for a job that goes
+    /// by its bytes ([`with_paces`]).
+    fn paced<const N: usize>(&self, amounts: [String; N], paces: [Option<Pace>; N]) -> [String; N] {
+        match self.measure {
+            Measure::Bytes => with_paces(amounts, paces),
+            Measure::Entries => amounts,
+        }
+    }
+
     /// What it waits for beyond its work, the most pressing, unless it aborts.
     pub(crate) fn awaits(&self) -> Option<Awaits> {
         if self.aborting {
@@ -1721,11 +1730,10 @@ impl JobView {
             (None, Phase::Waiting) => (fl!("jobs-state-waiting"), Shade::Faint),
             (None, Phase::Counting) => (fl!("jobs-state-counting"), Shade::Plain),
             (None, Phase::Working { percent }) => {
-                (fl!("jobs-state-percent", percent = percent), Shade::Plain)
+                (fl!("job-percent", percent = percent), Shade::Plain)
             }
         };
-        let speed =
-            (row.speed).map_or_default(|speed| fl!("jobs-speed", size = short_size(speed.0)));
+        let speed = row.speed.map_or_default(speed_text);
         let left = row
             .left
             .map_or_default(|left| fl!("jobs-left", left = duration(left)));
@@ -1796,7 +1804,7 @@ impl JobView {
         let unknown_time = || fl!("job-elapsed", elapsed = fl!("job-unknown-time"));
         let (doing, count) = match look.stage {
             Seen::Waiting => {
-                let unknown = fl!("job-unknown-count");
+                let unknown = fl!("job-unknown");
                 let parts = vec![
                     fl!("job-found-files", count = unknown.as_str()),
                     fl!("job-found-dirs", count = unknown.as_str()),
@@ -1868,18 +1876,22 @@ fn job_dialog(title: &str, top: usize) -> Dialog {
     (0..top)
         .fold(dialog, |dialog, _| dialog.with_text(line()))
         .with_text(NO_ROW)
-        .with_text(Text::UnknownGauge(String::new()))
+        .with_text(Text::Gauge {
+            fill: None,
+            after: String::new(),
+            still: false,
+        })
         .with_line()
         .with_text(line())
 }
 
 /// The gauges of the file at hand and of the job, as `look` has them; a paused job's stand
 /// still, faint. As the job waits or counts, the size it found follows its gauge, where the
-/// size of all will stand ([`found_after`]). At work, the bytes of each, done of all, follow its percentage:
-/// those of the job, of nothing for a job of empty files, unknown while a move renames what it
-/// was given; of the file, of nothing for an empty one, and none for a directory or a symlink.
-/// For a job that goes by its bytes, the speed and the time left of each follow its bytes, a
-/// file's as it has data to move.
+/// size of all will stand ([`found_after`]). At work, the bytes of each, done of all, follow
+/// its percentage: those of the job, of nothing for a job of empty files, unknown while a move
+/// renames what it was given; of the file, of nothing for an empty one, and none for a
+/// directory or a symlink. For a job that goes by its bytes, the speed and the time left of
+/// each follow its bytes, a file's as it has data to move.
 fn gauges(look: &Look) -> (Text, Text) {
     let Seen::Working {
         percent,
@@ -1891,13 +1903,22 @@ fn gauges(look: &Look) -> (Text, Text) {
         let after = found_after(look);
         // The bar of the file, which has no bytes then, ends where that of the job does.
         let blanks = " ".repeat(cells::width(&after));
-        let file = look.file.map_or(NO_ROW, |_| Text::IdleGauge(blanks));
-        return (file, Text::UnknownGauge(after));
+        let file = look.file.map_or(NO_ROW, |_| Text::Gauge {
+            fill: None,
+            after: blanks,
+            still: true,
+        });
+        let job = Text::Gauge {
+            fill: None,
+            after,
+            still: false,
+        };
+        return (file, job);
     };
     let sizes = |done: u64, total: u64| (short_size(done), short_size(total));
     let job = match data {
         Some(data) => sizes(data.done.0, data.total.0),
-        None if dirs.is_none() => (fl!("job-unknown-size"), fl!("job-unknown-size")),
+        None if dirs.is_none() => (fl!("job-unknown"), fl!("job-unknown")),
         None => sizes(0, 0),
     };
     let file = match look.file {
@@ -1905,29 +1926,29 @@ fn gauges(look: &Look) -> (Text, Text) {
         Some(FileGauge::Empty) => Some(sizes(0, 0)),
         Some(FileGauge::Idle) | None => None,
     };
-    let [mut file_after, mut job_after] = amounts([file, Some(job)]);
-    if look.measure == Measure::Bytes {
-        let file = match look.file {
-            Some(FileGauge::Data { pace, .. }) => Some(pace),
-            Some(FileGauge::Empty | FileGauge::Idle) | None => None,
-        };
-        let [file_pace, job_pace] = paces([file, data.and_then(|data| data.pace)]);
-        file_after.push_str(&file_pace);
-        job_after.push_str(&job_pace);
-    }
-    let paused = look.paused.is_some();
-    let file = match look.file {
-        None => NO_ROW,
-        Some(FileGauge::Data { percent, .. }) if paused => {
-            Text::StillGauge(percent, 100, file_after)
-        }
-        Some(FileGauge::Data { percent, .. }) => Text::Gauge(percent, 100, file_after),
-        Some(FileGauge::Empty | FileGauge::Idle) => Text::IdleGauge(file_after),
+    let file_pace = match look.file {
+        Some(FileGauge::Data { pace, .. }) => Some(pace),
+        Some(FileGauge::Empty | FileGauge::Idle) | None => None,
     };
-    let job = if paused {
-        Text::StillGauge(*percent, 100, job_after)
-    } else {
-        Text::Gauge(*percent, 100, job_after)
+    let job_pace = data.and_then(|data| data.pace);
+    let [file_after, job_after] = look.paced(amounts([file, Some(job)]), [file_pace, job_pace]);
+    let paused = look.paused.is_some();
+    // Nothing to measure in the file stands still too.
+    let file = look.file.map_or(NO_ROW, |file| {
+        let known = match file {
+            FileGauge::Data { percent, .. } => Some((percent, 100)),
+            FileGauge::Empty | FileGauge::Idle => None,
+        };
+        Text::Gauge {
+            fill: known,
+            after: file_after,
+            still: paused || known.is_none(),
+        }
+    });
+    let job = Text::Gauge {
+        fill: Some((*percent, 100)),
+        after: job_after,
+        still: paused,
     };
     (file, job)
 }
@@ -1938,13 +1959,9 @@ fn gauges(look: &Look) -> (Text, Text) {
 fn found_after(look: &Look) -> String {
     let size = match look.stage {
         Seen::Scanning { bytes, .. } => short_size(bytes.0),
-        _ => fl!("job-unknown-size"),
+        _ => fl!("job-unknown"),
     };
-    let mut after = whole_amount(size);
-    if look.measure == Measure::Bytes {
-        let [pace] = paces([Some(Pace::default())]);
-        after.push_str(&pace);
-    }
+    let [after] = look.paced([whole_amount(size)], [Some(Pace::default())]);
     after
 }
 
@@ -2040,25 +2057,30 @@ fn awaits_state(awaits: Awaits) -> String {
 /// bars by a cell.
 const LONGEST_LEFT: Duration = Duration::from_secs(100 * 3600 - 1);
 
-/// What follows the sizes after gauges, for rows whose bytes tell their pace: the speed of each,
-/// then its time left, as each is known, in columns right-aligned in room for the widest, so that
-/// the bars keep their length; blanks for a row with no pace.
-pub(crate) fn paces<const N: usize>(paces: [Option<Pace>; N]) -> [String; N] {
-    let widest = cells::short_size_width(&noc_locale::current());
-    let speed_room = cells::width(&fl!("job-speed", size = "0".repeat(widest)));
+/// `amounts`, the sizes after gauges in rows whose bytes tell their pace, each followed by the
+/// speed of its row, then its time left, as each is known, in columns right-aligned in room for
+/// the widest, so that the bars keep their length; blanks for a row with no pace.
+pub(crate) fn with_paces<const N: usize>(
+    amounts: [String; N],
+    paces: [Option<Pace>; N],
+) -> [String; N] {
     let left_room = cells::width(&duration(LONGEST_LEFT));
     let speeds = paces.map(|pace| {
         pace.map(|pace| {
-            pace.speed.map_or_else(
-                || fl!("job-unknown-speed"),
-                |speed| fl!("job-speed", size = speed_size(speed)),
+            (pace.speed).map_or_else(
+                || fl!("job-unknown"),
+                |speed| speed_text(Size::of_speed(speed)),
             )
         })
     });
     let lefts = paces
         .map(|pace| pace.map(|pace| pace.left.map_or_else(|| fl!("job-unknown-time"), duration)));
-    let mut texts = column(speeds, speed_room);
-    for (text, left) in texts.iter_mut().zip(column(lefts, left_room)) {
+    let mut texts = amounts;
+    let paces = column(speeds, speed_room())
+        .into_iter()
+        .zip(column(lefts, left_room));
+    for (text, (speed, left)) in texts.iter_mut().zip(paces) {
+        text.push_str(&speed);
         text.push_str(&left);
     }
     texts
@@ -2142,9 +2164,15 @@ fn duration(duration: Duration) -> String {
     }
 }
 
-/// Bytes per second as a size: `512B`, `1.5M`, `480K`.
-fn speed_size(bytes: f64) -> String {
-    cells::short_size(bytes, &noc_locale::current())
+/// A speed, after a gauge and in the list of jobs: `512B/s`, `1.5M/s`, `480K/s`.
+fn speed_text(speed: Size) -> String {
+    fl!("job-speed", size = short_size(speed.0))
+}
+
+/// The cells of the widest speed, the room of its column.
+pub(crate) fn speed_room() -> usize {
+    let widest = cells::short_size_width(&noc_locale::current());
+    cells::width(&fl!("job-speed", size = "0".repeat(widest)))
 }
 
 #[cfg(test)]

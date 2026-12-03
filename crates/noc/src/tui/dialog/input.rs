@@ -207,10 +207,10 @@ impl Dialog {
     /// Takes a press of the mouse, where the dialog was drawn last: a click opens the list of a
     /// combo box, puts the cursor in a field or on a row of the list, switches a check box,
     /// opens an item, or presses a button. A click on a row of the picker puts its cursor there,
-    /// and a double click presses the default button too, as Enter does there. A click on a glyph at the end of a field that searches gives it the focus and
-    /// switches whether case counts, or how it matches, as the keys after Ctrl+s do there. The
-    /// open list of a combo box takes every press, and the second click of a double click that
-    /// closed it does nothing.
+    /// and a double click presses the default button too, as Enter does there. A click on a
+    /// glyph at the end of a field that searches gives it the focus and switches whether case
+    /// counts, or how it matches, as the keys after Ctrl+s do there. The open list of a combo box
+    /// takes every press, and the second click of a double click that closed it does nothing.
     pub(crate) fn pointer(&mut self, pointer: Pointer) -> DialogEvent {
         let mut spent = false;
         for labelled in &mut self.combo_boxes {

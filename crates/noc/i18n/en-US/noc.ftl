@@ -1200,10 +1200,9 @@ job-to = to
 # of the line has a letter for what it counts, to keep the line short. After the directories,
 # job-skipped and job-errors.
 job-found-files = F: { $count }
-# The directories found so far, 0 too.
+# The directories found so far, 0 too. While a job waits its turn, job-unknown stands for the
+# number of each: F: -   D: -.
 job-found-dirs = D: { $count }
-# In place of the number of each, while a job waits its turn: F: -   D: -.
-job-unknown-count = -
 # As the job works, the files done or skipped, of all, as a pair: F: 150/1,000. While a move
 # renames what it was given, whose kinds it learns only as it renames each, the entries done or
 # skipped, of all, alone: 3/5.
@@ -1238,20 +1237,21 @@ job-quiet = { $host } has not answered for { $time }
 job-elapsed = Time: { $elapsed }
 # For a job that moves data, after the bytes right of its gauge, and of the gauge of the file at
 # hand: its speed, then its time left, as M:SS or H:MM:SS with no word before it, such as
-# 25.0M/100M   2.0M/s   0:40. Each is job-unknown-speed or job-unknown-time until it is known.
+# 25.0M/100M   2.0M/s   0:40. Each is job-unknown or job-unknown-time until it is known.
 job-unknown-time = -:--
-job-unknown-speed = -
-# In place of each of the bytes done and of all after the gauge of a job, -/-, while a move
-# renames what it was given, whose sizes it learns only for what it copies; alone, in place of
-# the size of the files found, while a job waits its turn.
-job-unknown-size = -
-# The speed over the last few seconds: the size with its unit, such as 1.5M.
+# In place of a speed, a count, or a size a job does not know yet: of each of the bytes done and
+# of all after its gauge, -/-, while a move renames what it was given, whose sizes it learns
+# only for what it copies; of the size of the files found, and of the numbers of its files and
+# its directories, while it waits its turn.
+job-unknown = -
+# The speed over the last few seconds: the size with its unit, such as 1.5M. In the list of
+# jobs too, in a column before the time left, once it is known.
 job-speed = { $size }/s
 # After the gauge: how far the job is. Then its bytes done of all, as a pair of sizes with their
 # units, such as 25.0M/100M: those copied or hashed, or those of the files removed; after the
 # gauge of the file at hand over it, those of the file, its size for the second. As the job
 # counts, no percentage, and the size of the files found so far alone, such as 4.2G, where the
-# second will stand.
+# second will stand. In the list of jobs too, as its state, once it works.
 job-percent = { $percent }%
 # While a job waits for others to finish, as transfer.parallel_jobs allows.
 job-waiting = Waiting for other jobs to finish…
@@ -1276,10 +1276,6 @@ jobs-state-asking = asking
 jobs-state-away = offline
 # A job on a host whose SFTP server has sent nothing for a few seconds while requests wait.
 jobs-state-quiet = no answer
-jobs-state-percent = { $percent }%
-# The speed of a job that moves data, in a column before its time left, once it is known: the
-# size with its unit, such as 1.5M.
-jobs-speed = { $size }/s
 # The time left of a job that moves data, in a column of 12, once it is known.
 jobs-left = ETA { $left }
 # The button that sends the job behind the panels, where it goes on.
@@ -1499,7 +1495,7 @@ viewer-list-error = Cannot list { $path }: { $reason }
 # The window over the viewer while it reads a part of the file that takes a while. After the
 # percentage of its gauge, how much of the part it has read, as a pair of sizes, such as
 # 4.0M/16.0M, then how fast it reads and how long it has left, in the words of a job's:
-# job-speed, job-unknown-speed, and job-unknown-time.
+# job-speed, job-unknown, and job-unknown-time.
 viewer-reading = Reading
 # Where the part starts in the file, of the size of the file, as a pair; sizes are short, as
 # 32.0M/100M.

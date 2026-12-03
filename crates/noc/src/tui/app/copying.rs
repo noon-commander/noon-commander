@@ -68,22 +68,9 @@ impl App {
             (text.to_owned(), cursor)
         };
         let sources = Sources::One(prompt_name(&name));
-        self.open_transfer(transfer::Kind::Copy, &sources, vec![name], field, None);
-    }
-
-    /// Opens the dialog of Shift+F5 to do `kind` to `names` in the active panel's directory,
-    /// which its prompt names as `sources`, as [`App::open_transfer_in`] does.
-    fn open_transfer(
-        &mut self,
-        kind: transfer::Kind,
-        sources: &Sources,
-        names: Vec<Vec<u8>>,
-        field: (String, usize),
-        offered: Option<(String, Location)>,
-    ) {
         let dir = self.panel(self.active).location().clone();
-        let panel = self.shown(self.active);
-        self.open_transfer_in((panel, dir), kind, sources, names, field, offered);
+        let (panel, kind) = ((self.shown(self.active), dir), transfer::Kind::Copy);
+        self.open_transfer_in(panel, kind, &sources, vec![name], field, None);
     }
 
     /// Opens the dialog of F5, F6, and Shift+F5 to do `kind` to `names` in `dir`, for `panel`,

@@ -1,6 +1,6 @@
 //! Renaming in the row, Shift+F6.
 
-use noc_vfs::{DirEntry, Location};
+use noc_vfs::Location;
 
 use crate::tui::dialog::Field;
 
@@ -28,9 +28,10 @@ impl Panel {
     /// file. `false` on `..` where that directory is not known, volumes, and hosts, and for a
     /// name that is not UTF-8, which the field could not give back.
     pub(crate) fn start_rename(&mut self) -> bool {
-        let Some((name, entry)) = self.renamable() else {
+        let Some((dir, entry)) = self.under_cursor() else {
             return false;
         };
+        let name = (dir == self.location).then(|| entry.name.clone());
         let Ok(text) = std::str::from_utf8(&entry.name) else {
             return false;
         };
@@ -53,25 +54,14 @@ impl Panel {
             return false;
         };
         self.cursor = row;
-        let Some((name, entry)) = self.renamable() else {
+        let Some((dir, entry)) = self.under_cursor() else {
             return false;
         };
+        let name = (dir == self.location).then(|| entry.name.clone());
         let field = Field::at(text, stem_chars(text, entry.is_dir_like()));
         self.renaming = Some(Renaming { name, field });
         self.search = None;
         true
-    }
-
-    /// What renaming in the row under the cursor renames: the name of its entry, or `None` on
-    /// `..` for the directory shown; and that entry.
-    fn renamable(&self) -> Option<(Option<Vec<u8>>, &DirEntry)> {
-        if self.veiled() {
-            return None;
-        }
-        match self.row(self.cursor)? {
-            Row::Entry(entry) => Some((Some(entry.name.clone()), entry)),
-            Row::Parent(this) => this.map(|this| (None, this)),
-        }
     }
 
     /// Whether an entry is being renamed.

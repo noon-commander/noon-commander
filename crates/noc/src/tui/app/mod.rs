@@ -1994,8 +1994,17 @@ fn sums_file(lines: &[(Vec<u8>, Option<String>)]) -> Vec<u8> {
 
 /// Whether `inner` is `outer` or in it, on the same file system.
 fn within(outer: &Location, inner: &Location) -> bool {
+    below(outer, inner).is_some()
+}
+
+/// The names that lead from `outer` down to `inner`, if `inner` is `outer` or in it, on the
+/// same file system.
+fn below(outer: &Location, inner: &Location) -> Option<Vec<Vec<u8>>> {
     match (outer, inner) {
-        (Location::Local(outer), Location::Local(inner)) => inner.starts_with(outer),
+        (Location::Local(outer), Location::Local(inner)) => {
+            let rest = inner.strip_prefix(outer).ok()?;
+            Some(rest.iter().map(|name| name.as_bytes().to_vec()).collect())
+        }
         (
             Location::Remote {
                 host: outer_host,
@@ -2005,22 +2014,26 @@ fn within(outer: &Location, inner: &Location) -> bool {
                 host: inner_host,
                 path: inner,
             },
-        ) => outer_host == inner_host && remote_within(outer, inner),
-        _ => false,
+        ) if outer_host == inner_host && remote_within(outer, inner) => {
+            Some(remote_names(inner).split_off(remote_names(outer).len()))
+        }
+        _ => None,
     }
 }
 
 /// Whether the remote path `inner` is `outer` or in it, by their components.
 fn remote_within(outer: &RemotePath, inner: &RemotePath) -> bool {
-    let components = |path: &RemotePath| {
-        path.as_bytes()
-            .split(|&byte| byte == b'/')
-            .filter(|part| !part.is_empty())
-            .map(<[u8]>::to_vec)
-            .collect::<Vec<_>>()
-    };
     let absolute = |path: &RemotePath| path.as_bytes().starts_with(b"/");
-    absolute(outer) == absolute(inner) && components(inner).starts_with(&components(outer))
+    absolute(outer) == absolute(inner) && remote_names(inner).starts_with(&remote_names(outer))
+}
+
+/// The components of a remote path.
+fn remote_names(path: &RemotePath) -> Vec<Vec<u8>> {
+    path.as_bytes()
+        .split(|&byte| byte == b'/')
+        .filter(|part| !part.is_empty())
+        .map(<[u8]>::to_vec)
+        .collect()
 }
 
 /// The last component of a local or remote path.

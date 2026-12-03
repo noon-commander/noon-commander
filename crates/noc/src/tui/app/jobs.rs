@@ -19,7 +19,7 @@ use crate::tui::tasks::{HostHandle, HostLink, JobEvent, Relink};
 use crate::tui::window::Tone;
 
 use super::{
-    Again, App, Effect, Handover, Host, Job, JobKind, Open, Purpose, Shown, Sight, Then,
+    Again, App, Effect, Handover, Host, Job, JobKind, Open, Purpose, Shown, Sight, Then, below,
     files_and_dirs, within,
 };
 
@@ -218,24 +218,24 @@ impl App {
         effects
     }
 
-    /// Those of `sources` that panels show, shown or hidden: a job that moves or deletes them
-    /// takes those panels along.
+    /// Those of `sources` that panels show or are in, shown or hidden: a job that moves or
+    /// deletes them takes those panels along.
     pub(super) fn shown_among(&self, sources: &[Location]) -> Vec<Location> {
-        let mut shown: Vec<Location> = Vec::new();
-        for id in self.panel_ids() {
-            if let Some(location) = self.panel_of(id).map(Panel::location)
-                && sources.contains(location)
-                && !shown.contains(location)
-            {
-                shown.push(location.clone());
-            }
-        }
-        shown
+        let panels: Vec<&Panel> = self
+            .panel_ids()
+            .into_iter()
+            .filter_map(|id| self.panel_of(id))
+            .collect();
+        sources
+            .iter()
+            .filter(|source| panels.iter().any(|panel| within(source, panel.location())))
+            .cloned()
+            .collect()
     }
 
-    /// Takes the panels that show `source`, which a job or Shift+F6 moved or deleted, along: to
-    /// where it was `placed`, or else up past it once a reading finds it gone. A panel already
-    /// going elsewhere, not into `source`, keeps that newer request.
+    /// Takes the panels on `source` or in it, which a job or Shift+F6 moved or deleted, along:
+    /// to the same place in where it was `placed`, or else up once a reading finds it gone. A
+    /// panel already going elsewhere, not into `source`, keeps that newer request.
     pub(super) fn take_along(
         &mut self,
         source: &Location,
@@ -246,14 +246,19 @@ impl App {
             // shortcut: a panel whose newer request fails stays on the gone source, upgrade if
             // users hit it.
             let Some(panel) = self.panel_of(id).filter(|panel| {
-                panel.location() == source
-                    && panel
-                        .pending_request()
-                        .is_none_or(|request| within(source, &request.location))
+                panel
+                    .pending_request()
+                    .is_none_or(|request| within(source, &request.location))
             }) else {
                 continue;
             };
-            let destination = placed.map_or_else(|| panel.here(), |to| Destination::to(to.clone()));
+            let Some(names) = below(source, panel.location()) else {
+                continue;
+            };
+            let destination = placed.map_or_else(
+                || panel.here(),
+                |to| Destination::to(names.iter().fold(to.clone(), |at, name| child(&at, name))),
+            );
             effects.extend(if placed.is_some() {
                 self.go(id, destination)
             } else {

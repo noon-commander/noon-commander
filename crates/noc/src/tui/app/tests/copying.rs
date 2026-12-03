@@ -50,6 +50,36 @@ fn f6_on_the_parent_row_takes_the_panels_on_the_directory_where_it_went() {
 }
 
 #[test]
+fn f6_takes_the_panels_in_the_directory_to_the_same_place_where_it_went() {
+    let (mut app, effects) = App::new(Path::new("/srv/app/deep"), Path::new("/home/me"), &config());
+    answer_in(&mut app, effects, &Listing::Dir(vec![file("a", 1)]));
+    for listing in [vec![dir("deep")], vec![dir("app")]] {
+        let effects = app.handle(action(Action::Parent));
+        answer_in(&mut app, effects, &Listing::Dir(listing));
+    }
+    app.handle(action(Action::Move));
+    retype(&mut app, "renamed");
+    let (id, sources, target, _, _) = copy_job(app.handle(action(Action::Confirm)));
+    assert_eq!(
+        (sources, target),
+        (vec![local("/srv/app")], local("/srv/renamed"))
+    );
+    let placed = JobEvent::Placed {
+        source: local("/srv/app"),
+        target: local("/srv/renamed"),
+    };
+    assert!(app.job_event(id, placed).is_empty());
+    let effects = app.job_event(id, JobEvent::Finished { complete: true });
+    assert_eq!(
+        listings(&effects),
+        [
+            (Side::Right, local("/srv/renamed/deep")),
+            (Side::Left, local("/srv")),
+        ]
+    );
+}
+
+#[test]
 fn f5_copies_to_the_other_panel_and_asks_about_taken_names() {
     let mut app = two_directories();
     app.handle(action(Action::Copy));
@@ -610,6 +640,11 @@ fn f5_does_not_copy_onto_or_into_itself() {
         &RemotePath::from("a"),
         &RemotePath::from("/a")
     ));
+    assert_eq!(
+        below(&remote("web", "/a"), &remote("web", "/a/b//c/")),
+        Some(vec![b"b".to_vec(), b"c".to_vec()])
+    );
+    assert_eq!(below(&remote("web", "/a"), &remote("worker", "/a/b")), None);
 }
 
 /// Puts the cursor of the left panel on `name`.

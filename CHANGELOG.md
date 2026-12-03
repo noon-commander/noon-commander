@@ -56,6 +56,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Dates and times from a language tag pad their numeric fields for columns: `en` writes `12/04/26 01:58 AM` rather than `12/4/26 1:58 AM`, so the `Modify time` column lines up.
 - A gauge no longer says `100%`, nor has its bar full, while the last bytes of a large file still move: it rounded from 99.5% up, and now says `99.9%` at most, its bar a cell short, until all of it is done ([ADR 0121](docs/adr/0121-a-gauge-shows-tenths-and-is-full-only-once-done.md)).
 - Two Noon Commanders that change the settings, a host's settings, the workspaces, or the command history at once no longer lose one of the changes: each reads and writes the file while it holds a lock.
 - A job on a host whose connection died without a word, as after a link that was bad for a while, no longer waits for hours: once the host's SFTP server has sent nothing for `ssh.sftp_timeout_secs` (60) while requests wait, Connection asks, `web has not answered for 60 seconds`, with Reconnect, which connects again and lets the job go on, Wait, for a server that is only busy, and Cancel; 0 waits forever ([ADR 0099](docs/adr/0099-connection-asks-about-a-host-that-says-nothing.md)).

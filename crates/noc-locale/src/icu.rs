@@ -9,6 +9,7 @@ use icu_collator::preferences::CollationNumericOrdering;
 use icu_collator::{Collator, CollatorBorrowed, CollatorPreferences};
 use icu_datetime::fieldsets::{T, YMD};
 use icu_datetime::input::{Date as IcuDate, Time};
+use icu_datetime::options::Alignment;
 use icu_datetime::{
     DateTimeFormatterPreferences, FixedCalendarDateTimeFormatter, NoCalendarFormatter,
 };
@@ -71,9 +72,9 @@ impl Numbers for IcuNumbers {
     }
 }
 
-/// Dates and times of a locale, in digits: the short year, month, and day, whose year has two
-/// digits where the locale's short form has them, from about 1950 to 2049, and hour and minute
-/// in the locale's hour cycle.
+/// Dates and times of a locale, in digits padded for columns: the short year, month, and day,
+/// whose year has two digits where the locale's short form has them, from about 1950 to 2049,
+/// and hour and minute in the locale's hour cycle.
 #[derive(Debug)]
 pub(crate) struct IcuDates {
     date: FixedCalendarDateTimeFormatter<Gregorian, YMD>,
@@ -84,8 +85,16 @@ impl IcuDates {
     pub(crate) fn new(locale: &Locale) -> Option<Self> {
         let preferences = DateTimeFormatterPreferences::from(locale);
         Some(Self {
-            date: FixedCalendarDateTimeFormatter::try_new(preferences, YMD::short()).ok()?,
-            time: NoCalendarFormatter::try_new(preferences, T::hm()).ok()?,
+            date: FixedCalendarDateTimeFormatter::try_new(
+                preferences,
+                YMD::short().with_alignment(Alignment::Column),
+            )
+            .ok()?,
+            time: NoCalendarFormatter::try_new(
+                preferences,
+                T::hm().with_alignment(Alignment::Column),
+            )
+            .ok()?,
         })
     }
 }
@@ -179,6 +188,17 @@ mod tests {
             assert!(!text.chars().any(char::is_alphabetic), "{text}");
         }
         assert!(dates.date(at.date()).contains("25"));
+    }
+
+    #[test]
+    fn dates_and_times_pad_numbers_for_columns() {
+        let locale = Locale::try_from_str("und-u-hc-h12").unwrap();
+        let dates = IcuDates::new(&locale).unwrap();
+        let at = jiff::civil::date(2026, 12, 4).at(1, 58, 0, 0);
+        let date = dates.date(at.date());
+        assert!(date.contains("04"), "{date}");
+        let time = dates.time(at);
+        assert!(time.starts_with("01:58"), "{time}");
     }
 
     #[test]

@@ -18,4 +18,4 @@ As a job counted, the size of the files it found stood on the line of its counts
 
 - The size does not jump from one line to another as the job starts, and does not shrink the bar.
 - The line of the counts says counts alone, as the job counts too.
-- The Reading window of the viewer is as it was: until it knows how much it reads, its bar takes the whole width, over a blank line.
+- In the Reading window of the viewer, until it knows how much it reads, its bar takes the whole width too, over `Speed: -` and `ETA: -:--`, its speed and its time left not known yet ([ADR 0116](0116-the-pace-of-a-job-follows-its-gauge.md)).

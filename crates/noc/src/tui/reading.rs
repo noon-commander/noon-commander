@@ -91,13 +91,13 @@ impl Reading {
             }
             None => fl!("viewer-read-at-unknown", offset = offset),
         };
-        // Blank until it is known, so that the window keeps its height.
-        let read = self.progress.map_or((String::new(), None), |progress| {
+        // Until the first report, no bytes, and its speed and time left unknown.
+        let (read, total) = self.progress.map_or_default(|progress| {
             let read = (short_size(progress.read), short_size(progress.total));
-            let read = fl!("pair", first = read.0, second = read.1);
-            (read, Some(self.pacer.pace(progress.total, now)))
+            (fl!("pair", first = read.0, second = read.1), progress.total)
         });
-        let ([under], _) = under_gauges([Some(read)], None, false);
+        let speed = Some(self.pacer.pace(total, now));
+        let ([under], _) = under_gauges([Some((read, speed))], None, false);
         let gauge = Text::Gauge {
             fill: self
                 .progress

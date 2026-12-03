@@ -53,7 +53,8 @@ pub(crate) fn gauge(ratio: f64, width: usize, after: &str, theme: &Theme) -> Lin
     Line::from(vec![Span::styled(text, theme.gauge), Span::raw(right)])
 }
 
-/// The blanks between the percentage of a gauge and the sizes after it.
+/// The blanks between the percentage of a gauge and the sizes after it, and between the
+/// columns after them.
 const AMOUNT_GAP: usize = 2;
 
 /// What follows the percentages of gauges in rows: the pair of sizes of each, done of all, in
@@ -68,8 +69,17 @@ pub(crate) fn amounts<const N: usize>(pairs: [Option<(String, String)>; N]) -> [
     .width();
     let parts = pairs.iter().flatten();
     let columns = PairColumns::of(parts.map(|(done, total)| (done.as_str(), total.as_str())));
-    pairs.map(|pair| {
-        let text = pair.map_or_default(|(done, total)| columns.text(&done, &total));
+    column(
+        pairs.map(|pair| pair.map(|(done, total)| columns.text(&done, &total))),
+        room,
+    )
+}
+
+/// A column after gauges in rows, as their speeds after their sizes: each text right-aligned in
+/// `room`, after a gap; blanks for a row with none.
+pub(crate) fn column<const N: usize>(texts: [Option<String>; N], room: usize) -> [String; N] {
+    texts.map(|text| {
+        let text = text.unwrap_or_default();
         let blanks = AMOUNT_GAP + room.saturating_sub(cells::width(&text));
         format!("{}{text}", " ".repeat(blanks))
     })

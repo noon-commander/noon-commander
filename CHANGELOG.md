@@ -42,6 +42,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Disconnecting a host that jobs work on asks first, with No as the default: F8 or `d d` in the location menu, Disconnect host, and Cancel in Connection after a lost connection or about a host that does not answer; No gives Connection back ([ADR 0103](docs/adr/0103-disconnecting-a-host-with-jobs-asks-first.md)).
 - A part of a whole is written one way everywhere, with a slash alone: the free space in the frame of a panel and the sizes of the location menu, `212G/994G` in place of `212G / 994G`, and the Reading window of the viewer, `At 32.0M/100M` in place of `At 32.0M of 100M` ([ADR 0114](docs/adr/0114-a-part-of-a-whole-is-written-one-way.md)).
 - The Reading window of the viewer says how much of a part it has read right of its gauge, after the percentage, `25%   4.0M/16.0M`, in place of a line under it, as the window of a job says its bytes ([ADR 0115](docs/adr/0115-the-bytes-of-a-job-follow-its-gauge.md)).
+- The speed and the time left of a copy, a move, or a checksum stand right of its gauge, after its bytes, `25%   1.2G/4.2G   2.0M/s   0:40`, each in a column of its own, the time left with no word before it, in place of the line under its counts, which keeps its time, `Time 0:10` ([ADR 0116](docs/adr/0116-the-pace-of-a-job-follows-its-gauge.md)).
 
 ### Removed
 

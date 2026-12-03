@@ -556,7 +556,8 @@ fn a_job_counts_its_reports_and_questions_at_the_times_it_made_them() {
         app.job_event(id, event);
     }
     let text = screen_at(&mut app, 12, at(20_000));
-    assert!(text.contains("Time 0:20   ETA 0:20"), "{text}");
+    assert!(text.contains("║ Time 0:20 "), "{text}");
+    assert!(text.contains("/s      0:20 ║"), "{text}");
 
     // A question it asked at 25 seconds, answered at once at 30, stopped its clock at 25.
     let (reply, _decision) = oneshot::channel();

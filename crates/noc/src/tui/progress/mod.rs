@@ -15,7 +15,7 @@ use super::mouse::Pointer;
 use super::panel::short_size;
 use super::spinner::{Spin, Wait};
 use super::theme::Theme;
-use super::window::{Tone, amounts, ratio};
+use super::window::{Tone, amounts, column, ratio};
 use crate::i18n::fl;
 
 /// Work the speed needs behind it before it means anything.
@@ -891,6 +891,8 @@ pub(crate) struct Look {
     /// The host whose server says nothing, and for how many whole seconds now.
     quiet: Option<(String, u64)>,
     stage: Seen,
+    /// Whether its gauges have a speed and a time left after their sizes, as it goes by its bytes.
+    measure: Measure,
     /// The entry at hand; while a copy waits or counts, the directory of its sources.
     from: String,
     /// Where a copy puts the entry at hand; while it waits or counts, its target.
@@ -1485,6 +1487,7 @@ impl JobView {
             away: self.away.clone(),
             quiet,
             stage,
+            measure: self.measure,
             from,
             to,
             file,
@@ -1633,11 +1636,11 @@ impl JobView {
                 total,
                 dirs,
                 second,
-                data,
                 ..
             } => {
                 let count = count_line((done, total), dirs);
-                let time = time_line(second, data.and_then(|data| data.pace));
+                let elapsed = duration(Duration::from_secs(second));
+                let time = fl!("job-elapsed", elapsed = elapsed);
                 (Text::Line(self.doing.clone()), count, time)
             }
         };
@@ -1678,7 +1681,8 @@ const NO_ROW: Text = Text::Wrap(String::new());
 /// The gauges of the file at hand and of the job, as `look` has them; a paused job's stand
 /// still, faint. At work, the bytes of each, done of all, follow its percentage: those of the
 /// job, of nothing for a job of empty files, unknown while a move renames what it was given; of
-/// the file, of nothing for an empty one, and none for a directory or a symlink.
+/// the file, of nothing for an empty one, and none for a directory or a symlink. For a job that
+/// goes by its bytes, its speed and its time left follow its bytes.
 fn gauges(look: &Look) -> (Text, Text) {
     let Seen::Working {
         percent,
@@ -1702,7 +1706,12 @@ fn gauges(look: &Look) -> (Text, Text) {
         Some(FileGauge::Empty) => Some(sizes(0, 0)),
         Some(FileGauge::Idle) | None => None,
     };
-    let [file_after, job_after] = amounts([file, Some(job)]);
+    let [mut file_after, mut job_after] = amounts([file, Some(job)]);
+    if look.measure == Measure::Bytes {
+        let [file_pace, job_pace] = paces([None, data.and_then(|data| data.pace)]);
+        file_after.push_str(&file_pace);
+        job_after.push_str(&job_pace);
+    }
     let paused = look.paused.is_some();
     let file = match look.file {
         None => NO_ROW,
@@ -1804,19 +1813,32 @@ fn awaits_state(awaits: Awaits) -> String {
     }
 }
 
-/// The `second`s a job has worked, and for one whose bytes tell its `pace` the time left and
-/// the speed.
-fn time_line(second: u64, pace: Option<Pace>) -> String {
-    let elapsed = duration(Duration::from_secs(second));
-    let Some(pace) = pace else {
-        return fl!("job-elapsed", elapsed = elapsed);
-    };
-    let left = pace.left.map_or_else(|| fl!("job-unknown-time"), duration);
-    let speed = pace.speed.map_or_else(
-        || fl!("job-unknown-speed"),
-        |speed| fl!("job-speed", size = speed_size(speed)),
-    );
-    fl!("job-timing", elapsed = elapsed, left = left, speed = speed)
+/// The longest time left that the room after gauges is made for; a longer one shortens the
+/// bars by a cell.
+const LONGEST_LEFT: Duration = Duration::from_secs(100 * 3600 - 1);
+
+/// What follows the sizes after gauges, for rows whose bytes tell their pace: the speed of each,
+/// then its time left, as each is known, in columns right-aligned in room for the widest, so that
+/// the bars keep their length; blanks for a row with no pace.
+fn paces<const N: usize>(paces: [Option<Pace>; N]) -> [String; N] {
+    let widest = cells::short_size_width(&noc_locale::current());
+    let speed_room = cells::width(&fl!("job-speed", size = "0".repeat(widest)));
+    let left_room = cells::width(&duration(LONGEST_LEFT));
+    let speeds = paces.map(|pace| {
+        pace.map(|pace| {
+            pace.speed.map_or_else(
+                || fl!("job-unknown-speed"),
+                |speed| fl!("job-speed", size = speed_size(speed)),
+            )
+        })
+    });
+    let lefts = paces
+        .map(|pace| pace.map(|pace| pace.left.map_or_else(|| fl!("job-unknown-time"), duration)));
+    let mut texts = column(speeds, speed_room);
+    for (text, left) in texts.iter_mut().zip(column(lefts, left_room)) {
+        text.push_str(&left);
+    }
+    texts
 }
 
 /// The whole seconds of `duration`, to the nearest, as [`duration`] shows them.

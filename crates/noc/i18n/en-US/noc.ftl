@@ -1229,15 +1229,15 @@ job-away = Waiting for { $host } to connect…
 job-quiet = { $host } has not answered for { $time }
 # The time a job has worked, without the time it waited for answers: M:SS or H:MM:SS.
 job-elapsed = Time { $elapsed }
-# The same, for jobs that move data, with the time left and the average speed; each is shown
-# as job-unknown-time or job-unknown-speed until it is known.
-job-timing = Time { $elapsed }   ETA { $left }   { $speed }
+# For a job that moves data, after the bytes right of its gauge: its speed, then its time left,
+# as M:SS or H:MM:SS with no word before it, such as 25.0M/100M   2.0M/s   0:40. Each is
+# job-unknown-speed or job-unknown-time until it is known.
 job-unknown-time = -:--
 job-unknown-speed = -
 # In place of each of the bytes done and of all after the gauge of a job, -/-, while a move
 # renames what it was given, whose sizes it learns only for what it copies.
 job-unknown-size = -
-# An average speed: the size with its unit, such as 1.5M.
+# The speed over the last few seconds: the size with its unit, such as 1.5M.
 job-speed = { $size }/s
 # After the gauge: how far the job is. Then its bytes done of all, as a pair of sizes with their
 # units, such as 25.0M/100M: those copied or hashed, or those of the files removed; after the

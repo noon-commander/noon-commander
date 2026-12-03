@@ -67,7 +67,7 @@ impl Numbers for System {
 }
 
 /// Dates and times as the system writes them in its short style: the user's own patterns,
-/// with the year of the date's in two digits.
+/// with numeric fields padded for columns and the year of the date's in two digits.
 #[derive(Debug)]
 pub(crate) struct SystemDates {
     date: Retained<NSDateFormatter>,
@@ -86,8 +86,8 @@ impl SystemDates {
                 NSDateFormatterStyle::ShortStyle,
             );
             Self {
-                date: formatter(&short_year(&date)),
-                time: formatter(&time),
+                date: formatter(&column(&date)),
+                time: formatter(&column(&time)),
             }
         })
     }
@@ -139,12 +139,18 @@ impl Dates for SystemDates {
     }
 }
 
-/// A pattern of Unicode's date formats with its year in two digits: `dd.MM.y` → `dd.MM.yy`,
-/// `y-MM-dd` → `yy-MM-dd`.
-pub(crate) fn short_year(pattern: &str) -> String {
+/// A pattern of Unicode's date formats for a column: one-digit numeric fields are padded, and
+/// the year takes two digits: `M/d/y h:m` → `MM/dd/yy hh:mm`.
+pub(crate) fn column(pattern: &str) -> String {
     parts(pattern)
         .iter()
-        .map(|part| if part.is_year() { "yy" } else { part.text() })
+        .map(|part| match part {
+            _ if part.is_year() => "yy".to_owned(),
+            Part::Field(field @ ("M" | "L" | "d" | "h" | "H" | "K" | "k" | "m" | "s")) => {
+                field.repeat(2)
+            }
+            _ => part.text().to_owned(),
+        })
         .collect()
 }
 
@@ -209,16 +215,25 @@ mod tests {
 
     #[test]
     fn the_year_takes_two_digits() {
-        assert_eq!(short_year("dd.MM.y"), "dd.MM.yy");
-        assert_eq!(short_year("M/d/yy"), "M/d/yy");
-        assert_eq!(short_year("y-MM-dd"), "yy-MM-dd");
-        assert_eq!(short_year("d. M. yyyy"), "d. M. yy");
-        assert_eq!(short_year("MM/dd"), "MM/dd", "no year");
+        assert_eq!(column("dd.MM.y"), "dd.MM.yy");
+        assert_eq!(column("y-MM-dd"), "yy-MM-dd");
+        assert_eq!(column("dd. MM. yyyy"), "dd. MM. yy");
+        assert_eq!(column("MM/dd"), "MM/dd", "no year");
         assert_eq!(
-            short_year("dd 'de y' MM 'de' y"),
+            column("dd 'de y' MM 'de' y"),
             "dd 'de y' MM 'de' yy",
             "quoted text"
         );
+    }
+
+    #[test]
+    fn columns_pad_numeric_fields() {
+        assert_eq!(column("M/d/yy"), "MM/dd/yy");
+        assert_eq!(column("d. L. y"), "dd. LL. yy");
+        assert_eq!(column("h:m:s a"), "hh:mm:ss a");
+        assert_eq!(column("H:m"), "HH:mm");
+        assert_eq!(column("K:m"), "KK:mm");
+        assert_eq!(column("k:m"), "kk:mm");
     }
 
     #[test]

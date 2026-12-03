@@ -575,6 +575,7 @@ mod tests {
                     let _ = reply.send(Resolution::once(answer));
                 }
                 Event::Exists { .. } => panic!("checksums take no names"),
+                Event::Placed { .. } => panic!("checksums place nothing"),
             }
         }
         seen

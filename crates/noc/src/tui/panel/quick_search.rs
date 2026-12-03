@@ -376,7 +376,7 @@ impl Panel {
     pub(super) fn search_name(&self, index: usize) -> Option<String> {
         match self.row(index)? {
             Row::Entry(entry) => Some(entry.display_name().into_owned()),
-            Row::Parent => None,
+            Row::Parent(_) => None,
         }
     }
 }

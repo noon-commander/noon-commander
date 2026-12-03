@@ -1,0 +1,12 @@
+---
+source: crates/noc/src/tui/panel/tests/render.rs
+expression: backend
+---
+"╔ / /srv/app ═══════════╤═══════╤════════════════╗"
+"║         ↑Name         │ Size  │  Modify time   ║"
+"║/..                    │UP--DIR│2023-11-14 21:13█"
+"║~alpha-link            │    DIR│2023-11-14 21:13░"
+"║/Beta                  │    DIR│2023-11-14 21:13░"
+"╟───────────────────────┴───────┴────────────────╢"
+"║app                 │ 4096 │ drwxr-xr-x │ 501:20║"
+"╚═ 9.5M in 3 files, 3 dirs ══════════════════════╝"

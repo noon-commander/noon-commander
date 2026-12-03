@@ -219,6 +219,14 @@ pub enum Event<P> {
         free: Vec<u8>,
         reply: oneshot::Sender<Conflict>,
     },
+    /// A move has put `source`, one of those it was given, at `target`: where it went, under
+    /// the name it took after a question about a taken name. A directory it copies comes once
+    /// it is made, or found to merge into, before what it holds. Copies that keep their sources
+    /// send none.
+    Placed {
+        source: P,
+        target: P,
+    },
 }
 
 /// How a job ended.

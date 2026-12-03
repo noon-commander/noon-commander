@@ -275,6 +275,7 @@ mod tests {
                         let _ = reply.send(answer);
                     }
                     Event::Exists { .. } => panic!("deleting takes no names"),
+                    Event::Placed { .. } => panic!("deleting places nothing"),
                 }
             }
             (failed, totals, found)

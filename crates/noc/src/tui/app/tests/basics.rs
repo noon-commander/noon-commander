@@ -250,6 +250,7 @@ fn ctrl_u_swaps_where_the_panels_are_and_replies_follow_them() {
         Ok(Listed {
             location,
             listing,
+            this: None,
             space: None,
             owners: Names::default(),
         }),

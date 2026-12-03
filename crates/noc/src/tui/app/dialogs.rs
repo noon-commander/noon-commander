@@ -222,7 +222,7 @@ impl App {
                 self.copy_choices.preserve = transfer::preserve(dialog);
                 let target = match offered {
                     Some((text, location)) if text == dialog.text() => Some(location),
-                    _ => self.resolve_target(panel, dialog.text()),
+                    _ => self.resolve_target(&dir, dialog.text()),
                 };
                 if let Some(target) = target {
                     let typed = Change::Transfer {

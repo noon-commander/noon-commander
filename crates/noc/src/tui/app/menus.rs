@@ -236,9 +236,9 @@ impl App {
         let active = self.panel(self.active);
         Status {
             enabled: match action {
-                Action::Checksum => !active.chosen().is_empty(),
+                Action::Checksum => !active.chosen().1.is_empty(),
                 Action::SystemOpen => {
-                    matches!(active.location(), Location::Local(_)) && !active.chosen().is_empty()
+                    matches!(active.location(), Location::Local(_)) && !active.chosen().1.is_empty()
                 }
                 Action::CloseTab | Action::NextTab | Action::PrevTab => {
                     self.tabs(self.active).len() > 1

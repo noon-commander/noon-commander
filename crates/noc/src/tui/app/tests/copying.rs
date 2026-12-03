@@ -1,5 +1,54 @@
 use super::*;
 
+/// An app with both panels on `/srv/app`, which holds `a`, its cursors on `..`.
+fn in_app() -> App {
+    let (mut app, effects) = App::new(Path::new("/srv/app"), Path::new("/home/me"), &config());
+    answer_in(&mut app, effects, &Listing::Dir(vec![file("a", 1)]));
+    app
+}
+
+#[test]
+fn f5_on_the_parent_row_copies_the_directory_shown_beside_it() {
+    let mut app = in_app();
+    app.handle(action(Action::Copy));
+    let text = screen(&mut app);
+    assert!(text.contains("Copy \"app\" to:"), "{text}");
+    retype(&mut app, "backup");
+    let (_, sources, target, _, _) = copy_job(app.handle(action(Action::Confirm)));
+    assert_eq!(sources, [local("/srv/app")]);
+    assert_eq!(target, local("/srv/backup"), "a name from where it is");
+}
+
+#[test]
+fn f6_on_the_parent_row_takes_the_panels_on_the_directory_where_it_went() {
+    let mut app = in_app();
+    app.handle(action(Action::Move));
+    retype(&mut app, "renamed");
+    let (id, sources, target, _, _) = copy_job(app.handle(action(Action::Confirm)));
+    assert_eq!(
+        (sources, target),
+        (vec![local("/srv/app")], local("/srv/renamed"))
+    );
+    // The right panel leaves meanwhile, and stays where it went.
+    app.handle(Resolved::Hotkey('b'));
+    app.active = Side::Right;
+    let effects = app.handle(action(Action::Parent));
+    answer_in(&mut app, effects, &Listing::Dir(vec![dir("app")]));
+    let placed = JobEvent::Placed {
+        source: local("/srv/app"),
+        target: local("/srv/renamed"),
+    };
+    assert!(app.job_event(id, placed).is_empty());
+    let effects = app.job_event(id, JobEvent::Finished { complete: true });
+    assert_eq!(
+        listings(&effects),
+        [
+            (Side::Left, local("/srv/renamed")),
+            (Side::Right, local("/srv")),
+        ]
+    );
+}
+
 #[test]
 fn f5_copies_to_the_other_panel_and_asks_about_taken_names() {
     let mut app = two_directories();
@@ -606,6 +655,7 @@ fn shift_f5_copies_the_entry_under_the_cursor_beside_it_under_a_new_name() {
     let chosen: Vec<&[u8]> = app
         .panel(Side::Left)
         .chosen()
+        .1
         .iter()
         .map(|entry| entry.name.as_slice())
         .collect();
@@ -710,6 +760,7 @@ fn a_copy_to_a_lost_host_waits_and_ends_when_it_is_disconnected() {
         Ok(Listed {
             location,
             listing,
+            this: None,
             space: None,
             owners: Names::default(),
         }),

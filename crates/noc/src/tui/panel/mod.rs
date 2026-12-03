@@ -64,6 +64,9 @@ pub(crate) struct ListRequest {
 pub(crate) struct Listed {
     pub(crate) location: Location,
     pub(crate) listing: Listing,
+    /// The directory itself, as its parent lists it, which `..` stands for; `None` for a `/`,
+    /// and where it could not be read.
+    pub(crate) this: Option<DirEntry>,
     /// The space of the file system that holds the directory; `None` when unknown.
     pub(crate) space: Option<Space>,
     /// The names of the owners of the entries and of their groups, those that are known.
@@ -390,8 +393,9 @@ impl Destination {
 /// A row of the listing.
 #[derive(Debug, Clone, Copy)]
 enum Row<'a> {
-    /// `..`: the parent directory; a `/` has none.
-    Parent,
+    /// `..`: the parent directory, which a `/` has none of; and the directory shown, as its
+    /// parent lists it, which the commands of files act on there, where it is known.
+    Parent(Option<&'a DirEntry>),
     Entry(&'a DirEntry),
 }
 
@@ -409,6 +413,8 @@ pub(crate) struct Panel {
     location: Location,
     /// Directories first, then as `sort` says.
     listing: Listing,
+    /// The directory itself, as its parent lists it, which `..` stands for.
+    this: Option<DirEntry>,
     /// The space of the file system that holds the directory shown, on the bottom of the frame.
     space: Option<Space>,
     /// The names of the owners of its entries and of their groups that its listing came with.
@@ -494,6 +500,7 @@ impl Panel {
         let mut panel = Self {
             location: location.clone(),
             listing: Listing::Dir(Vec::new()),
+            this: None,
             space: None,
             owners: Names::default(),
             shown: Vec::new(),
@@ -539,6 +546,7 @@ impl Panel {
         let mut panel = Self {
             location: self.location.clone(),
             listing: self.listing.clone(),
+            this: self.this.clone(),
             space: self.space,
             owners: self.owners.clone(),
             shown: self.shown.clone(),
@@ -617,6 +625,7 @@ impl Panel {
             Ok(Listed {
                 location,
                 listing,
+                this,
                 space,
                 owners,
             }) => {
@@ -631,6 +640,7 @@ impl Panel {
                 let visual = self.visual_focus();
                 self.location = location;
                 self.listing = listing;
+                self.this = this;
                 self.space = space;
                 self.owners = owners;
                 self.disconnected = false;
@@ -917,7 +927,7 @@ impl Panel {
         }
         match self.row(self.cursor)? {
             Row::Entry(entry) => Some(entry),
-            Row::Parent => None,
+            Row::Parent(_) => None,
         }
     }
 
@@ -931,24 +941,26 @@ impl Panel {
         resolve(&self.location, &self.home, text)
     }
 
-    /// What an operation acts on: the marked entries in the order shown, or else the entry
-    /// under the cursor. Nothing on `..`.
-    pub(crate) fn chosen(&self) -> Vec<&DirEntry> {
+    /// What an operation acts on, and the directory it is in: the marked entries in the order
+    /// shown, or else the entry under the cursor; on `..`, the directory shown, in its parent,
+    /// as in Far.
+    pub(crate) fn chosen(&self) -> (Location, Vec<&DirEntry>) {
         let Listing::Dir(entries) = &self.listing;
+        let here = self.location.clone();
         if self.veiled() {
-            return Vec::new();
+            return (here, Vec::new());
         }
         if !self.marked.is_empty() {
-            return self
-                .shown
-                .iter()
+            let marked = (self.shown.iter())
                 .map(|&index| &entries[index])
                 .filter(|entry| self.marked.contains(&entry.name))
                 .collect();
+            return (here, marked);
         }
-        match self.row(self.cursor) {
-            Some(Row::Entry(entry)) => vec![entry],
-            _ => Vec::new(),
+        match (self.row(self.cursor), self.location.parent()) {
+            (Some(Row::Entry(entry)), _) => (here, vec![entry]),
+            (Some(Row::Parent(Some(this))), Some(parent)) => (parent, vec![this]),
+            _ => (here, Vec::new()),
         }
     }
 
@@ -1152,7 +1164,7 @@ impl Panel {
                 name: entry.name.clone(),
                 row: self.cursor,
             },
-            Some(Row::Parent) | None => Focus::First,
+            Some(Row::Parent(_)) | None => Focus::First,
         }
     }
 
@@ -1172,7 +1184,7 @@ impl Panel {
     /// nowhere from a file.
     fn row_destination(&self) -> Option<Destination> {
         let location = match self.row(self.cursor)? {
-            Row::Parent => return self.parent_destination(),
+            Row::Parent(_) => return self.parent_destination(),
             Row::Entry(entry) if entry.is_dir_like() => child(&self.location, &entry.name),
             Row::Entry(_) => return None,
         };
@@ -1201,7 +1213,7 @@ impl Panel {
         let Listing::Dir(entries) = &self.listing;
         let index = if self.has_parent() {
             match index.checked_sub(1) {
-                None => return Some(Row::Parent),
+                None => return Some(Row::Parent(self.this.as_ref())),
                 Some(index) => index,
             }
         } else {
@@ -1214,7 +1226,7 @@ impl Panel {
 /// A row's name, as its row shows it: the icon or marker in front, and the name.
 fn shown_name(row: Row<'_>, decor: Decor) -> [String; 2] {
     match row {
-        Row::Parent => [decor.parent().to_owned(), "..".to_owned()],
+        Row::Parent(_) => [decor.parent().to_owned(), "..".to_owned()],
         Row::Entry(entry) => [decor.entry(entry), cells::sanitize(&entry.name)],
     }
 }

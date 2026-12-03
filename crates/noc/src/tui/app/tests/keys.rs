@@ -250,6 +250,7 @@ fn visual_mode_keeps_its_rows_and_stays_with_its_panel() {
         Ok(Listed {
             location: local("/srv"),
             listing: Listing::Dir(entries.to_vec()),
+            this: None,
             space: None,
             owners: Names::default(),
         }),

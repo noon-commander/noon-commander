@@ -189,13 +189,11 @@ impl App {
         })]
     }
 
-    /// Opens the marked entries of the active panel, or the one under the cursor, with the
-    /// programs of the desktop, as vim's `gx`. On a host, the line of the mode says that only
-    /// local files open so.
+    /// Opens the marked entries of the active panel, or the one under the cursor, or on `..` its
+    /// directory, with the programs of the desktop, as vim's `gx`. On a host, the line of the
+    /// mode says that only local files open so.
     pub(super) fn system_open(&mut self) -> Vec<Effect> {
-        let panel = self.panel(self.active);
-        let dir = panel.location().clone();
-        let chosen = panel.chosen();
+        let (dir, chosen) = self.panel(self.active).chosen();
         if chosen.is_empty() {
             return Vec::new();
         }

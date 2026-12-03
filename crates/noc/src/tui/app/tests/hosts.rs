@@ -19,6 +19,7 @@ fn replies_reach_their_own_panel() {
         Ok(Listed {
             location,
             listing,
+            this: None,
             space: None,
             owners: Names::default(),
         })
@@ -207,6 +208,7 @@ fn remember_dir_resumes_the_last_directory_of_the_session() {
         let listed = Listed {
             location: remote("web", "/var/www/app"),
             listing: Listing::Dir(Vec::new()),
+            this: None,
             space: None,
             owners: Names::default(),
         };

@@ -87,6 +87,7 @@ fn answer(panel: &mut Panel, request: &ListRequest, listing: Listing) {
         Ok(Listed {
             location,
             listing,
+            this: None,
             space: None,
             owners: Names::default(),
         }),
@@ -104,10 +105,24 @@ fn loaded(path: &str, entries: Vec<DirEntry>) -> Panel {
     loaded_at(local(path), Listing::Dir(entries))
 }
 
+/// A panel on `path`, which its listing says is `this`, as its parent lists it.
+fn loaded_in(path: &str, this: DirEntry, entries: Vec<DirEntry>) -> Panel {
+    let (mut panel, request) = Panel::new(local(path), PathBuf::from(HOME), true);
+    let listed = Listed {
+        location: local(path),
+        listing: Listing::Dir(entries),
+        this: Some(this),
+        space: None,
+        owners: Names::default(),
+    };
+    panel.listed(request.generation, Ok(listed));
+    panel
+}
+
 fn names(panel: &Panel) -> Vec<String> {
     (0..panel.rows())
         .map(|row| match panel.row(row) {
-            Some(Row::Parent) => "..".to_owned(),
+            Some(Row::Parent(_)) => "..".to_owned(),
             Some(Row::Entry(entry)) => entry.display_name().into_owned(),
             None => unreachable!(),
         })

@@ -273,6 +273,7 @@ fn f7_works_on_hosts() {
         Ok(Listed {
             location,
             listing,
+            this: None,
             space: None,
             owners: Names::default(),
         }),

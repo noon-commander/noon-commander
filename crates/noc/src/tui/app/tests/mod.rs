@@ -256,11 +256,45 @@ fn answer(app: &mut App, effects: Vec<Effect>, listing: &Listing) {
             Ok(Listed {
                 location,
                 listing,
+                this: None,
                 space: None,
                 owners: Names::default(),
             }),
         );
     }
+}
+
+/// Answers every listing in `effects` with `listing`, as [`answer`] does, each with its local
+/// directory as its parent lists it, which `..` stands for.
+fn answer_in(app: &mut App, effects: Vec<Effect>, listing: &Listing) {
+    for effect in effects {
+        let Effect::List { panel, request, .. } = effect else {
+            panic!("expected a listing, got {effect:?}");
+        };
+        let Location::Local(path) = &request.location else {
+            panic!("expected a local listing, got {request:?}");
+        };
+        let this = path.file_name().map(|name| dir(&name.to_string_lossy()));
+        let listed = Listed {
+            location: request.location,
+            listing: listing.clone(),
+            this,
+            space: None,
+            owners: Names::default(),
+        };
+        app.listed(panel, request.generation, Ok(listed));
+    }
+}
+
+/// Where the listings in `effects` go, by the side of their panels.
+fn listings(effects: &[Effect]) -> Vec<(Side, Location)> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::List { panel, request, .. } => Some((panel.side, request.location.clone())),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Fails every listing in `effects` for `kind`, and returns what that leads to.
@@ -408,7 +442,7 @@ fn cursor_name(app: &App, side: Side) -> String {
 }
 
 fn chosen_names(app: &App, side: Side) -> Vec<String> {
-    let chosen = app.panel(side).chosen();
+    let (_, chosen) = app.panel(side).chosen();
     let names = chosen.iter().map(|entry| &entry.name);
     names
         .map(|name| String::from_utf8_lossy(name).into_owned())
@@ -579,6 +613,7 @@ fn on_a_host() -> (App, u64) {
         Ok(Listed {
             location,
             listing,
+            this: None,
             space: None,
             owners: Names::default(),
         }),
@@ -600,6 +635,7 @@ fn connect_web(app: &mut App, side: Side, connection: u64, path: &str) -> ListRe
     let listed = Listed {
         location: remote("web", path),
         listing: Listing::Dir(vec![dir("app")]),
+        this: None,
         space: None,
         owners: Names::default(),
     };

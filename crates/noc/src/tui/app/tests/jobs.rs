@@ -124,7 +124,10 @@ fn f8_names_what_it_deletes_and_no_keeps_it() {
     let entries = vec![file("a.txt", 1), file("b.txt", 2), dir("c")];
     answer(&mut app, effects, &Listing::Dir(entries));
     app.handle(action(Action::Delete));
-    assert!(app.dialogs.is_empty(), "nothing to delete on `..`");
+    assert!(
+        app.dialogs.is_empty(),
+        "nothing on `..` where its directory is not known"
+    );
 
     app.handle(action(Action::End));
     app.handle(action(Action::Delete));
@@ -137,6 +140,32 @@ fn f8_names_what_it_deletes_and_no_keeps_it() {
     assert!(screen(&mut app).contains("Delete 2 files?"));
     let (_, targets, _, _) = delete_job(app.handle(action(Action::Confirm)));
     assert_eq!(targets, [local("/srv/a.txt"), local("/srv/b.txt")]);
+}
+
+#[test]
+fn f8_on_the_parent_row_deletes_the_directory_shown_and_its_panels_go_up() {
+    let (mut app, effects) = App::new(Path::new("/srv/app"), Path::new("/home/me"), &config());
+    answer_in(&mut app, effects, &Listing::Dir(vec![file("a", 1)]));
+    app.handle(action(Action::Delete));
+    assert!(screen(&mut app).contains("Delete directory \"app\" and everything in it?"));
+    let (id, targets, _, _) = delete_job(app.handle(action(Action::Confirm)));
+    assert_eq!(targets, [local("/srv/app")]);
+    // Both panels read it again, and go up once they find it gone, without a dialog.
+    let effects = app.job_event(id, JobEvent::Finished { complete: true });
+    let gone = local("/srv/app");
+    assert_eq!(
+        listings(&effects),
+        [(Side::Left, gone.clone()), (Side::Right, gone)]
+    );
+    let effects = fail(&mut app, effects, ListErrorKind::NotFound);
+    let up = local("/srv");
+    assert_eq!(
+        listings(&effects),
+        [(Side::Left, up.clone()), (Side::Right, up)]
+    );
+    answer(&mut app, effects, &Listing::Dir(Vec::new()));
+    assert_eq!(app.panel(Side::Left).location(), &local("/srv"));
+    assert!(app.dialogs.is_empty());
 }
 
 #[test]

@@ -320,7 +320,7 @@ fn a_key_in_a_panel_not_connected_asks_to_connect() {
     assert!(app.handle(action(Action::Home)).is_empty());
     assert!(app.dialogs.is_empty());
     let panel = app.panel(Side::Left);
-    let chosen: Vec<&[u8]> = panel.chosen().iter().map(|e| e.name.as_slice()).collect();
+    let chosen: Vec<&[u8]> = panel.chosen().1.iter().map(|e| e.name.as_slice()).collect();
     assert_eq!(chosen, [b"app".as_slice()], "marked");
 
     // Any other asks; Connect, the default, reads the directory again.

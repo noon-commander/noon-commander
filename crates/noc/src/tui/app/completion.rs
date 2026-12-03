@@ -16,7 +16,15 @@ impl App {
     fn completion_of(&self, purpose: &Purpose) -> Option<FieldCompletion> {
         let (panel, offer, hosts) = match purpose {
             Purpose::GoToDir { panel } => (*panel, Offer::Dirs, FieldHosts::All),
-            Purpose::Transfer { panel, .. } => (*panel, Offer::Any, FieldHosts::Connected),
+            // From where the sources are, as the field is read.
+            Purpose::Transfer { dir, .. } => {
+                return Some(FieldCompletion {
+                    here: dir.clone(),
+                    last_local: None,
+                    offer: Offer::Any,
+                    hosts: FieldHosts::Connected,
+                });
+            }
             Purpose::Mkdir { panel } => (*panel, Offer::Dirs, FieldHosts::None),
             Purpose::SaveFile { dir, .. } => {
                 return Some(FieldCompletion {

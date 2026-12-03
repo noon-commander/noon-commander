@@ -223,11 +223,11 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
     ) -> Result<Renamed<V::Path>, Stop<L>> {
         let vfs = self.to.vfs;
         if respelled {
-            return vfs
-                .rename(source, target)
+            vfs.rename(source, target)
                 .await
-                .map(|()| Renamed::Done { dir: false })
-                .map_err(|error| self.at_source(source, Step::Rename, error));
+                .map_err(|error| self.at_source(source, Step::Rename, error))?;
+            self.placed(source, target);
+            return Ok(Renamed::Done { dir: false });
         }
         let metadata = vfs
             .symlink_metadata(source)
@@ -264,7 +264,7 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
         let target = &target;
         let renaming = |error| self.at_source(source, Step::Rename, error);
         let stop = match vfs.rename(source, target).await {
-            Ok(()) => return Ok(Renamed::Done { dir }),
+            Ok(()) => None,
             Err(error) if error.is_cross_device() => {
                 let answered = Answered {
                     target: target.clone(),
@@ -280,7 +280,10 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
             Err(error) => Some(renaming(error)),
         };
         match stop {
-            None => Ok(Renamed::Done { dir }),
+            None => {
+                self.placed(source, target);
+                Ok(Renamed::Done { dir })
+            }
             Some(stop) => Err(stop),
         }
     }
@@ -597,11 +600,11 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             };
             self.progress(&item.source, &target, data(item, 0));
             let (before, total) = (self.bytes_done, self.bytes_total);
-            let copied = loop {
+            let placed = loop {
                 let attempt = match item.metadata.kind {
                     FileKind::Dir => self.copy_dir(item, &target).await.map(|made_now| {
                         made[index] = made_now;
-                        true
+                        Some(target.clone())
                     }),
                     FileKind::Symlink => self.copy_link(item, &target).await,
                     FileKind::File | FileKind::Unknown => self.copy_file(item, &target).await,
@@ -615,25 +618,28 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                     )),
                 };
                 match attempt {
-                    Ok(copied) => break copied,
+                    Ok(placed) => break placed,
                     Err(Stop::Aborted) => return Err(Aborted),
                     Err(Stop::Failed(path, step, error)) => {
                         (self.bytes_done, self.bytes_total) = (before, total);
                         match self.reporter.ask(path, step, error).await {
                             Decision::Retry => {}
-                            Decision::Skip => break false,
+                            Decision::Skip => break None,
                             Decision::Abort => return Err(Aborted),
                         }
                     }
                 }
             };
             self.dirs.done += u64::from(dir);
-            if copied {
+            if let Some(target) = placed {
                 self.outcome.done += 1;
                 // A file that shrank since it was counted held less than the total said; one
                 // that grew has added to it as its bytes arrived.
                 let moved = self.bytes_done - before;
                 self.bytes_total -= size.saturating_sub(moved);
+                if self.options.remove_sources && item.parent.is_none() {
+                    self.placed(&item.source, &target);
+                }
                 if self.options.remove_sources && !dir && !self.remove_source(item).await? {
                     keep(&mut kept, items, index);
                 }
@@ -881,6 +887,14 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         }));
     }
 
+    /// Reports that `source`, one the job was given, is now at `target`.
+    fn placed(&self, source: &A::Path, target: &B::Path) {
+        self.reporter.report(Event::Placed {
+            source: (self.from.report)(source),
+            target: (self.to.report)(target),
+        });
+    }
+
     /// Counts an entry a move renamed or left as it renames them, if it is a directory.
     fn count_dir(&mut self, dir: bool) {
         self.dirs.done += u64::from(dir);
@@ -1042,20 +1056,23 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         }))
     }
 
-    /// Copies a symlink, as a symlink; `false` if the name is taken and stays.
-    async fn copy_link(&mut self, item: &Item<A::Path>, target: &B::Path) -> Result<bool, Stop<L>> {
+    /// Copies a symlink, as a symlink; where it went, or `None` if the name is taken and stays.
+    async fn copy_link(
+        &mut self,
+        item: &Item<A::Path>,
+        target: &B::Path,
+    ) -> Result<Option<B::Path>, Stop<L>> {
         let mut target = target.clone();
         let plan = self.plan(item, &mut target).await?;
-        let target = &target;
         match plan {
             Plan::New => {}
-            Plan::Skip => return Ok(false),
+            Plan::Skip => return Ok(None),
             Plan::Replace(_) => self
                 .to
                 .vfs
-                .remove_file(target)
+                .remove_file(&target)
                 .await
-                .map_err(|error| self.at_target(target, Step::Remove, error))?,
+                .map_err(|error| self.at_target(&target, Step::Remove, error))?,
         }
         let link = self
             .from
@@ -1065,15 +1082,20 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             .map_err(|error| self.at_source(&item.source, Step::Read, error))?;
         self.to
             .vfs
-            .create_symlink(&link, target)
+            .create_symlink(&link, &target)
             .await
-            .map_err(|error| self.at_target(target, Step::Create, error))?;
-        Ok(true)
+            .map_err(|error| self.at_target(&target, Step::Create, error))?;
+        Ok(Some(target))
     }
 
-    /// Copies a file to `target`, through a temporary name if the copy is atomic; `false` if
-    /// the name is taken and stays. What it wrote goes again if it does not finish.
-    async fn copy_file(&mut self, item: &Item<A::Path>, target: &B::Path) -> Result<bool, Stop<L>> {
+    /// Copies a file to `target`, through a temporary name if the copy is atomic; where it
+    /// went, or `None` if the name is taken and stays. What it wrote goes again if it does not
+    /// finish.
+    async fn copy_file(
+        &mut self,
+        item: &Item<A::Path>,
+        target: &B::Path,
+    ) -> Result<Option<B::Path>, Stop<L>> {
         let to = self.to.vfs;
         let mut target = target.clone();
         if let Some(leftover) = self.leftover.take() {
@@ -1084,15 +1106,14 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             }
         }
         let plan = self.plan(item, &mut target).await?;
-        let target = &target;
         let replace = match plan {
             Plan::New => false,
-            Plan::Skip => return Ok(false),
+            Plan::Skip => return Ok(None),
             // Written directly, a file would go through a symlink to whatever it points to.
             Plan::Replace(FileKind::Symlink) if !self.options.atomic => {
-                to.remove_file(target)
+                to.remove_file(&target)
                     .await
-                    .map_err(|error| self.at_target(target, Step::Remove, error))?;
+                    .map_err(|error| self.at_target(&target, Step::Remove, error))?;
                 false
             }
             Plan::Replace(_) => true,
@@ -1103,19 +1124,19 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             .open_file(&item.source)
             .await
             .map_err(|error| self.at_source(&item.source, Step::Read, error))?;
-        let (writer, written) = self.create(target, replace).await?;
+        let (writer, written) = self.create(&target, replace).await?;
         let result = self
-            .transfer(item, &mut reader, writer, (&written, target))
+            .transfer(item, &mut reader, writer, (&written, &target))
             .await;
         let result = match result {
-            Ok(()) if self.options.atomic => self.rename_over(&written, target, replace).await,
+            Ok(()) if self.options.atomic => self.rename_over(&written, &target, replace).await,
             other => other,
         };
         if result.is_err() && to.remove_file(&written).await.is_err() {
             // What is left of it is no use, and an error here would hide the first.
             self.leftover = Some(written);
         }
-        result.map(|()| true)
+        result.map(|()| Some(target))
     }
 
     /// Gives the file written at `written` its name `target`, replacing what is there if

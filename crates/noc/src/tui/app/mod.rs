@@ -970,6 +970,10 @@ struct Job {
     hashing: Option<Hashing>,
     /// Directories it changes, which panels read again when it ends.
     changes: Vec<Location>,
+    /// The sources it moves or deletes that panels showed as it started, each with where a move
+    /// put it, once it did: panels on one go there when the job ends, or else read it again and
+    /// go up past it if it is gone.
+    followed: Vec<(Location, Option<Location>)>,
     /// Hosts it works on. It waits while one is lost, and goes on once the host connects
     /// again; it ends when the user gives the host up (ADR 0064).
     hosts: Vec<String>,
@@ -987,6 +991,12 @@ impl Job {
     fn then(mut self, then: Then) -> Self {
         self.then = Some(then);
         self.view.keep_in_front();
+        self
+    }
+
+    /// The sources it moves or deletes that panels show, which they follow.
+    fn followed(mut self, sources: Vec<Location>) -> Self {
+        self.followed = sources.into_iter().map(|source| (source, None)).collect();
         self
     }
 
@@ -1013,6 +1023,7 @@ impl Job {
             then: None,
             hashing: None,
             changes,
+            followed: Vec::new(),
             hosts,
             held: None,
             cancel,

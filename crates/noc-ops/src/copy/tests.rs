@@ -55,6 +55,8 @@ struct Seen {
     /// Each report of counting: how many reports of progress came before it, and how many
     /// entries it had found, with the directories among them and their bytes.
     scanned: Vec<(usize, u64, u64, u64)>,
+    /// Each source a move placed, and where.
+    placed: Vec<(String, String)>,
 }
 
 /// The answers a copy gets, in turn, and whether it is cancelled once data has moved.
@@ -209,9 +211,15 @@ async fn listen(
                     .clone();
                 let _ = reply.send(answer);
             }
+            Event::Placed { source, target } => seen.placed.push((source, target)),
         }
     }
     seen
+}
+
+/// `source` placed at `target`, as a move reports it.
+fn placed(source: &Path, target: &Path) -> (String, String) {
+    (report(&source.to_path_buf()), report(&target.to_path_buf()))
 }
 
 const BOTH: CopyOptions = CopyOptions {
@@ -307,6 +315,7 @@ async fn copies_trees_into_a_directory_with_links_and_attributes() {
     )
     .await;
     assert!(seen.failed.is_empty(), "{seen:?}");
+    assert!(seen.placed.is_empty(), "a copy moves nothing");
     // dir, a, sub, b, link, dangling, and file.
     assert_eq!(
         outcome,
@@ -650,19 +659,31 @@ async fn reports_say_where_each_entry_goes_under_its_new_name() {
     };
     let names = ["empty", "link", "full", "free"];
     let sources = names.map(|name| src.join(name)).to_vec();
-    let (outcome, seen) =
-        run_script((&LocalFs, sources), (&LocalFs, dst.clone()), BOTH, script).await;
+    let options = CopyOptions {
+        remove_sources: true,
+        ..BOTH
+    };
+    let (outcome, seen) = run_script(
+        (&LocalFs, sources),
+        (&LocalFs, dst.clone()),
+        options,
+        script,
+    )
+    .await;
     assert_eq!(outcome.done, 4, "{seen:?}");
     let to = |name: &str| Some(dst.join(name).to_str().unwrap().to_owned());
-    for (name, target) in [
+    let went = [
         ("empty", "empty_2"),
         ("link", "link_2"),
         ("full", "full_2"),
         ("free", "free"),
-    ] {
+    ];
+    for (name, target) in went {
         assert_eq!(last_target(&seen, &src.join(name)), to(target), "{name}");
     }
     assert!(seen.at.iter().all(|(_, target)| target.is_some()));
+    let went = went.map(|(name, target)| placed(&src.join(name), &dst.join(target)));
+    assert_eq!(seen.placed, went, "a move tells where each went");
 }
 
 #[tokio::test]
@@ -711,6 +732,7 @@ async fn a_move_renames_to_another_name() {
     assert_eq!(seen.free, ["a_2"]);
     let a_2 = dst.join("a_2").to_str().map(str::to_owned);
     assert_eq!(last_target(&seen, &src.join("a")), a_2);
+    assert_eq!(seen.placed, [placed(&src.join("a"), &dst.join("a_2"))]);
     assert!(!src.join("a").exists());
     assert_eq!(fs::read_to_string(dst.join("a")).unwrap(), "old");
     assert_eq!(fs::read_to_string(dst.join("a_2")).unwrap(), "new");
@@ -734,6 +756,7 @@ async fn a_move_that_copies_across_devices_asks_once() {
         let (outcome, seen) = run_move(&device, vec![src.join("a")], dst.clone(), script).await;
         assert_eq!(outcome.done, 1, "{seen:?}");
         assert_eq!(seen.exists.len(), 1, "the copy asks no more");
+        assert_eq!(seen.placed, [placed(&src.join("a"), &dst.join(name))]);
         assert!(!src.join("a").exists());
         assert_eq!(fs::read_to_string(dst.join(name)).unwrap(), "new");
         assert_eq!(fs::read_to_string(dst.join("a")).unwrap(), there);
@@ -1088,6 +1111,8 @@ async fn a_copy_that_removes_its_sources_keeps_what_it_skips() {
     .await;
     assert!(seen.failed.is_empty(), "{seen:?}");
     assert!(!outcome.aborted);
+    let sources = ["dir", "file"].map(|name| placed(&src.join(name), &dst.join(name)));
+    assert_eq!(seen.placed, sources, "not what is within them");
     // `a` stays, and with it `dir`; the rest has moved.
     assert_eq!(fs::read_to_string(src.join("dir/a")).unwrap(), "0123456789");
     assert!(!src.join("dir/sub").exists(), "all of it moved");
@@ -1107,20 +1132,23 @@ async fn moving_renames_within_a_file_system() {
     let (outcome, seen) = run_move(&LocalFs, moving, dst.clone(), Script::default()).await;
     assert!(seen.failed.is_empty() && seen.exists.is_empty(), "{seen:?}");
     assert_eq!((outcome.done, outcome.skipped), (2, 0), "two renames");
+    let went = ["dir", "file"].map(|name| placed(&src.join(name), &dst.join(name)));
+    assert_eq!(seen.placed, went);
     check_dir(&dst.join("dir"));
     assert!(!src.join("dir").exists());
 
     // One source to a new name: a rename in place.
     let renamed = root.path().join("renamed");
-    let (outcome, _) = run_move(
+    let (outcome, seen) = run_move(
         &LocalFs,
-        vec![dst.join("file")],
+        vec![dst.join("dir")],
         renamed.clone(),
         Script::default(),
     )
     .await;
     assert_eq!(outcome.done, 1);
-    assert_eq!(fs::read_to_string(&renamed).unwrap(), "f");
+    assert_eq!(seen.placed, [placed(&dst.join("dir"), &renamed)]);
+    check_dir(&renamed);
 }
 
 #[tokio::test]
@@ -1142,6 +1170,9 @@ async fn moving_asks_about_taken_names_and_merges_directories() {
     assert!(seen.failed.is_empty(), "{seen:?}");
     assert_eq!(seen.exists.len(), 3);
     assert!(!outcome.aborted);
+    // The rename first, then the copy, of `dir` alone and not of what is within it.
+    let went = ["file", "dir"].map(|name| placed(&src.join(name), &dst.join(name)));
+    assert_eq!(seen.placed, went);
     assert_eq!(fs::read_to_string(dst.join("file")).unwrap(), "f");
     assert!(!src.join("file").exists());
     assert_eq!(fs::read_to_string(dst.join("dir/a")).unwrap(), "older");
@@ -1517,6 +1548,7 @@ async fn the_total_follows_files_that_changed_since_they_were_counted() {
                 }
                 Event::Scanning { .. } => {}
                 Event::Failed { path, .. } => panic!("{path} failed"),
+                Event::Placed { .. } => panic!("a copy places nothing"),
             }
         }
         bytes
@@ -1811,6 +1843,8 @@ async fn a_move_to_its_own_name_spelled_otherwise_takes_that_spelling() {
         let (outcome, seen) = run_move(&LocalFs, one, src.join(other), Script::default()).await;
         assert!(seen.failed.is_empty() && seen.exists.is_empty(), "{seen:?}");
         assert_eq!(outcome.done, 1, "{name}");
+        let went = placed(&src.join(name), &src.join(other));
+        assert_eq!(seen.placed, [went], "{name}");
     }
     assert_eq!(names(&src), ["DIR", "File"]);
     assert_eq!(fs::read_to_string(src.join("File")).unwrap(), "f");
@@ -1822,6 +1856,7 @@ async fn a_move_to_its_own_name_spelled_otherwise_takes_that_spelling() {
     let (outcome, seen) = run_move(&LocalFs, one, root.path().join("SRC"), script).await;
     assert_eq!(seen.failed.len(), 1, "{seen:?}");
     assert_eq!((outcome.done, outcome.skipped), (0, 1));
+    assert!(seen.placed.is_empty(), "skipped");
     assert_eq!(fs::read_to_string(src.join("File")).unwrap(), "f");
 }
 

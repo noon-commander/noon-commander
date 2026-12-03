@@ -25,10 +25,11 @@ use super::{
 
 impl App {
     /// Asks where F5 copies, or F6 moves, the marked entries of the active panel, or the one
-    /// under the cursor, as mc does: the field opens with the other panel's location.
+    /// under the cursor, as mc does, or on `..` its directory: the field opens with the other
+    /// panel's location.
     pub(super) fn ask_transfer(&mut self, kind: transfer::Kind) {
         let panel = self.panel(self.active);
-        let chosen = panel.chosen();
+        let (dir, chosen) = panel.chosen();
         let sources = match chosen.as_slice() {
             [] => return,
             [entry] => Sources::One(prompt_name(&entry.name)),
@@ -41,7 +42,8 @@ impl App {
         let other = self.panel(self.active.other()).location().clone();
         let text = location_text(&other);
         let field = (text.clone(), text.chars().count());
-        self.open_transfer(kind, &sources, names, field, Some((text, other)));
+        let panel = (self.shown(self.active), dir);
+        self.open_transfer_in(panel, kind, &sources, names, field, Some((text, other)));
     }
 
     /// Asks where Shift+F5 copies the entry under the cursor of the active panel, not the
@@ -69,11 +71,8 @@ impl App {
         self.open_transfer(transfer::Kind::Copy, &sources, vec![name], field, None);
     }
 
-    /// Opens the dialog of F5, F6, and Shift+F5 to do `kind` to `names` in the active panel's
-    /// directory, which its prompt names as `sources`: a field that opens with a text and the
-    /// cursor before its character of that number, and whether to preserve attributes, for a
-    /// copy or a move alike. `offered` is the location that the text stands for while it stays
-    /// as it was.
+    /// Opens the dialog of Shift+F5 to do `kind` to `names` in the active panel's directory,
+    /// which its prompt names as `sources`, as [`App::open_transfer_in`] does.
     fn open_transfer(
         &mut self,
         kind: transfer::Kind,
@@ -87,8 +86,10 @@ impl App {
         self.open_transfer_in((panel, dir), kind, sources, names, field, offered);
     }
 
-    /// Opens the dialog of F5, F6, and Shift+F5 as [`App::open_transfer`] does, for `panel` on
-    /// `dir`.
+    /// Opens the dialog of F5, F6, and Shift+F5 to do `kind` to `names` in `dir`, for `panel`,
+    /// which its prompt names as `sources`: a field that opens with a text and the cursor before
+    /// its character of that number, and whether to preserve attributes, for a copy or a move
+    /// alike. `offered` is the location that the text stands for while it stays as it was.
     pub(super) fn open_transfer_in(
         &mut self,
         (panel, dir): (PanelId, Location),
@@ -113,9 +114,10 @@ impl App {
         });
     }
 
-    /// Where a typed target points: `host:path` on a host the app knows, or a path from the
-    /// directory of `panel`.
-    pub(super) fn resolve_target(&self, panel: PanelId, text: &str) -> Option<Location> {
+    /// Where a typed target points: `host:path` on a host the app knows, or a path from `dir`,
+    /// where the sources are: on `..` the parent of the panel's directory, so that a name alone
+    /// renames that directory.
+    pub(super) fn resolve_target(&self, dir: &Location, text: &str) -> Option<Location> {
         if text.is_empty() {
             return None;
         }
@@ -124,7 +126,7 @@ impl App {
         {
             return Some(Location::Remote { host, path });
         }
-        Some(self.panel_of(panel)?.resolve(text))
+        Some(panel::resolve(dir, &self.home, text))
     }
 
     /// Starts copying or moving `names` from `dir` to `target`, and shows its progress; a
@@ -181,7 +183,11 @@ impl App {
             from: dir,
             to: target.clone(),
         };
-        let job = Job::new(id, job_kind, changes, cancel.clone());
+        let moved = match kind {
+            transfer::Kind::Move => self.shown_among(&sources),
+            transfer::Kind::Copy => Vec::new(),
+        };
+        let job = Job::new(id, job_kind, changes, cancel.clone()).followed(moved);
         let options = CopyOptions {
             preserve: self.copy_choices.preserve,
             atomic: self.copy_choices.atomic,

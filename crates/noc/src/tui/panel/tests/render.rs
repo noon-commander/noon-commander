@@ -128,6 +128,23 @@ fn the_status_line_cuts_a_name_at_its_end_before_the_size() {
 }
 
 #[test]
+fn the_parent_row_shows_the_directory_it_stands_for() {
+    let dir = entry("app", FileKind::Dir, 4096);
+    let this = DirEntry {
+        metadata: Metadata {
+            permissions: Some(0o755),
+            ..dir.metadata
+        },
+        ..dir
+    };
+    let mut panel = loaded_in("/srv/app", this, listing());
+    let backend = draw(&mut panel, 50, 8, true);
+    let status: String = (0..50).map(|x| backend.buffer()[(x, 6)].symbol()).collect();
+    assert_eq!(status, "║app                 │ 4096 │ drwxr-xr-x │ 501:20║");
+    insta::assert_snapshot!(backend);
+}
+
+#[test]
 fn a_skeleton_stands_for_the_rows_of_another_location_once_the_wait_shows() {
     let mut panel = loaded("/srv", listing());
     panel.handle(Action::Down);
@@ -171,6 +188,7 @@ fn the_frame_shows_the_space_of_the_file_system_while_it_fits() {
     let reply = Listed {
         location: local("/srv"),
         listing: Listing::Dir(Vec::new()),
+        this: None,
         space: Some(space),
         owners: Names::default(),
     };

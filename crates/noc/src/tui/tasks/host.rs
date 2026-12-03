@@ -26,7 +26,7 @@ use crate::tui::machine::{Identity, Names};
 use crate::tui::panel::{ListError, ListRequest, Listed, Listing};
 use crate::tui::tabs::PanelId;
 
-use super::{Done, Unmade, space};
+use super::{Done, Unmade, itself, space};
 
 /// How long closing an SFTP session may take: long enough, over a slow link, for what a job
 /// sent before it was cancelled and let go, as the removal of a file it did not finish.
@@ -673,10 +673,12 @@ impl HostTask {
     async fn list_dir(&self, fs: &SftpFs, path: RemotePath) -> Result<Listed, VfsError> {
         // No timeout, unlike locally: the server serves requests in order, so a statvfs that
         // hangs there would hold up the listing anyway.
-        let (space, entries) = tokio::join!(space(fs, &path), fs.list_dir(&path));
+        let (space, entries, this) =
+            tokio::join!(space(fs, &path), fs.list_dir(&path), itself(fs, &path));
         Ok(Listed {
             location: self.remote(path),
             listing: Listing::Dir(entries?),
+            this,
             space,
             // Those of who the connection runs as come with it (ADR 0098).
             owners: Names::default(),

@@ -24,7 +24,7 @@ impl Panel {
                 name: entry.name.clone(),
                 row,
             },
-            Some(Row::Parent) | None => Focus::First,
+            Some(Row::Parent(_)) | None => Focus::First,
         }
     }
 

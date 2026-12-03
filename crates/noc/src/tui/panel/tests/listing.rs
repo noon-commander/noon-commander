@@ -12,6 +12,41 @@ fn titles_put_a_tilde_for_the_home_directory() {
 }
 
 #[test]
+fn the_parent_row_stands_for_the_directory_shown() {
+    let names = |chosen: &[&DirEntry]| -> Vec<String> {
+        chosen
+            .iter()
+            .map(|entry| entry.display_name().into_owned())
+            .collect()
+    };
+    let this = entry("app", FileKind::Dir, 4096);
+    let mut panel = loaded_in("/srv/app", this, listing());
+    assert_eq!(panel.name_under_cursor(), None, "`..` is no entry");
+    let (dir, chosen) = panel.chosen();
+    assert_eq!(
+        (dir, names(&chosen)),
+        (local("/srv"), vec!["app".to_owned()])
+    );
+
+    panel.handle(Action::End);
+    panel.handle(Action::Mark);
+    panel.handle(Action::Home);
+    let (dir, chosen) = panel.chosen();
+    let marked = (dir, names(&chosen));
+    assert_eq!(
+        marked,
+        (local("/srv/app"), vec!["zeta.txt".to_owned()]),
+        "marks first"
+    );
+
+    let unknown = loaded("/srv/app", listing());
+    assert!(
+        unknown.chosen().1.is_empty(),
+        "nothing where it is not known"
+    );
+}
+
+#[test]
 fn resolves_what_dialogs_name() {
     let mut panel = loaded("/srv", listing());
     assert_eq!(panel.name_under_cursor(), None, "`..`");
@@ -172,7 +207,7 @@ fn rows_take_no_keys_while_another_location_is_read() {
         assert_eq!(panel.handle(action), None, "{action:?}");
     }
     assert!(
-        panel.chosen().is_empty(),
+        panel.chosen().1.is_empty(),
         "the marked entry is out of sight"
     );
     assert_eq!(panel.entry_under_cursor(), None);

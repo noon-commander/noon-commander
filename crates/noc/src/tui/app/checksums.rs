@@ -22,12 +22,13 @@ use super::{
 
 impl App {
     /// Opens the checksum dialog for the marked entries of the active panel, or the one under
-    /// the cursor: a combo box of the algorithm, the last one chosen; a field for the checksum
-    /// one file should have, disabled for anything else; and, if the other panel's cursor is on
-    /// a file, a check box to compare the two, checked if they have the same name.
+    /// the cursor, or on `..` its directory: a combo box of the algorithm, the last one chosen;
+    /// a field for the checksum one file should have, disabled for anything else; and, if the
+    /// other panel's cursor is on a file, a check box to compare the two, checked if they have
+    /// the same name.
     pub(super) fn ask_checksum(&mut self) {
         let panel = self.panel(self.active);
-        let chosen = panel.chosen();
+        let (dir, chosen) = panel.chosen();
         let single_file = match chosen.as_slice() {
             [entry] => !entry.is_dir_like(),
             _ => false,
@@ -42,7 +43,6 @@ impl App {
             }
         };
         let names: Vec<Vec<u8>> = chosen.iter().map(|entry| entry.name.clone()).collect();
-        let dir = panel.location().clone();
         let other_panel = self.panel(self.active.other());
         let other = other_panel
             .entry_under_cursor()

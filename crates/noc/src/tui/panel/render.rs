@@ -378,7 +378,7 @@ impl Panel {
     /// The details of the row under the cursor on the status line, before its name and after
     /// it, as the layout lists them: those it has, a symlink its own, as its row. None of `..`.
     fn cursor_details(&self, view: &View<'_>) -> (Vec<Detailed>, Vec<Detailed>) {
-        let Some(Row::Entry(entry)) = self.row(self.cursor) else {
+        let Some(Row::Entry(entry) | Row::Parent(Some(entry))) = self.row(self.cursor) else {
             return (Vec::new(), Vec::new());
         };
         let mine = self.identity(view);
@@ -411,9 +411,10 @@ impl Panel {
 
     /// The status line of the row under the cursor: its name, and the target of a symlink.
     fn cursor_status(&self, view: &View<'_>) -> (String, Option<Linked>) {
+        // `..` names the directory shown, which the commands of files act on there.
         let entry = match self.row(self.cursor) {
-            Some(Row::Parent) => return ("..".to_owned(), None),
-            Some(Row::Entry(entry)) => entry,
+            Some(Row::Parent(None)) => return ("..".to_owned(), None),
+            Some(Row::Entry(entry) | Row::Parent(Some(entry))) => entry,
             None => return (String::new(), None),
         };
         let name = cells::sanitize(&entry.name);
@@ -769,7 +770,7 @@ impl DirColumns {
         let theme = view.theme;
         let [prefix, name] = shown_name(row, view.decor);
         let style = match row {
-            Row::Parent => theme.directory,
+            Row::Parent(_) => theme.directory,
             Row::Entry(entry) => theme.entry(entry),
         };
         // Without styles: `row_style` gives the row its colors, and the marks their accent.
@@ -875,11 +876,11 @@ struct Part {
 
 /// The cell of `detail` in the column of `row`, what is ours set apart.
 fn column_cell(detail: Detail, row: Row<'_>, (view, owners): (&View<'_>, Owners<'_>)) -> Cell {
-    let Row::Entry(entry) = row else {
-        return match detail {
-            Detail::Size => Cell::plain(fl!("panel-up-dir"), Align::Right),
-            Detail::Time | Detail::Mode | Detail::Owner => Cell::plain(String::new(), Align::Left),
-        };
+    // `..` has the details of the directory shown, which it stands for, but its size.
+    let entry = match (row, detail) {
+        (Row::Parent(_), Detail::Size) => return Cell::plain(fl!("panel-up-dir"), Align::Right),
+        (Row::Parent(None), _) => return Cell::plain(String::new(), Align::Left),
+        (Row::Parent(Some(entry)) | Row::Entry(entry), _) => entry,
     };
     let metadata = &entry.metadata;
     match detail {

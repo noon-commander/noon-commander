@@ -1,7 +1,7 @@
 //! Background work for the app: listings, new directories, jobs, and one task per connected
 //! host that owns its ssh session and SFTP channel.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
@@ -19,8 +19,8 @@ use noc_ssh::askpass::AskpassServer;
 use noc_tools::opener::Opener;
 use noc_tools::zoxide::Scored;
 use noc_vfs::{
-    DirEntry, FileReader as _, LateAnswer, LocalFs, Location, Metadata, RemotePath, Space, Vfs,
-    VfsError, VfsPath as _,
+    DirEntry, FileKind, FileReader as _, LateAnswer, LocalFs, Location, Metadata, RemotePath,
+    Space, Vfs, VfsError, VfsPath as _,
 };
 use noc_viewer::{Part, Progress, Stamp, Want, read_part};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -283,6 +283,8 @@ pub(crate) enum JobEvent {
     },
     /// The name of a copy is taken; the job waits for the answer.
     Exists { at: Instant, taken: Box<TakenName> },
+    /// A source a move was given is at `target` now.
+    Placed { source: Location, target: Location },
     /// The checksums of a checksum job that was not aborted, just before it is over.
     Sums(Vec<Sum<Location>>),
     /// The job is over; `complete` if it did all it was asked, without skipping or aborting.
@@ -1397,12 +1399,14 @@ async fn list(location: Location) -> Result<Listed, ListError> {
     };
     // The listing does not wait for a file system that is slow to tell its space.
     let space = tokio::time::timeout(places::VOLUME_TIMEOUT, space(&LocalFs, path));
-    let (entries, space) = tokio::join!(LocalFs.list_dir(path), space);
+    let (entries, this, space) =
+        tokio::join!(LocalFs.list_dir(path), itself(&LocalFs, path), space);
     let entries = entries.map_err(|error| ListError::vfs(&error))?;
-    let owners = owner_names(&entries).await;
+    let owners = owner_names(entries.iter().chain(&this)).await;
     Ok(Listed {
         location,
         listing: Listing::Dir(entries),
+        this,
         space: space.ok().flatten(),
         owners,
     })
@@ -1410,15 +1414,12 @@ async fn list(location: Location) -> Result<Listed, ListError> {
 
 /// The names this machine gives the owners of `entries` and their groups (ADR 0098); none that
 /// it does not tell within [`NAMES_TIMEOUT`], as a directory service that does not answer.
-async fn owner_names(entries: &[DirEntry]) -> Names {
-    let uids = entries
-        .iter()
-        .filter_map(|entry| entry.metadata.uid)
-        .collect();
-    let gids = entries
-        .iter()
-        .filter_map(|entry| entry.metadata.gid)
-        .collect();
+async fn owner_names<'a>(entries: impl Iterator<Item = &'a DirEntry>) -> Names {
+    let (mut uids, mut gids) = (BTreeSet::new(), BTreeSet::new());
+    for metadata in entries.map(|entry| &entry.metadata) {
+        uids.extend(metadata.uid);
+        gids.extend(metadata.gid);
+    }
     let names = tokio::task::spawn_blocking(move || Names::local(&uids, &gids));
     match tokio::time::timeout(NAMES_TIMEOUT, names).await {
         Ok(Ok(names)) => names,
@@ -1448,6 +1449,26 @@ fn held_back(
         answers.push(tokio::time::sleep(delay).map(move |()| answer).boxed());
     }
     places
+}
+
+/// The directory at `path` as its parent lists it, which `..` stands for: a symlink is not
+/// followed. `None` for `/`, and where it cannot be read.
+async fn itself<V: Vfs>(vfs: &V, path: &V::Path) -> Option<DirEntry> {
+    let name = path.name()?.to_vec();
+    let metadata = vfs.symlink_metadata(path).await.ok()?;
+    let link = metadata.kind == FileKind::Symlink;
+    let link_target = if link {
+        vfs.read_link(path).await.ok()
+    } else {
+        None
+    };
+    Some(DirEntry {
+        name,
+        metadata,
+        // The panel lists it through the link, so the link leads to a directory.
+        target_kind: link.then_some(FileKind::Dir),
+        link_target,
+    })
 }
 
 /// The space of the file system that holds `path`, or `None` if it cannot be told.

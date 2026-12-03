@@ -570,7 +570,7 @@ impl App {
     }
 
     /// Sends `panel` up to `destination`, and on up past directories that are not there.
-    fn climb(&mut self, panel: PanelId, destination: Destination) -> Vec<Effect> {
+    pub(super) fn climb(&mut self, panel: PanelId, destination: Destination) -> Vec<Effect> {
         let Some(shown) = self.panel_of_mut(panel) else {
             return Vec::new();
         };

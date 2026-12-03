@@ -414,6 +414,52 @@ async fn a_host_opens_where_it_left_off_else_at_its_start_dir_else_at_home() {
 }
 
 #[tokio::test]
+async fn a_listing_comes_with_the_directory_itself_as_its_parent_lists_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    std::fs::create_dir(root.join("dir")).unwrap();
+    std::os::unix::fs::symlink("dir", root.join("link")).unwrap();
+    let this = |path: &Path| {
+        let location = Location::Local(path.to_path_buf());
+        async move { list(location).await.unwrap().this }
+    };
+    let dir = this(&root.join("dir")).await.unwrap();
+    assert_eq!(
+        (dir.name.as_slice(), dir.metadata.kind),
+        (&b"dir"[..], FileKind::Dir)
+    );
+    let link = this(&root.join("link")).await.unwrap();
+    assert_eq!(link.metadata.kind, FileKind::Symlink, "not followed");
+    assert_eq!(link.target_kind, Some(FileKind::Dir));
+    assert_eq!(link.link_target.as_deref(), Some(&b"dir"[..]));
+    assert_eq!(this(Path::new("/")).await, None, "a `/` has no parent");
+
+    let Some((_child, fs)) = local_sftp(&root).await else {
+        return;
+    };
+    let request = ListRequest {
+        generation: 1,
+        location: Location::Remote {
+            host: "web".to_owned(),
+            path: RemotePath::from(root.join("dir").to_str().unwrap()),
+        },
+        resume: None,
+    };
+    let panel = PanelId {
+        side: crate::tui::app::Side::Left,
+        tab: 1,
+    };
+    let Done::Listed { result, .. } = task(&root, None).list(&fs, panel, request).await else {
+        panic!("expected a listing");
+    };
+    let this = result.unwrap().this.unwrap();
+    assert_eq!(
+        (this.name.as_slice(), this.metadata.kind),
+        (&b"dir"[..], FileKind::Dir)
+    );
+}
+
+#[tokio::test]
 async fn a_local_listing_comes_with_the_names_of_its_owners() {
     use std::collections::BTreeSet;
 

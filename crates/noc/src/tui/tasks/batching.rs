@@ -206,20 +206,21 @@ pub(super) async fn forward<P>(
                 target_metadata,
                 free,
                 reply,
-            }) => {
-                let taken = TakenName {
+            }) => JobEvent::Exists {
+                at,
+                taken: Box::new(TakenName {
                     source: location(source),
                     target: location(target),
                     source_metadata,
                     target_metadata,
                     free,
                     reply,
-                };
-                JobEvent::Exists {
-                    at,
-                    taken: Box::new(taken),
-                }
-            }
+                }),
+            },
+            Some(Event::Placed { source, target }) => JobEvent::Placed {
+                source: location(source),
+                target: location(target),
+            },
         };
         send(&mut waiting, at);
         let _ = done.send(Done::Job { id, event });

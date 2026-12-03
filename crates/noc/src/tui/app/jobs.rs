@@ -13,7 +13,7 @@ use crate::tui::describe::Reason;
 use crate::tui::dialog::{Button, Dialog, Problem};
 use crate::tui::jobs::{JobsEvent, Row};
 use crate::tui::keymap::{Resolved, Typed};
-use crate::tui::panel::{child, location_text};
+use crate::tui::panel::{Destination, Panel, child, location_text};
 use crate::tui::progress::Found;
 use crate::tui::tasks::{HostHandle, HostLink, JobEvent, Relink};
 use crate::tui::window::Tone;
@@ -158,10 +158,10 @@ impl App {
     }
 
     /// Asks before F8 deletes the marked entries of the active panel, or the one under the
-    /// cursor, in red with Yes as the default, as mc does.
+    /// cursor, or on `..` its directory, in red with Yes as the default, as mc does.
     pub(super) fn ask_delete(&mut self) {
         let panel = self.panel(self.active);
-        let chosen = panel.chosen();
+        let (dir, chosen) = panel.chosen();
         let message = match chosen.as_slice() {
             [] => return,
             [entry] => {
@@ -178,7 +178,6 @@ impl App {
             }
         };
         let names = chosen.iter().map(|entry| entry.name.clone()).collect();
-        let dir = panel.location().clone();
         let buttons = vec![Button::Yes, Button::No];
         let dialog = Dialog::question(&fl!("delete-title"), &message, buttons, 0, Tone::Warning);
         self.dialogs.push_back(Open {
@@ -197,12 +196,13 @@ impl App {
             self.show_not_connected(fl!("delete-error"), &dir, again);
             return Vec::new();
         };
-        let targets = names.iter().map(|name| child(&dir, name)).collect();
+        let targets: Vec<Location> = names.iter().map(|name| child(&dir, name)).collect();
         let noted = self.note(&dir);
         self.last_job += 1;
         let id = self.last_job;
         let cancel = CancellationToken::new();
-        let job = Job::new(id, JobKind::Delete, vec![dir], cancel.clone());
+        let job = Job::new(id, JobKind::Delete, vec![dir], cancel.clone())
+            .followed(self.shown_among(&targets));
         let effect = Effect::Delete {
             id,
             targets,
@@ -212,6 +212,39 @@ impl App {
         };
         let mut effects = self.launch(job, effect);
         effects.extend(noted);
+        effects
+    }
+
+    /// Those of `sources` that panels show, shown or hidden: a job that moves or deletes them
+    /// takes those panels along.
+    pub(super) fn shown_among(&self, sources: &[Location]) -> Vec<Location> {
+        let mut shown: Vec<Location> = Vec::new();
+        for id in self.panel_ids() {
+            if let Some(location) = self.panel_of(id).map(Panel::location)
+                && sources.contains(location)
+                && !shown.contains(location)
+            {
+                shown.push(location.clone());
+            }
+        }
+        shown
+    }
+
+    /// Takes the panels that show `source`, which a job moved or deleted, along: to where a move
+    /// `placed` it, or else up past it once a reading finds it gone.
+    fn take_along(&mut self, source: &Location, placed: Option<&Location>) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        for id in self.panel_ids() {
+            let Some(panel) = self.panel_of(id).filter(|panel| panel.location() == source) else {
+                continue;
+            };
+            let destination = placed.map_or_else(|| panel.here(), |to| Destination::to(to.clone()));
+            effects.extend(if placed.is_some() {
+                self.go(id, destination)
+            } else {
+                self.climb(id, destination)
+            });
+        }
         effects
     }
 
@@ -305,6 +338,11 @@ impl App {
                 job.view.ask(at);
                 self.ask_conflict(id, *taken);
             }
+            JobEvent::Placed { source, target } => {
+                if let Some((_, placed)) = job.followed.iter_mut().find(|(at, _)| *at == source) {
+                    *placed = Some(target);
+                }
+            }
             JobEvent::Failed {
                 at,
                 path,
@@ -340,6 +378,9 @@ impl App {
                     let mut effects = job
                         .then
                         .map_or_else(Vec::new, |then| self.follow_up(then, complete));
+                    for (source, placed) in job.followed {
+                        effects.extend(self.take_along(&source, placed.as_ref()));
+                    }
                     for (index, dir) in job.changes.iter().enumerate() {
                         if !job.changes[..index].contains(dir) {
                             effects.extend(self.reload(dir));

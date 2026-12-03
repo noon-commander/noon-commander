@@ -136,6 +136,7 @@ fn hosts_open_their_home_directory_and_lead_up_to_slash() {
     let reply = Listed {
         location: home.clone(),
         listing: Listing::Dir(Vec::new()),
+        this: None,
         space: None,
         owners: Names::default(),
     };

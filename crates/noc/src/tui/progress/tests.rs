@@ -517,7 +517,8 @@ fn a_delete_counts_bytes_but_goes_by_its_entries() {
     );
     assert!((view.ratio() - 0.25).abs() < f64::EPSILON);
     assert!(!view.moves_data(), "no time left in the list of jobs");
-    assert_eq!(view.summary(start + secs(10)).left, "");
+    let summary = view.summary(start + secs(10));
+    assert_eq!((summary.speed.as_str(), summary.left.as_str()), ("", ""));
 }
 
 #[test]
@@ -541,7 +542,10 @@ fn a_copy_shows_its_time_speed_and_time_left() {
     }
     insta::assert_snapshot!(draw_at(&mut view, start + secs(10)));
     let summary = view.summary(start + secs(10));
-    assert_eq!(summary.left, "ETA 0:40");
+    assert_eq!(
+        (summary.speed.as_str(), summary.left.as_str()),
+        ("2.0M/s", "ETA 0:40")
+    );
 }
 
 #[test]
@@ -1125,7 +1129,8 @@ fn while_no_data_moves_the_speed_stays_then_both_are_unknown_and_it_goes_on_from
     let text = draw_at(&mut view, start + secs(15));
     assert!(text.contains("║ Time 0:15 "), "{text}");
     assert!(text.contains("        -      -:-- ║"), "{text}");
-    assert_eq!(view.summary(start + secs(15)).left, "");
+    let summary = view.summary(start + secs(15));
+    assert_eq!((summary.speed.as_str(), summary.left.as_str()), ("", ""));
     // Once data moves again, half a minute later, the speed goes on from about where it was,
     // as the time it stood still is not in it: not a 26th of it.
     for second in 35..=36 {

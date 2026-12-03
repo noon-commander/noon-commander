@@ -986,12 +986,12 @@ impl Look {
     /// Only what the row of the job in the list of jobs shows.
     pub(crate) fn row(self) -> RowLook {
         let awaits = self.awaits();
-        let (phase, left, current) = match self.stage {
+        let (phase, pace, current) = match self.stage {
             Seen::Waiting => (Phase::Waiting, None, String::new()),
             Seen::Scanning { .. } => (Phase::Counting, None, String::new()),
             Seen::Working { percent, data, .. } => (
                 Phase::Working { percent },
-                data.and_then(|data| data.pace).and_then(|pace| pace.left),
+                data.and_then(|data| data.pace),
                 self.from,
             ),
         };
@@ -999,7 +999,8 @@ impl Look {
             aborting: self.aborting,
             awaits,
             phase,
-            left,
+            speed: pace.and_then(|pace| pace.speed).map(Size::of_speed),
+            left: pace.and_then(|pace| pace.left),
             current,
         }
     }
@@ -1012,7 +1013,8 @@ pub(crate) struct RowLook {
     aborting: bool,
     awaits: Option<Awaits>,
     phase: Phase,
-    /// The time left, for jobs that move data, once it is known.
+    /// The speed, in bytes a second, and the time left, for jobs that move data, once known.
+    speed: Option<Size>,
     left: Option<Duration>,
     /// The entry at hand, while it works.
     current: String,
@@ -1095,6 +1097,17 @@ impl Pace {
 struct Size(u64);
 
 impl Size {
+    /// A speed in bytes a second, in whole bytes, which is all it shows.
+    fn of_speed(speed: f64) -> Self {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a speed is never below nothing, nor near 2^64 bytes a second"
+        )]
+        let bytes = speed.round() as u64;
+        Self(bytes)
+    }
+
     fn key(self) -> (usize, usize, u64) {
         #[expect(
             clippy::cast_precision_loss,
@@ -1109,6 +1122,8 @@ impl PartialEq for Size {
         self.key() == other.key()
     }
 }
+
+impl Eq for Size {}
 
 /// How the state of a job in the list of jobs stands out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1127,7 +1142,9 @@ pub(crate) struct Summary {
     /// In a word or a percentage.
     pub(crate) state: String,
     pub(crate) shade: Shade,
-    /// The time left, for jobs that move data, once it is known; otherwise empty.
+    /// The speed and the time left, for jobs that move data, each once it is known; otherwise
+    /// empty.
+    pub(crate) speed: String,
     pub(crate) left: String,
     /// The entry at hand.
     pub(crate) current: String,
@@ -1669,19 +1686,22 @@ impl JobView {
                 (fl!("jobs-state-percent", percent = percent), Shade::Plain)
             }
         };
+        let speed =
+            (row.speed).map_or_default(|speed| fl!("jobs-speed", size = short_size(speed.0)));
         let left = row
             .left
             .map_or_default(|left| fl!("jobs-left", left = duration(left)));
         Summary {
             state,
             shade,
+            speed,
             left,
             current: row.current,
         }
     }
 
-    /// Whether it moves data, so that its row in the list of jobs shows the time left, which
-    /// changes as time passes.
+    /// Whether it moves data, so that its row in the list of jobs shows the speed and the time
+    /// left, which change as time passes.
     pub(crate) fn moves_data(&self) -> bool {
         matches!(&self.stage, Stage::Working { counts, .. } if self.paced(counts))
     }

@@ -15,6 +15,7 @@ The bytes of a job stand right of its gauge ([ADR 0115](0115-the-bytes-of-a-job-
 - **What is not known**: the speed is `-` and the time left `-:--` until they are, as before ([ADR 0100](0100-the-speed-of-a-job-that-stands-still-is-unknown.md)); a job that has no bytes to tell its pace by, as a move that renames or a copy of empty files, leaves the room blank. A delete, which goes by its entries ([ADR 0109](0109-a-delete-counts-bytes-but-goes-by-its-entries.md)), has neither column, and its bar is as long as before.
 - **The file at hand too**, after its bytes, in the same columns: its speed over the last five seconds of the work on it, as the job's, which starts over with each file and with a retry, and its time left, what is left of it at that speed, counted down a second each second as the job's is ([ADR 0050](0050-time-left-of-a-job.md)). Both are unknown in its first second, so that a small file shows neither, and while the job stands still; an empty file, a directory, and a symlink, which have no data to move, leave the room blank.
 - As the bytes, they show only at work, and a pause leaves them faint.
+- **The list of jobs** (`f j`) says the speed of a job that moves data too, between how far it is and its time left, in the order of its window: `37%  2.0M/s     ETA 1:30`. There the time left keeps its word, as nothing else in the row says what it is; the column of the speed is as wide as the widest, and blank until the speed is known, as that of the time left is, so a job that counts shows its row as before.
 
 ## Consequences
 

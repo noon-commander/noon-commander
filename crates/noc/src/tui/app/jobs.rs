@@ -124,6 +124,7 @@ impl App {
                     title: job.view.title().to_owned(),
                     state: summary.state,
                     shade: summary.shade,
+                    speed: summary.speed,
                     left: summary.left,
                     current: summary.current,
                     pause: job.view.pause_button(),

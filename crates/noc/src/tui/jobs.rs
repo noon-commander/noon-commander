@@ -20,7 +20,7 @@ use super::window::{Colors, Tone};
 use crate::i18n::fl;
 
 /// Columns for what a job does, how far it is, and the time it has left, unless the words in
-/// them need more.
+/// them need more; that of its speed is as wide as the widest.
 const TITLE: usize = 8;
 const STATE: usize = 9;
 const LEFT: usize = 12;
@@ -35,6 +35,8 @@ pub(crate) struct Row {
     pub(crate) state: String,
     /// How `state` stands out.
     pub(crate) shade: Shade,
+    /// How fast it goes, such as `2.0M/s`, or empty.
+    pub(crate) speed: String,
     /// The time it has left, such as `ETA 1:30`, or empty.
     pub(crate) left: String,
     /// The entry at hand.
@@ -220,13 +222,18 @@ impl JobsList {
             message: rows.is_empty().then(|| fl!("jobs-none")),
             ..Body::default()
         };
-        let widths = rows.iter().fold((TITLE, STATE, LEFT), |widths, row| {
-            (
-                widths.0.max(cells::width(&row.title)),
-                widths.1.max(cells::width(&row.state)),
-                widths.2.max(cells::width(&row.left)),
-            )
-        });
+        let widest = cells::short_size_width(&noc_locale::current());
+        let speed = cells::width(&fl!("jobs-speed", size = "0".repeat(widest)));
+        let widths = rows
+            .iter()
+            .fold((TITLE, STATE, speed, LEFT), |widths, row| {
+                (
+                    widths.0.max(cells::width(&row.title)),
+                    widths.1.max(cells::width(&row.state)),
+                    widths.2.max(cells::width(&row.speed)),
+                    widths.3.max(cells::width(&row.left)),
+                )
+            });
         let marks = theme.glyphs.marks;
         self.dialog
             .render_picker(frame, area, theme, body, &mut |shown| {
@@ -235,7 +242,7 @@ impl JobsList {
                 } else {
                     colors.body_styles()
                 };
-                let (title, state, left) = widths;
+                let (title, state, speed, left) = widths;
                 let row = &rows[shown.index];
                 let gap = |cells: usize| Span::styled(" ".repeat(cells), styles.0);
                 let mut spans = cells::fit(&row.title, title, Align::Left, styles, marks);
@@ -255,9 +262,11 @@ impl JobsList {
                     marks,
                 ));
                 spans.push(gap(1));
+                spans.extend(cells::fit(&row.speed, speed, Align::Right, styles, marks));
+                spans.push(gap(1));
                 spans.extend(cells::fit(&row.left, left, Align::Right, styles, marks));
                 spans.push(gap(2));
-                let room = shown.width.saturating_sub(title + state + left + 4);
+                let room = shown.width.saturating_sub(title + state + speed + left + 5);
                 spans.extend(cells::fit(&row.current, room, Align::Left, styles, marks));
                 Line::from(cells::fit_spans(spans, shown.width, styles, marks)).style(styles.0)
             });
@@ -279,6 +288,11 @@ mod tests {
                 title: "Copy".to_owned(),
                 state: format!("{id}0%"),
                 shade: Shade::Plain,
+                speed: if id == 1 {
+                    "2.0M/s".to_owned()
+                } else {
+                    String::new()
+                },
                 left: if id == 1 {
                     "ETA 1:30".to_owned()
                 } else {

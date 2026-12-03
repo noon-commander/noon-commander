@@ -1267,6 +1267,9 @@ jobs-state-away = offline
 # A job on a host whose SFTP server has sent nothing for a few seconds while requests wait.
 jobs-state-quiet = no answer
 jobs-state-percent = { $percent }%
+# The speed of a job that moves data, in a column before its time left, once it is known: the
+# size with its unit, such as 1.5M.
+jobs-speed = { $size }/s
 # The time left of a job that moves data, in a column of 12, once it is known.
 jobs-left = ETA { $left }
 # The button that sends the job behind the panels, where it goes on.

@@ -378,7 +378,8 @@ pub(crate) struct Tasks {
     /// Debug builds only: how long the answer of every volume is held back (`--slow-volumes`).
     #[cfg(debug_assertions)]
     slow_volumes: Option<Duration>,
-    /// Debug builds only: how long every job waits before each step (`--slow-jobs`).
+    /// Debug builds only: how long every job waits before each step, and the viewer after each
+    /// chunk it reads (`--slow-jobs`).
     #[cfg(debug_assertions)]
     slow_jobs: Option<Duration>,
 }
@@ -428,7 +429,8 @@ impl Tasks {
         self.slow_volumes = delay;
     }
 
-    /// Debug builds only: holds every job by `delay` before each step (`--slow-jobs`).
+    /// Debug builds only: holds every job by `delay` before each step, and the viewer after
+    /// each chunk it reads (`--slow-jobs`).
     #[cfg(debug_assertions)]
     pub(crate) fn slow_jobs(&mut self, delay: Option<Duration>) {
         self.slow_jobs = delay;
@@ -921,7 +923,8 @@ impl Tasks {
     }
 
     /// Reads a part of a file for the viewer, reporting how far it is at most every
-    /// [`FIND_REPORTS`].
+    /// [`FIND_REPORTS`]; in debug builds it waits after each chunk as long as a job waits
+    /// before each step (`--slow-jobs`).
     fn read(&self, request: ReadRequest) {
         let ReadRequest {
             id,
@@ -932,19 +935,37 @@ impl Tasks {
             cancel,
         } = request;
         let done = self.done.clone();
+        #[cfg(debug_assertions)]
+        let slow = self.slow_jobs;
         tokio::spawn(async move {
             let mut sent: Option<Instant> = None;
             let report = |progress: Progress| {
-                if stop.is_cancelled() {
-                    return ControlFlow::Break(());
+                let flow = if stop.is_cancelled() {
+                    ControlFlow::Break(())
+                } else {
+                    // The last report always goes, so that the gauge ends full.
+                    let last = progress.read >= progress.total;
+                    if last || sent.is_none_or(|sent| sent.elapsed() >= FIND_REPORTS) {
+                        sent = Some(Instant::now());
+                        let _ = done.send(Done::ReadProgress { id, progress });
+                    }
+                    ControlFlow::Continue(())
+                };
+                // Owned: a future that borrows the task's locals cannot be shown to be `Send`.
+                #[cfg(debug_assertions)]
+                let stop = stop.clone();
+                async move {
+                    #[cfg(debug_assertions)]
+                    if flow.is_continue()
+                        && let Some(pace) = slow
+                    {
+                        tokio::select! {
+                            () = tokio::time::sleep(pace) => {}
+                            () = stop.cancelled() => return ControlFlow::Break(()),
+                        }
+                    }
+                    flow
                 }
-                // The last report always goes, so that the gauge ends full.
-                let last = progress.read >= progress.total;
-                if last || sent.is_none_or(|sent| sent.elapsed() >= FIND_REPORTS) {
-                    sent = Some(Instant::now());
-                    let _ = done.send(Done::ReadProgress { id, progress });
-                }
-                ControlFlow::Continue(())
             };
             let result = tokio::select! {
                 result = read(location, host, want, report) => result,
@@ -1286,11 +1307,11 @@ pub(crate) async fn remote_command(
 }
 
 /// The part `want` of the file at `location`; `report` hears how far it is.
-async fn read(
+async fn read<F: Future<Output = ControlFlow<()>>>(
     location: Location,
     host: Option<HostHandle>,
     want: Want,
-    report: impl FnMut(Progress) -> ControlFlow<()>,
+    report: impl FnMut(Progress) -> F,
 ) -> Result<Part, Reason> {
     let result = match (location, share(host).await) {
         (Location::Local(path), _) => read_part(&LocalFs, &path, want, report).await,

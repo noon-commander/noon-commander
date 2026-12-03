@@ -114,9 +114,9 @@ impl Part {
 }
 
 /// Reads the part of the file at `path` that `want` asks for, and asks the file system for no
-/// byte more. `report` hears how far it is after each chunk, and stops the reading when it
-/// breaks: the part is then what was read, cut as a new part is. Its lines are made on a
-/// thread for blocking work.
+/// byte more. `report` hears how far it is after each chunk, holds the reading while it waits,
+/// and stops it when it breaks: the part is then what was read, cut as a new part is. Its lines
+/// are made on a thread for blocking work.
 ///
 /// Cancel-safe: dropping the future closes the file; lines being made are thrown away.
 ///
@@ -124,11 +124,11 @@ impl Part {
 ///
 /// The [`VfsError`] of `vfs` if it fails to tell of `path`, to open it, or to read it;
 /// [`VfsError::Io`] if the thread that makes the lines fails.
-pub async fn read_part<V: Vfs>(
+pub async fn read_part<V: Vfs, F: Future<Output = ControlFlow<()>>>(
     vfs: &V,
     path: &V::Path,
     want: Want,
-    mut report: impl FnMut(Progress) -> ControlFlow<()>,
+    mut report: impl FnMut(Progress) -> F,
 ) -> Result<Part, VfsError> {
     let start = start_of(want);
     let before = usize::try_from(want.offset - start).unwrap_or(usize::MAX);
@@ -178,7 +178,7 @@ pub async fn read_part<V: Vfs>(
         bytes.extend_from_slice(&chunk);
         feed = feed || bytes.get(known..).is_some_and(|new| new.contains(&b'\n'));
         let read = u64::try_from(bytes.len()).unwrap_or(u64::MAX).min(total);
-        if report(Progress { read, total, size }).is_break() {
+        if report(Progress { read, total, size }).await.is_break() {
             stopped = wanted(bytes.len(), feed);
             break;
         }
@@ -364,9 +364,11 @@ mod tests {
     }
 
     async fn read(path: &std::path::PathBuf, want: Want) -> Part {
-        read_part(&LocalFs, path, want, |_| ControlFlow::Continue(()))
-            .await
-            .unwrap()
+        read_part(&LocalFs, path, want, |_| async {
+            ControlFlow::Continue(())
+        })
+        .await
+        .unwrap()
     }
 
     #[tokio::test]
@@ -455,7 +457,7 @@ mod tests {
         std::fs::write(&path, b"one\ntwo\nabcdefghijklmnop\nend\n").unwrap();
         let asked = async |want| {
             let vfs = Asked::default();
-            read_part(&vfs, &path, want, |_| ControlFlow::Continue(()))
+            read_part(&vfs, &path, want, |_| async { ControlFlow::Continue(()) })
                 .await
                 .unwrap();
             vfs.0.into_inner().unwrap()
@@ -565,7 +567,7 @@ mod tests {
         let mut reports = Vec::new();
         let part = read_part(&LocalFs, &path, new(0, 1 << 20), |progress| {
             reports.push(progress);
-            ControlFlow::Break(())
+            async { ControlFlow::Break(()) }
         })
         .await
         .unwrap();
@@ -576,9 +578,12 @@ mod tests {
         assert_eq!(reports[0].size, Some(1_000_000));
 
         assert_matches!(
-            read_part(&LocalFs, &dir.path().join("missing"), new(0, 1), |_| {
-                ControlFlow::Continue(())
-            })
+            read_part(
+                &LocalFs,
+                &dir.path().join("missing"),
+                new(0, 1),
+                |_| async { ControlFlow::Continue(()) }
+            )
             .await,
             Err(VfsError::NotFound(..))
         );

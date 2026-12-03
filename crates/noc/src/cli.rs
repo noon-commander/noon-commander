@@ -33,7 +33,8 @@ pub(crate) struct Cli {
     pub(crate) slow_volumes: Option<Duration>,
 
     /// Debug builds only: hold every copy, move, delete, and checksum by this many seconds before
-    /// each entry it counts or works on and each chunk of data, so its window can be watched.
+    /// each entry it counts or works on and each chunk of data, and the viewer after each chunk
+    /// it reads, so their windows can be watched.
     #[cfg(debug_assertions)]
     #[arg(long, value_name = "SECONDS", value_parser = seconds)]
     pub(crate) slow_jobs: Option<Duration>,

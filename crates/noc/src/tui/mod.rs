@@ -243,7 +243,7 @@ pub(crate) struct DebugOptions {
     /// The answer of every volume in the location menu, as if none answered in time
     /// (`--slow-volumes`).
     pub(crate) slow_volumes: Option<Duration>,
-    /// Each step of a job (`--slow-jobs`).
+    /// Each step of a job, and each chunk the viewer reads (`--slow-jobs`).
     pub(crate) slow_jobs: Option<Duration>,
     /// A window growing or shrinking, from start to end (`--slow-windows`).
     pub(crate) slow_windows: Option<Duration>,

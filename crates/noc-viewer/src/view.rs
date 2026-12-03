@@ -2194,7 +2194,7 @@ mod tests {
             let Some(want) = viewer.want() else {
                 return;
             };
-            let go_on = |_| ControlFlow::Continue(());
+            let go_on = |_| async { ControlFlow::Continue(()) };
             let part = crate::read::read_part(&noc_vfs::LocalFs, path, want, go_on);
             viewer.take(part.await.unwrap());
         }

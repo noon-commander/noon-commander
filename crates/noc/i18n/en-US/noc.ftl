@@ -1229,9 +1229,9 @@ job-away = Waiting for { $host } to connect…
 job-quiet = { $host } has not answered for { $time }
 # The time a job has worked, without the time it waited for answers: M:SS or H:MM:SS.
 job-elapsed = Time { $elapsed }
-# For a job that moves data, after the bytes right of its gauge: its speed, then its time left,
-# as M:SS or H:MM:SS with no word before it, such as 25.0M/100M   2.0M/s   0:40. Each is
-# job-unknown-speed or job-unknown-time until it is known.
+# For a job that moves data, after the bytes right of its gauge, and of the gauge of the file at
+# hand: its speed, then its time left, as M:SS or H:MM:SS with no word before it, such as
+# 25.0M/100M   2.0M/s   0:40. Each is job-unknown-speed or job-unknown-time until it is known.
 job-unknown-time = -:--
 job-unknown-speed = -
 # In place of each of the bytes done and of all after the gauge of a job, -/-, while a move

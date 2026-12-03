@@ -850,6 +850,21 @@ struct Timing {
     speed: Option<f64>,
     /// The time left, counted down as [`count_down`] does.
     left: Option<Duration>,
+    /// Those of the file at hand, with data to move.
+    file: Option<Pace>,
+}
+
+/// The file at hand as the job came to it, or started it over, for its speed and its time left.
+#[derive(Debug)]
+struct FileStart {
+    /// Which it is: the entries done before it, and the time the job had worked when it came to
+    /// it.
+    key: (u64, Duration),
+    /// The bytes of it done by the last report.
+    done: u64,
+    /// Those bytes in the time the job worked, since it came to it, as [`Samples`] of the job
+    /// have its bytes.
+    samples: Samples,
 }
 
 /// The speed and the time left of a job, worked out for one second of its time as it shows.
@@ -862,9 +877,21 @@ struct Held {
     left: Option<Left>,
     /// The time left of an earlier second that `left` counted down from.
     before: Option<(u64, Left)>,
+    /// Those of the file at hand.
+    file: Option<FileHeld>,
     /// A report made well before they were worked out came after, so they are worked out
     /// again.
     late: bool,
+}
+
+/// The speed and the time left of the file at hand, worked out with those of the job.
+#[derive(Debug, Clone, Copy)]
+struct FileHeld {
+    /// Which file they are of, as [`FileStart`] tells it.
+    key: (u64, Duration),
+    speed: Option<f64>,
+    left: Option<Left>,
+    before: Option<(u64, Left)>,
 }
 
 /// The time left of a job in some second, as [`count_down`] works it out.
@@ -905,11 +932,12 @@ pub(crate) struct Look {
 /// The gauge of the file at hand as its window shows it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum FileGauge {
-    /// How far it is, in whole percent, by its bytes done of its size.
+    /// How far it is, in whole percent, by its bytes done of its size, and how fast it goes.
     Data {
         percent: u64,
         done: Size,
         total: Size,
+        pace: Pace,
     },
     /// An empty file: no data to move, of a size known.
     Empty,
@@ -1045,11 +1073,21 @@ enum Measure {
     Entries,
 }
 
-/// How fast a job goes, and the time left, once known.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// How fast a job or its file at hand goes, and the time left, once known.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Pace {
     speed: Option<f64>,
     left: Option<Duration>,
+}
+
+impl Pace {
+    /// With its time left in the whole seconds it reads.
+    fn as_read(self) -> Self {
+        Self {
+            left: (self.left).map(|left| Duration::from_secs(whole_seconds(left))),
+            ..self
+        }
+    }
 }
 
 /// A size in bytes, equal to another that reads the same.
@@ -1126,6 +1164,8 @@ pub(crate) struct JobView {
     files: bool,
     clock: Stopwatch,
     samples: Samples,
+    /// The file at hand, with data to move.
+    file_start: Option<FileStart>,
     forecast: Forecast,
     /// The speed and the time left change with the second that the time shows, rather than
     /// with every frame.
@@ -1166,6 +1206,7 @@ impl JobView {
             files: false,
             clock: Stopwatch::default(),
             samples: Samples::default(),
+            file_start: None,
             forecast: Forecast::default(),
             held: Cell::default(),
             dialog,
@@ -1234,6 +1275,7 @@ impl JobView {
         if matches!(self.stage, Stage::Working { .. }) {
             self.clock.stop(now);
             self.samples = Samples::default();
+            self.file_start = None;
             self.forecast = Forecast::default();
             self.held.set(None);
         }
@@ -1277,6 +1319,28 @@ impl JobView {
         // was, rather than from what the stall left of it.
         let worked = self.forecast.worked(at);
         self.samples.note(worked, counts.bytes_copied);
+        self.note_file(counts, at, worked);
+    }
+
+    /// The file at hand had `counts` behind it once the job had worked `at`, `worked` as its
+    /// pace counts it. One it came to, or started over as a retry does, starts its speed over.
+    fn note_file(&mut self, counts: Counts, at: Duration, worked: Duration) {
+        let Some(file) = counts.file else {
+            self.file_start = None;
+            return;
+        };
+        let same = (self.file_start.as_ref())
+            .is_some_and(|start| start.key.0 == counts.done && file.done >= start.done);
+        let start = match &mut self.file_start {
+            Some(start) if same => start,
+            start => start.insert(FileStart {
+                key: (counts.done, at),
+                done: file.done,
+                samples: Samples::default(),
+            }),
+        };
+        start.done = file.done;
+        start.samples.note(worked, file.done);
     }
 
     /// The job asked a question at `now` and waits for the answer: its clock stands, however
@@ -1397,8 +1461,16 @@ impl JobView {
     fn timing_of(&self, counts: &Counts, now: Instant) -> Timing {
         let elapsed = self.clock.elapsed(now);
         let second = whole_seconds(elapsed);
+        // Those of a file the job has left are no file's at hand.
+        let file = self.file_start.as_ref().map(|start| start.key);
         let held = match self.held.get() {
-            Some(held) if held.second == second && !held.late => held,
+            Some(held)
+                if held.second == second
+                    && !held.late
+                    && held.file.map(|file| file.key) == file =>
+            {
+                held
+            }
             _ => {
                 let held = self.measure(counts, elapsed, second);
                 self.held.set(Some(held));
@@ -1409,6 +1481,10 @@ impl JobView {
             elapsed,
             speed: held.speed,
             left: held.left.map(|left| left.shown),
+            file: held.file.map(|file| Pace {
+                speed: file.speed,
+                left: file.left.map(|left| left.shown),
+            }),
         }
     }
 
@@ -1419,6 +1495,7 @@ impl JobView {
             Stage::Scanning(found) => found.setbacks,
             Stage::Working { counts, .. } => counts.setbacks,
         };
+        let mut file_pace = None;
         let stage = match &self.stage {
             Stage::Waiting => Seen::Waiting,
             &Stage::Scanning(found) => Seen::Scanning {
@@ -1428,13 +1505,14 @@ impl JobView {
             },
             Stage::Working { counts, .. } => {
                 let timing = self.timing_of(counts, now);
-                let pace = self.paced(counts).then_some(Pace {
-                    speed: timing.speed,
-                    // As it reads.
-                    left: timing
-                        .left
-                        .map(|left| Duration::from_secs(whole_seconds(left))),
-                });
+                file_pace = timing.file.map(Pace::as_read);
+                let pace = self.paced(counts).then_some(
+                    Pace {
+                        speed: timing.speed,
+                        left: timing.left,
+                    }
+                    .as_read(),
+                );
                 let data = (counts.bytes_total > 0).then_some(Data {
                     done: Size(counts.bytes_done),
                     total: Size(counts.bytes_total),
@@ -1474,6 +1552,7 @@ impl JobView {
                     percent: percent(ratio(file.done, file.total)),
                     done: Size(file.done),
                     total: Size(file.total),
+                    pace: file_pace.unwrap_or_default(),
                 },
                 Some(_) => FileGauge::Empty,
                 None => FileGauge::Idle,
@@ -1533,8 +1612,44 @@ impl JobView {
             speed,
             left,
             before,
+            file: self.measure_file(counts, elapsed, second),
             late: false,
         }
+    }
+
+    /// The speed and the time left of the file at hand after `elapsed` of work, in its `second`,
+    /// with `counts` behind the job, as [`measure`](Self::measure) works out those of the job:
+    /// its speed over the last [`RECENT`] of the work on it, once it has [`SETTLED`]; its time
+    /// left, what is left of it at that speed, counted down from that of an earlier second.
+    fn measure_file(&self, counts: &Counts, elapsed: Duration, second: u64) -> Option<FileHeld> {
+        let start = self.file_start.as_ref()?;
+        let held = self.held.get();
+        let before = match held.and_then(|held| held.file.map(|file| (held.second, file))) {
+            Some((then, file)) if file.key == start.key && then == second => file.before,
+            Some((then, file)) if file.key == start.key => file.left.map(|left| (then, left)),
+            _ => None,
+        };
+        let settled = elapsed.saturating_sub(start.key.1) >= SETTLED;
+        let speed = if self.paced(counts) && settled {
+            let reported = self.forecast.seen.unwrap_or(elapsed);
+            (start.samples)
+                .speed(self.forecast.worked(reported), start.done)
+                .filter(|_| self.quiet.is_none() && !self.forecast.stands(elapsed))
+        } else {
+            None
+        };
+        let left = (speed.filter(|&speed| speed > 0.0))
+            .zip(counts.file)
+            .map(|(speed, file)| {
+                let forecast = seconds(float(file.total.saturating_sub(file.done)) / speed);
+                count_down(before, second, forecast)
+            });
+        Some(FileHeld {
+            key: start.key,
+            speed,
+            left,
+            before,
+        })
     }
 
     /// What the job does, such as `Copy`.
@@ -1682,7 +1797,8 @@ const NO_ROW: Text = Text::Wrap(String::new());
 /// still, faint. At work, the bytes of each, done of all, follow its percentage: those of the
 /// job, of nothing for a job of empty files, unknown while a move renames what it was given; of
 /// the file, of nothing for an empty one, and none for a directory or a symlink. For a job that
-/// goes by its bytes, its speed and its time left follow its bytes.
+/// goes by its bytes, the speed and the time left of each follow its bytes, a file's as it has
+/// data to move.
 fn gauges(look: &Look) -> (Text, Text) {
     let Seen::Working {
         percent,
@@ -1708,7 +1824,11 @@ fn gauges(look: &Look) -> (Text, Text) {
     };
     let [mut file_after, mut job_after] = amounts([file, Some(job)]);
     if look.measure == Measure::Bytes {
-        let [file_pace, job_pace] = paces([None, data.and_then(|data| data.pace)]);
+        let file = match look.file {
+            Some(FileGauge::Data { pace, .. }) => Some(pace),
+            Some(FileGauge::Empty | FileGauge::Idle) | None => None,
+        };
+        let [file_pace, job_pace] = paces([file, data.and_then(|data| data.pace)]);
         file_after.push_str(&file_pace);
         job_after.push_str(&job_pace);
     }

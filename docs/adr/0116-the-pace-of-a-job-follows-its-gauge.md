@@ -13,8 +13,10 @@ The bytes of a job stand right of its gauge ([ADR 0115](0115-the-bytes-of-a-job-
 - **No word before the time left**: where it stands says what it is, as the speed says by its `/s`; the time the job has worked is on its own line, with its word. The room it saves goes to the bars.
 - **Columns of fixed room**: each is right-aligned in room for the widest, a speed of the widest size, `1023B/s`, and a time left under a hundred hours, `99:59:59`, so that the bars keep their length as the job goes on; a longer time left takes a cell of the bar.
 - **What is not known**: the speed is `-` and the time left `-:--` until they are, as before ([ADR 0100](0100-the-speed-of-a-job-that-stands-still-is-unknown.md)); a job that has no bytes to tell its pace by, as a move that renames or a copy of empty files, leaves the room blank. A delete, which goes by its entries ([ADR 0109](0109-a-delete-counts-bytes-but-goes-by-its-entries.md)), has neither column, and its bar is as long as before.
+- **The file at hand too**, after its bytes, in the same columns: its speed over the last five seconds of the work on it, as the job's, which starts over with each file and with a retry, and its time left, what is left of it at that speed, counted down a second each second as the job's is ([ADR 0050](0050-time-left-of-a-job.md)). Both are unknown in its first second, so that a small file shows neither, and while the job stands still; an empty file, a directory, and a symlink, which have no data to move, leave the room blank.
 - As the bytes, they show only at work, and a pause leaves them faint.
 
 ## Consequences
 
 - The bars of a job that goes by its bytes are shorter by the room of both columns, 19 cells with the formats of ISO: 35 cells in a terminal 80 wide.
+- Over a file that takes longer than five seconds, the speed of the file and that of the job are the same, as the job moves one file at a time; they part as a file starts, where that of the job still takes in the files before it.

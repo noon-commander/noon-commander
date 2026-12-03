@@ -418,7 +418,10 @@ fn the_bytes_follow_the_gauges_with_their_slashes_in_a_column() {
         "{text}"
     );
     let text = at(&mut view, file(0, 0));
-    assert!(text.contains("▒           0B/  0B "), "{text}");
+    assert!(
+        text.contains("▒           0B/  0B                    ║"),
+        "no pace: {text}"
+    );
     assert!(
         columns(&text).iter().all(|&(_, bar)| bar == job_bar),
         "{text}"
@@ -578,6 +581,64 @@ fn the_speed_and_the_time_left_follow_the_bytes_in_columns_of_their_own() {
     );
     assert_eq!(known_bar, bar, "{unknown}\n{known}");
     assert!(text.contains("║ Time 0:30 "), "{text}");
+}
+
+#[test]
+fn the_file_at_hand_has_a_speed_and_a_time_left_of_its_own() {
+    let start = Instant::now();
+    let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
+    // The `entry`th of three files of 40 MiB, `done` MiB into it, `copied` MiB moved in all,
+    // at `millis`; then the rows of the gauges, the file's first.
+    let at = |view: &mut JobView, (entry, done, copied): (u64, u64, u64), millis: u64| {
+        let counts = Counts {
+            done: entry,
+            total: 3,
+            dirs: Some(Tally::default()),
+            bytes_done: (entry * 40 + done) * MIB,
+            bytes_total: 120 * MIB,
+            bytes_copied: copied * MIB,
+            file: Some(Tally {
+                done: done * MIB,
+                total: 40 * MIB,
+            }),
+            ..Counts::default()
+        };
+        let now = start + Duration::from_millis(millis);
+        view.working("a".to_owned(), None, counts, now);
+        let text = draw_in(15, view, now);
+        let rows: Vec<String> = (text.lines())
+            .filter(|line| line.contains('░'))
+            .map(str::to_owned)
+            .collect();
+        rows
+    };
+    let rows = at(&mut view, (0, 0, 0), 0);
+    assert!(rows[0].contains("        -      -:-- ║"), "{rows:#?}");
+    // 2 MiB a second: what is left of the file at that speed.
+    for second in 1..=10 {
+        at(&mut view, (0, 2 * second, 2 * second), second * 1000);
+    }
+    let rows = at(&mut view, (0, 20, 20), 10_000);
+    assert!(rows[0].ends_with("   2.0M/s      0:10 ║  \""), "{rows:#?}");
+    let slash = |row: &String| row.find("/s");
+    assert_eq!(slash(&rows[0]), slash(&rows[1]), "{rows:#?}");
+    // The next file starts its speed over, at 4 MiB a second, while the job's goes on.
+    for second in 11..=20 {
+        at(&mut view, (0, 2 * second, 2 * second), second * 1000);
+    }
+    let rows = at(&mut view, (1, 0, 40), 20_000);
+    assert!(rows[0].contains("        -      -:-- ║"), "{rows:#?}");
+    assert!(rows[1].contains("   2.0M/s "), "{rows:#?}");
+    for second in 21..=23 {
+        let done = 4 * (second - 20);
+        at(&mut view, (1, done, 40 + done), second * 1000);
+    }
+    let rows = at(&mut view, (1, 12, 52), 23_000);
+    assert!(rows[0].ends_with("   4.0M/s      0:07 ║  \""), "{rows:#?}");
+    assert!(rows[1].contains("   3.2M/s "), "{rows:#?}");
+    // A retry takes it back to its start: its speed starts over too.
+    let rows = at(&mut view, (1, 0, 52), 23_200);
+    assert!(rows[0].contains("        -      -:-- ║"), "{rows:#?}");
 }
 
 #[test]

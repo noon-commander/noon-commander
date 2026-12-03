@@ -123,7 +123,6 @@ fn found(items: u64) -> Found {
 
 /// A copy of 100 MiB, with `done` and `copied` MiB of it.
 fn copying(done: u64, copied: u64) -> Counts {
-    const MIB: u64 = 1024 * 1024;
     Counts {
         done: 1,
         total: 2,
@@ -182,7 +181,12 @@ fn shows_counting_then_progress() {
         },
         start,
     );
-    assert!(draw(&mut view).contains("║ 3/12 "));
+    let text = draw(&mut view);
+    assert!(text.contains("║ 3/12 "), "{text}");
+    assert!(
+        text.contains(" 25%          -/- ║"),
+        "bytes not known yet: {text}"
+    );
 
     // With bytes, the gauge of a job that goes by them follows them.
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
@@ -197,8 +201,8 @@ fn shows_counting_then_progress() {
     };
     view.working("big".to_owned(), None, counts, start);
     let text = draw(&mut view);
-    assert!(text.contains("║ Files 1/2   1.5K/2.0K "), "{text}");
-    assert!(text.contains(" 75%"), "{text}");
+    assert!(text.contains("║ Files 1/2 "), "{text}");
+    assert!(text.contains(" 75%    1.5K/2.0K ║"), "{text}");
 
     view.abort();
     assert!(draw(&mut view).contains("Aborting"));
@@ -239,7 +243,10 @@ fn a_copy_shows_where_each_entry_goes() {
     let current = "/home/u/photos/2024/IMG_0001.jpg".to_owned();
     let target = "nas:/backup/2024/IMG_0001_2.jpg".to_owned();
     let counts = Counts {
-        file: Some(Tally { done: 3, total: 4 }),
+        file: Some(Tally {
+            done: 3 * MIB,
+            total: 4 * MIB,
+        }),
         ..copying(25, 25)
     };
     view.working(current, Some(target), counts, start);
@@ -257,12 +264,17 @@ fn the_file_at_hand_has_a_gauge_of_its_own_among_more_files() {
         file,
         ..copying(25, 25)
     };
-    let file = |done, total| Some(Tally { done, total });
+    let file = |done: u64, total: u64| {
+        Some(Tally {
+            done: done * MIB,
+            total: total * MIB,
+        })
+    };
     // The rows of gauges that show how far they are, and of those with nothing to measure.
     let gauges = |view: &mut JobView| {
         let text = draw_in(15, view, at);
-        let rows = |part: &str| text.lines().filter(|line| line.contains(part)).count();
-        (rows("% ║"), rows("║ ▒"))
+        let rows = |part: char| text.lines().filter(|line| line.contains(part)).count();
+        (rows('░'), rows('▒'))
     };
     // Whether the gauge of the job comes right under `target`, alone, with no row left for the
     // file.
@@ -272,7 +284,7 @@ fn the_file_at_hand_has_a_gauge_of_its_own_among_more_files() {
         let row = lines
             .iter()
             .position(|line| line.contains(&format!("║ {target} ")));
-        let gauge = row.is_some_and(|row| lines[row + 1].contains("% ║"));
+        let gauge = row.is_some_and(|row| lines[row + 1].contains('░'));
         gauge && gauges(view) == (1, 0)
     };
     let copy = |by_bytes: bool| {
@@ -356,6 +368,62 @@ fn the_file_at_hand_has_a_gauge_of_its_own_among_more_files() {
 }
 
 #[test]
+fn the_bytes_follow_the_gauges_with_their_slashes_in_a_column() {
+    let start = Instant::now();
+    let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
+    let at = |view: &mut JobView, file| {
+        let counts = Counts {
+            file,
+            ..copying(25, 25)
+        };
+        view.working("a".to_owned(), None, counts, start);
+        draw_in(15, view, start)
+    };
+    // Where the slash is in each row of a gauge, and where its bar ends.
+    let columns = |text: &str| -> Vec<(Option<usize>, Option<usize>)> {
+        let rows = text.lines().filter(|line| line.contains(['░', '▒']));
+        rows.map(|line| {
+            let cells: Vec<char> = line.chars().collect();
+            let bar = cells.iter().rposition(|&cell| "█░▒".contains(cell));
+            (cells.iter().position(|&cell| cell == '/'), bar)
+        })
+        .collect()
+    };
+    let file = |done, total| Some(Tally { done, total });
+    // Each part right-aligned in its column, the column right-aligned in room for the widest.
+    let text = at(&mut view, file(512, 2048));
+    assert!(text.contains(" 25%    512B/2.0K ║"), "{text}");
+    assert!(text.contains(" 25%   25.0M/100M ║"), "{text}");
+    let [(file_slash, file_bar), (job_slash, job_bar)] = columns(&text)[..] else {
+        panic!("{text}");
+    };
+    assert_eq!((file_slash, file_bar), (job_slash, job_bar), "{text}");
+    // Wider sizes leave the bars as long, an empty file has a size of nothing, and a directory
+    // none; the bars end where the others do.
+    let text = at(&mut view, file(1000, 1023));
+    assert!(text.contains(" 98%  1000B/1023B ║"), "{text}");
+    assert!(text.contains(" 25%  25.0M/ 100M ║"), "{text}");
+    assert!(
+        columns(&text).iter().all(|&(_, bar)| bar == job_bar),
+        "{text}"
+    );
+    let text = at(&mut view, file(0, 0));
+    assert!(text.contains("▒           0B/  0B ║"), "{text}");
+    assert!(
+        columns(&text).iter().all(|&(_, bar)| bar == job_bar),
+        "{text}"
+    );
+    let text = at(&mut view, None);
+    let rows = columns(&text);
+    assert_eq!(rows.first(), Some(&(None, job_bar)), "{text}");
+    // A pause leaves them faint, as their gauges.
+    at(&mut view, file(512, 2048));
+    view.pause(true, start);
+    let style = style_of(&mut view, start, "25.0M/100M");
+    assert_eq!(style.fg, mc_colors().disabled.fg);
+}
+
+#[test]
 fn what_a_job_left_shows_under_its_time_and_its_failures_stand_out() {
     let start = Instant::now();
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
@@ -427,11 +495,9 @@ fn a_delete_counts_bytes_but_goes_by_its_entries() {
         view.working("a".to_owned(), None, counts, start + secs(second));
     }
     let text = draw_at(&mut view, start + secs(10));
-    assert!(
-        text.contains("Files 10/36   Dirs 0/4   2.9M/4.0M"),
-        "{text}"
-    );
-    assert!(text.contains(" 25%"), "by entries: {text}");
+    assert!(text.contains("║ Files 10/36   Dirs 0/4 "), "{text}");
+    let gauge = |line: &&str| line.contains(" 25% ") && line.contains(" 2.9M/4.0M ║");
+    assert!(text.lines().any(|line| gauge(&line)), "by entries: {text}");
     assert!(
         text.contains("Time 0:10") && !text.contains("ETA") && !text.contains("/s"),
         "{text}"
@@ -452,8 +518,8 @@ fn a_copy_shows_its_time_speed_and_time_left() {
     for second in 1..=10 {
         let counts = Counts {
             file: Some(Tally {
-                done: 2 * second,
-                total: 50,
+                done: 2 * second * MIB,
+                total: 50 * MIB,
             }),
             ..copying(2 * second, 2 * second)
         };

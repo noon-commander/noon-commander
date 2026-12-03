@@ -272,7 +272,7 @@ impl App {
     fn job_shown(&self, id: u64, now: Instant) -> Option<Shown> {
         let job = self.jobs.iter().find(|job| job.id == id)?;
         match self.sight(job) {
-            Sight::Window => Some(Shown::Window(job.view.look(now))),
+            Sight::Window => Some(Shown::Window(Box::new(job.view.look(now)))),
             Sight::Row => Some(Shown::Row(job.view.look(now).row())),
             Sight::Corner => None,
         }

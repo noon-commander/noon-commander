@@ -44,7 +44,8 @@ fn f5_copies_to_the_other_panel_and_asks_about_taken_names() {
     let text = screen_of(&mut app, 16);
     assert!(text.contains("║ /srv/left/a "), "{text}");
     assert!(text.contains("║ /srv/right/left/a "), "{text}");
-    assert!(text.contains(" 25% ║"), "{text}");
+    let file = |line: &&str| line.contains(" 25% ") && line.contains(" 1B/4B ║");
+    assert!(text.lines().any(|line| file(&line)), "{text}");
 
     // A taken name: the path of the file there, both files with their sizes and times,
     // and Skip as the default; Left goes to Overwrite.

@@ -14,7 +14,7 @@ use crate::tui::spinner::{Shine, Spin};
 use crate::tui::theme::Theme;
 use crate::tui::window::{
     self, Colors, button_line, button_spots, draw_box, draw_separator, draw_title_dots, gauge,
-    ratio, right_frame, still_gauge, unknown_gauge,
+    idle_gauge, ratio, right_frame, still_gauge, unknown_gauge,
 };
 
 use super::{
@@ -234,7 +234,7 @@ impl Dialog {
                 | Text::Verdict { .. }
                 | Text::Gauge(_)
                 | Text::StillGauge(..)
-                | Text::IdleGauge => 1,
+                | Text::IdleGauge(_) => 1,
             },
             Part::Picker => picker,
             Part::ComboBox(_)
@@ -285,16 +285,17 @@ impl Dialog {
                     style.bold(),
                 ))]
             }
-            &Text::Gauge(Some((done, total))) => vec![gauge(ratio(done, total), width, theme)],
-            &Text::StillGauge(done, total) => vec![still_gauge(ratio(done, total), width, theme)],
+            Text::Gauge(Some((done, total, after))) => {
+                vec![gauge(ratio(*done, *total), width, after, theme)]
+            }
+            Text::StillGauge(done, total, after) => {
+                vec![still_gauge(ratio(*done, *total), width, after, theme)]
+            }
             Text::Gauge(None) => {
                 let width = u16::try_from(width).unwrap_or(u16::MAX);
                 vec![unknown_gauge(width, shine, theme)]
             }
-            Text::IdleGauge => {
-                let width = u16::try_from(width).unwrap_or(u16::MAX);
-                vec![unknown_gauge(width, None, theme)]
-            }
+            Text::IdleGauge(after) => vec![idle_gauge(width, after, theme)],
         }
     }
 

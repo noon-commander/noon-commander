@@ -955,7 +955,7 @@ enum Sight {
 /// What the screen shows of a job beyond its share of the corner, before it is put in words.
 #[derive(Debug, PartialEq)]
 enum Shown {
-    Window(Look),
+    Window(Box<Look>),
     Row(RowLook),
 }
 

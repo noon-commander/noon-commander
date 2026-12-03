@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 
-use super::cells;
+use super::cells::{self, PairColumns};
 use super::dialog::{Button, Dialog, DialogEvent, Text};
 use super::edit::Registers;
 use super::keymap::{Action, Typed};
@@ -901,11 +901,17 @@ pub(crate) struct Look {
 }
 
 /// The gauge of the file at hand as its window shows it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum FileGauge {
-    /// How far it is, in whole percent.
-    Percent(u64),
-    /// The entry has no data to move.
+    /// How far it is, in whole percent, by its bytes done of its size.
+    Data {
+        percent: u64,
+        done: Size,
+        total: Size,
+    },
+    /// An empty file: no data to move, of a size known.
+    Empty,
+    /// The entry has no data to move and no size: a directory, a symlink.
     Idle,
 }
 
@@ -1462,10 +1468,13 @@ impl JobView {
         };
         let file = self.files.then(|| match &self.stage {
             Stage::Working { counts, .. } => match counts.file {
-                Some(file) if file.total > 0 => {
-                    FileGauge::Percent(percent(ratio(file.done, file.total)))
-                }
-                _ => FileGauge::Idle,
+                Some(file) if file.total > 0 => FileGauge::Data {
+                    percent: percent(ratio(file.done, file.total)),
+                    done: Size(file.done),
+                    total: Size(file.total),
+                },
+                Some(_) => FileGauge::Empty,
+                None => FileGauge::Idle,
             },
             Stage::Waiting | Stage::Scanning(_) => FileGauge::Idle,
         });
@@ -1607,16 +1616,15 @@ impl JobView {
         (now, spin): (Instant, &Spin),
     ) {
         let look = self.look(now);
-        let (doing, percent, count, time) = match look.stage {
+        let (file, gauge) = gauges(&look);
+        let (doing, count, time) = match look.stage {
             Seen::Waiting => (
                 Text::Faint(fl!("job-waiting")),
-                None,
                 String::new(),
                 String::new(),
             ),
             Seen::Scanning { items, dirs, bytes } => (
                 Text::Line(fl!("job-scanning")),
-                None,
                 found_line(items, dirs, bytes),
                 String::new(),
             ),
@@ -1624,14 +1632,13 @@ impl JobView {
                 done,
                 total,
                 dirs,
-                percent,
                 second,
                 data,
+                ..
             } => {
-                let count = count_line((done, total), dirs, data);
+                let count = count_line((done, total), dirs);
                 let time = time_line(second, data.and_then(|data| data.pace));
-                let doing = Text::Line(self.doing.clone());
-                (doing, Some(percent), count, time)
+                (Text::Line(self.doing.clone()), count, time)
             }
         };
         // What is wrong with a host stands out, and so does a pause; what does nothing and
@@ -1648,18 +1655,6 @@ impl JobView {
                 Text::Warning(fl!("job-paused", time = time))
             }
             (None, None, None) => doing,
-        };
-        // A paused job's gauges stand still, faint.
-        let paused = look.paused.is_some();
-        let gauge = match percent {
-            Some(percent) if paused => Text::StillGauge(percent, 100),
-            percent => Text::Gauge(percent.map(|percent| (percent, 100))),
-        };
-        let file = match look.file {
-            None => NO_ROW,
-            Some(FileGauge::Idle) => Text::IdleGauge,
-            Some(FileGauge::Percent(percent)) if paused => Text::StillGauge(percent, 100),
-            Some(FileGauge::Percent(percent)) => Text::Gauge(Some((percent, 100))),
         };
         let mut lines = vec![doing, Text::Line(look.from)];
         if let Some(to) = look.to {
@@ -1679,6 +1674,74 @@ impl JobView {
 /// A line of the window that takes no row, as the gauge of the file at hand until it shows: a
 /// text that wraps into no lines.
 const NO_ROW: Text = Text::Wrap(String::new());
+
+/// The blanks between the percentage of a gauge and the bytes after it.
+const AMOUNT_GAP: usize = 2;
+
+/// The gauges of the file at hand and of the job, as `look` has them; a paused job's stand
+/// still, faint. At work, the bytes of each, done of all, follow its percentage: those of the
+/// job, of nothing for a job of empty files, unknown while a move renames what it was given; of
+/// the file, of nothing for an empty one, and none for a directory or a symlink.
+fn gauges(look: &Look) -> (Text, Text) {
+    let Seen::Working {
+        percent,
+        dirs,
+        data,
+        ..
+    } = &look.stage
+    else {
+        // Without bytes, the bar of the file takes the whole width, as that of the job does.
+        let file = look.file.map_or(NO_ROW, |_| Text::IdleGauge(String::new()));
+        return (file, Text::Gauge(None));
+    };
+    let sizes = |done: u64, total: u64| (short_size(done), short_size(total));
+    let job = match data {
+        Some(data) => sizes(data.done.0, data.total.0),
+        None if dirs.is_none() => (fl!("job-unknown-size"), fl!("job-unknown-size")),
+        None => sizes(0, 0),
+    };
+    let file = match look.file {
+        Some(FileGauge::Data { done, total, .. }) => Some(sizes(done.0, total.0)),
+        Some(FileGauge::Empty) => Some(sizes(0, 0)),
+        Some(FileGauge::Idle) | None => None,
+    };
+    let (file_after, job_after) = amounts(file.as_ref(), &job);
+    let paused = look.paused.is_some();
+    let file = match look.file {
+        None => NO_ROW,
+        Some(FileGauge::Data { percent, .. }) if paused => {
+            Text::StillGauge(percent, 100, file_after)
+        }
+        Some(FileGauge::Data { percent, .. }) => Text::Gauge(Some((percent, 100, file_after))),
+        Some(FileGauge::Empty | FileGauge::Idle) => Text::IdleGauge(file_after),
+    };
+    let job = if paused {
+        Text::StillGauge(*percent, 100, job_after)
+    } else {
+        Text::Gauge(Some((*percent, 100, job_after)))
+    };
+    (file, job)
+}
+
+/// What follows the percentages of the gauges of the file at hand and of the job: the bytes of
+/// each, done of all, in one column whose slashes line up, right-aligned in room for the widest
+/// sizes, so that the bars keep their length as the sizes change; blanks for a file with none.
+fn amounts(file: Option<&(String, String)>, job: &(String, String)) -> (String, String) {
+    let widest = cells::short_size_width(&noc_locale::current());
+    let room = PairColumns {
+        first: widest,
+        second: widest,
+    }
+    .width();
+    let pairs = file.into_iter().chain([job]);
+    let columns = PairColumns::of(pairs.map(|(done, total)| (done.as_str(), total.as_str())));
+    let after = |pair: Option<&(String, String)>| {
+        let text = pair.map_or_default(|(done, total)| columns.text(done, total));
+        let blanks = AMOUNT_GAP + room.saturating_sub(cells::width(&text));
+        format!("{}{text}", " ".repeat(blanks))
+    };
+    (after(file), after(Some(job)))
+}
 
 /// A ratio within 0 to 1 in whole percent, to the nearest.
 fn percent(ratio: f64) -> u64 {
@@ -1707,12 +1770,8 @@ fn found_line(items: u64, dirs: u64, bytes: Size) -> String {
 }
 
 /// How far a working job is: its files and its directories done of all, or its entries while it
-/// cannot tell them apart; then the bytes of a job that counts them.
-fn count_line(
-    (done, total): (u64, u64),
-    dirs: Option<noc_ops::Tally>,
-    data: Option<Data>,
-) -> String {
+/// cannot tell them apart. Its bytes follow its gauge.
+fn count_line((done, total): (u64, u64), dirs: Option<noc_ops::Tally>) -> String {
     let mut parts = Vec::new();
     match dirs {
         None => parts.push(fl!("pair", first = done, second = total)),
@@ -1728,10 +1787,6 @@ fn count_line(
                 parts.push(fl!("job-dirs", count = count));
             }
         }
-    }
-    if let Some(data) = data {
-        let (done, total) = (short_size(data.done.0), short_size(data.total.0));
-        parts.push(fl!("pair", first = done, second = total));
     }
     count_parts(parts)
 }

@@ -24,38 +24,44 @@ pub(crate) fn ratio(done: u64, total: u64) -> f64 {
     ratio.clamp(0.0, 1.0)
 }
 
-/// A bar of `width` cells, filled for `ratio`, and the percentage after it. Block characters
-/// show in any theme, where colors alone would not.
-pub(crate) fn gauge(ratio: f64, width: usize, theme: &Theme) -> Line<'static> {
+/// A bar of `width` cells, filled for `ratio`, the percentage after it, then `after`, such as
+/// the bytes done of all. Block characters show in any theme, where colors alone would not.
+pub(crate) fn gauge(ratio: f64, width: usize, after: &str, theme: &Theme) -> Line<'static> {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "`ratio` is within 0 to 1"
+    )]
+    let percent = (ratio * 100.0).round() as u64;
+    let percent = cells::fit_cut(
+        &fl!("job-percent", percent = percent),
+        percent_width() - 1,
+        Align::Right,
+        Cut::End,
+    );
+    let right = format!(" {}{after}", percent.head);
+    let bar = width.saturating_sub(cells::width(&right));
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         clippy::cast_precision_loss,
         reason = "`ratio` is within 0 to 1, and bars are a few dozen cells"
     )]
-    let (percent, filled) = {
-        let percent = (ratio * 100.0).round() as u64;
-        // As wide as the widest, so that the bar keeps its length.
-        let widest = cells::width(&fl!("job-percent", percent = 100));
-        let percent = cells::fit_cut(
-            &fl!("job-percent", percent = percent),
-            widest,
-            Align::Right,
-            Cut::End,
-        );
-        let percent = format!(" {}", percent.head);
-        let bar = width.saturating_sub(cells::width(&percent));
-        (percent, ((bar as f64 * ratio).round() as usize).min(bar))
-    };
-    let bar = width.saturating_sub(cells::width(&percent));
+    let filled = ((bar as f64 * ratio).round() as usize).min(bar);
     let done = glyphs::GAUGE_DONE.repeat(filled);
     let text = format!("{done}{}", glyphs::GAUGE_LEFT.repeat(bar - filled));
-    Line::from(vec![Span::styled(text, theme.gauge), Span::raw(percent)])
+    Line::from(vec![Span::styled(text, theme.gauge), Span::raw(right)])
+}
+
+/// The cells of the percentage after a bar, a blank before it: as many as the widest takes, so
+/// that the bar keeps its length.
+fn percent_width() -> usize {
+    1 + cells::width(&fl!("job-percent", percent = 100))
 }
 
 /// The gauge of what stands still where it is, as a paused job: as [`gauge`], faint.
-pub(crate) fn still_gauge(ratio: f64, width: usize, theme: &Theme) -> Line<'static> {
-    let mut line = gauge(ratio, width, theme);
+pub(crate) fn still_gauge(ratio: f64, width: usize, after: &str, theme: &Theme) -> Line<'static> {
+    let mut line = gauge(ratio, width, after, theme);
     for span in &mut line.spans {
         span.style = theme.disabled;
     }
@@ -74,6 +80,21 @@ pub(crate) fn unknown_gauge(width: u16, shine: Option<Shine<'_>>, theme: &Theme)
     ))
 }
 
+/// The gauge of what has nothing to measure: a faint bar with no percentage that no shine
+/// crosses, as long as the bar of a [`gauge`] with `after`, which follows it; without, the whole
+/// `width`.
+pub(crate) fn idle_gauge(width: usize, after: &str, theme: &Theme) -> Line<'static> {
+    let right = if after.is_empty() {
+        String::new()
+    } else {
+        format!("{}{after}", " ".repeat(percent_width()))
+    };
+    let bar = width.saturating_sub(cells::width(&right));
+    let mut line = unknown_gauge(u16::try_from(bar).unwrap_or(u16::MAX), None, theme);
+    line.push_span(Span::raw(right));
+    line
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -81,10 +102,26 @@ mod tests {
     #[test]
     fn the_gauge_fills_by_ratio() {
         let theme = Theme::terminal();
-        let text = |ratio| gauge(ratio, 15, &theme).to_string();
+        let text = |ratio| gauge(ratio, 15, "", &theme).to_string();
         assert_eq!(text(0.0), "░░░░░░░░░░   0%");
         assert_eq!(text(0.5), "█████░░░░░  50%");
         assert_eq!(text(1.0), "██████████ 100%");
+        assert_eq!(
+            gauge(0.5, 20, "  1/2", &theme).to_string(),
+            "█████░░░░░  50%  1/2"
+        );
+    }
+
+    #[test]
+    fn an_idle_gauge_is_as_long_as_the_bar_of_a_gauge_with_the_same_text_after_it() {
+        let theme = Theme::terminal();
+        let idle = idle_gauge(20, "  1/2", &theme).to_string();
+        assert_eq!(
+            idle,
+            format!("{}       1/2", glyphs::GAUGE_UNKNOWN.repeat(10))
+        );
+        let whole = idle_gauge(20, "", &theme).to_string();
+        assert_eq!(whole, glyphs::GAUGE_UNKNOWN.repeat(20));
     }
 
     #[test]

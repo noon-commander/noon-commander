@@ -1201,11 +1201,9 @@ job-to = to
 job-found-files = Files { $count }
 # The directories found so far.
 job-found-dirs = Dirs { $count }
-# As the job works, the files done or skipped, of all, as a pair: Files 150/1,000. Then the
-# bytes done of all, for jobs that count them, as a pair of sizes with their units, such as
-# 1.5M/4.2G: those copied or hashed, or those of the files removed. While a move renames what it
-# was given, whose kinds it learns only as it renames each, the entries done or skipped, of all,
-# alone: 3/5.
+# As the job works, the files done or skipped, of all, as a pair: Files 150/1,000. While a move
+# renames what it was given, whose kinds it learns only as it renames each, the entries done or
+# skipped, of all, alone: 3/5.
 job-files = Files { $count }
 # The directories done or skipped, of all, as a pair: Dirs 12/234.
 job-dirs = Dirs { $count }
@@ -1214,8 +1212,7 @@ job-dirs = Dirs { $count }
 job-skipped = Skipped { $count }
 # The failures it skipped, asked about or not; one that a retry put right is none.
 job-errors = Errors { $count }
-# Two parts of the line of the counts, such as Files 150/1,000 and Dirs 12/234, or those and
-# 1.2G/4.2G. A kind there is none of is left out; files stay if there is none of either.
+# Two parts of the line of the counts, such as Files 150/1,000 and Dirs 12/234. A kind there is none of is left out; files stay if there is none of either.
 # The same joins Skipped 3 and Errors 2, either of which is left out while it is zero.
 job-parts = { $first }   { $second }
 job-aborting = Aborting…
@@ -1237,9 +1234,14 @@ job-elapsed = Time { $elapsed }
 job-timing = Time { $elapsed }   ETA { $left }   { $speed }
 job-unknown-time = -:--
 job-unknown-speed = -
+# In place of each of the bytes done and of all after the gauge of a job, -/-, while a move
+# renames what it was given, whose sizes it learns only for what it copies.
+job-unknown-size = -
 # An average speed: the size with its unit, such as 1.5M.
 job-speed = { $size }/s
-# After the gauge: how far the job is.
+# After the gauge: how far the job is. Then its bytes done of all, as a pair of sizes with their
+# units, such as 25.0M/100M: those copied or hashed, or those of the files removed; after the
+# gauge of the file at hand over it, those of the file, its size for the second.
 job-percent = { $percent }%
 # While a job waits for others to finish, as transfer.parallel_jobs allows.
 job-waiting = Waiting for other jobs to finish…

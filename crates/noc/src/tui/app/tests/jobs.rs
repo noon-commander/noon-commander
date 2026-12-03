@@ -54,7 +54,9 @@ fn f8_asks_deletes_and_reads_the_directory_again() {
     app.job_event(id, progress);
     let text = screen_of(&mut app, 12);
     assert!(
-        text.contains("/srv/left/a") && text.contains("Files 1/2   Dirs 0/1   1.0K/2.0K"),
+        text.contains("/srv/left/a")
+            && text.contains("║ Files 1/2   Dirs 0/1 ")
+            && text.contains(" 1.0K/2.0K ║"),
         "{text}"
     );
     // Its gauge follows the entries, with no time left: removing takes no longer for bytes.

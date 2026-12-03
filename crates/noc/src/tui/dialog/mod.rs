@@ -217,16 +217,17 @@ pub(crate) enum Text {
     /// What the dialog comes to, after ✓ if `good` and ✗ if not, bold, in the color of titles
     /// if good and of errors if not.
     Verdict { text: String, good: bool },
-    /// How far something is, `done` of `total`, as a bar filled for it and its percentage; while
-    /// that is not known, a faint bar that the shine its owner gives crosses
-    /// ([`Dialog::render_shining`]).
-    Gauge(Option<(u64, u64)>),
-    /// A gauge of `done` of `total`, as [`Text::Gauge`], faint, for what stands still where it
-    /// is, such as a paused job.
-    StillGauge(u64, u64),
+    /// How far something is, `done` of `total`, as a bar filled for it, its percentage, and the
+    /// text after it, such as the bytes done of all; while that is not known, a faint bar that
+    /// the shine its owner gives crosses ([`Dialog::render_shining`]).
+    Gauge(Option<(u64, u64, String)>),
+    /// A gauge of `done` of `total`, and the text after it, as [`Text::Gauge`], faint, for what
+    /// stands still where it is, such as a paused job.
+    StillGauge(u64, u64, String),
     /// A faint bar with no percentage that no shine crosses, for what has nothing to measure,
-    /// such as a directory among the files a job copies.
-    IdleGauge,
+    /// such as a directory among the files a job copies: as long as the bar of a gauge with the
+    /// same text after it, which follows it; without, the whole width.
+    IdleGauge(String),
 }
 
 /// Something that went wrong, as a dialog shows it: what could not be done, what it was done

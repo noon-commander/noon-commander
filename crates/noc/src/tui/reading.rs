@@ -85,7 +85,7 @@ impl Reading {
         };
         let (gauge, count) = match self.progress {
             Some(progress) => (
-                Some((progress.read, progress.total)),
+                Some((progress.read, progress.total, String::new())),
                 fl!(
                     "pair",
                     first = short_size(progress.read),

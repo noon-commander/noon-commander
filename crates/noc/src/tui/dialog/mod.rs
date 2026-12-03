@@ -547,7 +547,8 @@ impl Dialog {
         self
     }
 
-    /// The same dialog with a line across the frame under the rest.
+    /// The same dialog with a line across the frame under the rest, which takes no row while
+    /// nothing under it takes one, as a text with no lines.
     pub(crate) fn with_line(mut self) -> Self {
         self.parts.push(Part::Line);
         self

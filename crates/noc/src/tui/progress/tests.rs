@@ -26,8 +26,8 @@ fn draw_in(height: u16, view: &mut JobView, now: Instant) -> String {
     terminal.backend().to_string()
 }
 
-/// The title line of the window drawn at `now` with turning spinners, the gauge line, and
-/// which cells of the bar of a gauge not known yet are dim.
+/// The title line of the window drawn at `now` with turning spinners, the line of its gauge,
+/// and which cells of the bar of a gauge not known yet are dim.
 fn busy_lines(view: &mut JobView, now: Instant) -> (String, String, Vec<bool>) {
     let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
     terminal
@@ -44,12 +44,14 @@ fn busy_lines(view: &mut JobView, now: Instant) -> (String, String, Vec<bool>) {
             .trim()
             .to_owned()
     };
+    let find = |what: &[char]| (0..buffer.area.height).find(|&y| line(y).contains(what));
+    let (title, gauge) = (find(&['╔']).unwrap(), find(&['▒', '%']).unwrap());
     // The bar, inside the frame and its margin.
     let dim = (4..76)
-        .filter(|&x| buffer[(x, 4)].symbol() == "▒")
-        .map(|x| buffer[(x, 4)].modifier.contains(Modifier::DIM))
+        .filter(|&x| buffer[(x, gauge)].symbol() == "▒")
+        .map(|x| buffer[(x, gauge)].modifier.contains(Modifier::DIM))
         .collect();
-    (line(1), line(4), dim)
+    (line(title), line(gauge), dim)
 }
 
 #[test]
@@ -60,18 +62,21 @@ fn until_how_far_it_is_is_known_the_gauge_is_a_skeleton_that_a_shine_crosses() {
     let (title, gauge, dim) = busy_lines(&mut view, start);
     assert!(title.contains("═ Delete ═"), "{title}");
     assert!(gauge.contains("▒▒▒▒▒▒") && !gauge.contains('%'), "{gauge}");
+    // Nothing follows it while the job waits its turn: it takes the whole width.
+    assert_eq!(dim.len(), 72);
     assert!(dim.iter().all(|dim| *dim), "{dim:?}");
     // The shine starts with the delay of every spinner, and no dots turn in the title.
     let (title, _, dim) = busy_lines(&mut view, start + spinner::DELAY + secs(1) / 2);
     assert!(title.contains("═ Delete ═"), "{title}");
     assert_eq!(dim.iter().filter(|dim| !**dim).count(), 9, "{dim:?}");
-    // It turns at the end of the bar of 35 cells, short of the size and the pace, and runs
+    // As it counts, it turns at the end of the bar of 54 cells, short of the size, and runs
     // back: eight cells after the last.
-    let back = start + spinner::DELAY + Duration::from_millis(40) * 42;
+    view.scanning(found(0), start);
+    let back = start + spinner::DELAY + Duration::from_millis(40) * 61;
     let (_, _, dim) = busy_lines(&mut view, back);
-    assert_eq!(dim.len(), 35);
+    assert_eq!(dim.len(), 54);
     let lit: Vec<usize> = (0..dim.len()).filter(|x| !dim[*x]).collect();
-    assert_eq!(lit, (22..=30).collect::<Vec<_>>());
+    assert_eq!(lit, (41..=49).collect::<Vec<_>>());
     // A stop leaves it still.
     view.abort();
     let (_, _, dim) = busy_lines(&mut view, start + spinner::DELAY + secs(1) / 2);
@@ -169,10 +174,13 @@ fn shows_counting_then_progress() {
         ..Found::default()
     };
     view.scanning(found, start);
-    let text = draw_at(&mut view, start);
+    let text = draw_at(&mut view, start + secs(12));
     assert!(text.contains("Counting"), "{text}");
     assert!(text.contains("║ F: 40   D: 2 "), "{text}");
-    assert!(text.contains(" Time: -:-- ║"), "{text}");
+    assert!(
+        text.contains(" Time: 0:12 ║"),
+        "the time it counted: {text}"
+    );
     // Where the size of all will stand, and no pace for a job that goes by its entries.
     assert!(gauge_ends(&text, " 1.5K ║"), "{text}");
     // A kind it has none of stays.
@@ -211,11 +219,11 @@ fn shows_counting_then_progress() {
     assert!(!text.contains("-:--"), "nor a pace: {text}");
 
     // With bytes, the gauge of a job that goes by them follows them: as it counts, the size it
-    // found, then a pace not known yet, each where it stays.
+    // found alone, as its pace is not known yet.
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
     view.scanning(found, start);
     let text = draw(&mut view);
-    assert!(gauge_ends(&text, " 1.5K        -      -:-- ║"), "{text}");
+    assert!(gauge_ends(&text, "▒              1.5K ║"), "{text}");
     let counts = Counts {
         done: 1,
         total: 2,
@@ -240,13 +248,15 @@ fn shows_counting_then_progress() {
     view.wait();
     let text = draw(&mut view);
     assert!(text.contains("Waiting for other jobs"), "{text}");
-    // Nothing known yet, and nothing left.
-    assert!(
-        text.contains("║ F: -   D: - ") && !text.contains("S: "),
-        "{text}"
+    // Nothing known yet: no counts, nor the line over them, and its gauge alone across.
+    assert!(!text.contains("F: ") && !text.contains("Time: "), "{text}");
+    assert_eq!(
+        text.matches('╟').count(),
+        1,
+        "the line over the buttons: {text}"
     );
-    assert!(text.contains(" Time: -:-- ║"), "{text}");
-    assert!(gauge_ends(&text, " -        -      -:-- ║"), "{text}");
+    let across = format!("║ {} ║", "▒".repeat(72));
+    assert!(gauge_ends(&text, &across), "{text}");
     let style = style_of(&mut view, Instant::now(), "Waiting for other jobs");
     assert_eq!(
         style.fg,
@@ -2313,16 +2323,19 @@ fn a_question_before_the_work_does_not_start_the_clock() {
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
     view.ask(start);
     view.answered(start + secs(5));
-    assert!(!view.ticking(), "still counting");
+    assert!(view.ticking(), "its time runs as it counts");
     view.working("a".to_owned(), None, copying(0, 0), start + secs(7));
     assert_eq!(view.timing(start + secs(9)).unwrap().elapsed, secs(2));
+    // Its time is that of its counting, then of its work.
+    assert_eq!(view.time(start + secs(9)), secs(4));
 }
 
 #[test]
 fn the_clock_stands_while_a_job_counts_after_some_work() {
     // A move renames for ten seconds, then counts for a minute what it could not rename,
     // with a question on the way, then copies for five seconds: it has worked fifteen, as
-    // the counting before a copy's first report does not count either.
+    // the counting before a copy's first report does not count either, and its time is the
+    // fifty seconds it counted more.
     let start = Instant::now();
     let mut view = JobView::new("Move".to_owned(), "Moving".to_owned());
     for second in 0..=10 {
@@ -2334,16 +2347,17 @@ fn the_clock_stands_while_a_job_counts_after_some_work() {
         view.working("a".to_owned(), None, renames, start + secs(second));
     }
     view.scanning(found(0), start + secs(10));
-    assert!(!view.ticking(), "it counts");
     view.failed(start + secs(30));
+    assert!(!view.ticking(), "it asks");
     view.answered(start + secs(40));
-    assert!(!view.ticking(), "still counting");
+    assert!(view.ticking(), "it counts");
     view.scanning(found(5), start + secs(50));
     for second in 0..=5 {
         let counts = copying(second, second);
         view.working("b".to_owned(), None, counts, start + secs(70 + second));
     }
     assert_eq!(view.timing(start + secs(75)).unwrap().elapsed, secs(15));
+    assert_eq!(view.time(start + secs(75)), secs(65));
 }
 
 #[test]

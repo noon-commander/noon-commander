@@ -1200,8 +1200,7 @@ job-to = to
 # of the line has a letter for what it counts, to keep the line short. After the directories,
 # job-skipped and job-errors, each once there is some.
 job-found-files = F: { $count }
-# The directories found so far, 0 too. While a job waits its turn, job-unknown stands for the
-# number of each: F: -   D: -.
+# The directories found so far, 0 too.
 job-found-dirs = D: { $count }
 # As the job works, the files done or skipped, of all, as a pair: F: 150/1,000. While a move
 # renames what it was given, whose kinds it learns only as it renames each, the entries done or
@@ -1231,9 +1230,9 @@ job-away = Waiting for { $host } to connect…
 # In place of what the job does while the SFTP server of a host it works on has sent nothing
 # for a few seconds while requests wait: for how long, as M:SS or H:MM:SS, which runs.
 job-quiet = { $host } has not answered for { $time }
-# The time a job has worked, without the time it waited for answers: M:SS or H:MM:SS, or
-# job-unknown-time while it counts. On the line of the counts, against its right side, under the
-# time left of the gauge.
+# The time a job has counted and worked, without the time it waited for answers: M:SS or
+# H:MM:SS. On the line of the counts, against its right side, under the time left of the gauge.
+# None while the job waits its turn.
 job-elapsed = Time: { $elapsed }
 # For a job that moves data, after the bytes right of its gauge, and of the gauge of the file at
 # hand: its speed, then its time left, as M:SS or H:MM:SS with no word before it, such as
@@ -1241,8 +1240,7 @@ job-elapsed = Time: { $elapsed }
 job-unknown-time = -:--
 # In place of a speed, a count, or a size a job does not know yet: of each of the bytes done and
 # of all after its gauge, -/-, while a move renames what it was given, whose sizes it learns
-# only for what it copies; of the size of the files found, and of the numbers of its files and
-# its directories, while it waits its turn.
+# only for what it copies.
 job-unknown = -
 # The speed over the last few seconds: the size with its unit, such as 1.5M. In the list of
 # jobs too, in a column before the time left, once it is known.

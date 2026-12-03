@@ -1001,6 +1001,8 @@ enum Seen {
         items: u64,
         dirs: u64,
         bytes: Size,
+        /// The whole seconds that its time shows.
+        second: u64,
     },
     Working {
         done: u64,
@@ -1236,7 +1238,11 @@ pub(crate) struct JobView {
     /// The gauge of the file at hand shows, from its first report of work on once it has
     /// counted more than one file: for one it would be the gauge of the job.
     files: bool,
+    /// The time it worked, for its speed and its time left; it stands while the job counts.
     clock: Stopwatch,
+    /// The time it counted what to do, which its time shows with that of its work. It stands as
+    /// `clock` does: while the job asks, and while Pause holds it.
+    counted: Stopwatch,
     samples: Samples,
     /// The file at hand, with data to move.
     file_start: Option<FileStart>,
@@ -1270,6 +1276,7 @@ impl JobView {
             asking: false,
             files: false,
             clock: Stopwatch::default(),
+            counted: Stopwatch::default(),
             samples: Samples::default(),
             file_start: None,
             forecast: Forecast::default(),
@@ -1331,10 +1338,11 @@ impl JobView {
         self.stage = Stage::Waiting;
     }
 
-    /// The job counts what to do, what it `found` so far, as it has since `now`. Counting after
-    /// some work, as a move does before it copies what it could not rename, is no work of what
-    /// follows, which has totals of its own: the speed and the time left start over, and the
-    /// clock stands while it counts, as it does before the first report.
+    /// The job counts what to do, what it `found` so far, as it has since `now`, and its time
+    /// runs. Counting after some work, as a move does before it copies what it could not rename,
+    /// is no work of what follows, which has totals of its own: the speed and the time left start
+    /// over, and the clock of its work stands while it counts, as it does before the first
+    /// report.
     pub(crate) fn scanning(&mut self, found: Found, now: Instant) {
         if matches!(self.stage, Stage::Working { .. }) {
             self.clock.stop(now);
@@ -1344,6 +1352,9 @@ impl JobView {
             self.held.set(None);
         }
         self.stage = Stage::Scanning(found);
+        if !self.asking && self.paused.is_none() {
+            self.go_on(now);
+        }
     }
 
     /// The job is at `current`, which a copy puts at `target`, both shown as given, with
@@ -1368,6 +1379,7 @@ impl JobView {
     /// batch follows: it counts for the speed and the time left, as [`working`](Self::working)
     /// does, but the window shows the last.
     pub(crate) fn passed(&mut self, counts: Counts, now: Instant) {
+        self.counted.stop(now);
         if !self.asking && self.paused.is_none() {
             self.clock.start(now);
         }
@@ -1412,6 +1424,7 @@ impl JobView {
     pub(crate) fn ask(&mut self, now: Instant) {
         self.asking = true;
         self.clock.stop(now);
+        self.counted.stop(now);
         self.forecast.asked();
     }
 
@@ -1426,8 +1439,8 @@ impl JobView {
     /// The question was answered, and the job goes on, unless Pause holds it.
     pub(crate) fn answered(&mut self, now: Instant) {
         self.asking = false;
-        if self.paused.is_none() && matches!(self.stage, Stage::Working { .. }) {
-            self.clock.start(now);
+        if self.paused.is_none() {
+            self.go_on(now);
         }
     }
 
@@ -1437,14 +1450,25 @@ impl JobView {
         if paused {
             self.paused.get_or_insert(now);
             self.clock.stop(now);
+            self.counted.stop(now);
             self.forecast.asked();
         } else {
             self.paused = None;
-            if !self.asking && matches!(self.stage, Stage::Working { .. }) {
-                self.clock.start(now);
+            if !self.asking {
+                self.go_on(now);
             }
         }
         self.dialog.set_buttons(self.buttons());
+    }
+
+    /// Its time goes on at `now`: that of its work as it works, that of its counting as it
+    /// counts.
+    fn go_on(&mut self, now: Instant) {
+        match self.stage {
+            Stage::Working { .. } => self.clock.start(now),
+            Stage::Scanning(_) => self.counted.start(now),
+            Stage::Waiting => {}
+        }
     }
 
     /// Whether the job has entries after the one it is at, as far as it knows: while it counts,
@@ -1468,14 +1492,20 @@ impl JobView {
 
     /// Whether its time runs, so that what shows it needs drawing as time passes.
     pub(crate) fn ticking(&self) -> bool {
-        self.clock.running()
+        self.clock.running() || self.counted.running()
+    }
+
+    /// The time it has taken at `now`, counting what to do and at work; not while it waited its
+    /// turn, nor while it asked or Pause held it.
+    fn time(&self, now: Instant) -> Duration {
+        self.clock.elapsed(now) + self.counted.elapsed(now)
     }
 
     /// When the second that its time shows changes next after `now`, and with it the speed
     /// and the time left, while its time runs; or the second of the silence of a host, or of
     /// the pause, while it shows one.
     pub(crate) fn next_tick(&self, now: Instant) -> Option<Instant> {
-        let clock = (self.ticking()).then(|| next_second(self.clock.elapsed(now), now));
+        let clock = (self.ticking()).then(|| next_second(self.time(now), now));
         let since = |since: Instant| next_second(now.saturating_duration_since(since), now);
         let quiet = (self.quiet.as_ref()).map(|&(_, at)| since(at));
         let paused = self.paused.map(since);
@@ -1524,7 +1554,7 @@ impl JobView {
     /// first since a report taken late (`working`).
     fn timing_of(&self, counts: &Counts, now: Instant) -> Timing {
         let elapsed = self.clock.elapsed(now);
-        let second = whole_seconds(elapsed);
+        let second = whole_seconds(self.time(now));
         // Those of a file the job has left are no file's at hand.
         let file = self.file_start.as_ref().map(|start| start.key);
         let held = match self.held.get() {
@@ -1566,6 +1596,7 @@ impl JobView {
                 items: found.items,
                 dirs: found.dirs,
                 bytes: Size(found.bytes),
+                second: whole_seconds(self.time(now)),
             },
             Stage::Working { counts, .. } => {
                 let timing = self.timing_of(counts, now);
@@ -1587,7 +1618,7 @@ impl JobView {
                     total: counts.total,
                     dirs: counts.dirs,
                     percent: percent(self.ratio()),
-                    second: whole_seconds(timing.elapsed),
+                    second: whole_seconds(self.time(now)),
                     data,
                 }
             }
@@ -1801,25 +1832,25 @@ impl JobView {
     ) {
         let look = self.look(now);
         let (file, gauge) = gauges(&look);
-        let unknown_time = || fl!("job-elapsed", elapsed = fl!("job-unknown-time"));
+        let time = |second| {
+            fl!(
+                "job-elapsed",
+                elapsed = duration(Duration::from_secs(second))
+            )
+        };
+        // Nothing is known of a job that waits its turn: its counts take no row, nor does the
+        // line over them.
         let (doing, count) = match look.stage {
-            Seen::Waiting => {
-                let unknown = fl!("job-unknown");
-                let parts = vec![
-                    fl!("job-found-files", count = unknown.as_str()),
-                    fl!("job-found-dirs", count = unknown.as_str()),
-                ];
-                (
-                    Text::Faint(fl!("job-waiting")),
-                    counts_line(parts, look.setbacks, unknown_time()),
-                )
-            }
-            Seen::Scanning { items, dirs, .. } => {
+            Seen::Waiting => (Text::Faint(fl!("job-waiting")), NO_ROW),
+            Seen::Scanning {
+                items,
+                dirs,
+                second,
+                ..
+            } => {
                 let parts = found_parts(items, dirs);
-                (
-                    Text::Line(fl!("job-scanning")),
-                    counts_line(parts, look.setbacks, unknown_time()),
-                )
+                let count = counts_line(parts, look.setbacks, time(second));
+                (Text::Line(fl!("job-scanning")), count)
             }
             Seen::Working {
                 done,
@@ -1828,9 +1859,8 @@ impl JobView {
                 second,
                 ..
             } => {
-                let elapsed = duration(Duration::from_secs(second));
-                let time = fl!("job-elapsed", elapsed = elapsed);
-                let count = counts_line(count_parts((done, total), dirs), look.setbacks, time);
+                let parts = count_parts((done, total), dirs);
+                let count = counts_line(parts, look.setbacks, time(second));
                 (Text::Line(self.doing.clone()), count)
             }
         };
@@ -1868,7 +1898,7 @@ impl JobView {
 const NO_ROW: Text = Text::Wrap(String::new());
 
 /// The window of a job titled `title`, with `top` lines over its gauges, a line across under
-/// them, and the counts under it.
+/// them, and the counts under it, which with the line take no row while the job waits its turn.
 fn job_dialog(title: &str, top: usize) -> Dialog {
     let buttons = vec![Button::Background, Button::Pause, Button::Abort];
     let line = || Text::Line(String::new());
@@ -1886,12 +1916,12 @@ fn job_dialog(title: &str, top: usize) -> Dialog {
 }
 
 /// The gauges of the file at hand and of the job, as `look` has them; a paused job's stand
-/// still, faint. As the job waits or counts, the size it found follows its gauge, where the
-/// size of all will stand ([`found_after`]). At work, the bytes of each, done of all, follow
-/// its percentage: those of the job, of nothing for a job of empty files, unknown while a move
-/// renames what it was given; of the file, of nothing for an empty one, and none for a
-/// directory or a symlink. For a job that goes by its bytes, the speed and the time left of
-/// each follow its bytes, a file's as it has data to move.
+/// still, faint. As the job counts, the size it found follows its gauge, where the size of all
+/// will stand, and while it waits its turn, the gauge takes the whole width ([`found_after`]).
+/// At work, the bytes of each, done of all, follow its percentage: those of the job, of nothing
+/// for a job of empty files, unknown while a move renames what it was given; of the file, of
+/// nothing for an empty one, and none for a directory or a symlink. For a job that goes by its
+/// bytes, the speed and the time left of each follow its bytes, a file's as it has data to move.
 fn gauges(look: &Look) -> (Text, Text) {
     let Seen::Working {
         percent,
@@ -1954,15 +1984,13 @@ fn gauges(look: &Look) -> (Text, Text) {
 }
 
 /// What follows the gauge of a job as `look` has it while it waits its turn or counts: the size
-/// of the files it found so far, or a dash while it waits, where the size of all will stand,
-/// then, for a job that goes by its bytes, its speed and its time left, not known yet.
+/// of the files it found so far, where the size of all will stand, with no pace, not known yet;
+/// nothing while it waits, as its gauge takes the whole width.
 fn found_after(look: &Look) -> String {
-    let size = match look.stage {
-        Seen::Scanning { bytes, .. } => short_size(bytes.0),
-        _ => fl!("job-unknown"),
-    };
-    let [after] = look.paced([whole_amount(size)], [Some(Pace::default())]);
-    after
+    match look.stage {
+        Seen::Scanning { bytes, .. } => whole_amount(short_size(bytes.0)),
+        Seen::Waiting | Seen::Working { .. } => String::new(),
+    }
 }
 
 /// A ratio within 0 to 1 in whole percent, to the nearest.

@@ -17,8 +17,8 @@ The order of names had the same gap: panels sorted by characters in lower case, 
 
 - **A crate of its own, `noc-locale`**, depends on no other `noc-*` crate. Its `Formats` write numbers (grouped by thousands, with a fraction), times as a date with its year and a time of day, and compare names. Library code takes `&Formats`; the formats in use are global, as the language of the messages is, so that numbers in messages and those drawn without one agree. Tests never change them and see `iso`.
 - **`ui.formats`: `auto` (default), `iso`, or a language tag.** `auto` takes each part from `LC_ALL`, then its own variable (`LC_TIME`, `LC_NUMERIC`, `LC_COLLATE`), then, on macOS, the settings of the system, then `LANG`. `C` and `POSIX` mean `iso`, as does a system that names nothing. A tag names a region's formats in CLDR. A change applies at once.
-- **On macOS, the system writes them.** Dates and numbers come from `NSDateFormatter` and `NSNumberFormatter` of the current locale, through `objc2-foundation`, whose calls are safe: the user's own short date and time patterns, the year of the date's in two digits (`dd.MM.y` → `dd.MM.yy`). Each call runs in an autorelease pool, which Foundation needs.
-- **Elsewhere, and for a tag, ICU4X writes them**, from CLDR's data compiled in: the short year-month-day, with two digits of the year where the region's short form has them, and hour-minute in the hour cycle of the region. Names compare by ICU4X's collator for the language of the formats, with numbers by value.
+- **On macOS, the system writes them.** Dates and numbers come from `NSDateFormatter` and `NSNumberFormatter` of the current locale, through `objc2-foundation`, whose calls are safe: the user's own short date and time patterns, with numeric fields padded for columns and the year of the date's in two digits (`M/d/y` → `MM/dd/yy`). Each call runs in an autorelease pool, which Foundation needs.
+- **Elsewhere, and for a tag, ICU4X writes them**, from CLDR's data compiled in: the short year-month-day, with two digits of the year where the region's short form has them, and hour-minute in the hour cycle of the region, numeric fields padded for columns. Names compare by ICU4X's collator for the language of the formats, with numbers by value.
 - **`iso` is neutral**: `2025-10-17 14:05`, with the whole year, which ISO 8601 needs and which keeps the year from reading as a day; numbers as the C locale writes them, names in the root order of Unicode.
 - **No language or region is special in the code.** Every format comes from the system or from CLDR; tests use `iso` and patterns of their own, never a region's.
 - **Every time shows one way: its date, with the year, and its time of day**, in the panels, as `12.10.26 05:05`, and in dialogs. The rule of `ls -l` and mc, the day and the time for the last six months and the date alone before, made a column of two shapes, which read badly.
@@ -32,7 +32,7 @@ The order of names had the same gap: panels sorted by characters in lower case, 
 
 ## Consequences
 
-- Dates, sizes, speeds, counts, and percentages follow the region, on macOS exactly as the system shows them.
+- Dates, sizes, speeds, counts, and percentages follow the region, on macOS as the system shows them, padded for columns.
 - ICU4X and its compiled data make the binary larger: the release binary for arm64 macOS grew from 7.5 MiB to 9.2 MiB, most of it the collator's data. macOS builds link Foundation through `objc2`.
 - A change in System Settings shows after the next start or a change of `ui.formats`: the formatters keep the settings they were made with.
 - Durations (`1:02:05`) and the unit letters of sizes stay as they were; the letters are in the messages, so a translation can change them.

@@ -457,6 +457,12 @@ async fn a_listing_comes_with_the_directory_itself_as_its_parent_lists_it() {
         (this.name.as_slice(), this.metadata.kind),
         (&b"dir"[..], FileKind::Dir)
     );
+    for path in [".", ".."] {
+        assert!(
+            itself(&fs, &RemotePath::from(path)).await.is_none(),
+            "not an entry as its parent lists it: {path}"
+        );
+    }
 }
 
 #[tokio::test]

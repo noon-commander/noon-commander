@@ -1452,9 +1452,13 @@ fn held_back(
 }
 
 /// The directory at `path` as its parent lists it, which `..` stands for: a symlink is not
-/// followed. `None` for `/`, and where it cannot be read.
+/// followed. `None` for `/`, a path that ends in `.` or `..`, and where it cannot be read.
 async fn itself<V: Vfs>(vfs: &V, path: &V::Path) -> Option<DirEntry> {
-    let name = path.name()?.to_vec();
+    let name = path.name()?;
+    if matches!(name, b"." | b"..") {
+        return None;
+    }
+    let name = name.to_vec();
     let metadata = vfs.symlink_metadata(path).await.ok()?;
     let link = metadata.kind == FileKind::Symlink;
     let link_target = if link {

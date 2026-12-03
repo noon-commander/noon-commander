@@ -12,6 +12,7 @@ use noc_scroll::scrollbar::Bar;
 use noc_vfs::{Code, DirEntry, Location, RemotePath, Space, VfsError};
 use ratatui::layout::Rect;
 
+use super::cd;
 use super::cells;
 use super::decor::Decor;
 use super::describe;
@@ -1360,8 +1361,8 @@ pub(crate) fn child(location: &Location, name: &[u8]) -> Location {
 
 /// Where `text`, typed in a dialog, points from `dir`: a name or a relative path, an absolute
 /// path, or `~` or `~/…` for the home directory, `home` here and the remote one on a host;
-/// `\~` stands for a name that starts with `~`, as in mc. Trailing slashes are dropped. It
-/// stays on the host of `dir`.
+/// `\~` stands for a name that starts with `~`, as in mc. `.` and `..` are resolved by name,
+/// as Go to does, and trailing slashes dropped. It stays on the host of `dir`.
 pub(crate) fn resolve(dir: &Location, home: &Path, text: &str) -> Location {
     let trimmed = text.trim_end_matches('/');
     let text = if trimmed.is_empty() { text } else { trimmed };
@@ -1371,7 +1372,7 @@ pub(crate) fn resolve(dir: &Location, home: &Path, text: &str) -> Location {
         None => None,
     };
     let text = text.strip_prefix("\\~").map_or(text, |_| &text[1..]);
-    match (dir, home_relative) {
+    cd::normalize(match (dir, home_relative) {
         (Location::Local(_), Some(rest)) => Location::Local(home.join(rest)),
         (Location::Remote { host, .. }, Some(rest)) => Location::Remote {
             host: host.clone(),
@@ -1379,7 +1380,7 @@ pub(crate) fn resolve(dir: &Location, home: &Path, text: &str) -> Location {
             path: RemotePath::from(rest),
         },
         (location, None) => child(location, text.as_bytes()),
-    }
+    })
 }
 
 /// A location for the title and messages: a local path, `host:path`, or only `host` for the

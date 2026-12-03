@@ -72,18 +72,37 @@ fn local(dir: &Path, home: &Path, text: &str) -> PathBuf {
         Some(rest) if rest.starts_with('/') => (home, &rest[1..]),
         _ => (dir, text),
     };
-    let mut path = base.to_path_buf();
-    for component in Path::new(rest).components() {
-        match component {
-            Component::RootDir => path = PathBuf::from("/"),
-            Component::ParentDir => {
-                path.pop();
+    local_by_name(&base.join(rest))
+}
+
+/// `location` with `.` and `..` resolved by name, as [`target`] reads them, for a path typed
+/// in another dialog.
+pub(crate) fn normalize(location: Location) -> Location {
+    match location {
+        Location::Local(path) => Location::Local(local_by_name(&path)),
+        Location::Remote { host, path } => {
+            let root: &[u8] = if path.is_absolute() { b"/" } else { b"" };
+            Location::Remote {
+                host,
+                path: by_name(root, path.as_bytes()),
             }
-            Component::Normal(name) => path.push(name),
-            Component::CurDir | Component::Prefix(_) => {}
         }
     }
-    path
+}
+
+/// The local `path`, `.` and `..` resolved by name.
+fn local_by_name(path: &Path) -> PathBuf {
+    let mut normal = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => {
+                normal.pop();
+            }
+            Component::CurDir => {}
+            other => normal.push(other),
+        }
+    }
+    normal
 }
 
 /// `text` from the directory `dir` on `host`; `~` and `~/…` from its home directory.

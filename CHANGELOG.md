@@ -65,6 +65,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The indicator of the input source that macOS shows on a switch of the keyboard layout, and the window of an input method, no longer show wherever the last frame happened to end: while no field has the cursor, the hidden cursor rests right after the mode, or the message in its place, on the line above the F-key bar.
 - On a host, Go to directory (`g d`) with `~/..`, `~/app`, or `web:app` shows the directory by its whole path; the panel said `..` or `app`, and Up from `..` led back to where the host opens. `~`, `~/`, and `web:` alone go to the home directory of the host, not to its `start_dir` or its last directory, and no longer send the other panel to its `other_dir`.
 - F5 and F6 to `web:~/…` copy into the home directory of `web`; they made a directory named `~` there. Targets from the home directory of a host, in F5, F6, F7, and Save, are read again in the panels on them once done, and F5 and F6 refuse to put a directory into itself there too.
+- Paths typed in F5, F6, F7, Save, and Rename… of a taken name resolve `.` and `..` by name, as Go to does, here and on hosts: the panels on where they lead read it again once done, and F5 and F6 refuse to put a directory into itself through `..` too.
 
 ## [0.3.2] - 2026-11-16
 

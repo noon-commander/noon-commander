@@ -425,15 +425,15 @@ fn rename_offers_a_free_name_and_takes_a_path() {
     assert!(screen(&mut app).contains("New name:"));
     assert!(answer.try_recv().is_err());
 
-    // A path goes from the directory of the file there; that directory is read again
-    // once the job ends.
+    // A path goes from the directory of the file there, by name; that directory is read
+    // again once the job ends.
     app.dialogs[0].dialog.set_text(0, "../kept/b");
     app.handle(action(Action::Confirm));
-    let renamed = Conflict::once(Choice::Rename(b"/srv/right/left/../kept/b".to_vec()));
+    let renamed = Conflict::once(Choice::Rename(b"/srv/right/kept/b".to_vec()));
     assert_eq!(answer.try_recv(), Ok(renamed));
     let job = app.jobs.iter().find(|job| job.id == id).unwrap();
     assert!(
-        job.changes.contains(&local("/srv/right/left/../kept")),
+        job.changes.contains(&local("/srv/right/kept")),
         "{:?}",
         job.changes
     );
@@ -639,6 +639,20 @@ fn f5_does_not_copy_onto_or_into_itself() {
             "It is in /srv/left"
         ),
         "{text}"
+    );
+    app.handle(action(Action::Confirm));
+    app.handle(action(Action::Copy));
+    retype(&mut app, "../srv/./left/inner");
+    assert!(app.handle(action(Action::Confirm)).is_empty());
+    let text = screen_of(&mut app, 12);
+    assert!(
+        shows_problem(
+            &text,
+            "Cannot copy to",
+            Some("/srv/left/inner"),
+            "It is in /srv/left"
+        ),
+        "a path through .. is read by name: {text}"
     );
     assert!(remote_within(
         &RemotePath::from("/a"),

@@ -65,13 +65,20 @@ fn resolves_what_dialogs_name() {
         local("/srv/~/x"),
         "a name that starts with ~"
     );
+    // By name, as Go to reads them, so that they compare with the paths of panels.
+    assert_eq!(resolve("../x"), local("/x"));
+    assert_eq!(resolve("./a/../b/."), local("/srv/b"));
+    assert_eq!(resolve("/tmp/../../x"), local("/x"));
+    assert_eq!(resolve("~/../x"), local("/home/x"));
 
     let remote_panel = loaded_at(remote("db", "/srv"), Listing::Dir(Vec::new()));
     let resolve = |text: &str| remote_panel.resolve(text);
     assert_eq!(resolve("new"), remote("db", "/srv/new"));
     assert_eq!(resolve("/abs"), remote("db", "/abs"));
     assert_eq!(resolve("~/x"), remote("db", "x"), "from the remote home");
-    assert_eq!(resolve("~"), remote("db", ""));
+    assert_eq!(resolve("~"), remote("db", "."));
+    assert_eq!(resolve("../x"), remote("db", "/x"));
+    assert_eq!(resolve("~/a/../../x"), remote("db", "../x"));
 }
 
 #[test]

@@ -233,7 +233,8 @@ impl Dialog {
                 | Text::Spans { .. }
                 | Text::Pair { .. }
                 | Text::Verdict { .. }
-                | Text::Gauge(_)
+                | Text::Gauge(..)
+                | Text::UnknownGauge(_)
                 | Text::StillGauge(..)
                 | Text::IdleGauge(_) => 1,
             },
@@ -303,16 +304,13 @@ impl Dialog {
                     style.bold(),
                 ))]
             }
-            Text::Gauge(Some((done, total, after))) => {
+            Text::Gauge(done, total, after) => {
                 vec![gauge(ratio(*done, *total), width, after, theme)]
             }
             Text::StillGauge(done, total, after) => {
                 vec![still_gauge(ratio(*done, *total), width, after, theme)]
             }
-            Text::Gauge(None) => {
-                let width = u16::try_from(width).unwrap_or(u16::MAX);
-                vec![unknown_gauge(width, shine, theme)]
-            }
+            Text::UnknownGauge(after) => vec![unknown_gauge(width, after, shine, theme)],
             Text::IdleGauge(after) => vec![idle_gauge(width, after, theme)],
         }
     }

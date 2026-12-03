@@ -226,9 +226,13 @@ pub(crate) enum Text {
     /// if good and of errors if not.
     Verdict { text: String, good: bool },
     /// How far something is, `done` of `total`, as a bar filled for it, its percentage, and the
-    /// text after it, such as the bytes done of all; while that is not known, a faint bar that
-    /// the shine its owner gives crosses ([`Dialog::render_shining`]).
-    Gauge(Option<(u64, u64, String)>),
+    /// text after it, such as the bytes done of all.
+    Gauge(u64, u64, String),
+    /// While how far something is is not known yet: a faint bar that the shine its owner gives
+    /// crosses ([`Dialog::render_shining`]), as long as the bar of a gauge with the same text
+    /// after it, such as the size of all found so far, which follows it; without, the whole
+    /// width.
+    UnknownGauge(String),
     /// A gauge of `done` of `total`, and the text after it, as [`Text::Gauge`], faint, for what
     /// stands still where it is, such as a paused job.
     StillGauge(u64, u64, String),

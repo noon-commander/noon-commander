@@ -13,7 +13,9 @@ mod skeleton;
 pub(crate) use buttons::{button_line, button_spots};
 pub(crate) use colors::{Colors, Tone};
 pub(crate) use frame::{draw_box, draw_frame, draw_separator, frame_around, pop_up, right_frame};
-pub(crate) use gauge::{amounts, column, gauge, idle_gauge, ratio, still_gauge, unknown_gauge};
+pub(crate) use gauge::{
+    amounts, column, gauge, idle_gauge, ratio, still_gauge, unknown_gauge, whole_amount,
+};
 pub(crate) use skeleton::{
     SKELETON_ROWS, cell_skeleton, draw_skeleton, draw_title_dots, shine_bar, status_skeleton,
 };

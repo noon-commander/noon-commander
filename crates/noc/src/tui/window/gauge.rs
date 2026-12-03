@@ -61,18 +61,28 @@ const AMOUNT_GAP: usize = 2;
 /// one column whose slashes line up, right-aligned in room for the widest sizes, so that the bars
 /// keep their length as the sizes change; blanks for a row with none.
 pub(crate) fn amounts<const N: usize>(pairs: [Option<(String, String)>; N]) -> [String; N] {
-    let widest = cells::short_size_width(&noc_locale::current());
-    let room = PairColumns {
-        first: widest,
-        second: widest,
-    }
-    .width();
     let parts = pairs.iter().flatten();
     let columns = PairColumns::of(parts.map(|(done, total)| (done.as_str(), total.as_str())));
     column(
         pairs.map(|pair| pair.map(|(done, total)| columns.text(&done, &total))),
-        room,
+        amount_room(),
     )
+}
+
+/// The size of all alone, before what is done of it is known, where [`amounts`] puts it.
+pub(crate) fn whole_amount(size: String) -> String {
+    let [text] = column([Some(size)], amount_room());
+    text
+}
+
+/// The room of the column of [`amounts`]: that of the widest pair of sizes.
+fn amount_room() -> usize {
+    let widest = cells::short_size_width(&noc_locale::current());
+    PairColumns {
+        first: widest,
+        second: widest,
+    }
+    .width()
 }
 
 /// A column after gauges in rows, as their speeds after their sizes: each text right-aligned in
@@ -100,31 +110,30 @@ pub(crate) fn still_gauge(ratio: f64, width: usize, after: &str, theme: &Theme) 
     line
 }
 
-/// The gauge of what does not know yet how far it is: a faint bar of `width` cells, with no
-/// percentage, over which a `shine`, if any, the one of the skeleton of rows, runs to and fro.
-pub(crate) fn unknown_gauge(width: u16, shine: Option<Shine<'_>>, theme: &Theme) -> Line<'static> {
-    let middle = shine.map(|shine| i32::from(shine.bounce(width)));
-    Line::from(shine_bar(
-        width,
-        middle,
-        glyphs::GAUGE_UNKNOWN,
-        theme.dialog,
-    ))
-}
-
-/// The gauge of what has nothing to measure: a faint bar with no percentage that no shine
-/// crosses, as long as the bar of a [`gauge`] with `after`, which follows it; without, the whole
-/// `width`.
-pub(crate) fn idle_gauge(width: usize, after: &str, theme: &Theme) -> Line<'static> {
+/// The gauge of what does not know yet how far it is: a faint bar with no percentage, over
+/// which a `shine`, if any, the one of the skeleton of rows, runs to and fro; as long as the bar
+/// of a [`gauge`] with `after`, which follows it, or, without, the whole `width`.
+pub(crate) fn unknown_gauge(
+    width: usize,
+    after: &str,
+    shine: Option<Shine<'_>>,
+    theme: &Theme,
+) -> Line<'static> {
     let right = if after.is_empty() {
         String::new()
     } else {
         format!("{}{after}", " ".repeat(percent_width()))
     };
-    let bar = width.saturating_sub(cells::width(&right));
-    let mut line = unknown_gauge(u16::try_from(bar).unwrap_or(u16::MAX), None, theme);
+    let bar = u16::try_from(width.saturating_sub(cells::width(&right))).unwrap_or(u16::MAX);
+    let middle = shine.map(|shine| i32::from(shine.bounce(bar)));
+    let mut line = Line::from(shine_bar(bar, middle, glyphs::GAUGE_UNKNOWN, theme.dialog));
     line.push_span(Span::raw(right));
     line
+}
+
+/// The gauge of what has nothing to measure: as [`unknown_gauge`], with no shine.
+pub(crate) fn idle_gauge(width: usize, after: &str, theme: &Theme) -> Line<'static> {
+    unknown_gauge(width, after, None, theme)
 }
 
 #[cfg(test)]

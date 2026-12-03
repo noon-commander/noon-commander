@@ -55,7 +55,7 @@ impl Reading {
         let title = fl!("viewer-reading");
         let dialog = Dialog::question(&title, "", vec![Button::Cancel], 0, Tone::Plain)
             .with_text(Text::Line(String::new()))
-            .with_text(Text::Gauge(None));
+            .with_text(Text::UnknownGauge(String::new()));
         Self {
             want,
             stop,
@@ -86,14 +86,16 @@ impl Reading {
             }
             None => fl!("viewer-read-at-unknown", offset = offset),
         };
-        let gauge = self.progress.map(|progress| {
-            let read = (short_size(progress.read), short_size(progress.total));
-            let [amount] = amounts([Some(read)]);
-            let [timing] = paces([Some(self.pacer.pace(progress.total, now))]);
-            (progress.read, progress.total, amount + &timing)
-        });
+        let gauge = self
+            .progress
+            .map_or(Text::UnknownGauge(String::new()), |progress| {
+                let read = (short_size(progress.read), short_size(progress.total));
+                let [amount] = amounts([Some(read)]);
+                let [timing] = paces([Some(self.pacer.pace(progress.total, now))]);
+                Text::Gauge(progress.read, progress.total, amount + &timing)
+            });
         self.dialog.replace_text(PLACE, Text::Line(place));
-        self.dialog.replace_text(GAUGE, Text::Gauge(gauge));
+        self.dialog.replace_text(GAUGE, gauge);
     }
 
     /// The wait whose spinner the window shows with, while it may still show.

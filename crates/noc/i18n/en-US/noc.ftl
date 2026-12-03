@@ -1198,7 +1198,7 @@ job-scanning = Counting…
 job-to = to
 # Under it, the files found so far: any entry but a directory, symlinks among them. Each count
 # of the line has a letter for what it counts, to keep the line short. After the directories,
-# the size of the files, with its unit, such as 4.2G, then job-skipped and job-errors.
+# job-skipped and job-errors.
 job-found-files = F: { $count }
 # The directories found so far, 0 too.
 job-found-dirs = D: { $count }
@@ -1246,7 +1246,9 @@ job-unknown-size = -
 job-speed = { $size }/s
 # After the gauge: how far the job is. Then its bytes done of all, as a pair of sizes with their
 # units, such as 25.0M/100M: those copied or hashed, or those of the files removed; after the
-# gauge of the file at hand over it, those of the file, its size for the second.
+# gauge of the file at hand over it, those of the file, its size for the second. As the job
+# counts, no percentage, and the size of the files found so far alone, such as 4.2G, where the
+# second will stand.
 job-percent = { $percent }%
 # While a job waits for others to finish, as transfer.parallel_jobs allows.
 job-waiting = Waiting for other jobs to finish…

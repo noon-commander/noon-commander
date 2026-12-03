@@ -15,7 +15,7 @@ use super::mouse::Pointer;
 use super::panel::short_size;
 use super::spinner::{Spin, Wait};
 use super::theme::Theme;
-use super::window::{Tone, amounts, column, ratio};
+use super::window::{Tone, amounts, column, ratio, whole_amount};
 use crate::i18n::fl;
 
 /// Work the speed needs behind it before it means anything.
@@ -1795,9 +1795,9 @@ impl JobView {
         let (file, gauge) = gauges(&look);
         let (doing, count) = match look.stage {
             Seen::Waiting => (Text::Faint(fl!("job-waiting")), Text::Line(String::new())),
-            Seen::Scanning { items, dirs, bytes } => {
+            Seen::Scanning { items, dirs, .. } => {
                 let time = fl!("job-elapsed", elapsed = fl!("job-unknown-time"));
-                let parts = found_parts(items, dirs, bytes);
+                let parts = found_parts(items, dirs);
                 (
                     Text::Line(fl!("job-scanning")),
                     counts_line(parts, look.setbacks, time),
@@ -1858,17 +1858,18 @@ fn job_dialog(title: &str, top: usize) -> Dialog {
     (0..top)
         .fold(dialog, |dialog, _| dialog.with_text(line()))
         .with_text(NO_ROW)
-        .with_text(Text::Gauge(None))
+        .with_text(Text::UnknownGauge(String::new()))
         .with_line()
         .with_text(line())
 }
 
 /// The gauges of the file at hand and of the job, as `look` has them; a paused job's stand
-/// still, faint. At work, the bytes of each, done of all, follow its percentage: those of the
-/// job, of nothing for a job of empty files, unknown while a move renames what it was given; of
-/// the file, of nothing for an empty one, and none for a directory or a symlink. For a job that
-/// goes by its bytes, the speed and the time left of each follow its bytes, a file's as it has
-/// data to move.
+/// still, faint. As the job counts, the size it found follows its gauge, where the size of all
+/// will stand ([`found_after`]). At work, the bytes of each, done of all, follow its percentage:
+/// those of the job, of nothing for a job of empty files, unknown while a move renames what it
+/// was given; of the file, of nothing for an empty one, and none for a directory or a symlink.
+/// For a job that goes by its bytes, the speed and the time left of each follow its bytes, a
+/// file's as it has data to move.
 fn gauges(look: &Look) -> (Text, Text) {
     let Seen::Working {
         percent,
@@ -1877,9 +1878,11 @@ fn gauges(look: &Look) -> (Text, Text) {
         ..
     } = &look.stage
     else {
-        // Without bytes, the bar of the file takes the whole width, as that of the job does.
-        let file = look.file.map_or(NO_ROW, |_| Text::IdleGauge(String::new()));
-        return (file, Text::Gauge(None));
+        let after = found_after(look);
+        // The bar of the file, which has no bytes then, ends where that of the job does.
+        let blanks = " ".repeat(cells::width(&after));
+        let file = look.file.map_or(NO_ROW, |_| Text::IdleGauge(blanks));
+        return (file, Text::UnknownGauge(after));
     };
     let sizes = |done: u64, total: u64| (short_size(done), short_size(total));
     let job = match data {
@@ -1908,15 +1911,30 @@ fn gauges(look: &Look) -> (Text, Text) {
         Some(FileGauge::Data { percent, .. }) if paused => {
             Text::StillGauge(percent, 100, file_after)
         }
-        Some(FileGauge::Data { percent, .. }) => Text::Gauge(Some((percent, 100, file_after))),
+        Some(FileGauge::Data { percent, .. }) => Text::Gauge(percent, 100, file_after),
         Some(FileGauge::Empty | FileGauge::Idle) => Text::IdleGauge(file_after),
     };
     let job = if paused {
         Text::StillGauge(*percent, 100, job_after)
     } else {
-        Text::Gauge(Some((*percent, 100, job_after)))
+        Text::Gauge(*percent, 100, job_after)
     };
     (file, job)
+}
+
+/// What follows the gauge of a job as `look` has it while it counts: the size of the files it
+/// found so far, where the size of all will stand, then, for a job that goes by its bytes, its
+/// speed and its time left, not known yet. Nothing while it waits.
+fn found_after(look: &Look) -> String {
+    let &Seen::Scanning { bytes, .. } = &look.stage else {
+        return String::new();
+    };
+    let mut after = whole_amount(short_size(bytes.0));
+    if look.measure == Measure::Bytes {
+        let [pace] = paces([Some(Pace::default())]);
+        after.push_str(&pace);
+    }
+    after
 }
 
 /// A ratio within 0 to 1 in whole percent, to the nearest.
@@ -1930,13 +1948,13 @@ fn percent(ratio: f64) -> u64 {
     percent
 }
 
-/// What a job that counts has found: its files, its directories, and the bytes of the files.
-fn found_parts(items: u64, dirs: u64, bytes: Size) -> Vec<String> {
+/// What a job that counts has found: its files and its directories. The bytes of the files
+/// follow its gauge.
+fn found_parts(items: u64, dirs: u64) -> Vec<String> {
     let files = items.saturating_sub(dirs);
     vec![
         fl!("job-found-files", count = files),
         fl!("job-found-dirs", count = dirs),
-        short_size(bytes.0),
     ]
 }
 

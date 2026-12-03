@@ -38,7 +38,8 @@ fn f8_asks_deletes_and_reads_the_directory_again() {
         },
     };
     app.job_event(id, counting);
-    assert!(screen(&mut app).contains("F: 2   D: 1   2.0K"));
+    assert!(screen(&mut app).contains("F: 2   D: 1   S: 0"));
+    assert!(screen(&mut app).contains("   2.0K "));
     let current = local("/srv/left/a");
     let progress = report(
         current,

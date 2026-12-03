@@ -55,7 +55,7 @@ fn busy_lines(view: &mut JobView, now: Instant) -> (String, String, Vec<bool>) {
 fn until_how_far_it_is_is_known_the_gauge_is_a_skeleton_that_a_shine_crosses() {
     let start = Instant::now();
     let mut view = JobView::new("Delete".to_owned(), "Deleting".to_owned());
-    view.scanning(found(42), start);
+    view.wait();
     let (title, gauge, dim) = busy_lines(&mut view, start);
     assert!(title.contains("═ Delete ═"), "{title}");
     assert!(gauge.contains("▒▒▒▒▒▒") && !gauge.contains('%'), "{gauge}");
@@ -114,6 +114,12 @@ fn draw(view: &mut JobView) -> String {
     draw_at(view, Instant::now())
 }
 
+/// Whether the line of the gauge not known yet in `text` ends with `end`.
+fn gauge_ends(text: &str, end: &str) -> bool {
+    let gauge = text.lines().find(|line| line.contains('▒'));
+    gauge.is_some_and(|line| line.ends_with(&format!("{end}  \"")))
+}
+
 fn secs(seconds: u64) -> Duration {
     Duration::from_secs(seconds)
 }
@@ -144,9 +150,14 @@ fn shows_counting_then_progress() {
     let start = Instant::now();
     let mut view = JobView::new("Delete".to_owned(), "Deleting".to_owned()).paced_by_entries();
     view.scanning(found(0), start);
+    let text = draw_at(&mut view, start);
     assert!(
-        draw_at(&mut view, start).contains("║ F: 0   D: 0   0B   S: 0   E: 0 "),
-        "every kind and a size, even of none"
+        text.contains("║ F: 0   D: 0   S: 0   E: 0 "),
+        "every kind, even of none: {text}"
+    );
+    assert!(
+        gauge_ends(&text, " 0B ║"),
+        "a size after the gauge, of none too: {text}"
     );
     let found = Found {
         items: 42,
@@ -157,13 +168,15 @@ fn shows_counting_then_progress() {
     view.scanning(found, start);
     let text = draw_at(&mut view, start);
     assert!(text.contains("Counting"), "{text}");
-    assert!(text.contains("║ F: 40   D: 2   1.5K "), "{text}");
+    assert!(text.contains("║ F: 40   D: 2   S: 0 "), "{text}");
     assert!(text.contains(" Time: -:-- ║"), "{text}");
+    // Where the size of all will stand, and no pace for a job that goes by its entries.
+    assert!(gauge_ends(&text, " 1.5K ║"), "{text}");
     // A kind it has none of stays.
     view.scanning(Found { dirs: 42, ..found }, start);
-    assert!(draw_at(&mut view, start).contains("║ F: 0   D: 42   1.5K "));
+    assert!(draw_at(&mut view, start).contains("║ F: 0   D: 42   S: 0 "));
     view.scanning(Found { dirs: 0, ..found }, start);
-    assert!(draw_at(&mut view, start).contains("║ F: 42   D: 0   1.5K "));
+    assert!(draw_at(&mut view, start).contains("║ F: 42   D: 0   S: 0 "));
 
     let counts = Counts {
         done: 3,
@@ -194,8 +207,12 @@ fn shows_counting_then_progress() {
     );
     assert!(!text.contains("-:--"), "nor a pace: {text}");
 
-    // With bytes, the gauge of a job that goes by them follows them.
+    // With bytes, the gauge of a job that goes by them follows them: as it counts, the size it
+    // found, then a pace not known yet, each where it stays.
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
+    view.scanning(found, start);
+    let text = draw(&mut view);
+    assert!(gauge_ends(&text, " 1.5K        -      -:-- ║"), "{text}");
     let counts = Counts {
         done: 1,
         total: 2,
@@ -339,11 +356,16 @@ fn the_file_at_hand_has_a_gauge_of_its_own_among_more_files() {
         })
         .unwrap();
     let buffer = terminal.backend().buffer();
-    let bars = (0..15).filter(|&y| (4..76).all(|x| buffer[(x, y)].symbol() == "▒"));
-    let still: Vec<bool> = bars
-        .map(|y| (4..76).all(|x| buffer[(x, y)].modifier.contains(Modifier::DIM)))
-        .collect();
-    assert_eq!(still, [true, false]);
+    let bar = |y: u16| (4..76).filter(move |&x| buffer[(x, y)].symbol() == "▒");
+    let dim = |y: u16| bar(y).all(|x| buffer[(x, y)].modifier.contains(Modifier::DIM));
+    let bars: Vec<u16> = (0..15).filter(|&y| bar(y).next() == Some(4)).collect();
+    assert_eq!(
+        bars.iter().map(|&y| dim(y)).collect::<Vec<_>>(),
+        [true, false]
+    );
+    // Both end before the size it found, where that of the job does.
+    let ends: Vec<_> = bars.iter().map(|&y| bar(y).next_back()).collect();
+    assert!(ends[0] == ends[1] && ends[0] < Some(60), "{ends:?}");
 
     // One file, alone or in a directory, would have the gauge of the job; a move cannot tell its
     // files from its directories while it renames; and a job that goes by its entries, as a
@@ -491,7 +513,7 @@ fn what_a_job_left_follows_its_counts_and_its_numbers_stand_out() {
     );
     let text = draw(&mut view);
     assert!(
-        text.contains("Counting") && text.contains("║ F: 3   D: 0   0B   S: 0   E: 1 "),
+        text.contains("Counting") && text.contains("║ F: 3   D: 0   S: 0   E: 1 "),
         "{text}"
     );
     let style = style_in(&mut view, start, ("E: 1", 3));

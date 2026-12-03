@@ -1488,7 +1488,8 @@ viewer-follow-stopped = Stopped following { $path }: { $reason }
 viewer-list-error = Cannot list { $path }: { $reason }
 # The window over the viewer while it reads a part of the file that takes a while. After the
 # percentage of its gauge, how much of the part it has read, as a pair of sizes, such as
-# 4.0M/16.0M.
+# 4.0M/16.0M, then how fast it reads and how long it has left, in the words of a job's:
+# job-speed, job-unknown-speed, and job-unknown-time.
 viewer-reading = Reading
 # Where the part starts in the file, of the size of the file, as a pair; sizes are short, as
 # 32.0M/100M.

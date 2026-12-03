@@ -1,5 +1,7 @@
 //! The F3 viewer and the reads it waits for.
 
+use std::time::Instant;
+
 use noc_scroll::Motion;
 use noc_vfs::{DirEntry, Location};
 use noc_viewer::{
@@ -306,7 +308,8 @@ impl App {
         match result {
             Ok(part) => {
                 if !part.stopped {
-                    viewing.finished = reading.and_then(Reading::finish);
+                    let now = Instant::now();
+                    viewing.finished = reading.and_then(|reading| reading.finish(now));
                 }
                 if viewing.viewer.take(part) == Taken::Changed {
                     let path = viewing.name();
@@ -358,7 +361,7 @@ impl App {
             .filter(|viewing| viewing.id == id)
             .and_then(|viewing| viewing.reading.as_mut())
         {
-            reading.progress(progress);
+            reading.progress(progress, Instant::now());
         }
     }
 

@@ -1161,7 +1161,10 @@ impl Viewing {
             self.finished = None;
         }
         // The window of the next part, once it shows, covers that of the last.
-        for reading in [&self.finished, &self.reading].into_iter().flatten() {
+        for reading in [&mut self.finished, &mut self.reading]
+            .into_iter()
+            .flatten()
+        {
             reading.render(frame, area, theme, spin);
         }
     }

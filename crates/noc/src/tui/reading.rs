@@ -1,5 +1,6 @@
 //! The window over the viewer while it reads a part of a file that takes a while: where the
-//! part starts, a gauge with how much of it was read, and Cancel, which stops the reading. A dialog, which this wraps. A part
+//! part starts, a gauge with how much of it was read, how fast, and how long it has left, and
+//! Cancel, which stops the reading. A dialog, which this wraps. A part
 //! read ahead of the screen, which nothing waits for, shows none.
 
 use std::cell::Cell;
@@ -15,6 +16,7 @@ use super::edit::Registers;
 use super::keymap::{Action, Resolved, Typed};
 use super::mouse::Pointer;
 use super::panel::short_size;
+use super::progress::{Pacer, paces};
 use super::spinner::{DELAY, Spin, Wait};
 use super::theme::Theme;
 use super::window::{Tone, amounts};
@@ -32,6 +34,8 @@ pub(crate) struct Reading {
     /// Ends the reading with what it read.
     stop: CancellationToken,
     progress: Option<Progress>,
+    /// How fast it reads, as its reports tell.
+    pacer: Pacer,
     /// Since when it reads, for when the window shows and the shine of its gauge.
     wait: Wait,
     /// Whether the last frame drew the window, which then takes the keys.
@@ -41,8 +45,8 @@ pub(crate) struct Reading {
     /// The part came whole while the window showed: it shows full for as long as a spinner
     /// waits, from its first frame, and takes no keys.
     finished: Option<Wait>,
-    /// Where the part starts, and the gauge with how much it read after its percentage, each on
-    /// a line, and Cancel.
+    /// Where the part starts, and the gauge with how much it read, its speed, and its time left
+    /// after its percentage, each on a line, and Cancel. Put in words as it draws.
     dialog: Dialog,
 }
 
@@ -52,27 +56,28 @@ impl Reading {
         let dialog = Dialog::question(&title, "", vec![Button::Cancel], 0, Tone::Plain)
             .with_text(Text::Line(String::new()))
             .with_text(Text::Gauge(None));
-        let mut reading = Self {
+        Self {
             want,
             stop,
             progress: None,
+            pacer: Pacer::default(),
             wait: Wait::default(),
             shown: Cell::new(false),
             stopped: false,
             finished: None,
             dialog,
-        };
-        reading.put_texts();
-        reading
+        }
     }
 
-    pub(crate) fn progress(&mut self, progress: Progress) {
+    /// How far it is, as it was at `now`.
+    pub(crate) fn progress(&mut self, progress: Progress, now: Instant) {
         self.progress = Some(progress);
-        self.put_texts();
+        self.pacer.note(progress.read, now);
     }
 
-    /// Puts in words where the part starts and how much of it was read, and fills the gauge.
-    fn put_texts(&mut self) {
+    /// Puts in words where the part starts, how much of it was read, how fast, and how long it
+    /// has left at `now`, and fills the gauge.
+    fn put_texts(&mut self, now: Instant) {
         let offset = short_size(self.want.offset);
         let place = match self.progress.and_then(|progress| progress.size) {
             Some(size) => {
@@ -83,8 +88,9 @@ impl Reading {
         };
         let gauge = self.progress.map(|progress| {
             let read = (short_size(progress.read), short_size(progress.total));
-            let [after] = amounts([Some(read)]);
-            (progress.read, progress.total, after)
+            let [amount] = amounts([Some(read)]);
+            let [timing] = paces([Some(self.pacer.pace(progress.total, now))]);
+            (progress.read, progress.total, amount + &timing)
         });
         self.dialog.replace_text(PLACE, Text::Line(place));
         self.dialog.replace_text(GAUGE, Text::Gauge(gauge));
@@ -100,16 +106,16 @@ impl Reading {
         self.shown.get() && !self.stopped && self.finished.is_none()
     }
 
-    /// The part came whole: the window, if it showed, stays a while with its gauge full, so
-    /// that it does not go at the percentage of its last report.
-    pub(crate) fn finish(mut self) -> Option<Self> {
+    /// The part came whole at `now`: the window, if it showed, stays a while with its gauge
+    /// full, so that it does not go at the percentage of its last report.
+    pub(crate) fn finish(mut self, now: Instant) -> Option<Self> {
         if !self.shown() {
             return None;
         }
         if let Some(progress) = &mut self.progress {
             progress.read = progress.total;
+            self.pacer.note(progress.total, now);
         }
-        self.put_texts();
         self.finished = Some(Wait::default());
         Some(self)
     }
@@ -153,11 +159,12 @@ impl Reading {
 
     /// Draws the window over `area`, once the reading has taken as long as a spinner waits;
     /// never for a part read ahead of the screen.
-    pub(crate) fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme, spin: &Spin) {
+    pub(crate) fn render(&mut self, frame: &mut Frame<'_>, area: Rect, theme: &Theme, spin: &Spin) {
         if self.want.ahead || self.stopped || spin.wait_dots(&self.wait).is_none() {
             return;
         }
         self.shown.set(true);
+        self.put_texts(spin.at());
         let shine = spin.shine(&self.wait);
         self.dialog.render_shining(frame, area, theme, shine);
     }
@@ -184,7 +191,7 @@ mod tests {
     };
 
     /// Draws `reading` first at `start`, then at `now`.
-    fn draw(reading: &Reading, start: Instant, now: Instant) -> String {
+    fn draw(reading: &mut Reading, start: Instant, now: Instant) -> String {
         let mut terminal = Terminal::new(TestBackend::new(54, 9)).unwrap();
         for at in [start, now] {
             terminal
@@ -207,11 +214,15 @@ mod tests {
 
     #[test]
     fn shows_once_the_reading_has_taken_as_long_as_a_spinner_waits() {
-        let reading = Reading::new(WANT, CancellationToken::new());
+        let mut reading = Reading::new(WANT, CancellationToken::new());
         let start = Instant::now();
-        assert_eq!(draw(&reading, start, start).trim(), "");
+        assert_eq!(draw(&mut reading, start, start).trim(), "");
         assert!(!reading.shown());
-        let text = draw(&reading, start, start + DELAY + Duration::from_millis(1));
+        let text = draw(
+            &mut reading,
+            start,
+            start + DELAY + Duration::from_millis(1),
+        );
         assert!(reading.shown());
         assert!(text.contains("Reading"), "{text}");
     }
@@ -219,16 +230,50 @@ mod tests {
     #[test]
     fn shows_where_the_part_starts_and_how_much_of_it_was_read() {
         let mut reading = Reading::new(WANT, CancellationToken::new());
-        reading.progress(Progress {
+        let start = Instant::now();
+        let progress = Progress {
             read: 4 << 20,
             total: 16 << 20,
             size: Some(100 << 20),
-        });
-        let start = Instant::now();
-        let text = draw(&reading, start, start + DELAY);
+        };
+        reading.progress(progress, start);
+        let text = draw(&mut reading, start, start + DELAY);
         assert!(text.contains("At 32.0M/100M"), "{text}");
-        assert!(text.contains(" 25%   4.0M/16.0M ║"), "{text}");
+        assert!(text.contains(" 25%   4.0M/16.0M"), "{text}");
         assert!(text.contains("{ Cancel }"), "{text}");
+    }
+
+    #[test]
+    fn says_how_fast_it_reads_and_how_long_it_has_left_once_it_knows() {
+        let mut reading = Reading::new(WANT, CancellationToken::new());
+        let start = Instant::now();
+        let secs = |seconds| start + Duration::from_secs(seconds);
+        // 2 MiB a second.
+        let at = |reading: &mut Reading, seconds: u64| {
+            let progress = Progress {
+                read: (2 * seconds) << 20,
+                total: 16 << 20,
+                size: Some(100 << 20),
+            };
+            reading.progress(progress, secs(seconds));
+        };
+        at(&mut reading, 0);
+        let text = screen(&mut reading, start, start + DELAY);
+        assert!(text.contains("0B/16.0M        -      -:-- ║"), "{text}");
+        for second in 1..=2 {
+            at(&mut reading, second);
+        }
+        let text = screen(&mut reading, start, secs(2));
+        assert!(
+            text.contains(" 25%   4.0M/16.0M   2.0M/s      0:06 ║"),
+            "{text}"
+        );
+        // Nothing for as long as a speed looks back: neither is known.
+        let text = screen(&mut reading, start, secs(7));
+        assert!(
+            text.contains(" 25%   4.0M/16.0M        -      -:-- ║"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -238,21 +283,22 @@ mod tests {
         let after = start + DELAY + Duration::from_millis(1);
         insta::assert_snapshot!(
             "until_how_much_it_read_is_known",
-            screen(&reading, start, after)
+            screen(&mut reading, start, after)
         );
-        reading.progress(Progress {
+        let progress = Progress {
             read: 4 << 20,
             total: 16 << 20,
             size: Some(100 << 20),
-        });
+        };
+        reading.progress(progress, start);
         insta::assert_snapshot!(
             "once_how_much_it_read_is_known",
-            screen(&reading, start, after)
+            screen(&mut reading, start, after)
         );
     }
 
     /// `reading` drawn on a screen of 80 by 9, first at `start`, then at `now`.
-    fn screen(reading: &Reading, start: Instant, now: Instant) -> String {
+    fn screen(reading: &mut Reading, start: Instant, now: Instant) -> String {
         let mut terminal = Terminal::new(TestBackend::new(80, 9)).unwrap();
         for at in [start, now] {
             terminal

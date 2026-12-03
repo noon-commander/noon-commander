@@ -153,6 +153,54 @@ pub(crate) struct Counts {
     pub(crate) setbacks: Setbacks,
 }
 
+/// The pace of what moves data on its own, as the viewer reads a part of a file: its speed over
+/// the last [`RECENT`], as of its last report, once it has moved data for [`SETTLED`], and what is
+/// left of it at that speed; both unknown once no report has come for [`RECENT`]. They change
+/// with the whole second since its first report, as those of a job do.
+#[derive(Debug, Default)]
+pub(crate) struct Pacer {
+    began: Option<Instant>,
+    /// The time since then of the last report, and the bytes done by it.
+    reported: Duration,
+    done: u64,
+    samples: Samples,
+    held: Cell<Option<(u64, Pace)>>,
+}
+
+impl Pacer {
+    /// It had `done` bytes at `now`.
+    pub(crate) fn note(&mut self, done: u64, now: Instant) {
+        let began = *self.began.get_or_insert(now);
+        self.reported = now.saturating_duration_since(began);
+        self.done = done;
+        self.samples.note(self.reported, done);
+    }
+
+    /// Its pace at `now`, with `total` bytes to move in all.
+    pub(crate) fn pace(&self, total: u64, now: Instant) -> Pace {
+        let Some(began) = self.began else {
+            return Pace::default();
+        };
+        let elapsed = now.saturating_duration_since(began);
+        let second = whole_seconds(elapsed);
+        if let Some((held, pace)) = self.held.get()
+            && held == second
+        {
+            return pace;
+        }
+        let fresh = elapsed >= SETTLED && elapsed.saturating_sub(self.reported) < RECENT;
+        let speed = (fresh)
+            .then(|| self.samples.speed(self.reported, self.done))
+            .flatten();
+        let left = speed
+            .filter(|&speed| speed > 0.0)
+            .map(|speed| seconds(float(total.saturating_sub(self.done)) / speed));
+        let pace = Pace { speed, left }.as_read();
+        self.held.set(Some((second, pace)));
+        pace
+    }
+}
+
 /// The time a job has worked. It stands while the job waits for an answer, so that a question
 /// left open lowers neither the speed nor the time left; mc counts that time too.
 #[derive(Debug, Clone, Copy, Default)]
@@ -1077,7 +1125,7 @@ enum Measure {
 
 /// How fast a job or its file at hand goes, and the time left, once known.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-struct Pace {
+pub(crate) struct Pace {
     speed: Option<f64>,
     left: Option<Duration>,
 }
@@ -1960,7 +2008,7 @@ const LONGEST_LEFT: Duration = Duration::from_secs(100 * 3600 - 1);
 /// What follows the sizes after gauges, for rows whose bytes tell their pace: the speed of each,
 /// then its time left, as each is known, in columns right-aligned in room for the widest, so that
 /// the bars keep their length; blanks for a row with no pace.
-fn paces<const N: usize>(paces: [Option<Pace>; N]) -> [String; N] {
+pub(crate) fn paces<const N: usize>(paces: [Option<Pace>; N]) -> [String; N] {
     let widest = cells::short_size_width(&noc_locale::current());
     let speed_room = cells::width(&fl!("job-speed", size = "0".repeat(widest)));
     let left_room = cells::width(&duration(LONGEST_LEFT));

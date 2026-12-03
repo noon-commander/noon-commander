@@ -1483,7 +1483,9 @@ viewer-changed = { $path } changed; reading it again.
 viewer-follow-stopped = Stopped following { $path }: { $reason }
 # ] f or [ f in the viewer of a file whose directory could not be listed, for this reason.
 viewer-list-error = Cannot list { $path }: { $reason }
-# The window over the viewer while it reads a part of the file that takes a while.
+# The window over the viewer while it reads a part of the file that takes a while. After the
+# percentage of its gauge, how much of the part it has read, as a pair of sizes, such as
+# 4.0M/16.0M.
 viewer-reading = Reading
 # Where the part starts in the file, of the size of the file, as a pair; sizes are short, as
 # 32.0M/100M.

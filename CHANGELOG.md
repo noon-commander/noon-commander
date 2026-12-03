@@ -41,6 +41,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `user@host` stands in the right corner of the line of the mode, where vim has its ruler, and the keys typed so far in ten cells left of it, from their first cell, so that they stay in place as keys are typed; where `user@host` does not fit, the keys typed take the corner ([ADR 0031](docs/adr/0031-who-and-where-on-screen.md)).
 - Disconnecting a host that jobs work on asks first, with No as the default: F8 or `d d` in the location menu, Disconnect host, and Cancel in Connection after a lost connection or about a host that does not answer; No gives Connection back ([ADR 0103](docs/adr/0103-disconnecting-a-host-with-jobs-asks-first.md)).
 - A part of a whole is written one way everywhere, with a slash alone: the free space in the frame of a panel and the sizes of the location menu, `212G/994G` in place of `212G / 994G`, and the Reading window of the viewer, `At 32.0M/100M` in place of `At 32.0M of 100M` ([ADR 0114](docs/adr/0114-a-part-of-a-whole-is-written-one-way.md)).
+- The Reading window of the viewer says how much of a part it has read right of its gauge, after the percentage, `25%   4.0M/16.0M`, in place of a line under it, as the window of a job says its bytes ([ADR 0115](docs/adr/0115-the-bytes-of-a-job-follow-its-gauge.md)).
 
 ### Removed
 

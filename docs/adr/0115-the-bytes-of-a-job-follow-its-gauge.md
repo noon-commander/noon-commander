@@ -15,6 +15,7 @@ The window of a job said its bytes done of all on the line of its counts, after 
 - **What none has**: a job of empty files has its bytes, of nothing, `0B/0B`; a move that renames what it was given has learned no sizes yet, `-/-` (`job-unknown-size`). An empty file has a size of nothing, `0B/0B`, after its faint bar; a directory and a symlink have none, and the room stays blank. The faint bar ends where the others do.
 - **At work only**: as a job waits or counts, its gauge has no percentage nor bytes, and the bars take the whole width, the faint bar of the file at hand too, as a move counts what it could not rename.
 - A pause leaves the bytes faint, as their gauges.
+- **The Reading window of the viewer** does the same: how much of a part it has read follows the percentage of its gauge, `25%   4.0M/16.0M`, in place of a line under it, so that it is a line shorter (`window::amounts`, which both share).
 
 ## Consequences
 

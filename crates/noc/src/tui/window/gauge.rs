@@ -4,7 +4,7 @@
 use ratatui::text::{Line, Span};
 
 use crate::i18n::fl;
-use crate::tui::cells::{self, Align, Cut};
+use crate::tui::cells::{self, Align, Cut, PairColumns};
 use crate::tui::glyphs;
 use crate::tui::spinner::Shine;
 use crate::tui::theme::Theme;
@@ -51,6 +51,28 @@ pub(crate) fn gauge(ratio: f64, width: usize, after: &str, theme: &Theme) -> Lin
     let done = glyphs::GAUGE_DONE.repeat(filled);
     let text = format!("{done}{}", glyphs::GAUGE_LEFT.repeat(bar - filled));
     Line::from(vec![Span::styled(text, theme.gauge), Span::raw(right)])
+}
+
+/// The blanks between the percentage of a gauge and the sizes after it.
+const AMOUNT_GAP: usize = 2;
+
+/// What follows the percentages of gauges in rows: the pair of sizes of each, done of all, in
+/// one column whose slashes line up, right-aligned in room for the widest sizes, so that the bars
+/// keep their length as the sizes change; blanks for a row with none.
+pub(crate) fn amounts<const N: usize>(pairs: [Option<(String, String)>; N]) -> [String; N] {
+    let widest = cells::short_size_width(&noc_locale::current());
+    let room = PairColumns {
+        first: widest,
+        second: widest,
+    }
+    .width();
+    let parts = pairs.iter().flatten();
+    let columns = PairColumns::of(parts.map(|(done, total)| (done.as_str(), total.as_str())));
+    pairs.map(|pair| {
+        let text = pair.map_or_default(|(done, total)| columns.text(&done, &total));
+        let blanks = AMOUNT_GAP + room.saturating_sub(cells::width(&text));
+        format!("{}{text}", " ".repeat(blanks))
+    })
 }
 
 /// The cells of the percentage after a bar, a blank before it: as many as the widest takes, so

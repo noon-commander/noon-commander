@@ -1,5 +1,5 @@
 //! The window over the viewer while it reads a part of a file that takes a while: where the
-//! part starts, a gauge, and Cancel, which stops the reading. A dialog, which this wraps. A part
+//! part starts, a gauge with how much of it was read, and Cancel, which stops the reading. A dialog, which this wraps. A part
 //! read ahead of the screen, which nothing waits for, shows none.
 
 use std::cell::Cell;
@@ -17,13 +17,12 @@ use super::mouse::Pointer;
 use super::panel::short_size;
 use super::spinner::{DELAY, Spin, Wait};
 use super::theme::Theme;
-use super::window::Tone;
+use super::window::{Tone, amounts};
 use crate::i18n::fl;
 
 /// Where its lines of text are among those of its dialog.
 const PLACE: usize = 0;
 const GAUGE: usize = 1;
-const COUNT: usize = 2;
 
 /// A part of the file the viewer reads, and its window, which shows once the reading has
 /// taken as long as a spinner waits.
@@ -42,8 +41,8 @@ pub(crate) struct Reading {
     /// The part came whole while the window showed: it shows full for as long as a spinner
     /// waits, from its first frame, and takes no keys.
     finished: Option<Wait>,
-    /// Where the part starts, the gauge, and how much it read, each on a line, and Cancel: as
-    /// tall whether how much it read is known or not.
+    /// Where the part starts, and the gauge with how much it read after its percentage, each on
+    /// a line, and Cancel.
     dialog: Dialog,
 }
 
@@ -52,8 +51,7 @@ impl Reading {
         let title = fl!("viewer-reading");
         let dialog = Dialog::question(&title, "", vec![Button::Cancel], 0, Tone::Plain)
             .with_text(Text::Line(String::new()))
-            .with_text(Text::Gauge(None))
-            .with_text(Text::Line(String::new()));
+            .with_text(Text::Gauge(None));
         let mut reading = Self {
             want,
             stop,
@@ -83,21 +81,13 @@ impl Reading {
             }
             None => fl!("viewer-read-at-unknown", offset = offset),
         };
-        let (gauge, count) = match self.progress {
-            Some(progress) => (
-                Some((progress.read, progress.total, String::new())),
-                fl!(
-                    "pair",
-                    first = short_size(progress.read),
-                    second = short_size(progress.total)
-                ),
-            ),
-            // The line stays, so that the window does not grow when it is known.
-            None => (None, String::new()),
-        };
+        let gauge = self.progress.map(|progress| {
+            let read = (short_size(progress.read), short_size(progress.total));
+            let [after] = amounts([Some(read)]);
+            (progress.read, progress.total, after)
+        });
         self.dialog.replace_text(PLACE, Text::Line(place));
         self.dialog.replace_text(GAUGE, Text::Gauge(gauge));
-        self.dialog.replace_text(COUNT, Text::Line(count));
     }
 
     /// The wait whose spinner the window shows with, while it may still show.
@@ -237,8 +227,7 @@ mod tests {
         let start = Instant::now();
         let text = draw(&reading, start, start + DELAY);
         assert!(text.contains("At 32.0M/100M"), "{text}");
-        assert!(text.contains("4.0M/16.0M"), "{text}");
-        assert!(text.contains("25%"), "{text}");
+        assert!(text.contains(" 25%   4.0M/16.0M ║"), "{text}");
         assert!(text.contains("{ Cancel }"), "{text}");
     }
 

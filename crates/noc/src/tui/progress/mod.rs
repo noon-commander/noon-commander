@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 
-use super::cells::{self, PairColumns};
+use super::cells;
 use super::dialog::{Button, Dialog, DialogEvent, Text};
 use super::edit::Registers;
 use super::keymap::{Action, Typed};
@@ -15,7 +15,7 @@ use super::mouse::Pointer;
 use super::panel::short_size;
 use super::spinner::{Spin, Wait};
 use super::theme::Theme;
-use super::window::{Tone, ratio};
+use super::window::{Tone, amounts, ratio};
 use crate::i18n::fl;
 
 /// Work the speed needs behind it before it means anything.
@@ -1675,9 +1675,6 @@ impl JobView {
 /// text that wraps into no lines.
 const NO_ROW: Text = Text::Wrap(String::new());
 
-/// The blanks between the percentage of a gauge and the bytes after it.
-const AMOUNT_GAP: usize = 2;
-
 /// The gauges of the file at hand and of the job, as `look` has them; a paused job's stand
 /// still, faint. At work, the bytes of each, done of all, follow its percentage: those of the
 /// job, of nothing for a job of empty files, unknown while a move renames what it was given; of
@@ -1705,7 +1702,7 @@ fn gauges(look: &Look) -> (Text, Text) {
         Some(FileGauge::Empty) => Some(sizes(0, 0)),
         Some(FileGauge::Idle) | None => None,
     };
-    let (file_after, job_after) = amounts(file.as_ref(), &job);
+    let [file_after, job_after] = amounts([file, Some(job)]);
     let paused = look.paused.is_some();
     let file = match look.file {
         None => NO_ROW,
@@ -1721,26 +1718,6 @@ fn gauges(look: &Look) -> (Text, Text) {
         Text::Gauge(Some((*percent, 100, job_after)))
     };
     (file, job)
-}
-
-/// What follows the percentages of the gauges of the file at hand and of the job: the bytes of
-/// each, done of all, in one column whose slashes line up, right-aligned in room for the widest
-/// sizes, so that the bars keep their length as the sizes change; blanks for a file with none.
-fn amounts(file: Option<&(String, String)>, job: &(String, String)) -> (String, String) {
-    let widest = cells::short_size_width(&noc_locale::current());
-    let room = PairColumns {
-        first: widest,
-        second: widest,
-    }
-    .width();
-    let pairs = file.into_iter().chain([job]);
-    let columns = PairColumns::of(pairs.map(|(done, total)| (done.as_str(), total.as_str())));
-    let after = |pair: Option<&(String, String)>| {
-        let text = pair.map_or_default(|(done, total)| columns.text(done, total));
-        let blanks = AMOUNT_GAP + room.saturating_sub(cells::width(&text));
-        format!("{}{text}", " ".repeat(blanks))
-    };
-    (after(file), after(Some(job)))
 }
 
 /// A ratio within 0 to 1 in whole percent, to the nearest.

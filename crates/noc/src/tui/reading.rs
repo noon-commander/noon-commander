@@ -1,6 +1,6 @@
 //! The window over the viewer while it reads a part of a file that takes a while: where the
-//! part starts, a gauge with how much of it was read, how fast, and how long it has left, and
-//! Cancel, which stops the reading. A dialog, which this wraps. A part
+//! part starts, a gauge, under it how much of the part was read, how fast, and how long it has
+//! left, and Cancel, which stops the reading. A dialog, which this wraps. A part
 //! read ahead of the screen, which nothing waits for, shows none.
 
 use std::cell::Cell;
@@ -16,15 +16,16 @@ use super::edit::Registers;
 use super::keymap::{Action, Resolved, Typed};
 use super::mouse::Pointer;
 use super::panel::short_size;
-use super::progress::{Pacer, with_paces};
+use super::progress::{Pacer, under_gauges};
 use super::spinner::{DELAY, Spin, Wait};
 use super::theme::Theme;
-use super::window::{Tone, amounts};
+use super::window::Tone;
 use crate::i18n::fl;
 
 /// Where its lines of text are among those of its dialog.
 const PLACE: usize = 0;
 const GAUGE: usize = 1;
+const UNDER: usize = 2;
 
 /// A part of the file the viewer reads, and its window, which shows once the reading has
 /// taken as long as a spinner waits.
@@ -45,8 +46,8 @@ pub(crate) struct Reading {
     /// The part came whole while the window showed: it shows full for as long as a spinner
     /// waits, from its first frame, and takes no keys.
     finished: Option<Wait>,
-    /// Where the part starts, and the gauge with how much it read, its speed, and its time left
-    /// after its percentage, each on a line, and Cancel. Put in words as it draws.
+    /// Where the part starts, the gauge, and under it how much it read, its speed, and its time
+    /// left, each on a line, and Cancel. Put in words as it draws.
     dialog: Dialog,
 }
 
@@ -57,9 +58,9 @@ impl Reading {
             .with_text(Text::Line(String::new()))
             .with_text(Text::Gauge {
                 fill: None,
-                after: String::new(),
                 still: false,
-            });
+            })
+            .with_text(Text::Line(String::new()));
         Self {
             want,
             stop,
@@ -90,21 +91,22 @@ impl Reading {
             }
             None => fl!("viewer-read-at-unknown", offset = offset),
         };
-        let after = self.progress.map_or_default(|progress| {
+        // Blank until it is known, so that the window keeps its height.
+        let read = self.progress.map_or((String::new(), None), |progress| {
             let read = (short_size(progress.read), short_size(progress.total));
-            let paces = [Some(self.pacer.pace(progress.total, now))];
-            let [after] = with_paces(amounts([Some(read)]), paces);
-            after
+            let read = fl!("pair", first = read.0, second = read.1);
+            (read, Some(self.pacer.pace(progress.total, now)))
         });
+        let ([under], _) = under_gauges([Some(read)], None, false);
         let gauge = Text::Gauge {
             fill: self
                 .progress
                 .map(|progress| (progress.read, progress.total)),
-            after,
             still: false,
         };
         self.dialog.replace_text(PLACE, Text::Line(place));
         self.dialog.replace_text(GAUGE, gauge);
+        self.dialog.replace_text(UNDER, under);
     }
 
     /// The wait whose spinner the window shows with, while it may still show.
@@ -250,7 +252,8 @@ mod tests {
         reading.progress(progress, start);
         let text = draw(&mut reading, start, start + DELAY);
         assert!(text.contains("At 32.0M/100M"), "{text}");
-        assert!(text.contains(" 25%   4.0M/16.0M"), "{text}");
+        assert!(text.contains(" 25% ║"), "{text}");
+        assert!(text.contains("║ 4.0M/16.0M "), "under its gauge: {text}");
         assert!(text.contains("{ Cancel }"), "{text}");
     }
 
@@ -270,19 +273,25 @@ mod tests {
         };
         at(&mut reading, 0);
         let text = screen(&mut reading, start, start + DELAY);
-        assert!(text.contains("0B/16.0M        -      -:-- ║"), "{text}");
+        let unknown = "║ 0B/16.0M      Speed: -";
+        assert!(
+            text.contains(unknown) && text.contains(" ETA: -:-- ║"),
+            "{text}"
+        );
         for second in 1..=2 {
             at(&mut reading, second);
         }
         let text = screen(&mut reading, start, secs(2));
+        let known = "║ 4.0M/16.0M    Speed: 2.0M/s ";
         assert!(
-            text.contains(" 25%   4.0M/16.0M   2.0M/s      0:06 ║"),
+            text.contains(known) && text.contains(" ETA: 0:06 ║"),
             "{text}"
         );
         // Nothing for as long as a speed looks back: neither is known.
         let text = screen(&mut reading, start, secs(7));
+        let unknown = "║ 4.0M/16.0M    Speed: - ";
         assert!(
-            text.contains(" 25%   4.0M/16.0M        -      -:-- ║"),
+            text.contains(unknown) && text.contains(" ETA: -:-- ║"),
             "{text}"
         );
     }

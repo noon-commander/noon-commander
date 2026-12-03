@@ -212,10 +212,12 @@ pub(crate) enum Text {
     /// A line of parts one after the other, each in the color of its tone and, unless plain, in
     /// bold, such as a count that stands out among others, and `right` against the right side,
     /// such as the time a job has worked under its time left. Where too long, the parts are cut
-    /// at their end, so that `right` stays whole.
+    /// at their end, so that `right` stays whole. A `faint` one is faint all along, such as the
+    /// line under the gauge of a paused job.
     Spans {
         parts: Vec<(String, Tone)>,
         right: String,
+        faint: bool,
     },
     /// Text that wraps at its blanks as the message does, such as why something failed.
     Wrap(String),
@@ -227,15 +229,13 @@ pub(crate) enum Text {
     /// if good and of errors if not.
     Verdict { text: String, good: bool },
     /// How far something is. With `fill`, `done` of `total`: a bar filled for it and its
-    /// percentage. Without, while that is not known yet or there is nothing to measure: a faint
-    /// bar with no percentage, as long as the bar of a gauge with the same `after`, or, with no
-    /// `after`, the whole width, which the shine its owner gives crosses
-    /// ([`Dialog::render_shining`]). Then `after`, such as the bytes done of all. A gauge `still`
-    /// stands still where it is: faint, such as that of a paused job, and crossed by no shine,
-    /// such as that of a directory among the files a job copies.
+    /// percentage. Without, while that is not known yet: a faint bar with no percentage across
+    /// the whole width, which the shine its owner gives crosses ([`Dialog::render_shining`]). A
+    /// gauge `still` stands still where it is: faint, such as that of a paused job; without
+    /// `fill`, as there is nothing to measure, such as for a directory among the files a job
+    /// copies, crossed by no shine and as long as the bar of a gauge with its percentage.
     Gauge {
         fill: Option<(u64, u64)>,
-        after: String,
         still: bool,
     },
 }
@@ -547,8 +547,7 @@ impl Dialog {
         self
     }
 
-    /// The same dialog with a line across the frame under the rest, which takes no row while
-    /// nothing under it takes one, as a text with no lines.
+    /// The same dialog with a line across the frame under the rest.
     pub(crate) fn with_line(mut self) -> Self {
         self.parts.push(Part::Line);
         self

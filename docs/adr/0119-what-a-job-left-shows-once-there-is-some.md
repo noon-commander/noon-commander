@@ -6,12 +6,12 @@
 
 ## Context
 
-The line of a job's counts said what it skipped and its failures even at zero, `F: 150/1,000   D: 12/234   S: 0   E: 0`, so that no part came or went ([ADR 0117](0117-the-counts-of-a-job-share-one-line.md)). Nearly every job leaves nothing: the two zeros stood on every line, while job after job said nothing with them, and a job that waited its turn said them too, before it had done anything.
+The line of a job's counts said what it skipped and its failures even at zero, `F: 150/1,000   D: 12/234   S: 0   E: 0`, so that no part came or went ([ADR 0117](0117-the-counts-of-a-job-share-one-line.md)). Nearly every job leaves nothing: the two zeros stood on every line, while job after job said nothing with them.
 
 ## Decision
 
 - **Each once there is some**: `S:` once the job has skipped an entry, `E:` once it has skipped a failure, each alone too, `F: 150/1,000   D: 12/234   E: 2`. The number stands out as before, in bold, in the color of what warns or of errors.
-- **The files and the directories still always show**, `D: 0/0` and `F: -   D: -` too: they tell what the job does, and their numbers keep their places.
+- **The files and the directories still always show**, `D: 0/0` and `D: 0` too: they tell what the job does, and their numbers keep their places.
 - Nothing shifts as one comes: they follow the directories at the end of the counts, and the time stands against the right side.
 
 ## Consequences

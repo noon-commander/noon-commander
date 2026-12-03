@@ -1231,25 +1231,31 @@ job-away = Waiting for { $host } to connect…
 # for a few seconds while requests wait: for how long, as M:SS or H:MM:SS, which runs.
 job-quiet = { $host } has not answered for { $time }
 # The time a job has counted and worked, without the time it waited for answers: M:SS or
-# H:MM:SS. On the line of the counts, against its right side, under the time left of the gauge.
-# None while the job waits its turn.
+# H:MM:SS. On the line of the counts, against its right side, its colon under those of the
+# times left of job-pace-left, the number right-aligned under theirs. None while the job waits
+# its turn.
 job-elapsed = Time: { $elapsed }
-# For a job that moves data, after the bytes right of its gauge, and of the gauge of the file at
-# hand: its speed, then its time left, as M:SS or H:MM:SS with no word before it, such as
-# 25.0M/100M   2.0M/s   0:40. Each is job-unknown or job-unknown-time until it is known.
+# For a job that moves data, on the line under its gauge, and under the gauge of the file at
+# hand, after the bytes: its speed, in a column that stays in place whatever the sizes before
+# it, such as 25.0M/100M   Speed: 2.0M/s. The speed is job-speed, or job-unknown until it is
+# known.
+job-pace-speed = Speed: { $speed }
+# Against the right side of the same line: its time left, as M:SS or H:MM:SS, or
+# job-unknown-time until it is known, such as ETA: 0:40. The times left of the lines and
+# job-elapsed under them line up their colons, their numbers right-aligned in room for the
+# widest: ETA:  3:47 over ETA: 17:55.
+job-pace-left = ETA: { $left }
 job-unknown-time = -:--
-# In place of a speed, a count, or a size a job does not know yet: of each of the bytes done and
-# of all after its gauge, -/-, while a move renames what it was given, whose sizes it learns
-# only for what it copies.
+# In place of a speed a job does not know yet.
 job-unknown = -
 # The speed over the last few seconds: the size with its unit, such as 1.5M. In the list of
 # jobs too, in a column before the time left, once it is known.
 job-speed = { $size }/s
-# After the gauge: how far the job is. Then its bytes done of all, as a pair of sizes with their
-# units, such as 25.0M/100M: those copied or hashed, or those of the files removed; after the
-# gauge of the file at hand over it, those of the file, its size for the second. As the job
-# counts, no percentage, and the size of the files found so far alone, such as 4.2G, where the
-# second will stand. In the list of jobs too, as its state, once it works.
+# After the gauge: how far the job is. On the line under it, its bytes done of all, as a pair
+# of sizes with their units, such as 25.0M/100M: those copied or hashed, or those of the files
+# removed; under the gauge of the file at hand over it, those of the file, its size for the
+# second. As the job counts, no percentage, and the size of the files found so far alone, such
+# as 4.2G, where the pair will be. In the list of jobs too, as its state, once it works.
 job-percent = { $percent }%
 # While a job waits for others to finish, as transfer.parallel_jobs allows.
 job-waiting = Waiting for other jobs to finish…
@@ -1490,10 +1496,10 @@ viewer-changed = { $path } changed; reading it again.
 viewer-follow-stopped = Stopped following { $path }: { $reason }
 # ] f or [ f in the viewer of a file whose directory could not be listed, for this reason.
 viewer-list-error = Cannot list { $path }: { $reason }
-# The window over the viewer while it reads a part of the file that takes a while. After the
-# percentage of its gauge, how much of the part it has read, as a pair of sizes, such as
-# 4.0M/16.0M, then how fast it reads and how long it has left, in the words of a job's:
-# job-speed, job-unknown, and job-unknown-time.
+# The window over the viewer while it reads a part of the file that takes a while. Under its
+# gauge, how much of the part it has read, as a pair of sizes, such as 4.0M/16.0M, then how
+# fast it reads and how long it has left, in the words of a job's: job-pace-speed and
+# job-pace-left.
 viewer-reading = Reading
 # Where the part starts in the file, of the size of the file, as a pair; sizes are short, as
 # 32.0M/100M.

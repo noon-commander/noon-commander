@@ -69,14 +69,14 @@ fn until_how_far_it_is_is_known_the_gauge_is_a_skeleton_that_a_shine_crosses() {
     let (title, _, dim) = busy_lines(&mut view, start + spinner::DELAY + secs(1) / 2);
     assert!(title.contains("═ Delete ═"), "{title}");
     assert_eq!(dim.iter().filter(|dim| !**dim).count(), 9, "{dim:?}");
-    // As it counts, it turns at the end of the bar of 54 cells, short of the size, and runs
-    // back: eight cells after the last.
+    // As it counts, it still takes the whole width, the size under it; it turns at the end of
+    // the bar and runs back: eight cells after the last.
     view.scanning(found(0), start);
-    let back = start + spinner::DELAY + Duration::from_millis(40) * 61;
+    let back = start + spinner::DELAY + Duration::from_millis(40) * 79;
     let (_, _, dim) = busy_lines(&mut view, back);
-    assert_eq!(dim.len(), 54);
+    assert_eq!(dim.len(), 72);
     let lit: Vec<usize> = (0..dim.len()).filter(|x| !dim[*x]).collect();
-    assert_eq!(lit, (41..=49).collect::<Vec<_>>());
+    assert_eq!(lit, (59..=67).collect::<Vec<_>>());
     // A stop leaves it still.
     view.abort();
     let (_, _, dim) = busy_lines(&mut view, start + spinner::DELAY + secs(1) / 2);
@@ -128,6 +128,27 @@ fn gauge_ends(text: &str, end: &str) -> bool {
     gauge.is_some_and(|line| line.ends_with(&format!("{end}  \"")))
 }
 
+/// The rows of the window in `text`, inside its frame and the blanks around them.
+fn rows(text: &str) -> Vec<&str> {
+    let rows = text.lines().map(|line| line.trim_matches(['"', ' ', '║']));
+    rows.collect()
+}
+
+/// The rows under the gauges of the window in `text`, the file's first.
+fn unders(text: &str) -> Vec<&str> {
+    let rows = rows(text);
+    let gauge = |row: &str| row.contains(['█', '░', '▒']);
+    (1..rows.len())
+        .filter(|&at| gauge(rows[at - 1]))
+        .map(|at| rows[at])
+        .collect()
+}
+
+/// The row under the gauge of the job in `text`.
+fn under_job(text: &str) -> &str {
+    unders(text).last().copied().unwrap_or_default()
+}
+
 fn secs(seconds: u64) -> Duration {
     Duration::from_secs(seconds)
 }
@@ -163,9 +184,10 @@ fn shows_counting_then_progress() {
         text.contains("║ F: 0   D: 0 ") && !text.contains("S: ") && !text.contains("E: "),
         "every kind, even of none, and nothing of what it has not left: {text}"
     );
-    assert!(
-        gauge_ends(&text, " 0B ║"),
-        "a size after the gauge, of none too: {text}"
+    assert_eq!(
+        under_job(&text),
+        "0B",
+        "a size under the gauge, of none too: {text}"
     );
     let found = Found {
         items: 42,
@@ -181,8 +203,8 @@ fn shows_counting_then_progress() {
         text.contains(" Time: 0:12 ║"),
         "the time it counted: {text}"
     );
-    // Where the size of all will stand, and no pace for a job that goes by its entries.
-    assert!(gauge_ends(&text, " 1.5K ║"), "{text}");
+    // Where its bytes will be, and no pace for a job that goes by its entries.
+    assert_eq!(under_job(&text), "1.5K", "{text}");
     // A kind it has none of stays.
     view.scanning(Found { dirs: 42, ..found }, start);
     assert!(draw_at(&mut view, start).contains("║ F: 0   D: 42 "));
@@ -211,19 +233,16 @@ fn shows_counting_then_progress() {
         start,
     );
     let text = draw(&mut view);
-    assert!(text.contains("║ 3/12 "), "{text}");
-    assert!(
-        text.contains(" 25%          -/- "),
-        "bytes not known yet: {text}"
-    );
-    assert!(!text.contains("-:--"), "nor a pace: {text}");
+    // No line for bytes not known yet, nor a pace: the counts come right under the gauge.
+    assert!(under_job(&text).starts_with("3/12 "), "{text}");
+    assert!(!text.contains("-/-") && !text.contains("-:--"), "{text}");
 
-    // With bytes, the gauge of a job that goes by them follows them: as it counts, the size it
+    // With bytes, a job that goes by them has them under its gauge: as it counts, the size it
     // found alone, as its pace is not known yet.
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
     view.scanning(found, start);
     let text = draw(&mut view);
-    assert!(gauge_ends(&text, "▒              1.5K ║"), "{text}");
+    assert_eq!(under_job(&text), "1.5K", "{text}");
     let counts = Counts {
         done: 1,
         total: 2,
@@ -236,10 +255,10 @@ fn shows_counting_then_progress() {
     view.working("big".to_owned(), None, counts, start);
     let text = draw(&mut view);
     assert!(text.contains("║ F: 1/2   D: 0/0 "), "{text}");
-    assert!(
-        text.contains(" 75%    1.5K/2.0K        -      -:-- ║"),
-        "{text}"
-    );
+    assert!(text.contains(" 75% ║"), "{text}");
+    let under = under_job(&text);
+    assert!(under.starts_with("1.5K/2.0K     Speed: - "), "{text}");
+    assert!(under.ends_with(" ETA: -:--"), "{text}");
 
     view.abort();
     assert!(draw(&mut view).contains("Aborting"));
@@ -248,13 +267,10 @@ fn shows_counting_then_progress() {
     view.wait();
     let text = draw(&mut view);
     assert!(text.contains("Waiting for other jobs"), "{text}");
-    // Nothing known yet: no counts, nor the line over them, and its gauge alone across.
+    // Nothing known yet: its gauge alone across, under the line across, with no counts.
     assert!(!text.contains("F: ") && !text.contains("Time: "), "{text}");
-    assert_eq!(
-        text.matches('╟').count(),
-        1,
-        "the line over the buttons: {text}"
-    );
+    assert_eq!(text.matches('╟').count(), 2, "{text}");
+    assert!(under_job(&text).starts_with('╟'), "{text}");
     let across = format!("║ {} ║", "▒".repeat(72));
     assert!(gauge_ends(&text, &across), "{text}");
     let style = style_of(&mut view, Instant::now(), "Waiting for other jobs");
@@ -323,15 +339,16 @@ fn the_file_at_hand_has_a_gauge_of_its_own_among_more_files() {
         let rows = |part: char| text.lines().filter(|line| line.contains(part)).count();
         (rows('░'), rows('▒'))
     };
-    // Whether the gauge of the job comes right under `target`, alone, with no row left for the
-    // file.
+    // Whether the gauge of the job comes right under `target` and the line across, alone, with
+    // no row left for the file.
     let right_under = |view: &mut JobView, target: &str| {
         let text = draw_in(15, view, at);
         let lines: Vec<_> = text.lines().collect();
         let row = lines
             .iter()
             .position(|line| line.contains(&format!("║ {target} ")));
-        let gauge = row.is_some_and(|row| lines[row + 1].contains('░'));
+        let gauge =
+            row.is_some_and(|row| lines[row + 1].contains('╟') && lines[row + 2].contains('░'));
         gauge && gauges(view) == (1, 0)
     };
     let copy = |by_bytes: bool| {
@@ -384,9 +401,10 @@ fn the_file_at_hand_has_a_gauge_of_its_own_among_more_files() {
         bars.iter().map(|&y| dim(y)).collect::<Vec<_>>(),
         [true, false]
     );
-    // Both end before the size it found, where that of the job does.
+    // The file's ends where a gauge with its percentage does; the job's runs across, the size it
+    // found under it.
     let ends: Vec<_> = bars.iter().map(|&y| bar(y).next_back()).collect();
-    assert!(ends[0] == ends[1] && ends[0] < Some(60), "{ends:?}");
+    assert_eq!(ends, [Some(70), Some(75)]);
 
     // One file, alone or in a directory, would have the gauge of the job; a move cannot tell its
     // files from its directories while it renames; and a job that goes by its entries, as a
@@ -420,7 +438,7 @@ fn the_file_at_hand_has_a_gauge_of_its_own_among_more_files() {
 }
 
 #[test]
-fn the_bytes_follow_the_gauges_with_their_slashes_in_a_column() {
+fn the_bytes_go_under_the_gauges_and_the_speed_stays_in_place() {
     let start = Instant::now();
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
     let at = |view: &mut JobView, file| {
@@ -431,57 +449,48 @@ fn the_bytes_follow_the_gauges_with_their_slashes_in_a_column() {
         view.working("a".to_owned(), None, counts, start);
         draw_in(15, view, start)
     };
-    // Where the slash is in each row of a gauge, and where its bar ends.
-    let columns = |text: &str| -> Vec<(Option<usize>, Option<usize>)> {
+    // Where the bar of each gauge ends, and where the speed is under each.
+    let bars = |text: &str| -> Vec<Option<usize>> {
         let rows = text.lines().filter(|line| line.contains(['░', '▒']));
-        rows.map(|line| {
-            let cells: Vec<char> = line.chars().collect();
-            let bar = cells.iter().rposition(|&cell| "█░▒".contains(cell));
-            (cells.iter().position(|&cell| cell == '/'), bar)
-        })
-        .collect()
+        rows.map(|line| line.chars().collect::<Vec<_>>())
+            .map(|cells| cells.iter().rposition(|&cell| "█░▒".contains(cell)))
+            .collect()
+    };
+    let speeds = |text: &str| -> Vec<Option<usize>> {
+        unders(text).iter().map(|row| row.find("Speed: ")).collect()
     };
     let file = |done, total| Some(Tally { done, total });
-    // Each part right-aligned in its column, the column right-aligned in room for the widest.
+    // Each pair against the left side, as it is written, and the speed after room for the
+    // widest.
     let text = at(&mut view, file(512, 2048));
-    assert!(text.contains(" 25%    512B/2.0K "), "{text}");
-    assert!(
-        text.contains(" 25%   25.0M/100M        -      -:-- ║"),
-        "{text}"
-    );
-    let [(file_slash, file_bar), (job_slash, job_bar)] = columns(&text)[..] else {
+    let [file_row, job_row] = unders(&text)[..] else {
         panic!("{text}");
     };
-    assert_eq!((file_slash, file_bar), (job_slash, job_bar), "{text}");
-    // Wider sizes leave the bars as long, an empty file has a size of nothing, and a directory
-    // none; the bars end where the others do.
+    assert!(file_row.starts_with("512B/2.0K     Speed: - "), "{text}");
+    assert!(job_row.starts_with("25.0M/100M    Speed: - "), "{text}");
+    let (bar, speed) = (bars(&text), speeds(&text));
+    assert_eq!(bar[0], bar[1], "{text}");
+    // Wider sizes leave the bars as long and the speed where it is, an empty file has a size of
+    // nothing and no pace, and a directory nothing; the bars end where the others do.
     let text = at(&mut view, file(1000, 1023));
-    assert!(text.contains(" 98%  1000B/1023B "), "{text}");
     assert!(
-        text.contains(" 25%  25.0M/ 100M        -      -:-- ║"),
+        unders(&text)[0].starts_with("1000B/1023B   Speed: "),
         "{text}"
     );
-    assert!(
-        columns(&text).iter().all(|&(_, bar)| bar == job_bar),
-        "{text}"
-    );
+    assert_eq!((bars(&text), speeds(&text)), (bar.clone(), speed), "{text}");
     let text = at(&mut view, file(0, 0));
-    assert!(
-        text.contains("▒           0B/  0B                    ║"),
-        "no pace: {text}"
-    );
-    assert!(
-        columns(&text).iter().all(|&(_, bar)| bar == job_bar),
-        "{text}"
-    );
+    assert_eq!(unders(&text)[0], "0B/0B", "{text}");
+    assert_eq!(bars(&text), bar, "{text}");
     let text = at(&mut view, None);
-    let rows = columns(&text);
-    assert_eq!(rows.first(), Some(&(None, job_bar)), "{text}");
+    assert_eq!(unders(&text)[0], "", "{text}");
+    assert_eq!(bars(&text), bar, "{text}");
     // A pause leaves them faint, as their gauges.
     at(&mut view, file(512, 2048));
     view.pause(true, start);
-    let style = style_of(&mut view, start, "25.0M/100M");
-    assert_eq!(style.fg, mc_colors().disabled.fg);
+    for text in ["25.0M/100M", "Speed: ", "ETA: "] {
+        let style = style_of(&mut view, start, text);
+        assert_eq!(style.fg, mc_colors().disabled.fg, "{text}");
+    }
 }
 
 #[test]
@@ -585,10 +594,10 @@ fn a_delete_counts_bytes_but_goes_by_its_entries() {
     }
     let text = draw_at(&mut view, start + secs(10));
     assert!(text.contains("║ F: 10/36   D: 0/4 "), "{text}");
-    let gauge = |line: &&str| line.contains(" 25% ") && line.contains(" 2.9M/4.0M ║");
-    assert!(text.lines().any(|line| gauge(&line)), "by entries: {text}");
+    assert!(text.contains(" 25% ║"), "by entries: {text}");
+    assert_eq!(under_job(&text), "2.9M/4.0M", "{text}");
     assert!(
-        text.contains("Time: 0:10") && !text.contains("ETA") && !text.contains("/s"),
+        text.contains("Time: 0:10") && !text.contains("ETA") && !text.contains("Speed"),
         "{text}"
     );
     assert!((view.ratio() - 0.25).abs() < f64::EPSILON);
@@ -604,7 +613,11 @@ fn a_copy_shows_its_time_speed_and_time_left() {
     view.working("big".to_owned(), None, copying(0, 0), start);
     let text = draw_at(&mut view, start + Duration::from_millis(400));
     assert!(text.contains(" Time: 0:00 ║"), "{text}");
-    assert!(text.contains("        -      -:-- ║"), "{text}");
+    let under = under_job(&text);
+    assert!(
+        under.contains(" Speed: - ") && under.ends_with(" ETA: -:--"),
+        "{text}"
+    );
 
     for second in 1..=10 {
         let counts = Counts {
@@ -625,26 +638,33 @@ fn a_copy_shows_its_time_speed_and_time_left() {
 }
 
 #[test]
-fn the_speed_and_the_time_left_follow_the_bytes_in_columns_of_their_own() {
+fn the_speed_stays_in_place_and_the_times_line_up_their_colons() {
     let start = Instant::now();
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
-    let gauge = |text: &str| -> (String, Option<usize>) {
-        let line = text
-            .lines()
-            .find(|line| line.contains('░'))
-            .unwrap_or_default();
-        let cells: Vec<char> = line.chars().collect();
-        let bar = cells.iter().rposition(|&cell| "█░".contains(cell));
-        (line.to_owned(), bar)
+    // Where the speed is under the gauge of the job, and where the colons of its time left and
+    // of the time the job has worked are.
+    let places = |text: &str| {
+        let rows = rows(text);
+        let colon = |word: &str| {
+            let row = rows.iter().find(|row| row.contains(word)).unwrap();
+            row.chars().count() - row.split(word).nth(1).unwrap().chars().count()
+        };
+        (
+            under_job(text).find("Speed: "),
+            colon("ETA:"),
+            colon("Time:"),
+        )
     };
     view.working("a".to_owned(), None, copying(0, 0), start);
-    let (unknown, bar) = gauge(&draw_at(&mut view, start));
+    let text = draw_at(&mut view, start);
     assert!(
-        unknown.contains(" 0B/100M        -      -:-- ║"),
-        "{unknown}"
+        under_job(&text).starts_with("0B/100M       Speed: - "),
+        "{text}"
     );
-    // 2 KiB a second: more than ten hours left, which the room takes, so that the bar stays as
-    // long.
+    let (speed, eta, time) = places(&text);
+    assert_eq!(eta, time, "{text}");
+    // 2 KiB a second: more than ten hours left, which the time makes room for, so that the
+    // colons stay in a column.
     for second in 1..=30 {
         let counts = Counts {
             bytes_done: second * 2 * 1024,
@@ -654,13 +674,11 @@ fn the_speed_and_the_time_left_follow_the_bytes_in_columns_of_their_own() {
         view.working("a".to_owned(), None, counts, start + secs(second));
     }
     let text = draw_at(&mut view, start + secs(30));
-    let (known, known_bar) = gauge(&text);
-    assert!(
-        known.contains(" 60.0K/100M   2.0K/s  14:12:50 ║"),
-        "{known}"
-    );
-    assert_eq!(known_bar, bar, "{unknown}\n{known}");
-    assert!(text.contains(" Time: 0:30 ║"), "{text}");
+    let under = under_job(&text);
+    assert!(under.starts_with("60.0K/100M    Speed: 2.0K/s "), "{text}");
+    assert!(under.ends_with(" ETA: 14:12:50"), "{text}");
+    assert!(text.contains(" Time:     0:30 ║"), "{text}");
+    assert_eq!(places(&text), (speed, eta - 4, time - 4), "{text}");
 }
 
 #[test]
@@ -686,39 +704,39 @@ fn the_file_at_hand_has_a_speed_and_a_time_left_of_its_own() {
         let now = start + Duration::from_millis(millis);
         view.working("a".to_owned(), None, counts, now);
         let text = draw_in(15, view, now);
-        let rows: Vec<String> = (text.lines())
-            .filter(|line| line.contains('░'))
-            .map(str::to_owned)
-            .collect();
+        let rows: Vec<String> = unders(&text).into_iter().map(str::to_owned).collect();
         rows
     };
+    let unknown = |row: &str| row.contains(" Speed: - ") && row.ends_with(" ETA: -:--");
     let rows = at(&mut view, (0, 0, 0), 0);
-    assert!(rows[0].contains("        -      -:-- ║"), "{rows:#?}");
+    assert!(unknown(&rows[0]), "{rows:#?}");
     // 2 MiB a second: what is left of the file at that speed.
     for second in 1..=10 {
         at(&mut view, (0, 2 * second, 2 * second), second * 1000);
     }
     let rows = at(&mut view, (0, 20, 20), 10_000);
-    assert!(rows[0].ends_with("   2.0M/s      0:10 ║  \""), "{rows:#?}");
-    let slash = |row: &String| row.find("/s");
-    assert_eq!(slash(&rows[0]), slash(&rows[1]), "{rows:#?}");
+    assert!(rows[0].contains(" Speed: 2.0M/s "), "{rows:#?}");
+    assert!(rows[0].ends_with(" ETA: 0:10"), "{rows:#?}");
+    let speed = |row: &String| row.find("Speed: ");
+    assert_eq!(speed(&rows[0]), speed(&rows[1]), "{rows:#?}");
     // The next file starts its speed over, at 4 MiB a second, while the job's goes on.
     for second in 11..=20 {
         at(&mut view, (0, 2 * second, 2 * second), second * 1000);
     }
     let rows = at(&mut view, (1, 0, 40), 20_000);
-    assert!(rows[0].contains("        -      -:-- ║"), "{rows:#?}");
-    assert!(rows[1].contains("   2.0M/s "), "{rows:#?}");
+    assert!(unknown(&rows[0]), "{rows:#?}");
+    assert!(rows[1].contains(" Speed: 2.0M/s "), "{rows:#?}");
     for second in 21..=23 {
         let done = 4 * (second - 20);
         at(&mut view, (1, done, 40 + done), second * 1000);
     }
     let rows = at(&mut view, (1, 12, 52), 23_000);
-    assert!(rows[0].ends_with("   4.0M/s      0:07 ║  \""), "{rows:#?}");
-    assert!(rows[1].contains("   3.2M/s "), "{rows:#?}");
+    assert!(rows[0].contains(" Speed: 4.0M/s "), "{rows:#?}");
+    assert!(rows[0].ends_with(" ETA: 0:07"), "{rows:#?}");
+    assert!(rows[1].contains(" Speed: 3.2M/s "), "{rows:#?}");
     // A retry takes it back to its start: its speed starts over too.
     let rows = at(&mut view, (1, 0, 52), 23_200);
-    assert!(rows[0].contains("        -      -:-- ║"), "{rows:#?}");
+    assert!(unknown(&rows[0]), "{rows:#?}");
 }
 
 #[test]
@@ -752,7 +770,11 @@ fn time_waiting_for_an_answer_does_not_count() {
     assert_eq!(timing.left.map(whole_seconds), Some(90));
     let text = draw_at(&mut view, open + secs(5));
     assert!(text.contains(" Time: 0:10 ║"), "{text}");
-    assert!(text.contains("   1.0M/s      1:30 ║"), "{text}");
+    let under = under_job(&text);
+    assert!(
+        under.contains(" Speed: 1.0M/s ") && under.ends_with(" ETA: 1:30"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -1204,7 +1226,11 @@ fn while_no_data_moves_the_speed_stays_then_both_are_unknown_and_it_goes_on_from
     assert_eq!((timing.speed, timing.left), (None, None));
     let text = draw_at(&mut view, start + secs(15));
     assert!(text.contains(" Time: 0:15 ║"), "{text}");
-    assert!(text.contains("        -      -:-- ║"), "{text}");
+    let under = under_job(&text);
+    assert!(
+        under.contains(" Speed: - ") && under.ends_with(" ETA: -:--"),
+        "{text}"
+    );
     let summary = view.summary(start + secs(15));
     assert_eq!((summary.speed.as_str(), summary.left.as_str()), ("", ""));
     // Once data moves again, half a minute later, the speed goes on from about where it was,

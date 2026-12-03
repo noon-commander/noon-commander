@@ -162,13 +162,8 @@ impl Dialog {
             spin.wait_dots(wait)
         });
         // Borders, the message, the parts under it, a line, the buttons.
-        let parts = self.parts.iter().enumerate();
-        let height = parts.fold(rows(lines.len()), |height, (at, &part)| {
-            let rows = match part {
-                Part::Line if !self.line_shows(at, text_width) => 0,
-                _ => self.part_rows(part, text_width, picker_rows),
-            };
-            height.saturating_add(rows)
+        let height = self.parts.iter().fold(rows(lines.len()), |height, &part| {
+            height.saturating_add(self.part_rows(part, text_width, picker_rows))
         });
         let colors = Colors::of(theme, self.tone);
         // A large dialog keeps its size; rows that fill the room make another as tall as the
@@ -250,14 +245,6 @@ impl Dialog {
         }
     }
 
-    /// Whether the line across at `at` among the parts shows, in lines `width` cells across: not
-    /// where no part under it takes a row, as the buttons have a line of their own.
-    fn line_shows(&self, at: usize, width: usize) -> bool {
-        // The picker's rows give way to the rest, but are there.
-        let rows = |&part| self.part_rows(part, width, 1);
-        self.parts[at + 1..].iter().any(|part| rows(part) > 0)
-    }
-
     /// The lines of text `index`, `width` cells across; `shine` crosses a gauge not known yet.
     fn text_lines(
         &self,
@@ -276,7 +263,16 @@ impl Dialog {
             Text::Line(text) => line(text, body),
             Text::Warning(text) => line(text, body.patch(theme.dialog_warning_text).bold()),
             Text::Faint(text) => line(text, body.patch(theme.disabled)),
-            Text::Spans { parts, right } => {
+            Text::Spans {
+                parts,
+                right,
+                faint,
+            } => {
+                let body = if *faint {
+                    body.patch(theme.disabled)
+                } else {
+                    body
+                };
                 let spans = parts.iter().map(|(text, tone)| {
                     let style = match tone {
                         Tone::Plain => body,
@@ -314,19 +310,16 @@ impl Dialog {
                     style.bold(),
                 ))]
             }
-            Text::Gauge { fill, after, still } => vec![match *fill {
-                Some((done, total)) if *still => {
-                    still_gauge(ratio(done, total), width, after, theme)
-                }
-                Some((done, total)) => gauge(ratio(done, total), width, after, theme),
-                None => unknown_gauge(width, after, shine.filter(|_| !still), theme),
+            Text::Gauge { fill, still } => vec![match *fill {
+                Some((done, total)) if *still => still_gauge(ratio(done, total), width, theme),
+                Some((done, total)) => gauge(ratio(done, total), width, theme),
+                None => unknown_gauge(width, *still, shine, theme),
             }],
         }
     }
 
     /// Draws the parts under the message from row `index` of `inner`, the room inside the
-    /// frame, top to bottom, a separator as a blank row, a line across where it shows
-    /// ([`line_shows`](Self::line_shows)), the picker as `picker` says; and keeps
+    /// frame, top to bottom, a separator as a blank row, the picker as `picker` says; and keeps
     /// where each that takes the focus is for the mouse in `spots`; `shine` crosses a gauge not
     /// known yet. Returns the row after them, or `None` without room.
     fn draw_body(
@@ -349,7 +342,7 @@ impl Dialog {
         for labelled in &self.combo_boxes {
             labelled.combo.place(None);
         }
-        for (at, &part) in self.parts.iter().enumerate() {
+        for &part in &self.parts {
             if index >= inner.height {
                 return None;
             }
@@ -415,11 +408,10 @@ impl Dialog {
                     index += height;
                 }
                 Part::Separator => index += 1,
-                Part::Line if self.line_shows(at, room) => {
+                Part::Line => {
                     draw_separator(frame, inner, row.y, style.0, style.1);
                     index += 1;
                 }
-                Part::Line => {}
             }
         }
         Some(index)

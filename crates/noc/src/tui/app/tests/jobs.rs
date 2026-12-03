@@ -38,7 +38,7 @@ fn f8_asks_deletes_and_reads_the_directory_again() {
         },
     };
     app.job_event(id, counting);
-    assert!(screen(&mut app).contains("Files 2   Dirs 1   2.0K"));
+    assert!(screen(&mut app).contains("F: 2   D: 1   2.0K"));
     let current = local("/srv/left/a");
     let progress = report(
         current,
@@ -55,7 +55,7 @@ fn f8_asks_deletes_and_reads_the_directory_again() {
     let text = screen_of(&mut app, 12);
     assert!(
         text.contains("/srv/left/a")
-            && text.contains("║ Files 1/2   Dirs 0/1 ")
+            && text.contains("║ F: 1/2   D: 0/1 ")
             && text.contains(" 1.0K/2.0K ║"),
         "{text}"
     );
@@ -556,7 +556,7 @@ fn a_job_counts_its_reports_and_questions_at_the_times_it_made_them() {
         app.job_event(id, event);
     }
     let text = screen_at(&mut app, 12, at(20_000));
-    assert!(text.contains("║ Time 0:20 "), "{text}");
+    assert!(text.contains(" Time: 0:20 ║"), "{text}");
     assert!(text.contains("/s      0:20 ║"), "{text}");
 
     // A question it asked at 25 seconds, answered at once at 30, stopped its clock at 25.
@@ -572,7 +572,7 @@ fn a_job_counts_its_reports_and_questions_at_the_times_it_made_them() {
     app.job_event(id, failed);
     app.handle(action(Action::Confirm));
     let text = screen_at(&mut app, 12, at(30_000));
-    assert!(text.contains("Time 0:25"), "{text}");
+    assert!(text.contains("Time: 0:25"), "{text}");
 }
 
 #[test]

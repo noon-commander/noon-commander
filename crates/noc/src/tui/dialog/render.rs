@@ -13,8 +13,8 @@ use crate::tui::picker::{Body, ShownRow};
 use crate::tui::spinner::{Shine, Spin};
 use crate::tui::theme::Theme;
 use crate::tui::window::{
-    self, Colors, button_line, button_spots, draw_box, draw_separator, draw_title_dots, gauge,
-    idle_gauge, ratio, right_frame, still_gauge, unknown_gauge,
+    self, Colors, Tone, button_line, button_spots, draw_box, draw_separator, draw_title_dots,
+    gauge, idle_gauge, ratio, right_frame, still_gauge, unknown_gauge,
 };
 
 use super::{
@@ -230,6 +230,7 @@ impl Dialog {
                 Text::Line(_)
                 | Text::Warning(_)
                 | Text::Faint(_)
+                | Text::Spans { .. }
                 | Text::Pair { .. }
                 | Text::Verdict { .. }
                 | Text::Gauge(_)
@@ -264,6 +265,23 @@ impl Dialog {
             Text::Line(text) => line(text, body),
             Text::Warning(text) => line(text, body.patch(theme.dialog_warning_text).bold()),
             Text::Faint(text) => line(text, body.patch(theme.disabled)),
+            Text::Spans { parts, right } => {
+                let spans = parts.iter().map(|(text, tone)| {
+                    let style = match tone {
+                        Tone::Plain => body,
+                        Tone::Warning => body.patch(theme.dialog_warning_text).bold(),
+                        Tone::Error => body.patch(theme.dialog_error_text).bold(),
+                    };
+                    Span::styled(text.clone(), style)
+                });
+                let marks = theme.glyphs.marks;
+                // A blank at least before the right part.
+                let room = width.saturating_sub(cells::width(right) + 1);
+                let mut spans = cells::fit_spans(spans.collect(), room, (body, mark), marks);
+                let align = cells::Align::Right;
+                spans.extend(cells::fit(right, width - room, align, (body, mark), marks));
+                vec![Line::from(spans)]
+            }
             Text::Pair { label, value } => {
                 let value = Span::styled(format!(" {value}"), colors.body.bold());
                 let line = Line::from(vec![Span::styled(label.clone(), colors.body), value]);

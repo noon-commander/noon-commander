@@ -1237,8 +1237,8 @@ pub(crate) struct JobView {
     held: Cell<Option<Held>>,
     /// Its lines, each one row, and its buttons; the lines follow the job as it draws: what it
     /// does, the entry at hand, and for a copy `to` and where it puts it, then the gauge of the
-    /// file at hand, which takes no row until it shows, the gauge, the count, the time, and what
-    /// it skipped.
+    /// file at hand, which takes no row until it shows, the gauge, a line across, and the counts
+    /// with what it skipped and the time against the right side, under the time left.
     dialog: Dialog,
     /// For the waiting and the counting, whose gauge the shine crosses.
     wait: Wait,
@@ -1246,16 +1246,7 @@ pub(crate) struct JobView {
 
 impl JobView {
     pub(crate) fn new(title: String, doing: String) -> Self {
-        let buttons = vec![Button::Background, Button::Pause, Button::Abort];
-        let line = || Text::Line(String::new());
-        let dialog = Dialog::question(&title, "", buttons, 0, Tone::Plain)
-            .with_text(line())
-            .with_text(line())
-            .with_text(NO_ROW)
-            .with_text(Text::Gauge(None))
-            .with_text(line())
-            .with_text(line())
-            .with_text(line());
+        let dialog = job_dialog(&title, 2);
         Self {
             title,
             doing,
@@ -1282,8 +1273,7 @@ impl JobView {
     /// Shows where a copy goes: each entry `to` where it puts it, and until the first, the
     /// directory of its sources, `from`, and its target.
     pub(crate) fn between(mut self, from: String, to: String) -> Self {
-        let line = || Text::Line(String::new());
-        self.dialog = self.dialog.with_text(line()).with_text(line());
+        self.dialog = job_dialog(&self.title, 4);
         self.route = Some((from, to));
         self
     }
@@ -1803,17 +1793,16 @@ impl JobView {
     ) {
         let look = self.look(now);
         let (file, gauge) = gauges(&look);
-        let (doing, count, time) = match look.stage {
-            Seen::Waiting => (
-                Text::Faint(fl!("job-waiting")),
-                String::new(),
-                String::new(),
-            ),
-            Seen::Scanning { items, dirs, bytes } => (
-                Text::Line(fl!("job-scanning")),
-                found_line(items, dirs, bytes),
-                String::new(),
-            ),
+        let (doing, count) = match look.stage {
+            Seen::Waiting => (Text::Faint(fl!("job-waiting")), Text::Line(String::new())),
+            Seen::Scanning { items, dirs, bytes } => {
+                let time = fl!("job-elapsed", elapsed = fl!("job-unknown-time"));
+                let parts = found_parts(items, dirs, bytes);
+                (
+                    Text::Line(fl!("job-scanning")),
+                    counts_line(parts, look.setbacks, time),
+                )
+            }
             Seen::Working {
                 done,
                 total,
@@ -1821,10 +1810,10 @@ impl JobView {
                 second,
                 ..
             } => {
-                let count = count_line((done, total), dirs);
                 let elapsed = duration(Duration::from_secs(second));
                 let time = fl!("job-elapsed", elapsed = elapsed);
-                (Text::Line(self.doing.clone()), count, time)
+                let count = counts_line(count_parts((done, total), dirs), look.setbacks, time);
+                (Text::Line(self.doing.clone()), count)
             }
         };
         // What is wrong with a host stands out, and so does a pause; what does nothing and
@@ -1846,8 +1835,7 @@ impl JobView {
         if let Some(to) = look.to {
             lines.extend([Text::Line(fl!("job-to")), Text::Line(to)]);
         }
-        let setbacks = setbacks_line(look.setbacks);
-        lines.extend([file, gauge, Text::Line(count), Text::Line(time), setbacks]);
+        lines.extend([file, gauge, count]);
         for (index, text) in lines.into_iter().enumerate() {
             self.dialog.replace_text(index, text);
         }
@@ -1860,6 +1848,20 @@ impl JobView {
 /// A line of the window that takes no row, as the gauge of the file at hand until it shows: a
 /// text that wraps into no lines.
 const NO_ROW: Text = Text::Wrap(String::new());
+
+/// The window of a job titled `title`, with `top` lines over its gauges, a line across under
+/// them, and the counts under it.
+fn job_dialog(title: &str, top: usize) -> Dialog {
+    let buttons = vec![Button::Background, Button::Pause, Button::Abort];
+    let line = || Text::Line(String::new());
+    let dialog = Dialog::question(title, "", buttons, 0, Tone::Plain);
+    (0..top)
+        .fold(dialog, |dialog, _| dialog.with_text(line()))
+        .with_text(NO_ROW)
+        .with_text(Text::Gauge(None))
+        .with_line()
+        .with_text(line())
+}
 
 /// The gauges of the file at hand and of the job, as `look` has them; a paused job's stand
 /// still, faint. At work, the bytes of each, done of all, follow its percentage: those of the
@@ -1929,66 +1931,70 @@ fn percent(ratio: f64) -> u64 {
 }
 
 /// What a job that counts has found: its files, its directories, and the bytes of the files.
-fn found_line(items: u64, dirs: u64, bytes: Size) -> String {
+fn found_parts(items: u64, dirs: u64, bytes: Size) -> Vec<String> {
     let files = items.saturating_sub(dirs);
-    let mut parts = Vec::new();
-    // A kind it has none of is left out; files stay if it has none of either.
-    if files > 0 || dirs == 0 {
-        parts.push(fl!("job-found-files", count = files));
-    }
-    if dirs > 0 {
-        parts.push(fl!("job-found-dirs", count = dirs));
-    }
-    parts.push(short_size(bytes.0));
-    count_parts(parts)
+    vec![
+        fl!("job-found-files", count = files),
+        fl!("job-found-dirs", count = dirs),
+        short_size(bytes.0),
+    ]
 }
 
 /// How far a working job is: its files and its directories done of all, or its entries while it
 /// cannot tell them apart. Its bytes follow its gauge.
-fn count_line((done, total): (u64, u64), dirs: Option<noc_ops::Tally>) -> String {
-    let mut parts = Vec::new();
-    match dirs {
-        None => parts.push(fl!("pair", first = done, second = total)),
-        Some(dirs) => {
-            let files = total.saturating_sub(dirs.total);
-            if files > 0 || dirs.total == 0 {
-                let done = done.saturating_sub(dirs.done);
-                let count = fl!("pair", first = done, second = files);
-                parts.push(fl!("job-files", count = count));
+fn count_parts((done, total): (u64, u64), dirs: Option<noc_ops::Tally>) -> Vec<String> {
+    let Some(dirs) = dirs else {
+        return vec![fl!("pair", first = done, second = total)];
+    };
+    let files = total.saturating_sub(dirs.total);
+    let done = done.saturating_sub(dirs.done);
+    let files = fl!("pair", first = done, second = files);
+    let dirs = fl!("pair", first = dirs.done, second = dirs.total);
+    vec![
+        fl!("job-files", count = files),
+        fl!("job-dirs", count = dirs),
+    ]
+}
+
+/// The line of a job's counts: `parts`, then what it left so far, zero too, and its `time`
+/// against the right side. Once not zero, the number of the entries it skipped is in the color
+/// of what warns, and that of its failures in the color of errors.
+fn counts_line(parts: Vec<String>, setbacks: Setbacks, time: String) -> Text {
+    let left = [
+        (
+            fl!("job-skipped", count = setbacks.skipped),
+            setbacks.skipped,
+            Tone::Warning,
+        ),
+        (
+            fl!("job-errors", count = setbacks.errors),
+            setbacks.errors,
+            Tone::Error,
+        ),
+    ];
+    let parts = parts.into_iter().map(|part| (part, 0, Tone::Plain));
+    // The blanks that job-parts puts between two parts.
+    let gap = fl!("job-parts", first = "", second = "");
+    let formats = noc_locale::current();
+    let mut spans = Vec::new();
+    for (part, count, tone) in parts.chain(left) {
+        if !spans.is_empty() {
+            spans.push((gap.clone(), Tone::Plain));
+        }
+        let number = formats.integer(count);
+        match part.rfind(&number).filter(|_| count > 0) {
+            Some(at) => {
+                let after = part[at + number.len()..].to_owned();
+                spans.push((part[..at].to_owned(), Tone::Plain));
+                spans.extend([(number, tone), (after, Tone::Plain)]);
             }
-            if dirs.total > 0 {
-                let count = fl!("pair", first = dirs.done, second = dirs.total);
-                parts.push(fl!("job-dirs", count = count));
-            }
+            None => spans.push((part, Tone::Plain)),
         }
     }
-    count_parts(parts)
-}
-
-/// What a job left so far, in its line of the window, empty while it left nothing: the entries
-/// it skipped, and its failures, which stand out.
-fn setbacks_line(setbacks: Setbacks) -> Text {
-    let mut parts = Vec::new();
-    if setbacks.skipped > 0 {
-        parts.push(fl!("job-skipped", count = setbacks.skipped));
+    Text::Spans {
+        parts: spans,
+        right: time,
     }
-    if setbacks.errors > 0 {
-        parts.push(fl!("job-errors", count = setbacks.errors));
-    }
-    let line = count_parts(parts);
-    if setbacks.errors > 0 {
-        Text::Warning(line)
-    } else {
-        Text::Line(line)
-    }
-}
-
-/// The parts of the line of a job's counts, one after the other.
-fn count_parts(parts: Vec<String>) -> String {
-    parts
-        .into_iter()
-        .reduce(|first, second| fl!("job-parts", first = first, second = second))
-        .unwrap_or_default()
 }
 
 /// The word of the list of jobs for what a job waits for.

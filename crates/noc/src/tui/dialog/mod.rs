@@ -208,6 +208,14 @@ pub(crate) enum Text {
     /// A line as [`Text::Line`], faint, for what does nothing and asks nothing, such as that a
     /// job waits its turn.
     Faint(String),
+    /// A line of parts one after the other, each in the color of its tone and, unless plain, in
+    /// bold, such as a count that stands out among others, and `right` against the right side,
+    /// such as the time a job has worked under its time left. Where too long, the parts are cut
+    /// at their end, so that `right` stays whole.
+    Spans {
+        parts: Vec<(String, Tone)>,
+        right: String,
+    },
     /// Text that wraps at its blanks as the message does, such as why something failed.
     Wrap(String),
     /// A label and its value, in bold after it, such as the code of a failure.

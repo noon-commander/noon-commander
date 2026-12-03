@@ -81,6 +81,11 @@ fn until_how_far_it_is_is_known_the_gauge_is_a_skeleton_that_a_shine_crosses() {
 
 /// The style of the first cell of `text` in the window drawn at `now` in mc's colors.
 fn style_of(view: &mut JobView, now: Instant, text: &str) -> ratatui::style::Style {
+    style_in(view, now, (text, 0))
+}
+
+/// The style of the cell `cell` cells into `text`, as [`style_of`] draws it.
+fn style_in(view: &mut JobView, now: Instant, (text, cell): (&str, u16)) -> ratatui::style::Style {
     let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
     terminal
         .draw(|frame| {
@@ -95,7 +100,7 @@ fn style_of(view: &mut JobView, now: Instant, text: &str) -> ratatui::style::Sty
             .collect();
         if let Some(at) = line.find(text) {
             let x = u16::try_from(line[..at].chars().count()).unwrap();
-            return buffer[(x, y)].style();
+            return buffer[(x + cell, y)].style();
         }
     }
     panic!("{text:?} not drawn");
@@ -140,8 +145,8 @@ fn shows_counting_then_progress() {
     let mut view = JobView::new("Delete".to_owned(), "Deleting".to_owned()).paced_by_entries();
     view.scanning(found(0), start);
     assert!(
-        draw_at(&mut view, start).contains("║ Files 0   0B "),
-        "files and a size, even of none"
+        draw_at(&mut view, start).contains("║ F: 0   D: 0   0B   S: 0   E: 0 "),
+        "every kind and a size, even of none"
     );
     let found = Found {
         items: 42,
@@ -152,13 +157,13 @@ fn shows_counting_then_progress() {
     view.scanning(found, start);
     let text = draw_at(&mut view, start);
     assert!(text.contains("Counting"), "{text}");
-    assert!(text.contains("║ Files 40   Dirs 2   1.5K "), "{text}");
-    assert!(!text.contains("Time"), "{text}");
-    // A kind it has none of is left out.
+    assert!(text.contains("║ F: 40   D: 2   1.5K "), "{text}");
+    assert!(text.contains(" Time: -:-- ║"), "{text}");
+    // A kind it has none of stays.
     view.scanning(Found { dirs: 42, ..found }, start);
-    assert!(draw_at(&mut view, start).contains("║ Dirs 42   1.5K "));
+    assert!(draw_at(&mut view, start).contains("║ F: 0   D: 42   1.5K "));
     view.scanning(Found { dirs: 0, ..found }, start);
-    assert!(draw_at(&mut view, start).contains("║ Files 42   1.5K "));
+    assert!(draw_at(&mut view, start).contains("║ F: 42   D: 0   1.5K "));
 
     let counts = Counts {
         done: 3,
@@ -171,7 +176,7 @@ fn shows_counting_then_progress() {
     // Dirs alone, and entries while it cannot tell them apart, as a move renames.
     let dirs = Some(Tally { done: 3, total: 12 });
     view.working(String::new(), None, Counts { dirs, ..counts }, start);
-    assert!(draw(&mut view).contains("║ Dirs 3/12 "));
+    assert!(draw(&mut view).contains("║ F: 0/0   D: 3/12 "));
     view.working(
         String::new(),
         None,
@@ -182,7 +187,7 @@ fn shows_counting_then_progress() {
         start,
     );
     let text = draw(&mut view);
-    assert!(text.contains("║ 3/12 "), "{text}");
+    assert!(text.contains("║ 3/12   S: 0   E: 0 "), "{text}");
     assert!(
         text.contains(" 25%          -/- "),
         "bytes not known yet: {text}"
@@ -202,7 +207,7 @@ fn shows_counting_then_progress() {
     };
     view.working("big".to_owned(), None, counts, start);
     let text = draw(&mut view);
-    assert!(text.contains("║ Files 1/2 "), "{text}");
+    assert!(text.contains("║ F: 1/2   D: 0/0 "), "{text}");
     assert!(
         text.contains(" 75%    1.5K/2.0K        -      -:-- ║"),
         "{text}"
@@ -437,19 +442,21 @@ fn the_bytes_follow_the_gauges_with_their_slashes_in_a_column() {
 }
 
 #[test]
-fn what_a_job_left_shows_under_its_time_and_its_failures_stand_out() {
+fn what_a_job_left_follows_its_counts_and_its_numbers_stand_out() {
     let start = Instant::now();
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
+    // Every part shows from the start, a kind there is none of too.
     view.working("a".to_owned(), None, copying(1, 1), start);
     let text = draw(&mut view);
-    assert!(
-        !text.contains("Skipped") && !text.contains("Errors"),
-        "{text}"
-    );
-    // Names skipped as they were taken are no failures, and do not stand out.
+    assert!(text.contains("║ F: 1/2   D: 0/0   S: 0   E: 0 "), "{text}");
+    let plain = style_of(&mut view, start, "F: ");
+    assert_eq!(style_in(&mut view, start, ("S: 0", 3)), plain);
+    assert_eq!(style_in(&mut view, start, ("E: 0", 3)), plain);
+    // Once not zero, the number alone stands out, in bold: in the color of what warns for the
+    // entries skipped, in that of errors for the failures.
     let setbacks = Setbacks {
         skipped: 12,
-        errors: 0,
+        errors: 2,
     };
     let counts = Counts {
         setbacks,
@@ -457,20 +464,20 @@ fn what_a_job_left_shows_under_its_time_and_its_failures_stand_out() {
     };
     view.working("a".to_owned(), None, counts, start);
     let text = draw(&mut view);
-    assert!(text.contains("║ Skipped 12 "), "{text}");
-    let warning = mc_colors().dialog_warning_text.fg;
-    assert_ne!(style_of(&mut view, start, "Skipped").fg, warning);
-    // Failures do, with the entries they left; one that left none, as a source a move could
-    // not remove, alone. As the job counts too.
-    let setbacks = Setbacks {
-        errors: 2,
-        ..setbacks
-    };
-    view.working("a".to_owned(), None, Counts { setbacks, ..counts }, start);
-    assert!(draw(&mut view).contains("║ Skipped 12   Errors 2 "));
-    let style = style_of(&mut view, start, "Skipped");
-    assert_eq!(style.fg, warning);
-    assert!(style.add_modifier.contains(Modifier::BOLD));
+    assert!(text.contains("D: 0/0   S: 12   E: 2 "), "{text}");
+    let theme = mc_colors();
+    for (text, word, number) in [
+        ("S: 12", 3, theme.dialog_warning_text),
+        ("E: 2", 3, theme.dialog_error_text),
+    ] {
+        assert_eq!(style_of(&mut view, start, text), plain, "{text}");
+        for cell in word..u16::try_from(text.len()).unwrap() {
+            let style = style_in(&mut view, start, (text, cell));
+            assert_eq!(style.fg, number.fg, "{text}");
+            assert!(style.add_modifier.contains(Modifier::BOLD), "{text}");
+        }
+    }
+    // As the job counts too.
     let setbacks = Setbacks {
         skipped: 0,
         errors: 1,
@@ -484,9 +491,35 @@ fn what_a_job_left_shows_under_its_time_and_its_failures_stand_out() {
     );
     let text = draw(&mut view);
     assert!(
-        text.contains("Counting") && text.contains("║ Errors 1 "),
+        text.contains("Counting") && text.contains("║ F: 3   D: 0   0B   S: 0   E: 1 "),
         "{text}"
     );
+    let style = style_in(&mut view, start, ("E: 1", 3));
+    assert_eq!(style.fg, theme.dialog_error_text.fg);
+}
+
+#[test]
+fn the_time_of_a_job_stays_whole_right_of_counts_too_long() {
+    let start = Instant::now();
+    let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
+    let big = 123_456_789;
+    let counts = Counts {
+        done: big,
+        total: 10 * big,
+        dirs: Some(Tally {
+            done: big,
+            total: 2 * big,
+        }),
+        setbacks: Setbacks {
+            skipped: big,
+            errors: big,
+        },
+        ..copying(1, 1)
+    };
+    view.working("a".to_owned(), None, counts, start);
+    let text = draw_at(&mut view, start);
+    let line = text.lines().find(|line| line.contains("F: ")).unwrap();
+    assert!(line.ends_with("» Time: 0:00 ║  \""), "{text}");
 }
 
 #[test]
@@ -508,11 +541,11 @@ fn a_delete_counts_bytes_but_goes_by_its_entries() {
         view.working("a".to_owned(), None, counts, start + secs(second));
     }
     let text = draw_at(&mut view, start + secs(10));
-    assert!(text.contains("║ Files 10/36   Dirs 0/4 "), "{text}");
+    assert!(text.contains("║ F: 10/36   D: 0/4 "), "{text}");
     let gauge = |line: &&str| line.contains(" 25% ") && line.contains(" 2.9M/4.0M ║");
     assert!(text.lines().any(|line| gauge(&line)), "by entries: {text}");
     assert!(
-        text.contains("Time 0:10") && !text.contains("ETA") && !text.contains("/s"),
+        text.contains("Time: 0:10") && !text.contains("ETA") && !text.contains("/s"),
         "{text}"
     );
     assert!((view.ratio() - 0.25).abs() < f64::EPSILON);
@@ -527,7 +560,7 @@ fn a_copy_shows_its_time_speed_and_time_left() {
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
     view.working("big".to_owned(), None, copying(0, 0), start);
     let text = draw_at(&mut view, start + Duration::from_millis(400));
-    assert!(text.contains("║ Time 0:00 "), "{text}");
+    assert!(text.contains(" Time: 0:00 ║"), "{text}");
     assert!(text.contains("        -      -:-- ║"), "{text}");
 
     for second in 1..=10 {
@@ -584,7 +617,7 @@ fn the_speed_and_the_time_left_follow_the_bytes_in_columns_of_their_own() {
         "{known}"
     );
     assert_eq!(known_bar, bar, "{unknown}\n{known}");
-    assert!(text.contains("║ Time 0:30 "), "{text}");
+    assert!(text.contains(" Time: 0:30 ║"), "{text}");
 }
 
 #[test]
@@ -675,7 +708,7 @@ fn time_waiting_for_an_answer_does_not_count() {
     assert!((speed - 1024.0 * 1024.0).abs() < 1.0, "1 MiB/s: {speed}");
     assert_eq!(timing.left.map(whole_seconds), Some(90));
     let text = draw_at(&mut view, open + secs(5));
-    assert!(text.contains("║ Time 0:10 "), "{text}");
+    assert!(text.contains(" Time: 0:10 ║"), "{text}");
     assert!(text.contains("   1.0M/s      1:30 ║"), "{text}");
 }
 
@@ -1127,7 +1160,7 @@ fn while_no_data_moves_the_speed_stays_then_both_are_unknown_and_it_goes_on_from
     let timing = view.timing(start + secs(15)).unwrap();
     assert_eq!((timing.speed, timing.left), (None, None));
     let text = draw_at(&mut view, start + secs(15));
-    assert!(text.contains("║ Time 0:15 "), "{text}");
+    assert!(text.contains(" Time: 0:15 ║"), "{text}");
     assert!(text.contains("        -      -:-- ║"), "{text}");
     let summary = view.summary(start + secs(15));
     assert_eq!((summary.speed.as_str(), summary.left.as_str()), ("", ""));
@@ -2291,7 +2324,7 @@ fn jobs_without_data_show_only_their_time() {
     };
     view.working("a".to_owned(), None, counts, start);
     let text = draw_at(&mut view, start + secs(3_725));
-    assert!(text.contains("Time 1:02:05"), "{text}");
+    assert!(text.contains("Time: 1:02:05"), "{text}");
     assert!(!text.contains("ETA"), "{text}");
     assert_eq!(view.summary(start + secs(10)).left, "");
 }
@@ -2398,7 +2431,7 @@ fn pause_holds_the_clock_and_says_so_until_resume() {
         text.contains("{ Background } [ Resume ] [ Abort ]"),
         "{text}"
     );
-    assert!(text.contains("Time 0:05"), "{text}");
+    assert!(text.contains("Time: 0:05"), "{text}");
     let summary = view.summary(start + secs(65));
     assert_eq!(
         (summary.state.as_str(), summary.shade),

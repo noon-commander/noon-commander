@@ -1196,24 +1196,27 @@ job-scanning = Counting…
 # /home/u/a.jpg, to, nas:/backup/a.jpg. Until the first entry, between the directory of what
 # it copies and where it copies it.
 job-to = to
-# Under it, the files found so far: any entry but a directory, symlinks among them. After them,
-# the size of the files, with its unit, such as 4.2G.
-job-found-files = Files { $count }
-# The directories found so far.
-job-found-dirs = Dirs { $count }
-# As the job works, the files done or skipped, of all, as a pair: Files 150/1,000. While a move
+# Under it, the files found so far: any entry but a directory, symlinks among them. Each count
+# of the line has a letter for what it counts, to keep the line short. After the directories,
+# the size of the files, with its unit, such as 4.2G, then job-skipped and job-errors.
+job-found-files = F: { $count }
+# The directories found so far, 0 too.
+job-found-dirs = D: { $count }
+# As the job works, the files done or skipped, of all, as a pair: F: 150/1,000. While a move
 # renames what it was given, whose kinds it learns only as it renames each, the entries done or
 # skipped, of all, alone: 3/5.
-job-files = Files { $count }
-# The directories done or skipped, of all, as a pair: Dirs 12/234.
-job-dirs = Dirs { $count }
-# Under the time, once a job has left something: the entries it left as they were, skipped
-# after a failure or as their names were taken, or directories kept as something in them was.
-job-skipped = Skipped { $count }
-# The failures it skipped, asked about or not; one that a retry put right is none.
-job-errors = Errors { $count }
-# Two parts of the line of the counts, such as Files 150/1,000 and Dirs 12/234. A kind there is none of is left out; files stay if there is none of either.
-# The same joins Skipped 3 and Errors 2, either of which is left out while it is zero.
+job-files = F: { $count }
+# The directories done or skipped, of all, as a pair, 0/0 too: D: 12/234.
+job-dirs = D: { $count }
+# After them, on the same line, zero too: the entries a job left as they were, skipped after a
+# failure or as their names were taken, or directories kept as something in them was. Once not
+# zero, the number stands out in the color of what warns.
+job-skipped = S: { $count }
+# The failures it skipped, asked about or not; one that a retry put right is none. Once not
+# zero, the number stands out in the color of errors.
+job-errors = E: { $count }
+# Two parts of the line of the counts, such as F: 150/1,000 and D: 12/234, or D: 12/234 and
+# S: 3. Only the blanks between them count: the parts keep their order.
 job-parts = { $first }   { $second }
 job-aborting = Aborting…
 # Abort, or Esc, in the window of a running job or the list of jobs, under the job's title: Yes
@@ -1227,8 +1230,10 @@ job-away = Waiting for { $host } to connect…
 # In place of what the job does while the SFTP server of a host it works on has sent nothing
 # for a few seconds while requests wait: for how long, as M:SS or H:MM:SS, which runs.
 job-quiet = { $host } has not answered for { $time }
-# The time a job has worked, without the time it waited for answers: M:SS or H:MM:SS.
-job-elapsed = Time { $elapsed }
+# The time a job has worked, without the time it waited for answers: M:SS or H:MM:SS, or
+# job-unknown-time while it counts. On the line of the counts, against its right side, under the
+# time left of the gauge.
+job-elapsed = Time: { $elapsed }
 # For a job that moves data, after the bytes right of its gauge, and of the gauge of the file at
 # hand: its speed, then its time left, as M:SS or H:MM:SS with no word before it, such as
 # 25.0M/100M   2.0M/s   0:40. Each is job-unknown-speed or job-unknown-time until it is known.

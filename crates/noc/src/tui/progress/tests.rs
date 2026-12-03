@@ -155,8 +155,8 @@ fn shows_counting_then_progress() {
     view.scanning(found(0), start);
     let text = draw_at(&mut view, start);
     assert!(
-        text.contains("║ F: 0   D: 0   S: 0   E: 0 "),
-        "every kind, even of none: {text}"
+        text.contains("║ F: 0   D: 0 ") && !text.contains("S: ") && !text.contains("E: "),
+        "every kind, even of none, and nothing of what it has not left: {text}"
     );
     assert!(
         gauge_ends(&text, " 0B ║"),
@@ -171,15 +171,15 @@ fn shows_counting_then_progress() {
     view.scanning(found, start);
     let text = draw_at(&mut view, start);
     assert!(text.contains("Counting"), "{text}");
-    assert!(text.contains("║ F: 40   D: 2   S: 0 "), "{text}");
+    assert!(text.contains("║ F: 40   D: 2 "), "{text}");
     assert!(text.contains(" Time: -:-- ║"), "{text}");
     // Where the size of all will stand, and no pace for a job that goes by its entries.
     assert!(gauge_ends(&text, " 1.5K ║"), "{text}");
     // A kind it has none of stays.
     view.scanning(Found { dirs: 42, ..found }, start);
-    assert!(draw_at(&mut view, start).contains("║ F: 0   D: 42   S: 0 "));
+    assert!(draw_at(&mut view, start).contains("║ F: 0   D: 42 "));
     view.scanning(Found { dirs: 0, ..found }, start);
-    assert!(draw_at(&mut view, start).contains("║ F: 42   D: 0   S: 0 "));
+    assert!(draw_at(&mut view, start).contains("║ F: 42   D: 0 "));
 
     let counts = Counts {
         done: 3,
@@ -203,7 +203,7 @@ fn shows_counting_then_progress() {
         start,
     );
     let text = draw(&mut view);
-    assert!(text.contains("║ 3/12   S: 0   E: 0 "), "{text}");
+    assert!(text.contains("║ 3/12 "), "{text}");
     assert!(
         text.contains(" 25%          -/- "),
         "bytes not known yet: {text}"
@@ -240,8 +240,11 @@ fn shows_counting_then_progress() {
     view.wait();
     let text = draw(&mut view);
     assert!(text.contains("Waiting for other jobs"), "{text}");
-    // Nothing known yet, but nothing left either.
-    assert!(text.contains("║ F: -   D: -   S: 0   E: 0 "), "{text}");
+    // Nothing known yet, and nothing left.
+    assert!(
+        text.contains("║ F: -   D: - ") && !text.contains("S: "),
+        "{text}"
+    );
     assert!(text.contains(" Time: -:-- ║"), "{text}");
     assert!(gauge_ends(&text, " -        -      -:-- ║"), "{text}");
     let style = style_of(&mut view, Instant::now(), "Waiting for other jobs");
@@ -475,15 +478,15 @@ fn the_bytes_follow_the_gauges_with_their_slashes_in_a_column() {
 fn what_a_job_left_follows_its_counts_and_its_numbers_stand_out() {
     let start = Instant::now();
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
-    // Every part shows from the start, a kind there is none of too.
+    // Its files and its directories show from the start, a kind there is none of too; what it
+    // left, only once there is some.
     view.working("a".to_owned(), None, copying(1, 1), start);
     let text = draw(&mut view);
-    assert!(text.contains("║ F: 1/2   D: 0/0   S: 0   E: 0 "), "{text}");
+    assert!(text.contains("║ F: 1/2   D: 0/0 "), "{text}");
+    assert!(!text.contains("S: ") && !text.contains("E: "), "{text}");
     let plain = style_of(&mut view, start, "F: ");
-    assert_eq!(style_in(&mut view, start, ("S: 0", 3)), plain);
-    assert_eq!(style_in(&mut view, start, ("E: 0", 3)), plain);
-    // Once not zero, the number alone stands out, in bold: in the color of what warns for the
-    // entries skipped, in that of errors for the failures.
+    // The number alone stands out, in bold: in the color of what warns for the entries
+    // skipped, in that of errors for the failures.
     let setbacks = Setbacks {
         skipped: 12,
         errors: 2,
@@ -521,7 +524,7 @@ fn what_a_job_left_follows_its_counts_and_its_numbers_stand_out() {
     );
     let text = draw(&mut view);
     assert!(
-        text.contains("Counting") && text.contains("║ F: 3   D: 0   S: 0   E: 1 "),
+        text.contains("Counting") && text.contains("║ F: 3   D: 0   E: 1 "),
         "{text}"
     );
     let style = style_in(&mut view, start, ("E: 1", 3));

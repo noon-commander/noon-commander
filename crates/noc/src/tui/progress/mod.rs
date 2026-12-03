@@ -2002,8 +2002,8 @@ fn count_parts((done, total): (u64, u64), dirs: Option<noc_ops::Tally>) -> Vec<S
     ]
 }
 
-/// The line of a job's counts: `parts`, then what it left so far, zero too, and its `time`
-/// against the right side. Once not zero, the number of the entries it skipped is in the color
+/// The line of a job's counts: `parts`, then what it left so far, each kind once there is some,
+/// and its `time` against the right side. The number of the entries it skipped is in the color
 /// of what warns, and that of its failures in the color of errors.
 fn counts_line(parts: Vec<String>, setbacks: Setbacks, time: String) -> Text {
     let left = [
@@ -2018,6 +2018,7 @@ fn counts_line(parts: Vec<String>, setbacks: Setbacks, time: String) -> Text {
             Tone::Error,
         ),
     ];
+    let left = left.into_iter().filter(|&(_, count, _)| count > 0);
     let parts = parts.into_iter().map(|part| (part, 0, Tone::Plain));
     // The blanks that job-parts puts between two parts.
     let gap = fl!("job-parts", first = "", second = "");

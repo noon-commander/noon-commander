@@ -1198,7 +1198,7 @@ job-scanning = Counting…
 job-to = to
 # Under it, the files found so far: any entry but a directory, symlinks among them. Each count
 # of the line has a letter for what it counts, to keep the line short. After the directories,
-# job-skipped and job-errors.
+# job-skipped and job-errors, each once there is some.
 job-found-files = F: { $count }
 # The directories found so far, 0 too. While a job waits its turn, job-unknown stands for the
 # number of each: F: -   D: -.
@@ -1209,12 +1209,12 @@ job-found-dirs = D: { $count }
 job-files = F: { $count }
 # The directories done or skipped, of all, as a pair, 0/0 too: D: 12/234.
 job-dirs = D: { $count }
-# After them, on the same line, zero too: the entries a job left as they were, skipped after a
-# failure or as their names were taken, or directories kept as something in them was. Once not
-# zero, the number stands out in the color of what warns.
+# After them, on the same line, once there is one: the entries a job left as they were, skipped
+# after a failure or as their names were taken, or directories kept as something in them was.
+# The number stands out in the color of what warns.
 job-skipped = S: { $count }
-# The failures it skipped, asked about or not; one that a retry put right is none. Once not
-# zero, the number stands out in the color of errors.
+# Once there is one, the failures it skipped, asked about or not; one that a retry put right is
+# none. The number stands out in the color of errors.
 job-errors = E: { $count }
 # Two parts of the line of the counts, such as F: 150/1,000 and D: 12/234, or D: 12/234 and
 # S: 3. Only the blanks between them count: the parts keep their order.

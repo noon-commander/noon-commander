@@ -14,7 +14,7 @@ if [ $# -ne 1 ]; then
 fi
 version=$1
 
-cargo_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+cargo_version=$(sed -n '/^version = "\(.*\)"$/{s//\1/p;q;}' Cargo.toml)
 if [ "${version}" != "${cargo_version}" ]; then
     echo "Cargo.toml has version ${cargo_version}, not ${version}" >&2
     exit 1

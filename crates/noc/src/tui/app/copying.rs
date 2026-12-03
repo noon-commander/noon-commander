@@ -46,12 +46,13 @@ impl App {
         self.open_transfer_in(panel, kind, &sources, names, field, Some((text, other)));
     }
 
-    /// Asks where Shift+F5 copies the entry under the cursor of the active panel, not the
-    /// marked ones, as mc does: the field opens with its name, the cursor before its last
-    /// extension, as when it is renamed in its row, so that the copy goes beside it under the
-    /// name typed. A name that is not UTF-8 cannot be edited, which an error says: F5 copies it.
+    /// Asks where Shift+F5 copies the entry under the cursor of the active panel, or on `..` the
+    /// directory shown, not the marked ones, as mc does: the field opens with its name, the
+    /// cursor before its last extension, as when it is renamed in its row, so that the copy goes
+    /// beside it under the name typed. A name that is not UTF-8 cannot be edited, which an error
+    /// says: F5 copies it.
     pub(super) fn ask_duplicate(&mut self) {
-        let Some(entry) = self.panel(self.active).entry_under_cursor() else {
+        let Some((dir, entry)) = self.panel(self.active).under_cursor() else {
             return;
         };
         let (name, dir_like) = (entry.name.clone(), entry.is_dir_like());
@@ -68,7 +69,6 @@ impl App {
             (text.to_owned(), cursor)
         };
         let sources = Sources::One(prompt_name(&name));
-        let dir = self.panel(self.active).location().clone();
         let (panel, kind) = ((self.shown(self.active), dir), transfer::Kind::Copy);
         self.open_transfer_in(panel, kind, &sources, vec![name], field, None);
     }

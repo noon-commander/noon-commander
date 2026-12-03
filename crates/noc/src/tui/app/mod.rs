@@ -758,10 +758,10 @@ impl Again {
 /// The dialog that Change… opens again, with the text typed in it.
 #[derive(Debug)]
 enum Change {
-    /// Shift+F6 on the entry `name` in `panel`, the field holding `text`.
+    /// Shift+F6 on `from` in `panel`, the field holding `text`.
     Rename {
         panel: PanelId,
-        name: Vec<u8>,
+        from: Location,
         text: String,
     },
     /// F5, F6, or Shift+F5, by `kind`, in `panel` on `dir`, for `names`, which the prompt names

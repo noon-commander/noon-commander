@@ -717,10 +717,24 @@ fn shift_f5_copies_the_entry_under_the_cursor_beside_it_under_a_new_name() {
     assert_eq!(field_text(&app), "docs");
     app.handle(action(Action::Cancel));
 
-    // Not on `..`.
+    // Not on `..` where its directory is not known.
     app.handle(action(Action::Home));
     app.handle(action(Action::Duplicate));
     assert_eq!(app.context(), Context::Panel);
+}
+
+#[test]
+fn shift_f5_on_the_parent_row_copies_the_directory_shown_beside_it() {
+    let mut app = in_app();
+    app.handle(action(Action::Duplicate));
+    assert!(screen(&mut app).contains("Copy \"app\" to:"));
+    assert_eq!(field_text(&app), "app");
+    type_text(&mut app, "-old");
+    let (_, sources, target, _, _) = copy_job(app.handle(action(Action::Confirm)));
+    assert_eq!(
+        (sources, target),
+        (vec![local("/srv/app")], local("/srv/app-old"))
+    );
 }
 
 #[test]

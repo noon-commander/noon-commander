@@ -399,10 +399,11 @@ enum Row<'a> {
     Entry(&'a DirEntry),
 }
 
-/// An entry renamed in its row: its name, and the field with the new one.
+/// An entry renamed in its row: its name, or `None` for the directory shown, renamed in the row
+/// of `..`; and the field with the new one.
 #[derive(Debug)]
 struct Renaming {
-    name: Vec<u8>,
+    name: Option<Vec<u8>>,
     field: Field,
 }
 
@@ -932,6 +933,7 @@ impl Panel {
     }
 
     /// The name of the entry under the cursor; `None` on `..`.
+    #[cfg(test)]
     pub(crate) fn name_under_cursor(&self) -> Option<&[u8]> {
         self.entry_under_cursor().map(|entry| entry.name.as_slice())
     }
@@ -942,8 +944,7 @@ impl Panel {
     }
 
     /// What an operation acts on, and the directory it is in: the marked entries in the order
-    /// shown, or else the entry under the cursor; on `..`, the directory shown, in its parent,
-    /// as in Far.
+    /// shown, or else what is [`under_cursor`](Self::under_cursor).
     pub(crate) fn chosen(&self) -> (Location, Vec<&DirEntry>) {
         let Listing::Dir(entries) = &self.listing;
         let here = self.location.clone();
@@ -957,10 +958,21 @@ impl Panel {
                 .collect();
             return (here, marked);
         }
-        match (self.row(self.cursor), self.location.parent()) {
-            (Some(Row::Entry(entry)), _) => (here, vec![entry]),
-            (Some(Row::Parent(Some(this))), Some(parent)) => (parent, vec![this]),
-            _ => (here, Vec::new()),
+        match self.under_cursor() {
+            Some((dir, entry)) => (dir, vec![entry]),
+            None => (here, Vec::new()),
+        }
+    }
+
+    /// The entry under the cursor and the directory it is in; on `..`, the directory shown, in
+    /// its parent, as in Far. `None` where that is not known, and while the panel is veiled.
+    pub(crate) fn under_cursor(&self) -> Option<(Location, &DirEntry)> {
+        if self.veiled() {
+            return None;
+        }
+        match self.row(self.cursor)? {
+            Row::Entry(entry) => Some((self.location.clone(), entry)),
+            Row::Parent(this) => Some((self.location.parent()?, this?)),
         }
     }
 

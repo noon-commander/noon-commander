@@ -464,7 +464,7 @@ impl Panel {
         let Some(renaming) = &self.renaming else {
             return;
         };
-        let Some(Row::Entry(entry)) = self.row(self.cursor) else {
+        let Some(row) = self.row(self.cursor) else {
             return;
         };
         let Some(screen_row) = self
@@ -474,7 +474,8 @@ impl Panel {
         else {
             return;
         };
-        let prefix = cells::width(&view.decor.entry(entry));
+        let [prefix, _] = shown_name(row, view.decor);
+        let prefix = cells::width(&prefix);
         let prefix = u16::try_from(prefix).unwrap_or(u16::MAX);
         if prefix.saturating_add(1) >= inner.width {
             return;

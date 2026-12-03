@@ -507,12 +507,12 @@ impl App {
     /// Opens the dialog of `change` again, with what was typed in it.
     fn change(&mut self, change: Change) {
         match change {
-            Change::Rename { panel, name, text } => {
+            Change::Rename { panel, from, text } => {
                 if self.shown(panel.side) != panel {
                     return;
                 }
                 self.active = panel.side;
-                self.panel_mut(panel.side).rename_again(&name, &text);
+                self.panel_mut(panel.side).rename_again(&from, &text);
             }
             Change::Transfer {
                 kind,

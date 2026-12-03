@@ -431,8 +431,66 @@ fn shift_f6_renames_in_the_row_and_asks_before_replacing_a_file() {
     assert!(app.handle(action(Action::Confirm)).is_empty());
     assert_eq!(app.context(), Context::Panel);
 
-    // Not on `..`.
+    // Not on `..` where its directory is not known.
     app.handle(action(Action::Home));
     app.handle(action(Action::Rename));
     assert_eq!(app.context(), Context::Panel);
+}
+
+#[test]
+fn shift_f6_on_the_parent_row_renames_the_directory_shown_and_its_panels_go_with_it() {
+    let (mut app, effects) = App::new(Path::new("/srv/app"), Path::new("/home/me"), &config());
+    answer_in(&mut app, effects, &Listing::Dir(vec![file("a", 1)]));
+    app.handle(action(Action::Rename));
+    assert_eq!(app.context(), Context::Rename);
+    retype(&mut app, "renamed");
+    let rename = one(app.handle(action(Action::Confirm)));
+    let Effect::Rename {
+        panel, from, to, ..
+    } = rename
+    else {
+        panic!("expected a rename, got {rename:?}");
+    };
+    assert_eq!((&from, &to), (&local("/srv/app"), &local("/srv/renamed")));
+
+    // An error opens the field again on `..`, with what was typed.
+    let failed = Err(Refused::Failed("Busy".to_owned().into()));
+    assert!(app.entry_renamed(panel, &from, &to, failed).is_empty());
+    app.handle(action(Action::Confirm));
+    assert_eq!(app.context(), Context::Rename);
+    assert_eq!(app.panel(Side::Left).position().0, 1, "on `..`");
+    app.handle(action(Action::Cancel));
+
+    // Both panels on it go where it went.
+    let effects = app.entry_renamed(panel, &from, &to, Ok(()));
+    let renamed = local("/srv/renamed");
+    assert_eq!(
+        listings(&effects),
+        [(Side::Left, renamed.clone()), (Side::Right, renamed)]
+    );
+}
+
+#[test]
+fn shift_f6_says_why_it_cannot_rename_the_directory_shown() {
+    let (mut app, effects) = App::new(Path::new("/srv/x"), Path::new("/home/me"), &config());
+    for effect in effects {
+        let Effect::List { panel, request, .. } = effect else {
+            continue;
+        };
+        let this = DirEntry {
+            name: b"caf\xe9".to_vec(),
+            ..dir("x")
+        };
+        let listed = Listed {
+            location: request.location,
+            listing: Listing::Dir(Vec::new()),
+            this: Some(this),
+            space: None,
+            owners: Names::default(),
+        };
+        app.listed(panel, request.generation, Ok(listed));
+    }
+    app.handle(action(Action::Rename));
+    assert_eq!(app.context(), Context::Dialog);
+    assert!(screen(&mut app).contains("not valid UTF-8"));
 }

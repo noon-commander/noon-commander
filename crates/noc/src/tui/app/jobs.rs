@@ -233,9 +233,13 @@ impl App {
         shown
     }
 
-    /// Takes the panels that show `source`, which a job moved or deleted, along: to where a move
-    /// `placed` it, or else up past it once a reading finds it gone.
-    fn take_along(&mut self, source: &Location, placed: Option<&Location>) -> Vec<Effect> {
+    /// Takes the panels that show `source`, which a job or Shift+F6 moved or deleted, along: to
+    /// where it was `placed`, or else up past it once a reading finds it gone.
+    pub(super) fn take_along(
+        &mut self,
+        source: &Location,
+        placed: Option<&Location>,
+    ) -> Vec<Effect> {
         let mut effects = Vec::new();
         for id in self.panel_ids() {
             let Some(panel) = self.panel_of(id).filter(|panel| panel.location() == source) else {

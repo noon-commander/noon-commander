@@ -189,17 +189,19 @@ impl App {
         effects
     }
 
-    /// Starts renaming the entry under the cursor of the active panel in its row, as Shift+F6;
-    /// a name that is not UTF-8 cannot be edited, which an error says.
+    /// Starts renaming the entry under the cursor of the active panel in its row, or on `..` the
+    /// directory shown, as Shift+F6; a name that is not UTF-8 cannot be edited, which an error
+    /// says.
     pub(super) fn start_rename(&mut self) {
         let panel = self.panel_mut(self.active);
         if panel.start_rename() {
             return;
         }
         let invalid = panel
-            .name_under_cursor()
+            .under_cursor()
+            .map(|(_, entry)| &entry.name)
             .filter(|name| std::str::from_utf8(name).is_err())
-            .map(cells::sanitize);
+            .map(|name| cells::sanitize(name));
         if let Some(name) = invalid {
             self.show_error(&fl!("rename-not-utf8", name = name));
         }
@@ -253,15 +255,16 @@ impl App {
             self.show_error(&fl!("rename-invalid", name = name));
             return Vec::new();
         }
-        let panel = self.panel_mut(self.active);
-        let Some((name, _)) = panel.end_rename() else {
+        let Some((from, _)) = self.panel_mut(self.active).end_rename() else {
+            return Vec::new();
+        };
+        let (Some(dir), Some(name)) = (from.parent(), file_name(&from)) else {
             return Vec::new();
         };
         if text.is_empty() || text.as_bytes() == name {
             return Vec::new();
         }
-        let dir = panel.location().clone();
-        self.rename_entry(id, child(&dir, &name), child(&dir, text.as_bytes()), false)
+        self.rename_entry(id, from, child(&dir, text.as_bytes()), false)
     }
 
     /// Renames `from` to `to` for `panel`, in the background, over a file there if `replace`;
@@ -296,8 +299,9 @@ impl App {
     }
 
     /// Takes the result of an [`Effect::Rename`]: panels on the directory read it again, the
-    /// one that renamed with the cursor on the new name. A file with that name asks what to do,
-    /// as a copy does; an error shows in a dialog.
+    /// one that renamed with the cursor on the new name, and panels on a renamed directory go
+    /// with it. A file with that name asks what to do, as a copy does; an error shows in a
+    /// dialog.
     pub(crate) fn entry_renamed(
         &mut self,
         panel: PanelId,
@@ -318,7 +322,11 @@ impl App {
         result: Result<(), Refused>,
     ) -> Vec<Effect> {
         match result {
-            Ok(()) => self.show_new(panel, to),
+            Ok(()) => {
+                let mut effects = self.show_new(panel, to);
+                effects.extend(self.take_along(from, Some(to)));
+                effects
+            }
             Err(Refused::Taken(taken)) => {
                 let new = taken
                     .source
@@ -334,9 +342,9 @@ impl App {
             Err(Refused::Failed(reason)) => {
                 let reason = reason.sanitized();
                 let problem = Problem::new(fl!("rename-error"), reason).at(location_text(from));
-                let name = file_name(from).unwrap_or_default();
                 let text = String::from_utf8_lossy(&file_name(to).unwrap_or_default()).into_owned();
-                let change = Change::Rename { panel, name, text };
+                let from = from.clone();
+                let change = Change::Rename { panel, from, text };
                 self.show_problem_way(&problem, Way::Change(change));
                 Vec::new()
             }

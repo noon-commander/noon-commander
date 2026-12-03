@@ -172,7 +172,7 @@ fn shows_counting_then_progress() {
     // Dirs alone, and entries while it cannot tell them apart, as a move renames.
     let dirs = Some(Tally { done: 3, total: 12 });
     view.working(String::new(), None, Counts { dirs, ..counts }, start);
-    assert!(draw(&mut view).contains("║ Dirs 3 of 12 "));
+    assert!(draw(&mut view).contains("║ Dirs 3/12 "));
     view.working(
         String::new(),
         None,
@@ -182,7 +182,7 @@ fn shows_counting_then_progress() {
         },
         start,
     );
-    assert!(draw(&mut view).contains("║ 3 of 12 "));
+    assert!(draw(&mut view).contains("║ 3/12 "));
 
     // With bytes, the gauge of a job that goes by them follows them.
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
@@ -197,7 +197,7 @@ fn shows_counting_then_progress() {
     };
     view.working("big".to_owned(), None, counts, start);
     let text = draw(&mut view);
-    assert!(text.contains("║ Files 1 of 2   1.5K of 2.0K "), "{text}");
+    assert!(text.contains("║ Files 1/2   1.5K/2.0K "), "{text}");
     assert!(text.contains(" 75%"), "{text}");
 
     view.abort();
@@ -428,7 +428,7 @@ fn a_delete_counts_bytes_but_goes_by_its_entries() {
     }
     let text = draw_at(&mut view, start + secs(10));
     assert!(
-        text.contains("Files 10 of 36   Dirs 0 of 4   2.9M of 4.0M"),
+        text.contains("Files 10/36   Dirs 0/4   2.9M/4.0M"),
         "{text}"
     );
     assert!(text.contains(" 25%"), "by entries: {text}");
@@ -682,7 +682,7 @@ fn the_look_changes_only_with_what_the_window_shows() {
     assert_ne!(
         report(&mut view, (1, 20 * MIB + 200 * 1024), at(300)),
         shown,
-        "1 of 2"
+        "1/2"
     );
     let shown = view.look(at(300));
     assert_eq!(view.look(at(499)), shown);

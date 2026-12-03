@@ -1715,21 +1715,23 @@ fn count_line(
 ) -> String {
     let mut parts = Vec::new();
     match dirs {
-        None => parts.push(fl!("job-count", done = done, total = total)),
+        None => parts.push(fl!("pair", first = done, second = total)),
         Some(dirs) => {
             let files = total.saturating_sub(dirs.total);
             if files > 0 || dirs.total == 0 {
                 let done = done.saturating_sub(dirs.done);
-                parts.push(fl!("job-files", done = done, total = files));
+                let count = fl!("pair", first = done, second = files);
+                parts.push(fl!("job-files", count = count));
             }
             if dirs.total > 0 {
-                parts.push(fl!("job-dirs", done = dirs.done, total = dirs.total));
+                let count = fl!("pair", first = dirs.done, second = dirs.total);
+                parts.push(fl!("job-dirs", count = count));
             }
         }
     }
     if let Some(data) = data {
         let (done, total) = (short_size(data.done.0), short_size(data.total.0));
-        parts.push(fl!("job-count", done = done, total = total));
+        parts.push(fl!("pair", first = done, second = total));
     }
     count_parts(parts)
 }

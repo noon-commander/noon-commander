@@ -79,10 +79,11 @@ message-search-not-found = Pattern not found: { $text }
 # g x on a host: the programs of the desktop open local files only.
 message-open-remote = Only local files open externally
 # Ctrl+g in a panel, as vim's: where it is, in quotes, then where the cursor is, as the viewer's
-# title writes it: its row, `..` counting as in 5G, of the rows, and how far down.
-message-panel-info = "{ $place }" { $row }/{ $rows } { $percent }%
-# The same in a / with no entries.
-message-panel-empty = "{ $place }" 0/0
+# title writes it: its row, `..` counting as in 5G, of the rows, as a pair, such as 5/42, and how
+# far down.
+message-panel-info = "{ $place }" { $position } { $percent }%
+# The same in a / with no entries: 0/0.
+message-panel-empty = "{ $place }" { $position }
 
 ## The title of the terminal's window or tab (src/tui/app), with ui.terminal_title. Prefix:
 ## terminal-.
@@ -133,9 +134,9 @@ panel-total = { $size } in { $files ->
         [one] { $dirs } dir
        *[other] { $dirs } dirs
     }
-# On the bottom of a panel's frame at the right, as in mc: the free space and size of the file system that
-# holds the directory, such as 212G / 460G, and the share that is free.
-panel-space = { $free } / { $total } ({ $percent }%)
+# On the bottom of a panel's frame at the right, as in mc: the free space and size of the file
+# system that holds the directory, as a pair, such as 212G/460G, and the share that is free.
+panel-space = { $space } ({ $percent }%)
 # The units after sizes in powers of 1024, from bytes up, as mc writes them: 512B, 78.5K, 12M,
 # 3.0G, in panels and a job's window. Each takes one cell, as the size column is narrow.
 size-bytes = B
@@ -145,6 +146,11 @@ size-giga = G
 size-tera = T
 size-peta = P
 size-exa = E
+# A part of a whole, or where something is of all, written the same everywhere: the row under the
+# cursor of the rows, 5/42, the free space of a volume of its size, 212G/994G, the files a job has
+# done of all, 150/1,000. Where pairs stand in rows, each part comes padded, so that the slashes
+# line up: 212G/ 994G over 12.0G/64.0G.
+pair = { $first }/{ $second }
 # Why something failed, on a line of its own under what failed.
 error-not-found = No such file or directory
 error-permission-denied = Permission denied
@@ -229,9 +235,6 @@ menu-home = Home
 # The last row of a group that shows only its first places, after a chevron down where the
 # others have their icons: how many more it holds, which Enter shows and the filter finds.
 menu-more = { $count } more…
-# Right of the home directory and of a volume: the free space and the size of the file system,
-# such as 212G / 994G. Each comes padded, so that the slashes of the rows line up.
-menu-space = { $free } / { $total }
 # In place of the sizes of a volume that did not answer in 5 seconds, or whose answer failed, in
 # the colors of warnings.
 menu-space-not-responding = not responding
@@ -1198,21 +1201,21 @@ job-to = to
 job-found-files = Files { $count }
 # The directories found so far.
 job-found-dirs = Dirs { $count }
-# As the job works, the files done or skipped, of all.
-job-files = Files { $done } of { $total }
-# The directories done or skipped, of all.
-job-dirs = Dirs { $done } of { $total }
-# The bytes done of all, for jobs that count them, each with its unit, such as 1.5M of 4.2G:
-# those copied or hashed, or those of the files removed. And the entries done or skipped, of
-# all, while a move renames what it was given, whose kinds it learns only as it renames each.
-job-count = { $done } of { $total }
+# As the job works, the files done or skipped, of all, as a pair: Files 150/1,000. Then the
+# bytes done of all, for jobs that count them, as a pair of sizes with their units, such as
+# 1.5M/4.2G: those copied or hashed, or those of the files removed. While a move renames what it
+# was given, whose kinds it learns only as it renames each, the entries done or skipped, of all,
+# alone: 3/5.
+job-files = Files { $count }
+# The directories done or skipped, of all, as a pair: Dirs 12/234.
+job-dirs = Dirs { $count }
 # Under the time, once a job has left something: the entries it left as they were, skipped
 # after a failure or as their names were taken, or directories kept as something in them was.
 job-skipped = Skipped { $count }
 # The failures it skipped, asked about or not; one that a retry put right is none.
 job-errors = Errors { $count }
-# Two parts of the line of the counts, such as Files 150 of 1,000 and Dirs 12 of 234, or those
-# and 1.2G of 4.2G. A kind there is none of is left out; files stay if there is none of either.
+# Two parts of the line of the counts, such as Files 150/1,000 and Dirs 12/234, or those and
+# 1.2G/4.2G. A kind there is none of is left out; files stay if there is none of either.
 # The same joins Skipped 3 and Errors 2, either of which is left out while it is zero.
 job-parts = { $first }   { $second }
 job-aborting = Aborting…
@@ -1480,11 +1483,10 @@ viewer-follow-stopped = Stopped following { $path }: { $reason }
 viewer-list-error = Cannot list { $path }: { $reason }
 # The window over the viewer while it reads a part of the file that takes a while.
 viewer-reading = Reading
-# Where the part starts in the file, and the size of the file; sizes are short, as 32M.
-viewer-read-at = At { $offset } of { $size }
+# Where the part starts in the file, of the size of the file, as a pair; sizes are short, as
+# 32.0M/100M.
+viewer-read-at = At { $place }
 viewer-read-at-unknown = At { $offset }
-# How much of the part it has read.
-viewer-read-count = { $read } of { $total }
 
 ## Editing, F4 (src/tui). Prefix: edit-. The editor of $VISUAL or $EDITOR, or vi.
 

@@ -77,16 +77,19 @@ impl Reading {
     fn put_texts(&mut self) {
         let offset = short_size(self.want.offset);
         let place = match self.progress.and_then(|progress| progress.size) {
-            Some(size) => fl!("viewer-read-at", offset = offset, size = short_size(size)),
+            Some(size) => {
+                let place = fl!("pair", first = offset, second = short_size(size));
+                fl!("viewer-read-at", place = place)
+            }
             None => fl!("viewer-read-at-unknown", offset = offset),
         };
         let (gauge, count) = match self.progress {
             Some(progress) => (
                 Some((progress.read, progress.total)),
                 fl!(
-                    "viewer-read-count",
-                    read = short_size(progress.read),
-                    total = short_size(progress.total)
+                    "pair",
+                    first = short_size(progress.read),
+                    second = short_size(progress.total)
                 ),
             ),
             // The line stays, so that the window does not grow when it is known.
@@ -233,8 +236,8 @@ mod tests {
         });
         let start = Instant::now();
         let text = draw(&reading, start, start + DELAY);
-        assert!(text.contains("At 32.0M of 100M"), "{text}");
-        assert!(text.contains("4.0M of 16.0M"), "{text}");
+        assert!(text.contains("At 32.0M/100M"), "{text}");
+        assert!(text.contains("4.0M/16.0M"), "{text}");
         assert!(text.contains("25%"), "{text}");
         assert!(text.contains("{ Cancel }"), "{text}");
     }

@@ -631,10 +631,10 @@ impl Panel {
         // Pseudo file systems such as devfs report nothing.
         let space = self.space.filter(|space| space.total > 0)?;
         let percent = u128::from(space.available.min(space.total)) * 100 / u128::from(space.total);
+        let (free, total) = (short_size(space.available), short_size(space.total));
         let text = fl!(
             "panel-space",
-            free = short_size(space.available),
-            total = short_size(space.total),
+            space = fl!("pair", first = free, second = total),
             percent = u64::try_from(percent).unwrap_or(100)
         );
         Some(format!(" {text} "))

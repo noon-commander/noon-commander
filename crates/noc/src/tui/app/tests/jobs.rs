@@ -54,7 +54,7 @@ fn f8_asks_deletes_and_reads_the_directory_again() {
     app.job_event(id, progress);
     let text = screen_of(&mut app, 12);
     assert!(
-        text.contains("/srv/left/a") && text.contains("Files 1 of 2   Dirs 0 of 1   1.0K of 2.0K"),
+        text.contains("/srv/left/a") && text.contains("Files 1/2   Dirs 0/1   1.0K/2.0K"),
         "{text}"
     );
     // Its gauge follows the entries, with no time left: removing takes no longer for bytes.
@@ -433,9 +433,9 @@ fn a_job_in_front_draws_only_when_its_window_changes() {
         app.job_report(id, progress).1
     };
     assert!(changes(0, 20 * MIB), "how far it is shows");
-    assert!(!changes(0, 20 * MIB + 1_000), "still 20.0M of 100M, 20%");
+    assert!(!changes(0, 20 * MIB + 1_000), "still 20.0M/100M, 20%");
     assert!(changes(0, 20 * MIB + 200 * 1024), "20.2M");
-    assert!(changes(1, 20 * MIB + 200 * 1024), "1 of 2");
+    assert!(changes(1, 20 * MIB + 200 * 1024), "1/2");
 }
 
 #[test]

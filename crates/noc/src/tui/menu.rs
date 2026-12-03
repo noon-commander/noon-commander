@@ -20,7 +20,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::app::Side;
-use super::cells::{self, Align, Cut};
+use super::cells::{self, Align, Cut, PairColumns};
 use super::decor::Decor;
 use super::keymap::{Action, Mode, Resolved};
 use super::loading::Loading;
@@ -504,7 +504,7 @@ impl LocationMenu {
             ago.or_else(|| failed.contains(mount_point).then_some(NO_ANSWER))
         };
         let sizes: Vec<Option<Sizes>> = items.iter().map(|item| sizes(*item, &asked)).collect();
-        let columns = SizeColumns::of(sizes.iter().flatten());
+        let columns = size_columns(sizes.iter().flatten());
         let infos: Vec<Info> = (sizes.iter())
             .map(|sizes| info(sizes.as_ref(), columns))
             .collect();
@@ -1178,58 +1178,25 @@ fn sizes(item: Item<'_>, asked: &dyn Fn(&Path) -> Option<Duration>) -> Option<Si
     })
 }
 
-/// The cells of the free space and of the size of the rows, each of which takes as many, so
-/// that the slashes between them line up: as many as the widest sizes known, or as many as
-/// sizes take at most while none is known but some are still to come.
-#[derive(Debug, Clone, Copy, Default)]
-struct SizeColumns {
-    free: usize,
-    total: usize,
-}
-
-impl SizeColumns {
-    fn of<'a>(sizes: impl Iterator<Item = &'a Sizes>) -> Self {
-        let mut columns = Self::default();
-        let (mut known, mut waiting) = (false, false);
-        for sizes in sizes {
-            match sizes {
-                Sizes::Known { free, total, .. } => {
-                    known = true;
-                    columns.free = columns.free.max(cells::width(free));
-                    columns.total = columns.total.max(cells::width(total));
-                }
-                Sizes::Waiting => waiting = true,
-                Sizes::NotResponding | Sizes::Unknown => {}
-            }
+/// The columns of the free space and of the size of the rows: as wide as the widest sizes known,
+/// or as sizes take at most while none is known but some are still to come.
+fn size_columns<'a>(sizes: impl Iterator<Item = &'a Sizes>) -> PairColumns {
+    let (mut known, mut waiting) = (Vec::new(), false);
+    for sizes in sizes {
+        match sizes {
+            Sizes::Known { free, total, .. } => known.push((free.as_str(), total.as_str())),
+            Sizes::Waiting => waiting = true,
+            Sizes::NotResponding | Sizes::Unknown => {}
         }
-        if waiting && !known {
-            let widest = cells::short_size_width(&noc_locale::current());
-            columns = Self {
-                free: widest,
-                total: widest,
-            };
-        }
-        columns
     }
-
-    /// Cells of the sizes of a row, the slash between them too.
-    fn width(self) -> usize {
-        let between = fl!("menu-space", free = "", total = "");
-        self.free + cells::width(&between) + self.total
-    }
-
-    /// `free` and `total` in their columns, with the slash between them.
-    fn text(self, free: &str, total: &str) -> String {
-        let right = |text: &str, width: usize| {
-            let pad = width.saturating_sub(cells::width(text));
-            format!("{}{text}", " ".repeat(pad))
+    if waiting && known.is_empty() {
+        let widest = cells::short_size_width(&noc_locale::current());
+        return PairColumns {
+            first: widest,
+            second: widest,
         };
-        fl!(
-            "menu-space",
-            free = right(free, self.free),
-            total = right(total, self.total)
-        )
     }
+    PairColumns::of(known)
 }
 
 /// What a row shows right of its name.
@@ -1257,7 +1224,7 @@ impl Info {
 
 /// Right of a row: the `sizes` of the volume of the home directory or of a volume, in
 /// `columns`; nothing for a host, whose address is in its card.
-fn info(sizes: Option<&Sizes>, columns: SizeColumns) -> Info {
+fn info(sizes: Option<&Sizes>, columns: PairColumns) -> Info {
     match sizes {
         Some(Sizes::Known { free, total, .. }) => Info::Text(columns.text(free, total)),
         Some(Sizes::Waiting) => Info::Waiting(columns.width()),
@@ -1867,10 +1834,10 @@ mod tests {
                 .find(|line| line.contains(&format!(" {name} ")))
                 .unwrap_or_default()
         };
-        let slash = |line: &str| line.find(" / ").map(|at| line[..at].chars().count());
-        assert!(row("Home").contains("  212G /  994G ║"), "{text}");
-        assert!(row("USB").contains(" 12.0G / 64.0G ║"), "{text}");
-        assert!(row("Big").contains("  1.5T / 20.0T ║"), "{text}");
+        let slash = |line: &str| line.find('/').map(|at| line[..at].chars().count());
+        assert!(row("Home").contains("  212G/ 994G ║"), "{text}");
+        assert!(row("USB").contains(" 12.0G/64.0G ║"), "{text}");
+        assert!(row("Big").contains("  1.5T/20.0T ║"), "{text}");
         let column = slash(row("Home"));
         for name in ["Macintosh HD", "USB", "Big"] {
             assert_eq!(slash(row(name)), column, "{name}: {text}");
@@ -1931,7 +1898,7 @@ mod tests {
         menu.listed(1, Ok(places));
         let text = draw(&mut menu, 12);
         let widest = cells::short_size_width(&noc_locale::current());
-        let skeleton = format!(" {} ║", "-".repeat(2 * widest + 3));
+        let skeleton = format!(" {} ║", "-".repeat(2 * widest + 1));
         let nas = (text.lines())
             .find(|line| line.contains(" NAS "))
             .unwrap_or_default();
@@ -1966,7 +1933,7 @@ mod tests {
         let nas = (text.lines())
             .find(|line| line.contains(" NAS "))
             .unwrap_or_default();
-        assert!(nas.contains(" 212G / 994G ║"), "{text}");
+        assert!(nas.contains(" 212G/994G ║"), "{text}");
         assert_eq!(
             menu.chosen().map(key),
             Some(Key::Volume(PathBuf::from("/Volumes/NAS"))),
@@ -2064,7 +2031,7 @@ mod tests {
         let home = (text.lines())
             .find(|line| line.contains(" Home "))
             .unwrap_or_default();
-        assert!(home.contains(" ----------- ║"), "{text}");
+        assert!(home.contains(" --------- ║"), "{text}");
     }
 
     /// The line over the card and its two lines, drawn 60 cells wide with `hosts`, trimmed.

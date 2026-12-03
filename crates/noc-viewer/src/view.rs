@@ -950,7 +950,8 @@ impl Viewer {
     /// Draws the viewer over `area`: a title line, `icon` in front of the path, then the text.
     /// While it waits for the file, the text is empty; the app turns the frames of its spinner
     /// as `icon`. `size` writes a number of bytes short, with its unit, in the formats of the
-    /// region: where the screen is in a file after a jump, whose lines have no numbers.
+    /// region: where the screen is in a file after a jump, whose lines have no numbers. `pair`
+    /// writes a part of a whole, as the app writes every one, such as `120/4,512`.
     pub fn render(
         &mut self,
         frame: &mut Frame<'_>,
@@ -958,6 +959,7 @@ impl Viewer {
         styles: &Styles,
         icon: char,
         size: &dyn Fn(u64) -> String,
+        pair: &dyn Fn(&str, &str) -> String,
     ) {
         self.bar = None;
         if area.height < 2 || area.width == 0 {
@@ -987,7 +989,7 @@ impl Viewer {
         // Rows of text leave the scroll bar's column alone, which the end line's style would dim.
         let text_width = u16::try_from(self.width).unwrap_or(area.width);
         let text_row = |index: u16| Rect::new(area.x, area.y + index, text_width, 1);
-        let header = self.header(usize::from(area.width), icon, styles, size);
+        let header = self.header(usize::from(area.width), icon, styles, size, pair);
         frame.render_widget(header, row(0));
         let text_area = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
         frame.buffer_mut().set_style(text_area, styles.text);
@@ -1128,6 +1130,7 @@ impl Viewer {
         icon: char,
         styles: &Styles,
         size: &dyn Fn(u64) -> String,
+        pair: &dyn Fn(&str, &str) -> String,
     ) -> Line<'static> {
         let held = self.lines().len();
         let mut position = String::new();
@@ -1141,43 +1144,29 @@ impl Viewer {
                 usize::try_from(percent.min(100)).unwrap_or(100)
             };
             let at_end = bottom == self.end() && self.at_file_end();
-            let line = |first: usize| first + (self.top.0 + 1).min(held);
-            position = match (self.parts.first_line(), self.parts.lines()) {
-                (Some(first), Some(lines)) if at_end && self.following => {
-                    fl!("viewer-position-follow", line = line(first), lines = lines)
-                }
-                (Some(first), Some(lines)) if at_end => {
-                    fl!("viewer-position-end", line = line(first), lines = lines)
-                }
-                (Some(first), Some(lines)) => fl!(
-                    "viewer-position",
-                    line = line(first),
-                    lines = lines,
-                    percent = percent
-                ),
-                (Some(first), None) => {
-                    fl!(
-                        "viewer-position-part",
-                        line = line(first),
-                        percent = percent
+            let line = |first: usize| {
+                let line = first + (self.top.0 + 1).min(held);
+                noc_locale::current().integer(u64::try_from(line).unwrap_or(u64::MAX))
+            };
+            // Until the whole file was read, it cannot tell its end.
+            let (at, ends) = match (self.parts.first_line(), self.parts.lines()) {
+                (Some(first), Some(lines)) => {
+                    let lines = u64::try_from(lines).unwrap_or(u64::MAX);
+                    (
+                        pair(&line(first), &noc_locale::current().integer(lines)),
+                        true,
                     )
                 }
+                (Some(first), None) => (pair(&line(first), &fl!("viewer-lines-unknown")), false),
                 (None, _) => {
                     let at = size(self.parts.byte_at(self.top.0));
-                    let size = size(self.parts.extent());
-                    if at_end && self.following {
-                        fl!("viewer-position-bytes-follow", at = at, size = size)
-                    } else if at_end {
-                        fl!("viewer-position-bytes-end", at = at, size = size)
-                    } else {
-                        fl!(
-                            "viewer-position-bytes",
-                            at = at,
-                            size = size,
-                            percent = percent
-                        )
-                    }
+                    (pair(&at, &size(self.parts.extent())), true)
                 }
+            };
+            position = match (ends && at_end, self.following) {
+                (true, true) => fl!("viewer-position-follow", position = at),
+                (true, false) => fl!("viewer-position-end", position = at),
+                (false, _) => fl!("viewer-position", position = at, percent = percent),
             };
         }
         let position = format!(" {position} ");
@@ -1274,6 +1263,11 @@ mod tests {
         format!("{size}B")
     }
 
+    /// A part of a whole as the app writes it.
+    fn pair(first: &str, second: &str) -> String {
+        format!("{first}/{second}")
+    }
+
     impl Viewer {
         /// Shows the whole file of `bytes`, in the same width and wrapping.
         fn show(&mut self, bytes: &[u8]) {
@@ -1287,7 +1281,7 @@ mod tests {
     fn draw(viewer: &mut Viewer, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
-            .draw(|frame| viewer.render(frame, frame.area(), &STYLES, '*', &bytes))
+            .draw(|frame| viewer.render(frame, frame.area(), &STYLES, '*', &bytes, &pair))
             .unwrap();
         terminal.backend().to_string()
     }
@@ -1302,12 +1296,25 @@ mod tests {
     }
 
     #[test]
+    fn the_app_writes_the_pair_of_the_position() {
+        let mut viewer = Viewer::new("/srv/log".to_owned(), SIZES);
+        viewer.show(&numbered(20));
+        let of = |first: &str, second: &str| format!("{first} of {second}");
+        let mut terminal = Terminal::new(TestBackend::new(30, 6)).unwrap();
+        terminal
+            .draw(|frame| viewer.render(frame, frame.area(), &STYLES, '*', &bytes, &of))
+            .unwrap();
+        let text = terminal.backend().to_string();
+        assert!(text.contains("1 of 20 25%"), "{text}");
+    }
+
+    #[test]
     fn scrolls_within_the_text_and_stops_at_its_end() {
         let mut viewer = Viewer::new("/srv/log".to_owned(), SIZES);
         assert!(viewer.loading());
         let mut terminal = Terminal::new(TestBackend::new(30, 6)).unwrap();
         terminal
-            .draw(|frame| viewer.render(frame, frame.area(), &STYLES, '|', &bytes))
+            .draw(|frame| viewer.render(frame, frame.area(), &STYLES, '|', &bytes, &pair))
             .unwrap();
         let text = terminal.backend().to_string();
         let rows: Vec<&str> = text
@@ -1505,7 +1512,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(20, 6)).unwrap();
         let mut render = |viewer: &mut Viewer| {
             terminal
-                .draw(|frame| viewer.render(frame, frame.area(), &STYLES, '*', &bytes))
+                .draw(|frame| viewer.render(frame, frame.area(), &STYLES, '*', &bytes, &pair))
                 .unwrap()
                 .buffer
                 .clone()
@@ -1566,7 +1573,7 @@ mod tests {
         };
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         let buffer = terminal
-            .draw(|frame| viewer.render(frame, frame.area(), &styles, '*', &bytes))
+            .draw(|frame| viewer.render(frame, frame.area(), &styles, '*', &bytes, &pair))
             .unwrap()
             .buffer
             .clone();

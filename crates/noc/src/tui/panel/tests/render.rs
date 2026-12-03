@@ -177,15 +177,15 @@ fn the_frame_shows_the_space_of_the_file_system_while_it_fits() {
     panel.listed(request.generation, Ok(reply));
     insta::assert_snapshot!(draw(&mut panel, 50, 6, true));
     // The total of the directory, ` 0B in 0 files, 0 dirs `, comes first.
-    assert!(bottom(&mut panel, 47).contains("123G / 500G (24%)"));
-    let narrow = bottom(&mut panel, 46);
+    assert!(bottom(&mut panel, 45).contains("123G/500G (24%)"));
+    let narrow = bottom(&mut panel, 44);
     assert!(!narrow.contains("123G"), "too narrow: {narrow}");
     assert!(narrow.contains("0B in 0 files, 0 dirs"), "{narrow}");
 
     // Without the total, as on a host that is not connected, the space has the frame.
     panel.disconnected = true;
-    assert!(bottom(&mut panel, 23).contains("123G / 500G (24%)"));
-    assert!(!bottom(&mut panel, 22).contains("123G"), "too narrow");
+    assert!(bottom(&mut panel, 21).contains("123G/500G (24%)"));
+    assert!(!bottom(&mut panel, 20).contains("123G"), "too narrow");
     panel.disconnected = false;
 
     // A failed reload keeps it; the next listing replaces it.

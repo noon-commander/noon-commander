@@ -62,7 +62,7 @@ mod tests {
     #[test]
     fn arguments_have_no_isolation_marks() {
         assert_eq!(
-            fl!("viewer-position", line = 1, lines = 20, percent = 25),
+            fl!("viewer-position", position = "1/20", percent = 25),
             "1/20 25%"
         );
     }

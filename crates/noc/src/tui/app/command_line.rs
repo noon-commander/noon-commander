@@ -464,12 +464,14 @@ impl App {
         };
         let (row, rows) = panel.position();
         self.message = Some(Message::Info(match (row * 100).checked_div(rows) {
-            None => fl!("message-panel-empty", place = place),
+            None => {
+                let position = fl!("pair", first = 0, second = 0);
+                fl!("message-panel-empty", place = place, position = position)
+            }
             Some(percent) => fl!(
                 "message-panel-info",
                 place = place,
-                row = row,
-                rows = rows,
+                position = fl!("pair", first = row, second = rows),
                 percent = percent
             ),
         }));

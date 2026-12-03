@@ -1150,7 +1150,9 @@ impl Viewing {
             .filter(|_| loading)
             .unwrap_or_else(|| decor.file(&name));
         let styles = viewer_styles(theme);
-        self.viewer.render(frame, area, &styles, icon, &short_size);
+        let pair = |first: &str, second: &str| fl!("pair", first = first, second = second);
+        self.viewer
+            .render(frame, area, &styles, icon, &short_size, &pair);
         if self
             .finished
             .as_ref()

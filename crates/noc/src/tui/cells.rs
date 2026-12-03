@@ -86,6 +86,40 @@ pub(crate) fn short_size_width(formats: &Formats) -> usize {
     number + UNITS.iter().map(|unit| width(unit)).max().unwrap_or(0)
 }
 
+/// The cells of the two parts of pairs that stand in rows, such as the free space and the size
+/// of volumes: each part right-aligned in a column as wide as its widest, so that the slashes
+/// line up.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PairColumns {
+    pub(crate) first: usize,
+    pub(crate) second: usize,
+}
+
+impl PairColumns {
+    /// Each column as wide as the widest of `pairs`.
+    pub(crate) fn of<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
+        (pairs.into_iter()).fold(Self::default(), |columns, (first, second)| Self {
+            first: columns.first.max(width(first)),
+            second: columns.second.max(width(second)),
+        })
+    }
+
+    /// The cells of a pair in them, the slash too.
+    pub(crate) fn width(self) -> usize {
+        self.first + width(&fl!("pair", first = "", second = "")) + self.second
+    }
+
+    /// `first` and `second` in their columns, with the slash between them.
+    pub(crate) fn text(self, first: &str, second: &str) -> String {
+        let right = |text: &str, cells: usize| {
+            let pad = cells.saturating_sub(width(text));
+            format!("{}{text}", " ".repeat(pad))
+        };
+        let (first, second) = (right(first, self.first), right(second, self.second));
+        fl!("pair", first = first, second = second)
+    }
+}
+
 /// A modification time in `tz`, its date and its time of day, as every time shows in the
 /// formats of the region; nothing when unknown. At most [`Formats::time_width`] cells.
 pub(crate) fn mtime(time: Option<SystemTime>, tz: &TimeZone, formats: &Formats) -> String {
@@ -337,6 +371,21 @@ mod tests {
             ]
         );
         assert_eq!(text_of(&fit_spans(spans, 0, (style, mark), marks)), "");
+    }
+
+    #[test]
+    fn pairs_in_rows_line_up_their_slashes() {
+        let columns = PairColumns::of([("212G", "994G"), ("12.0G", "1.8T"), ("0B", "64.0G")]);
+        assert_eq!(
+            columns,
+            PairColumns {
+                first: 5,
+                second: 5
+            }
+        );
+        assert_eq!(columns.text("212G", "994G"), " 212G/ 994G");
+        assert_eq!(columns.text("0B", "64.0G"), "   0B/64.0G");
+        assert_eq!(columns.width(), 11);
     }
 
     #[test]

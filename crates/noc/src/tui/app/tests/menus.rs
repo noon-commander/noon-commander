@@ -684,7 +684,7 @@ fn a_volume_that_answers_late_changes_the_menu_and_the_volumes_of_the_panels() {
         LateAnswer::Volume(volume("/Volumes/NAS", Some(space))),
     );
     assert_eq!(app.volumes[1].space, Some(space));
-    assert!(screen_of(&mut app, 14).contains("212G / 994G"));
+    assert!(screen_of(&mut app, 14).contains("212G/994G"));
     assert_eq!(app.spin_due(since), None, "nothing to wait for");
 
     app.volume_answered(Path::new("/Volumes/gone"), LateAnswer::Gone);

@@ -117,8 +117,9 @@ fn counts_of<P>(progress: &Progress<P>) -> Counts {
 /// Passes the reports of the job `id` on to `done`, with paths made locations by `location`
 /// and errors in words. It runs in the job's task, so the time it takes a report is the time
 /// the job made it. Reports of how far the job is go in batches, at most one each [`BATCH`],
-/// with the last of its counting; those that wait go before anything else the job reports,
-/// and before its end.
+/// with the last of its counting; those that wait go before anything else the job reports, and
+/// before its end, but not before where a move placed a source, which comes for each one, so
+/// that a move of many entries still reports in batches.
 pub(super) async fn forward<P>(
     mut incoming: mpsc::UnboundedReceiver<Event<P>>,
     id: u64,
@@ -126,21 +127,7 @@ pub(super) async fn forward<P>(
     location: impl Fn(P) -> Location,
 ) {
     let mut waiting = Waiting::new();
-    let send = |waiting: &mut Waiting<P>, now| {
-        let (found, progress) = waiting.send(now);
-        if let Some((at, found)) = found {
-            let event = JobEvent::Scanning { at, found };
-            let _ = done.send(Done::Job { id, event });
-        }
-        if let Some(((current, target), reports)) = progress {
-            let event = JobEvent::Progress {
-                current: location(current),
-                target: target.map(&location),
-                reports,
-            };
-            let _ = done.send(Done::Job { id, event });
-        }
-    };
+    let send = |waiting: &mut Waiting<P>, now| send_batch(waiting.send(now), id, done, &location);
     loop {
         let event = tokio::select! {
             event = incoming.recv() => event,
@@ -217,12 +204,36 @@ pub(super) async fn forward<P>(
                     reply,
                 }),
             },
-            Some(Event::Placed { source, target }) => JobEvent::Placed {
-                source: location(source),
-                target: location(target),
-            },
+            Some(Event::Placed { source, target }) => {
+                let (source, target) = (location(source), location(target));
+                let event = JobEvent::Placed { source, target };
+                let _ = done.send(Done::Job { id, event });
+                continue;
+            }
         };
         send(&mut waiting, at);
+        let _ = done.send(Done::Job { id, event });
+    }
+}
+
+/// Sends `batch`, what waited of the job `id`, on to `done`, with paths made locations by
+/// `location`: what it found as it counts, then its reports of progress.
+fn send_batch<P>(
+    (found, progress): Batch<P>,
+    id: u64,
+    done: &mpsc::UnboundedSender<Done>,
+    location: impl Fn(P) -> Location,
+) {
+    if let Some((at, found)) = found {
+        let event = JobEvent::Scanning { at, found };
+        let _ = done.send(Done::Job { id, event });
+    }
+    if let Some(((current, target), reports)) = progress {
+        let event = JobEvent::Progress {
+            current: location(current),
+            target: target.map(&location),
+            reports,
+        };
         let _ = done.send(Done::Job { id, event });
     }
 }

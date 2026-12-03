@@ -1176,6 +1176,36 @@ async fn a_job_s_progress_goes_in_batches_before_what_it_reports_next() {
 }
 
 #[tokio::test]
+async fn where_a_move_placed_each_source_leaves_its_progress_in_batches() {
+    // A move renames 1,000 files, each reported, then placed.
+    let (events, incoming) = mpsc::unbounded_channel();
+    for bytes in 1..=1000 {
+        let name = format!("/f{bytes}");
+        events.send(progress(&name, bytes)).unwrap();
+        let placed = Event::Placed {
+            source: PathBuf::from(&name),
+            target: PathBuf::from(format!("/to{name}")),
+        };
+        events.send(placed).unwrap();
+    }
+    drop(events);
+    let (done, mut forwarded) = mpsc::unbounded_channel();
+    forward(incoming, 7, &done, Location::Local).await;
+
+    let (mut batches, mut placed) = (0, Vec::new());
+    while let Ok(Done::Job { id: 7, event }) = forwarded.try_recv() {
+        match event {
+            JobEvent::Progress { .. } => batches += 1,
+            JobEvent::Placed { source, .. } => placed.push(source),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(batches < 10, "{batches} batches");
+    let sources = (1..=1000).map(|n| Location::Local(PathBuf::from(format!("/f{n}"))));
+    assert!(placed.into_iter().eq(sources), "each, in order");
+}
+
+#[tokio::test]
 async fn a_job_s_counting_goes_in_batches_in_order_with_its_progress() {
     // A move tries to rename, then counts 1,000 files one by one, then copies them.
     let (events, incoming) = mpsc::unbounded_channel();

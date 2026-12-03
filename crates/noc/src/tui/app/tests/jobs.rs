@@ -147,8 +147,13 @@ fn f8_on_the_parent_row_deletes_the_directory_shown_and_its_panels_go_up() {
     let (mut app, effects) = App::new(Path::new("/srv/app"), Path::new("/home/me"), &config());
     answer_in(&mut app, effects, &Listing::Dir(vec![file("a", 1)]));
     app.handle(action(Action::Delete));
-    assert!(screen(&mut app).contains("Delete directory \"app\" and everything in it?"));
-    let (id, targets, _, _) = delete_job(app.handle(action(Action::Confirm)));
+    let text = screen(&mut app);
+    assert!(text.contains("Delete directory \"app\" and everything in it?"));
+    // The cursor is on `..` in every directory it enters: Enter keeps it.
+    assert!(text.contains("[ Yes ] { No }"), "{text}");
+    assert!(app.handle(action(Action::Confirm)).is_empty(), "No");
+    app.handle(action(Action::Delete));
+    let (id, targets, _, _) = delete_job(app.handle(Resolved::Hotkey('y')));
     assert_eq!(targets, [local("/srv/app")]);
     // Both panels read it again, and go up once they find it gone, without a dialog.
     let effects = app.job_event(id, JobEvent::Finished { complete: true });

@@ -158,7 +158,8 @@ impl App {
     }
 
     /// Asks before F8 deletes the marked entries of the active panel, or the one under the
-    /// cursor, or on `..` its directory, in red with Yes as the default, as mc does.
+    /// cursor, in red with Yes as the default, as mc does; or on `..` its directory, with No as
+    /// the default, as the cursor lands there in every directory it enters.
     pub(super) fn ask_delete(&mut self) {
         let panel = self.panel(self.active);
         let (dir, chosen) = panel.chosen();
@@ -179,7 +180,9 @@ impl App {
         };
         let names = chosen.iter().map(|entry| entry.name.clone()).collect();
         let buttons = vec![Button::Yes, Button::No];
-        let dialog = Dialog::question(&fl!("delete-title"), &message, buttons, 0, Tone::Warning);
+        let default = usize::from(&dir != panel.location());
+        let title = fl!("delete-title");
+        let dialog = Dialog::question(&title, &message, buttons, default, Tone::Warning);
         self.dialogs.push_back(Open {
             dialog,
             purpose: Purpose::Delete { dir, names },

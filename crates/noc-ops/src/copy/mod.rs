@@ -223,7 +223,7 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
     ) -> Result<Renamed<V::Path>, Stop<L>> {
         let vfs = self.to.vfs;
         if respelled {
-            vfs.rename(source, target)
+            vfs.rename(source, target, true)
                 .await
                 .map_err(|error| self.at_source(source, Step::Rename, error))?;
             self.placed(source, target);
@@ -263,7 +263,7 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
         };
         let target = &target;
         let renaming = |error| self.at_source(source, Step::Rename, error);
-        let stop = match vfs.rename(source, target).await {
+        let stop = match vfs.rename(source, target, replace).await {
             Ok(()) => None,
             Err(error) if error.is_cross_device() => {
                 let answered = Answered {
@@ -274,7 +274,7 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
             }
             // Without posix-rename the target goes first.
             Err(VfsError::AlreadyExists(..)) if replace => match vfs.remove_file(target).await {
-                Ok(()) => vfs.rename(source, target).await.err().map(renaming),
+                Ok(()) => vfs.rename(source, target, false).await.err().map(renaming),
                 Err(error) => Some(self.at_target(target, Step::Remove, error)),
             },
             Err(error) => Some(renaming(error)),
@@ -1157,7 +1157,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         replace: bool,
     ) -> Result<(), Stop<L>> {
         let to = self.to.vfs;
-        match to.rename(written, target).await {
+        match to.rename(written, target, replace).await {
             Ok(()) => return Ok(()),
             Err(VfsError::AlreadyExists(..)) if replace => {
                 if let Err(error) = to.remove_file(target).await {
@@ -1166,7 +1166,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             }
             Err(error) => return Err(self.at_target(target, Step::Rename, error)),
         }
-        to.rename(written, target)
+        to.rename(written, target, false)
             .await
             .map_err(|error| self.at_target(target, Step::Rename, error))
     }

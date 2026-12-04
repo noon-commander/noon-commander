@@ -6,6 +6,8 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use rustix::fs::{CWD, RenameFlags};
+use rustix::io::Errno;
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
 
 use crate::volumes::space_of;
@@ -144,8 +146,16 @@ impl Vfs for LocalFs {
             .map_err(|err| VfsError::local(err, path))
     }
 
-    async fn rename(&self, from: &PathBuf, to: &PathBuf) -> Result<(), VfsError> {
-        tokio::fs::rename(from, to).await.map_err(|err| {
+    async fn rename(&self, from: &PathBuf, to: &PathBuf, replace: bool) -> Result<(), VfsError> {
+        let result = if replace {
+            tokio::fs::rename(from, to).await
+        } else {
+            let (source, target) = (from.clone(), to.clone());
+            tokio::task::spawn_blocking(move || rename_new(&source, &target))
+                .await
+                .map_err(VfsError::task_failed)?
+        };
+        result.map_err(|err| {
             // The name that is taken is the target; any other trouble is the source's.
             let path = if err.kind() == io::ErrorKind::AlreadyExists {
                 to
@@ -228,6 +238,22 @@ impl Vfs for LocalFs {
         .await
         .map_err(VfsError::task_failed)?
         .map_err(|err| VfsError::local(err, path))
+    }
+}
+
+/// Renames `from` to `to` unless something has that name, in one step where the file system
+/// can.
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    match rustix::fs::renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+        // shortcut: where the file system cannot (NFS, SMB, some FUSE), `to` is looked at first,
+        // and a name taken in between is replaced; link and unlink there if that matters.
+        Err(Errno::INVAL | Errno::NOTSUP | Errno::NOSYS) => {
+            if fs::symlink_metadata(to).is_ok() {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            fs::rename(from, to)
+        }
+        result => Ok(result?),
     }
 }
 

@@ -192,8 +192,13 @@ impl Vfs for Rejoin {
         self.fs().await?.remove_dir(path).await
     }
 
-    async fn rename(&self, from: &RemotePath, to: &RemotePath) -> Result<(), VfsError> {
-        self.fs().await?.rename(from, to).await
+    async fn rename(
+        &self,
+        from: &RemotePath,
+        to: &RemotePath,
+        replace: bool,
+    ) -> Result<(), VfsError> {
+        self.fs().await?.rename(from, to, replace).await
     }
 
     async fn read_link(&self, path: &RemotePath) -> Result<Vec<u8>, VfsError> {

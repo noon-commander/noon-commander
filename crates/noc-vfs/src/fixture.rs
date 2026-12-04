@@ -118,23 +118,43 @@ pub(crate) async fn check_changes<V: Vfs>(vfs: &V, root: &Path, path: impl Fn(&s
     fs::write(on_disk("new/file"), "first").unwrap();
     let err = vfs.remove_dir(&path("new")).await.unwrap_err();
     assert!(on_disk("new").is_dir(), "not empty: {err:?}");
-    vfs.rename(&path("new/file"), &path("moved")).await.unwrap();
+    vfs.rename(&path("new/file"), &path("moved"), false)
+        .await
+        .unwrap();
     assert_eq!(fs::read_to_string(on_disk("moved")).unwrap(), "first");
     assert!(!on_disk("new/file").exists());
     fs::write(on_disk("other"), "second").unwrap();
-    vfs.rename(&path("other"), &path("moved")).await.unwrap();
+    let err = vfs
+        .rename(&path("other"), &path("moved"), false)
+        .await
+        .unwrap_err();
+    assert_matches!(err, VfsError::AlreadyExists(..));
+    assert_eq!(fs::read_to_string(on_disk("moved")).unwrap(), "first");
+    assert_eq!(fs::read_to_string(on_disk("other")).unwrap(), "second");
+    vfs.rename(&path("other"), &path("moved"), true)
+        .await
+        .unwrap();
     assert_eq!(
         fs::read_to_string(on_disk("moved")).unwrap(),
         "second",
         "replaced"
     );
-    let err = vfs
-        .rename(&path("missing"), &path("anywhere"))
-        .await
-        .unwrap_err();
-    assert_matches!(err, VfsError::NotFound(..));
+    assert!(!on_disk("other").exists());
+    for replace in [false, true] {
+        let err = vfs
+            .rename(&path("missing"), &path("anywhere"), replace)
+            .await
+            .unwrap_err();
+        assert_matches!(err, VfsError::NotFound(..));
+    }
 
     symlink("new", on_disk("link")).unwrap();
+    let err = vfs
+        .rename(&path("link"), &path("moved"), false)
+        .await
+        .unwrap_err();
+    assert_matches!(err, VfsError::AlreadyExists(..));
+    assert!(fs::symlink_metadata(on_disk("moved")).unwrap().is_file());
     let link = vfs.symlink_metadata(&path("link")).await.unwrap();
     assert_eq!(link.kind, FileKind::Symlink);
     let err = vfs.remove_dir(&path("link")).await.unwrap_err();
@@ -142,7 +162,8 @@ pub(crate) async fn check_changes<V: Vfs>(vfs: &V, root: &Path, path: impl Fn(&s
     vfs.remove_file(&path("link")).await.unwrap();
     assert!(on_disk("new").is_dir(), "the target stays");
     vfs.remove_file(&path("moved")).await.unwrap();
-    vfs.remove_dir(&path("new")).await.unwrap();
+    vfs.rename(&path("new"), &path("dir"), false).await.unwrap();
+    vfs.remove_dir(&path("dir")).await.unwrap();
     let err = vfs.remove_file(&path("moved")).await.unwrap_err();
     assert_matches!(err, VfsError::NotFound(..));
     assert_eq!(fs::read_dir(root).unwrap().count(), 0);

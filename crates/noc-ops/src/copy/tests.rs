@@ -1324,10 +1324,10 @@ impl Vfs for OtherDevice {
     async fn remove_dir(&self, path: &PathBuf) -> Result<(), VfsError> {
         LocalFs.remove_dir(path).await
     }
-    async fn rename(&self, from: &PathBuf, to: &PathBuf) -> Result<(), VfsError> {
+    async fn rename(&self, from: &PathBuf, to: &PathBuf, replace: bool) -> Result<(), VfsError> {
         // Copies rename their temporary files, which stay on one device.
         if from.to_string_lossy().contains(".noc-") {
-            return LocalFs.rename(from, to).await;
+            return LocalFs.rename(from, to, replace).await;
         }
         Err(VfsError::Io(io::ErrorKind::CrossesDevices.into()))
     }
@@ -1444,8 +1444,8 @@ impl Vfs for Lost {
     async fn remove_dir(&self, path: &PathBuf) -> Result<(), VfsError> {
         LocalFs.remove_dir(path).await
     }
-    async fn rename(&self, from: &PathBuf, to: &PathBuf) -> Result<(), VfsError> {
-        LocalFs.rename(from, to).await
+    async fn rename(&self, from: &PathBuf, to: &PathBuf, replace: bool) -> Result<(), VfsError> {
+        LocalFs.rename(from, to, replace).await
     }
     async fn read_link(&self, path: &PathBuf) -> Result<Vec<u8>, VfsError> {
         LocalFs.read_link(path).await

@@ -245,6 +245,49 @@ impl SftpFs {
         }
         VfsError::remote(err, path)
     }
+
+    /// Gives `from` the name `to` unless something has it, where a rename would replace it: a
+    /// file is linked to its new name, which fails if that is taken, and loses its old one.
+    /// `false` if the name is free and `from` is still to rename.
+    async fn link_new(&self, from: &RemotePath, to: &RemotePath) -> Result<bool, VfsError> {
+        if self.sftp.support_hardlink() && self.symlink_metadata(from).await?.kind == FileKind::File
+        {
+            let linked = self
+                .sftp
+                .fs()
+                .hard_link(wire_path(from), wire_path(to))
+                .await;
+            // shortcut: a file put at `from` after the link, or at `to` before a failed removal,
+            // goes in its place, as SFTP tells no inodes; send the protocol's rename once the
+            // client can.
+            match linked {
+                Ok(()) => {
+                    let removed = self.remove_file(from).await;
+                    if removed.is_err() {
+                        // Else the file keeps both names.
+                        let _ = self.remove_file(to).await;
+                    }
+                    return removed.map(|()| true);
+                }
+                Err(err) => match self.naming_error(err, to).await {
+                    error @ VfsError::AlreadyExists(..) => return Err(error),
+                    // Nothing has the name, which `naming_error` looked at.
+                    VfsError::Sftp(Error::SftpError(SftpErrorKind::Failure, _)) => {
+                        return Ok(false);
+                    }
+                    // A file system without links, or one that gives them only to the owner.
+                    _ => {}
+                },
+            }
+        }
+        // shortcut: a directory replaces only an empty one, but a symlink, or a file the server
+        // does not link, replaces what takes the name in between; make symlinks anew if it matters.
+        match self.symlink_metadata(to).await {
+            Ok(_) => Err(VfsError::AlreadyExists(to.display().into_owned(), None)),
+            Err(VfsError::NotFound(..)) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 impl Vfs for SftpFs {
@@ -372,7 +415,17 @@ impl Vfs for SftpFs {
             .map_err(|err| VfsError::remote(err, path))
     }
 
-    async fn rename(&self, from: &RemotePath, to: &RemotePath) -> Result<(), VfsError> {
+    async fn rename(
+        &self,
+        from: &RemotePath,
+        to: &RemotePath,
+        replace: bool,
+    ) -> Result<(), VfsError> {
+        // The client sends posix-rename where the server has it, which replaces; else a
+        // rename, which does not.
+        if !replace && self.sftp.support_posix_rename() && self.link_new(from, to).await? {
+            return Ok(());
+        }
         let result = self.sftp.fs().rename(wire_path(from), wire_path(to)).await;
         match result {
             Ok(()) => Ok(()),
@@ -540,6 +593,7 @@ fn kind(metadata: MetaData) -> FileKind {
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
+    use std::os::unix::fs::PermissionsExt as _;
     use std::path::PathBuf;
     use std::process::Stdio;
     use std::time::{Duration, SystemTime};
@@ -749,6 +803,52 @@ mod tests {
         assert!(server.fs.sftp.support_posix_rename(), "OpenSSH has it");
         fixture::check_changes(&server.fs, dir.path(), |name: &str| RemotePath::from(name)).await;
         server.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_file_goes_to_a_free_name_as_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(server) = Server::start(dir.path()).await else {
+            return;
+        };
+        assert!(server.fs.sftp.support_hardlink(), "OpenSSH has it");
+        std::fs::write(dir.path().join("file"), "data").unwrap();
+        std::fs::create_dir(dir.path().join("dir")).unwrap();
+        let (file, moved) = (RemotePath::from("file"), RemotePath::from("moved"));
+        assert!(server.fs.link_new(&file, &moved).await.unwrap(), "linked");
+        assert!(!dir.path().join("file").exists());
+        let moved = std::fs::read_to_string(dir.path().join("moved")).unwrap();
+        assert_eq!(moved, "data");
+        // A directory takes no link: it is still to rename.
+        let (sub, other) = (RemotePath::from("dir"), RemotePath::from("other"));
+        assert!(!server.fs.link_new(&sub, &other).await.unwrap());
+        assert!(dir.path().join("dir").is_dir());
+        server.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_link_goes_again_if_the_old_name_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::write(src.join("file"), "data").unwrap();
+        // Linked from, but nothing goes from it.
+        std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let root = std::fs::write(src.join("probe"), "").is_ok();
+        let server = if root {
+            None
+        } else {
+            Server::start(dir.path()).await
+        };
+        if let Some(server) = server {
+            let from = RemotePath::from("src/file");
+            let err = server.fs.link_new(&from, &"moved".into()).await;
+            assert_matches!(err, Err(VfsError::PermissionDenied(..)));
+            assert_eq!(std::fs::read_to_string(src.join("file")).unwrap(), "data");
+            assert!(!dir.path().join("moved").exists());
+            server.stop().await;
+        }
+        std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     #[tokio::test]
@@ -1155,7 +1255,7 @@ mod tests {
             assert_send(fs.home());
             assert_send(fs.list_dir(&RemotePath::root()));
             assert_send(fs.create_dir(&RemotePath::root()));
-            assert_send(fs.rename(&RemotePath::root(), &RemotePath::root()));
+            assert_send(fs.rename(&RemotePath::root(), &RemotePath::root(), false));
             assert_send(fs.set_modified(&RemotePath::root(), SystemTime::now()));
             assert_send(fs.close());
         }

@@ -74,7 +74,7 @@ impl VfsPath for RemotePath {
 ///
 /// The futures are cancel-safe: dropping one stops waiting and leaks nothing. A change that was
 /// already sent may still happen, so after a dropped change the file system is in one state or
-/// the other.
+/// the other; a rename over SFTP can stop in between (see [`Vfs::rename`]).
 pub trait Vfs: Send + Sync {
     /// Owned path type: [`PathBuf`](std::path::PathBuf) for the local file system,
     /// [`RemotePath`](crate::RemotePath) for SFTP.
@@ -124,14 +124,18 @@ pub trait Vfs: Send + Sync {
     /// Removes an empty directory.
     fn remove_dir(&self, path: &Self::Path) -> impl Future<Output = Result<(), VfsError>> + Send;
 
-    /// Renames `from` to `to` within this file system. An existing file at `to` is replaced
-    /// where the backend can do that in one step: always locally, and over SFTP when the
-    /// server has `posix-rename@openssh.com`, as OpenSSH does. Elsewhere it is
-    /// [`VfsError::AlreadyExists`].
+    /// Renames `from` to `to` within this file system. If `replace`, an existing file at `to`
+    /// is replaced where the backend can do that in one step: always locally, and over SFTP
+    /// when the server has `posix-rename@openssh.com`, as OpenSSH does. Elsewhere it is
+    /// [`VfsError::AlreadyExists`], and so is anything at `to` unless `replace`: in one step
+    /// where the backend has one, locally `renameat2` or `renameatx_np`, over SFTP a link of a
+    /// file to its new name and then the removal of the old one, which leaves both if
+    /// dropped or cut off in between; elsewhere `to` is looked at first.
     fn rename(
         &self,
         from: &Self::Path,
         to: &Self::Path,
+        replace: bool,
     ) -> impl Future<Output = Result<(), VfsError>> + Send;
 
     /// What the symlink at `path` points to, as stored: relative or absolute, never resolved.

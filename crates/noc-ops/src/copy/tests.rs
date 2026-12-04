@@ -1130,11 +1130,13 @@ async fn a_copy_that_removes_its_sources_places_a_directory_once_it_is_gone() {
         remove_sources: true,
         ..BOTH
     };
-    // Aborted once data has moved: `dir` stays, and nothing says it went.
+    // Aborted once data has arrived: `dir` stays, and nothing says it went. On a host, as the
+    // listener gets its turn before the copy is done, which a local copy may not give it.
     let half = root.path().join("half");
     fs::create_dir(&half).unwrap();
     let from = (&LocalFs, vec![src.join("dir")]);
-    let (outcome, seen) = run(from, (&LocalFs, half), options, &[], true).await;
+    let to = (&OtherDevice::default(), half);
+    let (outcome, seen) = run(from, to, options, &[], true).await;
     assert!(outcome.aborted);
     assert!(seen.placed.is_empty(), "{seen:?}");
     assert!(src.join("dir/sub/b").exists());

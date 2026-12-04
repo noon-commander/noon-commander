@@ -16,6 +16,7 @@ use noc_tools::zoxide::Zoxide;
 
 use crate::cli::DebugCommand;
 use crate::context::{Context, describe};
+use crate::format;
 
 pub(super) async fn run(
     command: DebugCommand,
@@ -60,7 +61,7 @@ async fn discover(context: &Context) -> Result<Discovery> {
     let scanner = context.clone();
     let discovery = tokio::task::spawn_blocking(move || scanner.scan()).await?;
     for warning in &discovery.warnings {
-        eprintln!("warning: {}", describe(warning));
+        eprintln!("warning: {}", format::terminal_safe(&describe(warning)));
     }
     Ok(discovery)
 }

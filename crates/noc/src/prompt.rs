@@ -4,6 +4,7 @@ use noc_ssh::askpass::{AskpassEvent, Prompt, PromptKind};
 use secrecy::SecretString;
 use tokio::sync::mpsc;
 
+use crate::format::terminal_safe;
 use crate::tty::Tty;
 
 /// Shows prompts from ssh on the controlling terminal until the event channel closes.
@@ -31,14 +32,12 @@ pub(crate) async fn answer_on_tty(mut events: mpsc::Receiver<AskpassEvent>) {
 }
 
 async fn ask(tty: &Tty, prompt: Prompt, events: &mut mpsc::Receiver<AskpassEvent>) {
+    let context = terminal_safe(&prompt.context);
+    let message = terminal_safe(&prompt.message);
     let text = match prompt.kind {
-        PromptKind::Confirm => format!(
-            "[{}] {} (yes/no) ",
-            prompt.context,
-            prompt.message.trim_end()
-        ),
+        PromptKind::Confirm => format!("[{context}] {} (yes/no) ", message.trim_end()),
         PromptKind::Secret | PromptKind::HostKey | PromptKind::Question => {
-            format!("[{}] {}", prompt.context, prompt.message)
+            format!("[{context}] {message}")
         }
     };
     let read = tty.read_line(&text, prompt.kind == PromptKind::Secret);
@@ -79,7 +78,11 @@ async fn ask(tty: &Tty, prompt: Prompt, events: &mut mpsc::Receiver<AskpassEvent
 }
 
 fn notice(tty: Option<&Tty>, context: &str, message: &str) {
-    let text = format!("[{context}] {}\n", message.trim_end());
+    let text = format!(
+        "[{}] {}\n",
+        terminal_safe(context),
+        terminal_safe(message.trim_end())
+    );
     match tty {
         Some(tty) => {
             let _ = tty.print(&text);

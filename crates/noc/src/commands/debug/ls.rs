@@ -1,5 +1,6 @@
 //! `noc debug ls`.
 
+use std::os::unix::ffi::OsStrExt as _;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -21,10 +22,13 @@ pub(super) async fn run(context: &Context, location: Option<&str>) -> Result<Exi
     let Some(location) = location else {
         // Each line is a location to list: the mount point of a volume, or `host:`.
         for volume in read_volumes(&context.config().volumes.hide).await {
-            println!("{}", volume.mount_point.display());
+            println!(
+                "{}",
+                noc_text::sanitize(volume.mount_point.as_os_str().as_bytes())
+            );
         }
         for alias in super::host_aliases(context).await? {
-            println!("{alias}:");
+            println!("{}:", noc_text::sanitize(alias.as_bytes()));
         }
         return Ok(ExitCode::SUCCESS);
     };
@@ -144,7 +148,7 @@ fn print_entries(mut entries: Vec<DirEntry>) {
             "{}  {size:>width$}  {}  {}{}",
             format::mode(entry.metadata.kind, entry.metadata.permissions),
             format::time(entry.metadata.modified),
-            entry.display_name(),
+            noc_text::sanitize(&entry.name),
             suffix(entry),
         );
     }

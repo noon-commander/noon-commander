@@ -40,9 +40,10 @@ fn main() -> ExitCode {
     // Don't wait for blocking tasks, such as a scan of a slow file system.
     runtime.shutdown_timeout(Duration::from_millis(200));
     result.unwrap_or_else(|report| {
-        eprintln!("error: {report}");
+        // Errors may carry what a server sent: its paths, its messages, the stderr of ssh.
+        eprintln!("error: {}", format::terminal_safe(&report.to_string()));
         for cause in report.chain().skip(1) {
-            eprintln!("  caused by: {cause}");
+            eprintln!("  caused by: {}", format::terminal_safe(&cause.to_string()));
         }
         ExitCode::FAILURE
     })

@@ -538,6 +538,13 @@ fn debug_ls_lists_the_virtual_root_and_local_directories() {
         .map(|line| line.rsplit(' ').next().unwrap())
         .collect();
     assert_eq!(names, ["docs/", "notes.txt"]);
+
+    // A name cannot drive the terminal.
+    std::fs::write(sandbox.path("root/evil\x1b]0;x\x07"), b"x").unwrap();
+    let output = sandbox.run(&["debug", "ls", sandbox.path("root").to_str().unwrap()]);
+    let text = stdout(&output);
+    assert!(text.contains("evil?]0;x?"), "{text:?}");
+    assert!(!text.contains('\x1b'), "{text:?}");
 }
 
 #[test]

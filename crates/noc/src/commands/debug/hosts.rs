@@ -42,7 +42,7 @@ pub(super) async fn run(context: &Context) -> Result<ExitCode> {
         if !host.other_names.is_empty() {
             let _ = write!(line, "  (also {})", host.other_names.join(", "));
         }
-        println!("{}", line.trim_end());
+        println!("{}", noc_text::sanitize(line.trim_end().as_bytes()));
     }
     Ok(ExitCode::SUCCESS)
 }

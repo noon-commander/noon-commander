@@ -18,7 +18,7 @@ use noc_tools::shell::Shell;
 use rustix::process;
 use tokio::process::Child;
 
-use super::command::{Place, Run};
+use super::command::{Place, Run, shown};
 use super::describe::Reason;
 use super::dialog::Problem;
 use super::glyphs;
@@ -281,11 +281,13 @@ fn print_mark(out: &mut impl io::Write, mark: &str, after: &str) {
 }
 
 /// Shows `command` after `prompt`, bold, as a shell shows what was typed; its lines after the
-/// first after `> `.
+/// first after `> `. Each character as the command line showed it: a register can put a
+/// control character there, from a name that a server sent.
 fn echo(out: &mut impl io::Write, prompt: &str, command: &str) {
     let _ = crossterm::queue!(out, SetAttribute(Attribute::Bold));
     for (number, line) in command.split('\n').enumerate() {
         let lead = if number == 0 { prompt } else { "> " };
+        let line: String = line.chars().map(shown).collect();
         let _ = crossterm::queue!(out, Print(format!("{lead}{line}\n")));
     }
     let _ = crossterm::queue!(out, SetAttribute(Attribute::Reset));
@@ -358,6 +360,11 @@ mod tests {
         echo(&mut out, "~/src $ ", "make \\\n  test");
         let text = String::from_utf8(out).unwrap();
         assert_eq!(text, "\u{1b}[1m~/src $ make \\\n>   test\n\u{1b}[0m");
+
+        let mut out = Vec::new();
+        echo(&mut out, "$ ", "cat evil\u{1b}]52;c;eA==\u{7}\tx");
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(text, "\u{1b}[1m$ cat evil?]52;c;eA==? x\n\u{1b}[0m");
     }
 
     #[test]

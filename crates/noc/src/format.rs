@@ -77,6 +77,15 @@ pub(crate) fn time(time: Option<SystemTime>) -> String {
     )
 }
 
+/// `text` made terminal-safe line by line, as [`noc_text::sanitize`] makes a name, its line
+/// breaks kept as `\n`: for prompts and errors, which may carry what a server sent.
+pub(crate) fn terminal_safe(text: &str) -> String {
+    text.lines()
+        .map(|line| noc_text::sanitize(line.as_bytes()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Gregorian date of a day count since 1970-01-01 (Howard Hinnant's algorithm).
 fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let days = days + 719_468;
@@ -131,5 +140,11 @@ mod tests {
         assert_eq!(time(at(951_782_400)), "2000-02-29 00:00");
         assert_eq!(time(at(1_700_000_000)), "2023-11-14 22:13");
         assert_eq!(time(None), "----------------");
+    }
+
+    #[test]
+    fn terminal_safe_text_keeps_only_its_line_breaks() {
+        assert_eq!(terminal_safe("a\x1b]52;c;x\x07\r\nb\n"), "a?]52;c;x?\nb");
+        assert_eq!(terminal_safe("password: "), "password: ");
     }
 }

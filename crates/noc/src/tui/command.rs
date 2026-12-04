@@ -658,7 +658,7 @@ fn clean(text: &str) -> String {
 
 /// `c` as the line shows it: a tab as a space, and another control character, which could move
 /// the cursor, as `?`.
-fn shown(c: char) -> char {
+pub(super) fn shown(c: char) -> char {
     if c == '\t' {
         return ' ';
     }

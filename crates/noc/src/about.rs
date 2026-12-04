@@ -371,11 +371,13 @@ pub(crate) fn formats_text(formats: &Formats) -> String {
 }
 
 fn origin_text(origin: &Origin) -> String {
+    let safe = |locale: &str| noc_text::sanitize(locale.as_bytes());
     match origin {
         Origin::Iso => "iso".to_owned(),
         Origin::Setting(tag) => format!("{tag} (ui.formats)"),
-        Origin::Environment { variable, locale } => format!("{locale} ({variable})"),
-        Origin::System(locale) => format!("{locale} (system)"),
+        // The whole value of the variable, of which only the part before `.` or `@` was read.
+        Origin::Environment { variable, locale } => format!("{} ({variable})", safe(locale)),
+        Origin::System(locale) => format!("{} (system)", safe(locale)),
     }
 }
 
@@ -530,7 +532,9 @@ pub(crate) fn known(bytes: &[u8]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Fact, os_release_name, plist_string};
+    use noc_locale::Origin;
+
+    use super::{Fact, origin_text, os_release_name, plist_string};
 
     #[test]
     fn every_fact_is_listed_once_with_a_key_of_its_own() {
@@ -615,5 +619,14 @@ mod tests {
             Some("Foo".to_owned())
         );
         assert_eq!(os_release_name(""), None);
+    }
+
+    #[test]
+    fn the_origin_of_the_formats_is_terminal_safe() {
+        let origin = Origin::Environment {
+            variable: "LC_ALL",
+            locale: "de_DE.UTF-8\x1b]0;x\x07".to_owned(),
+        };
+        assert_eq!(origin_text(&origin), "de_DE.UTF-8?]0;x? (LC_ALL)");
     }
 }

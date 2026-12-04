@@ -234,57 +234,64 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
             .await
             .map_err(|error| self.at_source(source, Step::Inspect, error))?;
         let dir = metadata.kind == FileKind::Dir;
+        let item = Item {
+            source: source.clone(),
+            parent: None,
+            name: Vec::new(),
+            metadata,
+            skip: false,
+        };
         let mut target = target.clone();
-        let replace = match vfs.symlink_metadata(&target).await {
-            Err(VfsError::NotFound(..)) => false,
-            // A hard link, or a directory on the way spelled otherwise: a rename would do nothing.
-            Ok(existing) if existing.same_object(&metadata) => {
-                let error = VfsError::SameFile(target.display());
-                return Err(self.at_target(&target, Step::Create, error));
-            }
-            Ok(existing) if existing.kind == FileKind::Dir && dir => {
-                return Ok(Renamed::Copy(None));
-            }
-            Ok(_) => {
-                let item = Item {
-                    source: source.clone(),
-                    parent: None,
-                    name: Vec::new(),
-                    metadata,
-                    skip: false,
-                };
-                match self.plan(&item, &mut target).await? {
+        loop {
+            let replace = match vfs.symlink_metadata(&target).await {
+                Err(VfsError::NotFound(..)) => false,
+                // A hard link, or a directory on the way spelled otherwise: a rename would do
+                // nothing.
+                Ok(existing) if existing.same_object(&item.metadata) => {
+                    let error = VfsError::SameFile(target.display());
+                    return Err(self.at_target(&target, Step::Create, error));
+                }
+                // Merged where it goes, which a question may have renamed.
+                Ok(existing) if existing.kind == FileKind::Dir && dir => {
+                    let answered = Answered {
+                        target,
+                        replace: false,
+                    };
+                    return Ok(Renamed::Copy(Some(answered)));
+                }
+                Ok(_) => match self.plan(&item, &mut target).await? {
                     Plan::New => false,
                     Plan::Skip => return Ok(Renamed::Skipped { dir }),
                     Plan::Replace(_) => true,
+                },
+                Err(error) => return Err(self.at_target(&target, Step::Inspect, error)),
+            };
+            let renaming = |error| self.at_source(source, Step::Rename, error);
+            let stop = match vfs.rename(source, &target, replace).await {
+                Ok(()) => None,
+                Err(error) if error.is_cross_device() => {
+                    let answered = Answered {
+                        target: target.clone(),
+                        replace,
+                    };
+                    return Ok(Renamed::Copy(Some(answered)));
                 }
-            }
-            Err(error) => return Err(self.at_target(&target, Step::Inspect, error)),
-        };
-        let target = &target;
-        let renaming = |error| self.at_source(source, Step::Rename, error);
-        let stop = match vfs.rename(source, target, replace).await {
-            Ok(()) => None,
-            Err(error) if error.is_cross_device() => {
-                let answered = Answered {
-                    target: target.clone(),
-                    replace,
-                };
-                return Ok(Renamed::Copy(Some(answered)));
-            }
-            // Without posix-rename the target goes first.
-            Err(VfsError::AlreadyExists(..)) if replace => match vfs.remove_file(target).await {
-                Ok(()) => vfs.rename(source, target, false).await.err().map(renaming),
-                Err(error) => Some(self.at_target(target, Step::Remove, error)),
-            },
-            Err(error) => Some(renaming(error)),
-        };
-        match stop {
-            None => {
-                self.placed(source, target);
-                Ok(Renamed::Done { dir })
-            }
-            Some(stop) => Err(stop),
+                // Taken since it was looked at, which asks about it.
+                Err(VfsError::AlreadyExists(..)) if !replace => continue,
+                // Without posix-rename the target goes first.
+                Err(VfsError::AlreadyExists(..)) => match vfs.remove_file(&target).await {
+                    Ok(()) => vfs.rename(source, &target, false).await.err().map(renaming),
+                    Err(error) => Some(self.at_target(&target, Step::Remove, error)),
+                },
+                Err(error) => Some(renaming(error)),
+            };
+            return match stop {
+                None => {
+                    self.placed(source, &target);
+                    Ok(Renamed::Done { dir })
+                }
+                Some(stop) => Err(stop),
+            };
         }
     }
 }
@@ -649,7 +656,8 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                 targets.push(dir.then_some(target));
             } else {
                 self.outcome.skipped += 1;
-                self.bytes_done = before + size;
+                // Skipped after its bytes, a file that grew has added to the total.
+                (self.bytes_done, self.bytes_total) = (before + size, total);
                 keep(&mut kept, items, index);
                 targets.push(None);
             }
@@ -939,8 +947,8 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
 
     /// What to do about the name `target` of a copy of `item`: free, or taken by something
     /// that the answer to a question, or an earlier answer for it or for all, says to replace or
-    /// keep, or to leave for another name, which `target` becomes. A directory there is a failure: a
-    /// file does not replace one; so is the source itself, which a copy would empty.
+    /// keep, or to leave for another name, which `target` becomes. A directory there is a
+    /// failure: a file does not replace one; so is the source itself, which a copy would empty.
     async fn plan(&mut self, item: &Item<A::Path>, target: &mut B::Path) -> Result<Plan, Stop<L>> {
         loop {
             let existing = match self.to.vfs.symlink_metadata(target).await {
@@ -1137,38 +1145,51 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             .transfer(item, &mut reader, writer, (&written, &target))
             .await;
         let result = match result {
-            Ok(()) if self.options.atomic => self.rename_over(&written, &target, replace).await,
-            other => other,
+            Ok(()) if self.options.atomic => {
+                self.rename_over(item, &written, target, replace).await
+            }
+            other => other.map(|()| Some(target)),
         };
-        if result.is_err() && to.remove_file(&written).await.is_err() {
+        if !matches!(result, Ok(Some(_))) && to.remove_file(&written).await.is_err() {
             // What is left of it is no use, and an error here would hide the first.
             self.leftover = Some(written);
         }
-        result.map(|()| Some(target))
+        result
     }
 
-    /// Gives the file written at `written` its name `target`, replacing what is there if
-    /// `replace`. Servers without `posix-rename` refuse to rename over a file, so then the
-    /// target goes first.
+    /// Gives the copy of `item` written at `written` its name `target`, replacing what is
+    /// there if `replace`; where it went, or `None` if it is skipped. A name taken since it was
+    /// looked at is asked about, the copy kept. Servers without `posix-rename` refuse to
+    /// rename over a file, so then the target goes first.
     async fn rename_over(
-        &self,
+        &mut self,
+        item: &Item<A::Path>,
         written: &B::Path,
-        target: &B::Path,
-        replace: bool,
-    ) -> Result<(), Stop<L>> {
+        mut target: B::Path,
+        mut replace: bool,
+    ) -> Result<Option<B::Path>, Stop<L>> {
         let to = self.to.vfs;
-        match to.rename(written, target, replace).await {
-            Ok(()) => return Ok(()),
-            Err(VfsError::AlreadyExists(..)) if replace => {
-                if let Err(error) = to.remove_file(target).await {
-                    return Err(self.at_target(target, Step::Remove, error));
+        loop {
+            match to.rename(written, &target, replace).await {
+                Ok(()) => return Ok(Some(target)),
+                Err(VfsError::AlreadyExists(..)) if replace => break,
+                Err(VfsError::AlreadyExists(..)) => {
+                    replace = match self.plan(item, &mut target).await? {
+                        Plan::New => false,
+                        Plan::Skip => return Ok(None),
+                        Plan::Replace(_) => true,
+                    };
                 }
+                Err(error) => return Err(self.at_target(&target, Step::Rename, error)),
             }
-            Err(error) => return Err(self.at_target(target, Step::Rename, error)),
         }
-        to.rename(written, target, false)
-            .await
-            .map_err(|error| self.at_target(target, Step::Rename, error))
+        if let Err(error) = to.remove_file(&target).await {
+            return Err(self.at_target(&target, Step::Remove, error));
+        }
+        match to.rename(written, &target, false).await {
+            Ok(()) => Ok(Some(target)),
+            Err(error) => Err(self.at_target(&target, Step::Rename, error)),
+        }
     }
 
     /// Opens the file to write for `target`: a temporary name next to it if the copy is atomic,

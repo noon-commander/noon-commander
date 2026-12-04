@@ -1478,6 +1478,56 @@ impl Vfs for Lost {
 }
 
 #[tokio::test]
+async fn a_name_taken_before_a_copy_is_renamed_to_it_asks_and_keeps_the_copy() {
+    // `None` renames to `name`.
+    for (choice, name, there) in [
+        (Some(Choice::Overwrite), "a", "new"),
+        (None, "a_2", "other"),
+        (Some(Choice::Skip), "", "other"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (src, dst) = both_sides(root.path(), &[("a", "new", "")]);
+        let answer = choice.map_or_else(|| rename_to(&dst.join(name)), Conflict::once);
+        let script = Script {
+            conflicts: &[answer],
+            ..Script::default()
+        };
+        let racing = testing::Racing::default();
+        let from = (&LocalFs, vec![src.join("a")]);
+        let (outcome, seen) = run_script(from, (&racing, dst.clone()), BOTH, script).await;
+        assert!(seen.failed.is_empty(), "{name}: {seen:?}");
+        assert_eq!(seen.exists.len(), 1, "{name}");
+        assert_eq!(seen.copied, 3, "copied once: {name}");
+        assert_eq!(fs::read_to_string(dst.join("a")).unwrap(), there, "{name}");
+        if name.is_empty() {
+            assert_eq!(outcome.skipped, 1);
+        } else {
+            assert_eq!(outcome.done, 1, "{name}");
+            assert_eq!(fs::read_to_string(dst.join(name)).unwrap(), "new");
+        }
+        assert_eq!(leftovers(&dst), Vec::<PathBuf>::new(), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_name_taken_before_a_move_renames_to_it_asks() {
+    let root = tempfile::tempdir().unwrap();
+    let (src, dst) = both_sides(root.path(), &[("a", "new", "")]);
+    let script = Script {
+        conflicts: &[Conflict::once(Choice::Overwrite)],
+        ..Script::default()
+    };
+    let racing = testing::Racing::default();
+    let (outcome, seen) = run_move(&racing, vec![src.join("a")], dst.clone(), script).await;
+    assert!(seen.failed.is_empty(), "{seen:?}");
+    assert_eq!(seen.exists.len(), 1);
+    assert_eq!(outcome.done, 1);
+    assert_eq!(seen.placed, [placed(&src.join("a"), &dst.join("a"))]);
+    assert!(!src.join("a").exists());
+    assert_eq!(fs::read_to_string(dst.join("a")).unwrap(), "new");
+}
+
+#[tokio::test]
 async fn a_retry_after_a_lost_connection_replaces_what_the_failed_copy_left() {
     for atomic in [false, true] {
         let root = tempfile::tempdir().unwrap();

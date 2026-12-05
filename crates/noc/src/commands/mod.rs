@@ -38,6 +38,7 @@ pub(crate) async fn run(cli: Cli) -> Result<ExitCode> {
                     slow_windows: cli.slow_windows,
                     show_sizes: cli.show_sizes,
                     host_name: cli.host_name,
+                    space: cli.space,
                 },
             ))
             .await;

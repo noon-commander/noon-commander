@@ -237,7 +237,7 @@ async fn region(context: &Context) -> Result<TimeZone> {
 
 /// Debug builds only: how long results of background work are held back, so spinners stay
 /// long enough to watch, how long windows take to grow or shrink, whether windows show their
-/// sizes, and the host name shown in place of this machine's.
+/// sizes, and the host name and the space of file systems shown in place of the real ones.
 #[cfg(debug_assertions)]
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DebugOptions {
@@ -256,6 +256,8 @@ pub(crate) struct DebugOptions {
     pub(crate) show_sizes: bool,
     /// The host name of this machine (`--host-name`).
     pub(crate) host_name: Option<String>,
+    /// The space of the file system of every panel (`--space`).
+    pub(crate) space: Option<noc_vfs::Space>,
 }
 
 /// Debug builds only: slows down the windows of `app` and the answers of volumes and the jobs in
@@ -317,6 +319,33 @@ fn slow_down(
     sender
 }
 
+/// Debug builds only: puts `space` in place of the space of the file system of every listing on
+/// its way to `done`.
+#[cfg(debug_assertions)]
+fn fake_space(
+    done: mpsc::UnboundedSender<Done>,
+    space: Option<noc_vfs::Space>,
+) -> mpsc::UnboundedSender<Done> {
+    let Some(space) = space else {
+        return done;
+    };
+    let (sender, mut results) = mpsc::unbounded_channel::<Done>();
+    tokio::spawn(async move {
+        while let Some(mut result) = results.recv().await {
+            if let Done::Listed {
+                result: Ok(listed), ..
+            } = &mut result
+            {
+                listed.space = Some(space);
+            }
+            if done.send(result).is_err() {
+                break;
+            }
+        }
+    });
+    sender
+}
+
 /// Debug builds only: sends each result to `done` at its time, in the order they come.
 #[cfg(debug_assertions)]
 fn release(
@@ -345,7 +374,8 @@ pub(crate) fn check_terminal() -> Result<()> {
 /// Runs the TUI with both panels on the local directory `start` until the user quits or the
 /// process gets SIGTERM, SIGHUP, or SIGINT; `log` is the file of the log, or why there is none,
 /// which it says first. In debug builds, `debug` holds back the results of background work,
-/// slows down windows, and has them show their sizes.
+/// slows down windows, has them show their sizes, and puts a made-up host name and space of file
+/// systems in place of the real ones.
 pub(crate) async fn run(
     context: Context,
     start: PathBuf,
@@ -387,7 +417,7 @@ pub(crate) async fn run(
     let context = Arc::new(context);
     let (done_tx, mut done) = mpsc::unbounded_channel();
     #[cfg(debug_assertions)]
-    let done_tx = slow_down(done_tx, &debug);
+    let done_tx = fake_space(slow_down(done_tx, &debug), debug.space);
     let mut tasks = Tasks::start(Arc::clone(&context), done_tx).await;
     let (mut app, effects) = start_app(&context, (&start, log), (&tz, system), asked.modes.keys());
     #[cfg(debug_assertions)]

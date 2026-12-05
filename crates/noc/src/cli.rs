@@ -57,6 +57,12 @@ pub(crate) struct Cli {
     #[arg(long, value_name = "NAME")]
     pub(crate) host_name: Option<String>,
 
+    /// Debug builds only: show FREE and TOTAL bytes as the free space and size of the file
+    /// system of every panel, so that screenshots do not show the real ones.
+    #[cfg(debug_assertions)]
+    #[arg(long, value_name = "FREE/TOTAL", value_parser = space)]
+    pub(crate) space: Option<noc_vfs::Space>,
+
     #[command(subcommand)]
     pub(crate) command: Option<Command>,
 }
@@ -65,6 +71,16 @@ pub(crate) struct Cli {
 fn seconds(text: &str) -> Result<Duration, String> {
     let seconds: f64 = text.parse().map_err(|error| format!("{error}"))?;
     Duration::try_from_secs_f64(seconds).map_err(|error| format!("{error}"))
+}
+
+#[cfg(debug_assertions)]
+fn space(text: &str) -> Result<noc_vfs::Space, String> {
+    let (free, total) = text.split_once('/').ok_or("not FREE/TOTAL")?;
+    let bytes = |text: &str| text.parse().map_err(|error| format!("{error}"));
+    Ok(noc_vfs::Space {
+        total: bytes(total)?,
+        available: bytes(free)?,
+    })
 }
 
 #[derive(Debug, Subcommand)]
@@ -152,5 +168,22 @@ mod tests {
                 .show_sizes
         );
         assert!(Cli::try_parse_from(["noc", "--show-sizes", "yes"]).is_err());
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn space_takes_free_and_total_bytes() {
+        use clap::Parser as _;
+
+        let cli = Cli::try_parse_from(["noc", "--space", "412/926"]).unwrap();
+        assert_eq!(
+            cli.space,
+            Some(noc_vfs::Space {
+                total: 926,
+                available: 412
+            })
+        );
+        assert!(Cli::try_parse_from(["noc", "--space", "412"]).is_err());
+        assert!(Cli::try_parse_from(["noc", "--space", "412G/926G"]).is_err());
     }
 }

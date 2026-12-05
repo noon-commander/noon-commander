@@ -846,6 +846,9 @@ struct Completing {
     hosts: FieldHosts,
     /// The hosts that were connected at the Tab.
     connected: Vec<String>,
+    /// The name under the panel's cursor, in the directory listed: the match that goes in
+    /// first, on the command line.
+    cursor: Option<Vec<u8>>,
     choices: Option<Choices>,
 }
 

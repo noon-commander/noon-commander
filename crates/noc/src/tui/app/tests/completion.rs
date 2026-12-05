@@ -109,11 +109,17 @@ fn tab_completes_go_to_dir_from_the_directory_typed() {
     app.handle(action(Action::Backspace));
     app.names(generation, Ok(names_of(&[("xyz", true)])), &[]);
     assert_eq!(field(&app), "left/x/|");
-    // So is one that nothing matches.
+    // So is one that nothing matches: names that start with a dot, where the panels hide them.
+    app.config.ui.show_hidden = false;
     let (generation, ..) = names_request(&app.handle(action(Action::Complete)));
     app.names(generation, Ok(names_of(&[(".git", true)])), &[]);
     assert_eq!(field(&app), "left/x/|");
     assert_eq!(app.context(), Context::PathInput);
+    // Where the panels show them, they complete with no dot typed.
+    app.config.ui.show_hidden = true;
+    let (generation, ..) = names_request(&app.handle(action(Action::Complete)));
+    app.names(generation, Ok(names_of(&[(".git", true)])), &[]);
+    assert_eq!(field(&app), "left/x/.git/|");
 }
 
 #[test]
@@ -337,6 +343,80 @@ fn the_list_on_the_command_line_passes_other_keys_to_the_line() {
     keys(&mut app, &["ctrl-f"]);
     assert!(keys(&mut app, &["tab"]).is_empty());
     assert!(app.completion.is_none());
+}
+
+#[test]
+fn the_command_line_puts_in_the_entry_under_the_cursor_first() {
+    let mut app = loaded();
+    let two = names_of(&[("left", true), ("right", true)]);
+    app.handle(action(Action::End));
+    app.handle(action(Action::Shell));
+    type_text(&mut app, "cat ");
+    let (generation, ..) = names_request(&keys(&mut app, &["tab"]));
+    app.names(generation, Ok(two.clone()), &[]);
+    assert_eq!(
+        line_text(&app),
+        "cat right/|",
+        "the cursor's, in the list's order"
+    );
+    keys(&mut app, &["tab"]);
+    assert_eq!(line_text(&app), "cat |", "after the last, what was typed");
+    keys(&mut app, &["tab"]);
+    assert_eq!(line_text(&app), "cat left/|");
+
+    // `./` names the panel's directory too.
+    keys(&mut app, &["ctrl-e"]);
+    type_text(&mut app, "./");
+    let (generation, ..) = names_request(&keys(&mut app, &["tab"]));
+    app.names(generation, Ok(two), &[]);
+    assert_eq!(line_text(&app), "cat ./right/|");
+
+    // In another directory, the first, though a name there is the cursor's.
+    keys(&mut app, &["ctrl-y"]);
+    type_text(&mut app, " left/");
+    let (generation, dir, ..) = names_request(&keys(&mut app, &["tab"]));
+    assert_eq!(dir, local("/srv/left"));
+    let other = names_of(&[("a", false), ("right", false)]);
+    app.names(generation, Ok(other), &[]);
+    assert_eq!(line_text(&app), "cat ./right/ left/a|");
+
+    // A command from `$PATH`, the first too.
+    keys(&mut app, &["ctrl-c"]);
+    app.handle(action(Action::Shell));
+    type_text(&mut app, "ri");
+    let (generation, ..) = commands_request(&keys(&mut app, &["tab"]));
+    let commands = names_of(&[("rig", false), ("right", false)]);
+    app.names(generation, Ok(commands), &[]);
+    assert_eq!(line_text(&app), "rig|");
+}
+
+#[test]
+fn on_dotdot_the_command_line_puts_in_the_directory_shown_first() {
+    let (mut app, effects) = App::new(Path::new("/srv/x"), Path::new("/home/me"), &config());
+    answer_in(&mut app, effects, &Listing::Dir(Vec::new()));
+    app.handle(action(Action::Shell));
+    type_text(&mut app, "cat ../");
+    let (generation, dir, ..) = names_request(&keys(&mut app, &["tab"]));
+    assert_eq!(dir, local("/srv"));
+    app.names(generation, Ok(names_of(&[("a", true), ("x", true)])), &[]);
+    assert_eq!(line_text(&app), "cat ../x/|");
+}
+
+#[test]
+fn on_a_host_the_command_line_finds_the_cursor_from_the_home_directory_too() {
+    let (mut app, connection) = on_a_host();
+    app.home_found("web", connection, Some(RemotePath::from("/home/deploy")));
+    app.handle(action(Action::Shell));
+    type_text(&mut app, "cat ~/");
+    let (generation, dir, ..) = names_request(&keys(&mut app, &["tab"]));
+    assert_eq!(
+        dir,
+        remote("web", "."),
+        "relative, where the panel's path is not"
+    );
+    let entries = names_of(&[("app", true), ("notes", false)]);
+    app.names(generation, Ok(entries), &[]);
+    assert_eq!(line_text(&app), "cat ~/notes|");
 }
 
 #[test]

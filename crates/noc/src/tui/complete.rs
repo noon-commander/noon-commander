@@ -3,7 +3,8 @@
 //! after a directory and `:` after a host; of several, the first goes in whole and a list of
 //! them shows by the field, where Tab and the arrows put the others in, round through what was
 //! typed. The fields of Go to directory, F5, F6, and F7 complete paths; the command line completes
-//! the word before the cursor, escaped for sh, as vim's `:!` does.
+//! the word before the cursor, escaped for sh, as vim's `:!` does, and puts in the entry under
+//! the panel's cursor first where it is one of several (ADR 0124).
 
 use noc_scroll::scrollbar::{self, Bar};
 use ratatui::Frame;
@@ -232,16 +233,16 @@ pub(crate) enum Outcome {
     Nothing,
     /// One match, which goes in, with no list.
     One(Candidate),
-    /// Several, in the order of the list: the first goes in, and the list shows them all.
+    /// Several, in the order of the list: one goes in, and the list shows them all.
     List(Vec<Candidate>),
 }
 
 /// The candidates that complete `prefix`, in the order of the list. Names that start with a
-/// dot count only if the prefix does, as in bash. Case counts, unless nothing matches with it.
-pub(crate) fn complete(prefix: &str, candidates: Vec<Candidate>) -> Outcome {
+/// dot count where the panels show them, `hidden`, and else only if the prefix does, as in bash.
+pub(crate) fn complete(prefix: &str, candidates: Vec<Candidate>, hidden: bool) -> Outcome {
     let shown: Vec<Candidate> = candidates
         .into_iter()
-        .filter(|candidate| !candidate.name.starts_with('.') || prefix.starts_with('.'))
+        .filter(|candidate| hidden || !candidate.name.starts_with('.') || prefix.starts_with('.'))
         .collect();
     // Case never counts, as vim's 'fileignorecase' has it on macOS, nor the Unicode form, which
     // macOS keeps names in.
@@ -317,12 +318,12 @@ pub(crate) enum ChoicesEvent {
 }
 
 impl Choices {
-    /// The list of `items`, whose first is in the field, quoted as `quote` says.
-    pub(crate) fn new(items: Vec<Candidate>, quote: Quote) -> Self {
+    /// The list of `items`, whose row `chosen` is in the field, quoted as `quote` says.
+    pub(crate) fn new(items: Vec<Candidate>, quote: Quote, chosen: usize) -> Self {
         Self {
             items,
             quote,
-            chosen: Some(0),
+            chosen: Some(chosen),
             offset: 0,
             page: 1,
             follow: true,
@@ -646,49 +647,57 @@ mod tests {
     #[test]
     fn one_match_goes_in_with_its_mark() {
         assert_eq!(
-            complete("lo", vec![dir("logs"), file("x")]),
+            complete("lo", vec![dir("logs"), file("x")], false),
             Outcome::One(dir("logs"))
         );
         assert_eq!(dir("logs").typed(Quote::Plain), "logs/");
         assert_eq!(host("web").typed(Quote::Plain), "web:");
         assert_eq!(file("notes.txt").typed(Quote::Plain), "notes.txt");
         assert_eq!(
-            complete("we", vec![host("web"), dir("x")]),
+            complete("we", vec![host("web"), dir("x")], false),
             Outcome::One(host("web"))
         );
-        assert_eq!(complete("zz", vec![dir("logs")]), Outcome::Nothing);
+        assert_eq!(complete("zz", vec![dir("logs")], false), Outcome::Nothing);
     }
 
     #[test]
     fn several_go_in_a_list_in_its_order_with_no_common_part_first() {
         let candidates = vec![dir("project-b"), dir("project-a"), file("other")];
         assert_eq!(
-            complete("pr", candidates),
+            complete("pr", candidates, false),
             Outcome::List(vec![dir("project-a"), dir("project-b")])
         );
         assert_eq!(
-            complete("", vec![dir("b"), dir("a"), dir("a")]),
+            complete("", vec![dir("b"), dir("a"), dir("a")], false),
             Outcome::List(vec![dir("a"), dir("b")]),
             "each once"
         );
     }
 
     #[test]
-    fn dot_names_show_for_a_dot_and_case_never_counts() {
+    fn dot_names_show_as_the_panels_show_them_or_for_a_dot_and_case_never_counts() {
         let candidates = vec![dir(".git"), dir("src"), dir("Docs")];
         assert_eq!(
-            complete("", candidates.clone()),
+            complete("", candidates.clone(), false),
             Outcome::List(vec![dir("Docs"), dir("src")])
         );
-        assert_eq!(complete(".", candidates.clone()), Outcome::One(dir(".git")));
-        assert_eq!(complete("d", candidates), Outcome::One(dir("Docs")));
         assert_eq!(
-            complete("D", vec![dir("Desktop"), dir("dev")]),
+            complete(".", candidates.clone(), false),
+            Outcome::One(dir(".git"))
+        );
+        assert_eq!(
+            complete("", candidates.clone(), true),
+            Outcome::List(vec![dir(".git"), dir("Docs"), dir("src")]),
+            "as the panels show them"
+        );
+        assert_eq!(complete("d", candidates, false), Outcome::One(dir("Docs")));
+        assert_eq!(
+            complete("D", vec![dir("Desktop"), dir("dev")], false),
             Outcome::List(vec![dir("Desktop"), dir("dev")]),
             "as vim's 'fileignorecase'"
         );
         assert_eq!(
-            complete("d", vec![dir("Dev"), dir("Desktop")]),
+            complete("d", vec![dir("Dev"), dir("Desktop")], false),
             Outcome::List(vec![dir("Desktop"), dir("Dev")])
         );
     }
@@ -710,7 +719,7 @@ mod tests {
 
     #[test]
     fn moves_go_round_through_what_was_typed() {
-        let mut choices = Choices::new(vec![dir("a"), dir("b"), host("c")], Quote::Plain);
+        let mut choices = Choices::new(vec![dir("a"), dir("b"), host("c")], Quote::Plain, 0);
         assert_eq!(choices.current().as_deref(), Some("a/"), "the first is in");
         assert_eq!(choices.handle(Action::Down), show(Some("b/"), false));
         assert_eq!(choices.handle(Action::Down), show(Some("c:"), false));
@@ -732,7 +741,7 @@ mod tests {
     #[test]
     fn pages_stop_at_the_ends_then_go_round_through_what_was_typed() {
         let items = (0..25).map(|n| file(&format!("f{n:02}"))).collect();
-        let mut choices = Choices::new(items, Quote::Plain);
+        let mut choices = Choices::new(items, Quote::Plain, 0);
         assert_eq!(choices.handle(Action::PageDown), show(Some("f10"), false));
         assert_eq!(choices.handle(Action::PageDown), show(Some("f20"), false));
         assert_eq!(choices.handle(Action::PageDown), show(Some("f24"), false));
@@ -745,7 +754,7 @@ mod tests {
 
     #[test]
     fn ctrl_y_keeps_the_match_ctrl_e_puts_back_what_was_typed_and_other_keys_pass() {
-        let mut choices = Choices::new(vec![dir("my dir"), file("x")], Quote::Shell);
+        let mut choices = Choices::new(vec![dir("my dir"), file("x")], Quote::Shell, 0);
         assert_eq!(
             choices.handle(Action::AcceptCompletion),
             show(Some("my\\ dir/"), true)
@@ -767,7 +776,7 @@ mod tests {
 
     #[test]
     fn the_list_goes_under_the_field_or_above_it() {
-        let mut choices = Choices::new(vec![dir("alpha"), dir("beta")], Quote::Plain);
+        let mut choices = Choices::new(vec![dir("alpha"), dir("beta")], Quote::Plain, 0);
         let below = draw(&mut choices, Rect::new(2, 1, 10, 1));
         let lines: Vec<&str> = below.lines().collect();
         assert!(
@@ -782,7 +791,7 @@ mod tests {
 
     #[test]
     fn a_click_puts_a_match_in_and_a_double_click_keeps_it() {
-        let mut choices = Choices::new(vec![dir("alpha"), dir("beta")], Quote::Plain);
+        let mut choices = Choices::new(vec![dir("alpha"), dir("beta")], Quote::Plain, 0);
         draw(&mut choices, Rect::new(2, 1, 10, 1));
         let press = |press, y| Pointer {
             press,
@@ -803,7 +812,11 @@ mod tests {
     #[test]
     fn its_thumb_scrolls_the_list_and_leaves_the_match_until_the_next_move() {
         let names = ["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9"];
-        let mut choices = Choices::new(names.iter().map(|name| dir(name)).collect(), Quote::Plain);
+        let mut choices = Choices::new(
+            names.iter().map(|name| dir(name)).collect(),
+            Quote::Plain,
+            0,
+        );
         let field = Rect::new(2, 1, 10, 1);
         let top = draw(&mut choices, field);
         assert!(top.contains('▲') && top.contains('█'), "{top}");

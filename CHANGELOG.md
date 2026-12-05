@@ -48,6 +48,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A part of a whole is written one way everywhere, with a slash alone: the free space in the frame of a panel and the sizes of the location menu, `212G/994G` in place of `212G / 994G`, and the Reading window of the viewer, `At 32.0M/100M` and `4.0M/16.0M` in place of `At 32.0M of 100M` and `4.0M of 16.0M` ([ADR 0114](docs/adr/0114-a-part-of-a-whole-is-written-one-way.md)).
 - The speed and the time left of a copy, a move, or a checksum stand under its gauge, after its bytes, `1.2G/4.2G   Speed: 2.0M/s   ETA: 0:40`, the speed in a place that stays whatever the width of the bytes, in place of the line of its time, whose time goes on the line of the counts, `Time: 0:10`, against its right side, its colon under that of the time left ([ADR 0116](docs/adr/0116-the-pace-of-a-job-follows-its-gauge.md), [ADR 0117](docs/adr/0117-the-counts-of-a-job-share-one-line.md)).
 - The gauges of jobs, of the file at hand, and of the viewer's Reading window, the list of jobs, and the corner say how far they are with a tenth, `37.5%` ([ADR 0121](docs/adr/0121-a-gauge-shows-tenths-and-is-full-only-once-done.md)).
+- Tab on the command line puts in the entry under the panel's cursor first, where it is one of several matches in the directory the word names, on `..` the directory shown; the list keeps its order, and Tab goes on to the next name from there ([ADR 0124](docs/adr/0124-the-command-line-completes-the-entry-under-the-cursor-first.md)).
 
 ### Removed
 
@@ -56,6 +57,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Tab completes names that start with a dot with no dot typed where the panels show them (`ui.show_hidden`, `o h`), in the fields of dialogs and on the command line ([ADR 0124](docs/adr/0124-the-command-line-completes-the-entry-under-the-cursor-first.md)).
 - Dates and times pad their numeric fields for columns, from a language tag and from the system on macOS: `en` writes `12/04/26 01:58 AM` rather than `12/4/26 1:58 AM`, so the `Modify time` column lines up.
 - A gauge no longer says `100%`, nor has its bar full, while the last bytes of a large file still move: it rounded from 99.5% up, and now says `99.9%` at most, its bar a cell short, until all of it is done ([ADR 0121](docs/adr/0121-a-gauge-shows-tenths-and-is-full-only-once-done.md)).
 - Two Noon Commanders that change the settings, a host's settings, the workspaces, or the command history at once no longer lose one of the changes: each reads and writes the file while it holds a lock.

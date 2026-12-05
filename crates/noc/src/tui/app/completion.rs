@@ -130,6 +130,7 @@ impl App {
             quote: Quote::Plain,
             hosts: if split.hosts { hosts } else { FieldHosts::None },
             connected,
+            cursor: None,
             choices: None,
         });
         vec![Effect::ListNames {
@@ -172,6 +173,14 @@ impl App {
         }
         let here = self.panel(self.active).location().clone();
         let commands = word.first && word.dir.is_empty() && matches!(here, Location::Local(_));
+        let dir = cd::directory(&word.dir, &here, &self.home, None, |_| false);
+        // `~` on a host is relative, where the panels' paths are absolute.
+        let listed = self.absolute(dir.clone());
+        let cursor = self
+            .panel(self.active)
+            .under_cursor()
+            .filter(|(at, _)| !commands && *at == listed)
+            .map(|(_, entry)| entry.name.clone());
         let generation = self.start_completion(Completing {
             generation: 0,
             target: Completes::CommandLine,
@@ -183,6 +192,7 @@ impl App {
             quote: Quote::Shell,
             hosts: FieldHosts::None,
             connected: Vec::new(),
+            cursor,
             choices: None,
         });
         if commands {
@@ -193,7 +203,6 @@ impl App {
                 with_dirs: false,
             }];
         }
-        let dir = cd::directory(&word.dir, &here, &self.home, None, |_| false);
         // A command named by its path, as vim's `:!` completes it: directories and programs.
         if word.first
             && let Location::Local(path) = &dir
@@ -216,7 +225,8 @@ impl App {
     }
 
     /// Takes the result of an [`Effect::ListNames`] or [`Effect::ListCommands`]: one match
-    /// goes in the field; of several, the first goes in, and a list of them shows.
+    /// goes in the field; of several, the one under the panel's cursor, on the command line,
+    /// else the first, goes in, and a list of them shows.
     pub(crate) fn names(
         &mut self,
         generation: u64,
@@ -249,11 +259,17 @@ impl App {
         }));
         let (target, quote) = (completing.target, completing.quote);
         let keep = completing.keep.clone();
-        let text = match complete::complete(&completing.prefix, candidates) {
+        let outcome =
+            complete::complete(&completing.prefix, candidates, self.config.ui.show_hidden);
+        let text = match outcome {
             Outcome::Nothing => None,
             Outcome::One(candidate) => Some(candidate.typed(quote)),
             Outcome::List(items) => {
-                let choices = Choices::new(items, quote);
+                let chosen = completing
+                    .cursor
+                    .as_deref()
+                    .and_then(|name| items.iter().position(|item| item.name.as_bytes() == name));
+                let choices = Choices::new(items, quote, chosen.unwrap_or(0));
                 let first = choices.current();
                 if let Some(completing) = &mut self.completion {
                     completing.choices = Some(choices);

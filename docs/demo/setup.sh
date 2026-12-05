@@ -9,7 +9,7 @@
 # DIR (default /tmp/noc-demo) is removed and built again; it must be absent or made by this
 # script. Keep its path short: the control sockets live in it, and their paths may have at most
 # 104 bytes on macOS. Then DIR/bin/noc starts noc in that world. It runs NOC_BIN, a debug build
-# for its `--host-name`, by default that of this checkout (`cargo build -p noc`).
+# for its `--host-name` and `--space`, by default that of this checkout (`cargo build -p noc`).
 #
 # The local panel shows the real path of DIR.
 set -eu
@@ -43,6 +43,10 @@ if [ -e "${dir}" ]; then
 fi
 mkdir -p "${dir}"
 dir=$(cd "${dir}" && pwd -P)
+# On macOS, files take the group of their directory, which is wheel in /tmp; this one's is the
+# user's own, as in a home directory.
+group=$(id -g)
+chgrp "${group}" "${dir}"
 : >"${dir}/${marker}"
 
 home=${dir}/home
@@ -92,6 +96,8 @@ config_file = "${dir}/ssh_config"
 hide = ["/Volumes/*", "/System/Volumes/*"]
 
 [ui]
+language = "en-US"
+formats = "en-US"
 theme = "$1"
 EOF
 }
@@ -131,7 +137,7 @@ export XDG_STATE_HOME=${home}/.local/state XDG_CACHE_HOME=${home}/.cache
 export XDG_RUNTIME_DIR=${dir}/run _ZO_DATA_DIR=${dir}/zoxide
 export COLORTERM=truecolor TZ=UTC
 cd "\$HOME/projects/site"
-exec ${noc_bin} --host-name laptop "\$@"
+exec ${noc_bin} --host-name laptop --space 442381631488/994284929024 "\$@"
 EOF
 chmod +x "${dir}/bin/ssh" "${dir}/bin/noc"
 

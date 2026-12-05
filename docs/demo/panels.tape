@@ -1,14 +1,17 @@
 # Two panels: a local project on the left, a host over SFTP on the right.
 #
-#   just render-screenshots   (or: vhs docs/demo/panels.tape, after docs/demo/setup.sh)
+#   just render-screenshots
+#
+# VHS leaves 25 pixels across and 10 down around the terminal's grid even without padding, and
+# render-screenshots crops them: Width and Height are 142 columns of 9 pixels and 36 rows of 20,
+# 1278×720, plus those.
 
 Set Shell "bash"
 Set FontFamily "SauceCodePro Nerd Font Mono"
 Set FontSize 16
-Set Width 1280
-Set Height 720
-Set Padding 16
-Set WindowBar Colorful
+Set Width 1303
+Set Height 730
+Set Padding 0
 Set TypingSpeed 60ms
 
 Hide
@@ -35,7 +38,7 @@ Down
 Down
 Down
 Sleep 500ms
-Screenshot assets/screenshots/panels.png
+Screenshot "/tmp/noc-demo/screenshots/panels.png"
 
 # Quit with Z Z, so that noc closes its connection to prod-web: there is no F10 to quit with.
 Hide

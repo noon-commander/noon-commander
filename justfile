@@ -134,8 +134,12 @@ test-snapshots-orphans:
 # Take the screenshots of docs/demo/*.tape with made-up files and hosts.
 render-screenshots: build
     docs/demo/setup.sh
-    mkdir -p assets/screenshots
+    mkdir -p assets/screenshots /tmp/noc-demo/screenshots
     for tape in docs/demo/*.tape; do vhs "$tape"; done
+    for png in /tmp/noc-demo/screenshots/*.png; do \
+        ffmpeg -v error -y -i "$png" -vf crop=in_w-25:in_h-10:12:5 \
+            "assets/screenshots/${png##*/}"; \
+    done
 
 # Render every predefined PNG from the logo.
 render-logo: (_render-logo-png "github" "512")

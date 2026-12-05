@@ -86,7 +86,7 @@ go install mvdan.cc/sh/v3/cmd/shfmt@latest
 go install github.com/charmbracelet/vhs@latest
 ```
 
-VHS is needed only for `just render-screenshots`, with ttyd, ffmpeg, and a [Nerd Font](https://www.nerdfonts.com).
+VHS is needed only for `just render-screenshots`, with ttyd, ffmpeg, and the [Nerd Font](https://www.nerdfonts.com) SauceCodePro, whose cells the size of the screenshots is made for.
 
 The SFTP tests run against the local `sftp-server` over pipes, with no network and no real `ssh`. If it is not in a standard location, set `SFTP_SERVER` to its path; otherwise those tests are skipped.
 

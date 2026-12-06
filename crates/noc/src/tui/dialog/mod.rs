@@ -1010,7 +1010,6 @@ impl Dialog {
     }
 
     /// What it says, which its colors show.
-    #[cfg(test)]
     pub(crate) fn tone(&self) -> Tone {
         self.tone
     }

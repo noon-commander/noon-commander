@@ -49,6 +49,12 @@ impl Window {
         self.with(cursor, rows, height, Win::update_topline);
     }
 
+    /// Brings the rows down so that none show empty after the last while rows hide above, as
+    /// [`follow`](Self::follow) does first, for rows whose cursor need not show.
+    pub(crate) fn clamp(&mut self, rows: usize, height: usize) {
+        self.top = self.top.min(rows.saturating_sub(height.max(1)));
+    }
+
     /// Ctrl+d (`down`) and Ctrl+u: scrolls half a window and moves the cursor as far, as vim's
     /// `pagescroll` with 'scroll' at half the height.
     pub(crate) fn half_page(&mut self, down: bool, cursor: &mut usize, rows: usize, height: usize) {

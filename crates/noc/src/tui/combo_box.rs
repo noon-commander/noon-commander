@@ -6,24 +6,21 @@
 //! `combo_box`: moving its cursor does not change the choice until Enter takes the row, and Esc
 //! keeps the choice it had.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 
-use noc_scroll::scrollbar::{self, Bar};
+use noc_scroll::scrollbar::Bar;
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear};
+use ratatui::text::Span;
 
 use super::cells::{self, Align};
 use super::keymap::{Action, Extra};
 use super::label::Label;
-use super::mouse::{Drawn, Pointer, Press};
-use super::scroll::Window;
+use super::mouse::{Pointer, Press};
+use super::pop_up_list::PopUpList;
 use super::theme::Theme;
-use super::window::{self, Colors, pop_up};
+use super::window::Colors;
 
-/// Rows the list shows at most, as the list of completions.
-const MAX_ROWS: usize = 10;
 /// Cells of the box around the choice: `[`, and a blank, the arrow, and `]` after it.
 const BOX_CELLS: usize = 4;
 /// Cells of a row of the list around the choice: the mark of the one chosen and a blank before
@@ -55,15 +52,11 @@ pub(crate) struct ComboBox {
     closed_at: Option<Position>,
 }
 
-/// The open list: the row under the cursor, the rows on screen as vim's window shows lines, and
-/// where the last render drew them.
-#[derive(Debug, Default)]
+/// The open list: the row under the cursor, and the rows on screen.
+#[derive(Debug)]
 struct List {
-    cursor: Cell<usize>,
-    window: Cell<Window>,
-    page: Cell<usize>,
-    drawn: RefCell<Drawn>,
-    bar: Cell<Option<Bar>>,
+    cursor: usize,
+    rows: PopUpList,
 }
 
 impl ComboBox {
@@ -109,10 +102,10 @@ impl ComboBox {
         if self.items.is_empty() {
             return;
         }
-        let list = List::default();
-        list.cursor.set(self.chosen);
-        list.page.set(1);
-        self.list = Some(list);
+        self.list = Some(List {
+            cursor: self.chosen,
+            rows: PopUpList::new(self.items.len()),
+        });
     }
 
     /// Takes the next choice, or the one before, round, without the list.
@@ -136,8 +129,7 @@ impl ComboBox {
         };
         let bottom = len.saturating_sub(1);
         let times = extra.times();
-        let page = list.page.get().max(1);
-        let cursor = list.cursor.get_mut();
+        let cursor = &mut list.cursor;
         // The row a count gives, from 1, or `or` without one.
         let counted = |or: usize| {
             extra
@@ -149,8 +141,7 @@ impl ComboBox {
             Action::Up => *cursor = cursor.saturating_sub(times),
             Action::Down => *cursor = cursor.saturating_add(times).min(bottom),
             Action::PageUp | Action::PageDown => {
-                let down = action == Action::PageDown;
-                list.window.get_mut().page(down, times, cursor, len, page);
+                list.rows.page(action == Action::PageDown, times, cursor);
             }
             Action::Home => *cursor = counted(0),
             Action::End => *cursor = counted(bottom),
@@ -197,10 +188,7 @@ impl ComboBox {
         if press != Press::Click {
             return ComboEvent::Pending;
         }
-        let (row, on_frame) = {
-            let drawn = list.drawn.borrow();
-            (drawn.row_at(at), drawn.frame.contains(at))
-        };
+        let (row, on_frame) = (list.rows.row_at(at), list.rows.contains(at));
         let event = match row {
             Some(row) => self.take(row),
             None if on_frame => return ComboEvent::Pending,
@@ -223,17 +211,14 @@ impl ComboBox {
 
     /// The scroll bar of the open list at the last render, for the mouse.
     pub(crate) fn bar(&self) -> Option<Bar> {
-        self.list.as_ref()?.bar.get()
+        self.list.as_ref()?.rows.bar()
     }
 
     /// Shows the rows of the open list from `top`, where the thumb of its scroll bar was
     /// dragged, keeping the cursor on screen.
     pub(crate) fn scroll_to(&mut self, top: usize) {
-        let len = self.items.len();
         if let Some(list) = &mut self.list {
-            let page = list.page.get().max(1);
-            let cursor = list.cursor.get_mut();
-            list.window.get_mut().scroll_to(top, cursor, len, page);
+            list.rows.scroll_to(top, Some(&mut list.cursor));
         }
     }
 
@@ -304,53 +289,15 @@ impl ComboBox {
         let (Some(list), Some(anchor)) = (&self.list, self.drawn.get()) else {
             return;
         };
-        let mut drawn = list.drawn.borrow_mut();
-        *drawn = Drawn::default();
-        list.bar.set(None);
-        let len = self.items.len();
-        let height = u16::try_from(len.min(MAX_ROWS)).unwrap_or(0) + 2;
-        let width = u16::try_from(self.widest() + ROW_CELLS + 2)
-            .unwrap_or(u16::MAX)
-            .max(anchor.width);
-        let x = anchor.x.min(area.right().saturating_sub(width)).max(area.x);
-        let outer = pop_up(anchor, area, x, (width, height));
-        if !window::fits(outer) {
-            return;
-        }
-        drawn.frame = outer;
-        frame.render_widget(Clear, outer);
-        let (body, mark) = (colors.input_style(), theme.truncated_cursor);
+        let width = u16::try_from(self.widest() + ROW_CELLS + 2).unwrap_or(u16::MAX);
+        let cursor = list.cursor;
         let (_, symbol) = colors.input_marks();
-        let block = Block::new()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Plain)
-            .style(body);
-        let inner = block.inner(outer);
-        frame.render_widget(block, outer);
-        let page = usize::from(inner.height).max(1);
-        list.page.set(page);
-        let (mut cursor, mut window) = (list.cursor.get(), list.window.get());
-        window.follow(&mut cursor, len, page);
-        list.cursor.set(cursor);
-        list.window.set(window);
-        let top = window.top();
-        let bar = Rect::new(outer.right() - 1, inner.y, 1, inner.height);
-        let position = (len, page, top);
-        list.bar.set(scrollbar::render(
-            frame,
-            bar,
-            position,
-            body,
-            theme.glyphs.scroll_bar,
-        ));
-        let room = usize::from(inner.width).saturating_sub(2);
-        let rows = self.items.iter().enumerate().skip(top).take(page);
-        for (offset, (row, item)) in rows.enumerate() {
-            let (style, hotkey, symbol) = if row == cursor {
-                let style = colors.selected_style();
-                (style, colors.selected_hotkey_style(theme), style)
+        let place = (anchor, area);
+        let row = |row: usize, width: usize, style| {
+            let (hotkey, symbol) = if row == cursor {
+                (colors.selected_hotkey_style(theme), style)
             } else {
-                (body, colors.input_hotkey_style(), symbol)
+                (colors.input_hotkey_style(), symbol)
             };
             let chosen = if row == self.chosen {
                 theme.glyphs.choice
@@ -361,12 +308,16 @@ impl ComboBox {
                 Span::styled(chosen.to_string(), symbol),
                 Span::styled(" ", style),
             ];
-            spans.extend(item.fit(room, (style, mark), hotkey, theme.glyphs.marks));
-            let y = inner.y + u16::try_from(offset).unwrap_or(0);
-            let line = Rect::new(inner.x, y, inner.width, 1);
-            frame.render_widget(Line::from(spans).style(style), line);
-            drawn.rows.push((row, line));
-        }
+            if let Some(item) = self.items.get(row) {
+                let styles = (style, theme.truncated_cursor);
+                let room = width.saturating_sub(2);
+                spans.extend(item.fit(room, styles, hotkey, theme.glyphs.marks));
+            }
+            spans
+        };
+        let shades = (colors, theme);
+        list.rows
+            .render(frame, place, width, Some(cursor), shades, row);
     }
 }
 
@@ -375,6 +326,7 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::style::{Modifier, Style};
+    use ratatui::text::Line;
 
     use super::*;
     use crate::tui::window::Tone;

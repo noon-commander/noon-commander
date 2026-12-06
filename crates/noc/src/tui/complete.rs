@@ -7,20 +7,17 @@
 //! before the cursor, escaped for sh, as vim's `:!` does, and puts in the entry under the panel's
 //! cursor first where it is one of several (ADR 0124).
 
-use noc_scroll::scrollbar::{self, Bar};
+use noc_scroll::scrollbar::Bar;
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
-use ratatui::text::Line;
-use ratatui::widgets::{Block, BorderType, Borders, Clear};
 
 use super::cells::{self, Align};
 use super::keymap::Action;
-use super::mouse::{Drawn, Pointer, Press};
+use super::mouse::{Pointer, Press};
+use super::pop_up_list::PopUpList;
 use super::theme::Theme;
-use super::window::{self, Colors, pop_up};
+use super::window::Colors;
 
-/// Rows the list of choices shows at most.
-const MAX_ROWS: usize = 10;
 /// What sh reads as more than a character of a name, which a backslash goes before.
 const SHELL_SPECIAL: &str = " \t\\'\"$`&;|<>()*?[]#!{}";
 
@@ -293,16 +290,7 @@ pub(crate) struct Choices {
     quote: Quote,
     /// The row whose match is in the field; `None` while what was typed is.
     chosen: Option<usize>,
-    /// The first row shown, and how many show, at the last render, as far as the page keys go;
-    /// as many as fit in it before one.
-    offset: usize,
-    page: usize,
-    /// The rows scroll to the one chosen, until the thumb of the scroll bar scrolls them.
-    follow: bool,
-    /// Where the last render drew it, for the mouse.
-    drawn: Drawn,
-    /// The scroll bar of the last render, on the right of the frame.
-    bar: Option<Bar>,
+    rows: PopUpList,
 }
 
 /// What a key or a press did to the list.
@@ -320,16 +308,11 @@ impl Choices {
     /// The list of `items`, whose row `chosen` is in the field, or with none what was typed,
     /// quoted as `quote` says.
     pub(crate) fn new(items: Vec<Candidate>, quote: Quote, chosen: Option<usize>) -> Self {
-        let page = items.len().min(MAX_ROWS);
         Self {
+            rows: PopUpList::new(items.len()),
             items,
             quote,
             chosen,
-            offset: 0,
-            page,
-            follow: true,
-            drawn: Drawn::default(),
-            bar: None,
         }
     }
 
@@ -344,8 +327,8 @@ impl Choices {
     /// Ctrl+y keeps the match, or the first where none is chosen, Enter what is in the field,
     /// the match or what was typed, and Ctrl+e puts back what was typed.
     pub(crate) fn handle(&mut self, action: Action) -> ChoicesEvent {
-        self.follow = true;
-        let page = self.page.max(1);
+        self.rows.follow();
+        let page = self.rows.shown();
         self.chosen = match action {
             Action::Complete if self.items.len() == 1 => {
                 self.chosen = Some(0);
@@ -394,19 +377,18 @@ impl Choices {
 
     /// The scroll bar of the last render, for the mouse.
     pub(crate) fn bar(&self) -> Option<Bar> {
-        self.bar
+        self.rows.bar()
     }
 
     /// Shows the rows from `top`, where the thumb of the scroll bar was dragged, and leaves the
     /// match in the field as it is.
     pub(crate) fn scroll_to(&mut self, top: usize) {
-        self.offset = top.min(self.items.len().saturating_sub(self.page.max(1)));
-        self.follow = false;
+        self.rows.scroll_to(top, None);
     }
 
     /// Whether the list was drawn over `at`.
     pub(crate) fn contains(&self, at: Position) -> bool {
-        self.drawn.frame.contains(at)
+        self.rows.contains(at)
     }
 
     /// Takes a press of the mouse on the list: a click puts the match of its row in, as a move
@@ -417,8 +399,8 @@ impl Choices {
             Press::DoubleClick => true,
             Press::RightClick | Press::WheelUp | Press::WheelDown | Press::Drag => return None,
         };
-        self.chosen = Some(self.drawn.row_at(pointer.at)?);
-        self.follow = true;
+        self.chosen = Some(self.rows.row_at(pointer.at)?);
+        self.rows.hold();
         Some(self.show(close))
     }
 
@@ -428,65 +410,43 @@ impl Choices {
         u16::try_from(widest.unwrap_or(0)).unwrap_or(u16::MAX)
     }
 
-    /// Draws the list in a frame under `field`, or above it where there is no room below,
-    /// within `area`.
-    pub(crate) fn render(&mut self, frame: &mut Frame<'_>, field: Rect, area: Rect, theme: &Theme) {
-        let rows = self.items.len().min(MAX_ROWS);
-        let height = u16::try_from(rows).unwrap_or(0) + 2;
-        let x = field.x.saturating_sub(1);
-        let outer = pop_up(field, area, x, (field.width.saturating_add(2), height));
-        self.drawn = Drawn::default();
-        self.bar = None;
-        if !window::fits(outer) {
-            return;
-        }
-        self.drawn.frame = outer;
-        frame.render_widget(Clear, outer);
-        let block = Block::new()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Plain)
-            .style(theme.dialog);
-        let inner = block.inner(outer);
-        frame.render_widget(block, outer);
-        let page = usize::from(inner.height);
-        self.page = page;
-        if let Some(chosen) = self.chosen.filter(|_| self.follow) {
-            self.offset = self
-                .offset
-                .min(chosen)
-                .max((chosen + 1).saturating_sub(page));
-        }
-        self.offset = self.offset.min(self.items.len().saturating_sub(page));
-        let bar = Rect::new(outer.right() - 1, inner.y, 1, inner.height);
-        let position = (self.items.len(), page, self.offset);
-        self.bar = scrollbar::render(frame, bar, position, theme.dialog, theme.glyphs.scroll_bar);
-        let focused = Colors::plain(theme).focused_style();
-        let width = usize::from(inner.width);
-        for (index, (row, item)) in self
-            .items
-            .iter()
-            .enumerate()
-            .skip(self.offset)
-            .take(page)
-            .enumerate()
-        {
-            let styles = if Some(row) == self.chosen {
-                (focused, theme.truncated_cursor)
-            } else {
-                (theme.dialog, theme.truncated_dialog)
+    /// Draws the list in a frame around `field`'s columns, under it, or above it where there is
+    /// more room there, within `area`, in the colors of text fields of `colors`, as the list of
+    /// a combo box.
+    pub(crate) fn render(
+        &self,
+        frame: &mut Frame<'_>,
+        (field, area): (Rect, Rect),
+        colors: Colors,
+        theme: &Theme,
+    ) {
+        let around = Rect {
+            x: field.x.saturating_sub(1),
+            width: field.width.saturating_add(2),
+            ..field
+        };
+        let row = |row: usize, width, style| {
+            let Some(item) = self.items.get(row) else {
+                return Vec::new();
             };
-            let text = cells::fit(
+            let styles = (style, theme.truncated_cursor);
+            cells::fit(
                 &row_text(item).0,
                 width,
                 Align::Left,
                 styles,
                 theme.glyphs.marks,
-            );
-            let y = inner.y + u16::try_from(index).unwrap_or(0);
-            let line = Rect::new(inner.x, y, inner.width, 1);
-            frame.render_widget(Line::from(text).style(styles.0), line);
-            self.drawn.rows.push((row, line));
-        }
+            )
+        };
+        let place = (around, area);
+        self.rows.render(
+            frame,
+            place,
+            around.width,
+            self.chosen,
+            (colors, theme),
+            row,
+        );
     }
 }
 
@@ -501,6 +461,7 @@ fn row_text(item: &Candidate) -> (String, usize) {
 mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::style::Style;
 
     use super::*;
 
@@ -762,7 +723,7 @@ mod tests {
         let items = (0..25).map(|n| file(&format!("f{n:02}"))).collect();
         let mut choices = Choices::new(items, Quote::Plain, Some(0));
         let text = draw(&mut choices, Rect::new(2, 1, 10, 1));
-        assert_eq!(choices.page, 4, "{text}");
+        assert_eq!(choices.rows.shown(), 4, "{text}");
         assert_eq!(choices.handle(Action::PageDown), show(Some("f04"), false));
         assert_eq!(choices.handle(Action::PageUp), show(Some("f00"), false));
     }
@@ -799,12 +760,36 @@ mod tests {
         assert_eq!(one.handle(Action::Complete), show(Some("x"), true));
     }
 
-    fn draw(choices: &mut Choices, field: Rect) -> String {
+    fn draw_themed(choices: &Choices, field: Rect, theme: &Theme) -> Terminal<TestBackend> {
         let mut terminal = Terminal::new(TestBackend::new(20, 8)).unwrap();
+        let colors = Colors::plain(theme);
         terminal
-            .draw(|frame| choices.render(frame, field, frame.area(), &Theme::terminal()))
+            .draw(|frame| choices.render(frame, (field, frame.area()), colors, theme))
             .unwrap();
+        terminal
+    }
+
+    fn draw(choices: &mut Choices, field: Rect) -> String {
+        let terminal = draw_themed(choices, field, &Theme::terminal());
         terminal.backend().to_string()
+    }
+
+    #[test]
+    fn the_list_is_in_the_colors_of_fields_as_the_list_of_a_combo_box() {
+        let choices = Choices::new(vec![dir("alpha"), dir("beta")], Quote::Plain, Some(0));
+        let theme = Theme::mc_classic();
+        let terminal = draw_themed(&choices, Rect::new(2, 1, 10, 1), &theme);
+        let buffer = terminal.backend().buffer();
+        let style = |text: &str| {
+            let at = crate::tui::mouse::find(buffer, text);
+            buffer[(at.x, at.y)].style()
+        };
+        let colors = |style: Style| (style.fg, style.bg);
+        let plain = Colors::plain(&theme);
+        let want = |style| colors(Style::reset().patch(style));
+        assert_eq!(colors(style("beta/")), want(plain.input_style()));
+        assert_eq!(colors(style("alpha/")), want(plain.selected_style()));
+        assert_eq!(colors(buffer[(1, 2)].style()), want(plain.input_style()));
     }
 
     #[test]
@@ -840,6 +825,19 @@ mod tests {
         );
         assert_eq!(choices.pointer(press(Press::Click, 2)), None, "the frame");
         assert_eq!(choices.pointer(press(Press::RightClick, 3)), None);
+        // The rows stay, so that the second click of a double click finds the row clicked.
+        let items = (0..25).map(|n| file(&format!("f{n:02}"))).collect();
+        let mut choices = Choices::new(items, Quote::Plain, None);
+        draw(&mut choices, Rect::new(2, 1, 10, 1));
+        assert_eq!(
+            choices.pointer(press(Press::Click, 6)),
+            Some(show(Some("f03"), false))
+        );
+        draw(&mut choices, Rect::new(2, 1, 10, 1));
+        assert_eq!(
+            choices.pointer(press(Press::DoubleClick, 6)),
+            Some(show(Some("f03"), true))
+        );
     }
 
     #[test]

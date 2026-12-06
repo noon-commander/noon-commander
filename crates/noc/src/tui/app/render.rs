@@ -27,7 +27,7 @@ use crate::tui::reading::Reading;
 use crate::tui::spinner::{self, Spin, Wait};
 use crate::tui::tabs::{self, Bar, Tabs};
 use crate::tui::which_key;
-use crate::tui::window;
+use crate::tui::window::{self, Colors};
 use crate::tui::zoom::{self, Grows, Stage};
 
 use super::{
@@ -417,7 +417,8 @@ impl App {
             if let Some(choices) = choices_for(&mut self.completion, Completes::Field)
                 && let Some(field) = open.dialog.field_area()
             {
-                choices.render(frame, field, panels, &self.theme);
+                let colors = Colors::of(theme, open.dialog.tone());
+                choices.render(frame, (field, panels), colors, theme);
             }
         }
     }
@@ -453,7 +454,12 @@ impl App {
         // Above the first row of the line.
         let screen = frame.area();
         let above = Rect::new(screen.x, screen.y, screen.width, field.bottom() - screen.y);
-        choices.render(frame, field, above, &self.theme);
+        choices.render(
+            frame,
+            (field, above),
+            Colors::plain(&self.theme),
+            &self.theme,
+        );
     }
 
     /// Where the panels go in `area`, left side first, each with the line of its tabs if

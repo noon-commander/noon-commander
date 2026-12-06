@@ -26,6 +26,8 @@ use super::window::Colors;
 const SHELL_SPECIAL: &str = " \t\\'\"$`&;|<>()*?[]#!{}";
 /// Cells of an icon and the blank after it, in front of a name in the list.
 const ICON_CELLS: usize = 2;
+/// Cells of the rows of the list at least, as vim's 'pumwidth' has it.
+const MIN_WIDTH: usize = 15;
 
 /// What a field takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -427,14 +429,14 @@ impl Choices {
         Some(self.show(close))
     }
 
-    /// The widest row, in cells, its icon too.
+    /// The widest row, in cells, its icon too, and at least [`MIN_WIDTH`].
     pub(crate) fn width(&self) -> u16 {
         let widest = self
             .items
             .iter()
             .map(|item| icon_cells(item) + row_text(item).1)
-            .max();
-        u16::try_from(widest.unwrap_or(0)).unwrap_or(u16::MAX)
+            .fold(MIN_WIDTH, usize::max);
+        u16::try_from(widest).unwrap_or(u16::MAX)
     }
 
     /// The cells in front of the names: their icons and a blank, or none.
@@ -801,7 +803,13 @@ mod tests {
             ..dir(name)
         };
         let choices = Choices::new(vec![icon("alpha"), icon("beta")], Quote::Plain, Some(0));
-        assert_eq!((choices.width(), choices.lead()), (8, 2));
+        assert_eq!(choices.lead(), 2);
+        let long = Choices::new(vec![icon("a-long-directory")], Quote::Plain, None);
+        assert_eq!(
+            long.width(),
+            2 + 17,
+            "the icon, then the name and its slash"
+        );
         assert_eq!(
             Choices::new(vec![dir("alpha")], Quote::Plain, None).lead(),
             0
@@ -979,7 +987,18 @@ mod tests {
         let above = draw(&mut choices, Rect::new(2, 6, 10, 1));
         let lines: Vec<&str> = above.lines().collect();
         assert!(lines[3].contains("alpha/"), "{above}");
-        assert_eq!(choices.width(), 6);
+    }
+
+    #[test]
+    fn the_list_is_as_wide_as_its_widest_row_but_never_narrower_than_vims_pop_up_menu() {
+        let short = Choices::new(vec![dir("alpha"), dir("beta")], Quote::Plain, None);
+        assert_eq!(short.width(), 15, "as vim's 'pumwidth'");
+        let long = Choices::new(
+            vec![dir("alpha"), dir("a-long-directory")],
+            Quote::Plain,
+            None,
+        );
+        assert_eq!(long.width(), 17);
     }
 
     #[test]

@@ -401,8 +401,11 @@ fn typing_on_the_command_line_filters_the_list_in_its_word() {
     let (word, line) = find(&mut app, "cat b");
     let (name, row) = find(&mut app, "bravo");
     assert_eq!((name, row + 2), (word + 4, line));
-    let (bar, _) = find(&mut app, "│ bravo");
-    assert_eq!(bar + 2, name);
+    let bar = find(&mut app, "│ bravo");
+    assert_eq!(bar.0 + 2, name);
+    // As wide as vim's pop-up menu at least.
+    let wide = format!("│ {:<15} │", "bravo");
+    assert_eq!(find(&mut app, &wide), bar);
     // Ctrl+d in it puts back what was typed and lists it again, the list staying meanwhile.
     keys(&mut app, &["down"]);
     assert_eq!(line_text(&app), "cat beta|");

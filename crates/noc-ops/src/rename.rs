@@ -1,7 +1,10 @@
 //! Renaming one entry in its directory.
 
-use noc_vfs::{FileKind, Vfs, VfsError};
+use std::io;
 
+use noc_vfs::{FileKind, Vfs, VfsError, VfsPath};
+
+use crate::copy::temporary_name;
 use crate::spelling::spelled_otherwise;
 
 /// Why [`rename`] left everything as it was.
@@ -24,7 +27,7 @@ pub enum RenameError {
 ///
 /// [`RenameError::Exists`] if another entry has the name and is a directory or `replace` is
 /// not set, or took the name since it was free. [`RenameError::Vfs`] if `vfs` fails to tell
-/// of `from` or `to`, to list their directory, to remove the entry replaced, or to rename;
+/// of `from` or `to`, to list their directory, to put the entry replaced aside, or to rename;
 /// `from` that is not there is [`VfsError::NotFound`].
 pub async fn rename<V: Vfs>(
     vfs: &V,
@@ -44,15 +47,16 @@ pub async fn rename<V: Vfs>(
     match taken {
         Some(kind) if !replace || kind == FileKind::Dir => return Err(RenameError::Exists(kind)),
         // No rename puts a directory in a file's place.
-        Some(_) if source.kind == FileKind::Dir => vfs.remove_file(to).await?,
+        Some(_) if source.kind == FileKind::Dir => {
+            return Ok(rename_aside(vfs, from, to).await.map_err(VfsError::from)?);
+        }
         Some(_) | None => {}
     }
     // Spelled otherwise, the name is the entry's own.
     match vfs.rename(from, to, taken.is_some() || respelled).await {
-        // Without posix-rename the target goes first.
+        // Without posix-rename the target goes aside.
         Err(VfsError::AlreadyExists(..)) if taken.is_some() => {
-            vfs.remove_file(to).await?;
-            vfs.rename(from, to, false).await?;
+            rename_aside(vfs, from, to).await.map_err(VfsError::from)?;
         }
         // Taken since it was looked at.
         Err(error @ VfsError::AlreadyExists(..)) if !respelled => {
@@ -64,6 +68,72 @@ pub async fn rename<V: Vfs>(
         result => result?,
     }
     Ok(())
+}
+
+/// Which rename of [`rename_aside`] failed.
+#[derive(Debug)]
+pub(crate) enum Aside {
+    /// That of what has the name, to put it aside: all is as it was.
+    Target(VfsError),
+    /// That of `from` to the name, after which what had it goes back, if it can.
+    Source(VfsError),
+}
+
+impl From<Aside> for VfsError {
+    fn from(aside: Aside) -> Self {
+        match aside {
+            Aside::Target(error) | Aside::Source(error) => error,
+        }
+    }
+}
+
+/// Renames `from` to `to`, which something other than a directory has, where the backend
+/// does not replace in one step, as an SFTP server without `posix-rename`: what has the name
+/// goes aside under a hidden one, back there if the rename fails, and away once it is done.
+/// So a failure never loses it. A directory there, as one put there since it was looked at,
+/// is [`VfsError::AlreadyExists`].
+pub(crate) async fn rename_aside<V: Vfs>(
+    vfs: &V,
+    from: &V::Path,
+    to: &V::Path,
+) -> Result<(), Aside> {
+    let (Some(dir), Some(name)) = (to.parent(), to.name()) else {
+        return Err(Aside::Target(VfsError::Io(
+            io::ErrorKind::InvalidInput.into(),
+        )));
+    };
+    let existing = vfs.symlink_metadata(to).await.map_err(Aside::Target)?;
+    if existing.kind == FileKind::Dir {
+        return Err(Aside::Target(VfsError::AlreadyExists(to.display(), None)));
+    }
+    let aside = dir.join_name(&temporary_name(name));
+    vfs.rename(to, &aside, false).await.map_err(Aside::Target)?;
+    match vfs.rename(from, to, false).await {
+        Ok(()) => {
+            if let Err(error) = vfs.remove_file(&aside).await {
+                tracing::warn!(
+                    path = %aside.display(),
+                    ?error,
+                    "cannot remove what a rename replaced"
+                );
+            }
+            Ok(())
+        }
+        Err(renaming) => {
+            // shortcut: what goes back nowhere, as when the connection is lost, stays under its
+            // hidden name, which only the log tells, and nothing if a cancelled job is dropped
+            // in between; offer it back if that matters.
+            if let Err(error) = vfs.rename(&aside, to, false).await {
+                tracing::warn!(
+                    path = %aside.display(),
+                    target = %to.display(),
+                    ?error,
+                    "cannot put back what a failed rename was to replace"
+                );
+            }
+            Err(Aside::Source(renaming))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -142,6 +212,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn without_posix_rename_what_is_replaced_stays_if_the_rename_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        fs::write(dir.join("a"), "a").unwrap();
+        fs::write(dir.join("b"), "b").unwrap();
+        fs::create_dir(dir.join("d")).unwrap();
+        for from in ["a", "d"] {
+            let cut = testing::NoReplace::failing(&[io::ErrorKind::BrokenPipe]);
+            let failed = rename(&cut, &dir.join(from), &dir.join("b"), true).await;
+            assert_matches!(
+                failed,
+                Err(RenameError::Vfs(VfsError::Io(e))) if e.kind() == io::ErrorKind::BrokenPipe,
+                "{from}"
+            );
+            assert_eq!(names(dir), ["a", "b", "d"], "{from}");
+            assert_eq!(fs::read_to_string(dir.join("b")).unwrap(), "b", "{from}");
+        }
+
+        let vfs = testing::NoReplace::default();
+        rename(&vfs, &dir.join("a"), &dir.join("b"), true)
+            .await
+            .unwrap();
+        assert_eq!(names(dir), ["b", "d"]);
+        assert_eq!(fs::read_to_string(dir.join("b")).unwrap(), "a");
+        rename(&vfs, &dir.join("d"), &dir.join("b"), true)
+            .await
+            .unwrap();
+        assert_eq!(names(dir), ["b"]);
+        assert!(dir.join("b").is_dir());
+    }
+
+    #[tokio::test]
+    async fn a_directory_does_not_go_aside() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        fs::write(dir.join("a"), "a").unwrap();
+        fs::create_dir(dir.join("d")).unwrap();
+        let refused = rename_aside(&LocalFs, &dir.join("a"), &dir.join("d")).await;
+        assert_matches!(refused, Err(Aside::Target(VfsError::AlreadyExists(..))));
+        assert_eq!(names(dir), ["a", "d"]);
+    }
+
+    #[tokio::test]
     async fn a_new_case_renames_the_entry_itself() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path();
@@ -185,6 +298,11 @@ mod tests {
         rename(&sftp, &c, &b, true).await.unwrap();
         assert_eq!(names(root.path()), ["b"]);
         assert_eq!(fs::read_to_string(root.path().join("b")).unwrap(), "a");
+        // As without posix-rename: `b` goes aside, and away once `a` has its name.
+        fs::write(root.path().join("a"), "new").unwrap();
+        rename_aside(&sftp, &a, &b).await.unwrap();
+        assert_eq!(names(root.path()), ["b"]);
+        assert_eq!(fs::read_to_string(root.path().join("b")).unwrap(), "new");
 
         if root.path().join("B").exists() {
             // The file system ignores case, and SFTP tells no inodes: `B` is `b` all the same.

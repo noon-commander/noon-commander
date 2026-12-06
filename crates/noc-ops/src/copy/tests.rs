@@ -1530,6 +1530,108 @@ async fn a_name_taken_before_a_move_renames_to_it_asks() {
 }
 
 #[tokio::test]
+async fn a_move_across_file_systems_keeps_what_it_replaces_until_the_copy_takes_its_place() {
+    // As over SFTP: a rename across file systems fails as if the name were taken. A failed
+    // rename names the source, a failed copy the target.
+    let (crossing, cut) = (io::ErrorKind::CrossesDevices, io::ErrorKind::BrokenPipe);
+    for (fail, there, failed) in [
+        (vec![crossing], "new", None),
+        (vec![crossing, cut], "old", Some("dst/a")),
+        (vec![cut], "old", Some("src/a")),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (src, dst) = both_sides(root.path(), &[("a", "new", "old")]);
+        let failed: Vec<_> = failed
+            .map(|path| report(&root.path().join(path)))
+            .into_iter()
+            .collect();
+        let script = Script {
+            failures: &[Decision::Skip],
+            conflicts: &[Conflict::once(Choice::Overwrite)],
+            ..Script::default()
+        };
+        let vfs = testing::NoReplace::failing(&fail);
+        let (_, seen) = run_move(&vfs, vec![src.join("a")], dst.clone(), script).await;
+        assert_eq!(seen.exists.len(), 1, "the copy asks no more: {fail:?}");
+        assert_eq!(seen.failed, failed, "{fail:?}");
+        assert_eq!(
+            fs::read_to_string(dst.join("a")).unwrap(),
+            there,
+            "{fail:?}"
+        );
+        assert_eq!(src.join("a").exists(), there == "old", "{fail:?}");
+        assert_eq!(leftovers(&dst), Vec::<PathBuf>::new(), "{fail:?}");
+    }
+}
+
+#[tokio::test]
+async fn without_posix_rename_what_a_copy_replaces_stays_until_the_copy_takes_its_place() {
+    for cut in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let (src, dst) = both_sides(root.path(), &[("file", "new", "old")]);
+        symlink("new", src.join("link")).unwrap();
+        symlink("old", dst.join("link")).unwrap();
+        let fail = if cut {
+            vec![io::ErrorKind::BrokenPipe; 2]
+        } else {
+            Vec::new()
+        };
+        let script = Script {
+            failures: &[Decision::Skip; 2],
+            conflicts: &[all(Choice::Overwrite)],
+            ..Script::default()
+        };
+        let vfs = testing::NoReplace::failing(&fail);
+        let sources = vec![src.join("file"), src.join("link")];
+        let (_, seen) = run_script((&LocalFs, sources), (&vfs, dst.clone()), BOTH, script).await;
+        let there = if cut { "old" } else { "new" };
+        let steps = if cut {
+            vec![Step::Rename; 2]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(seen.steps, steps, "cut: {cut}");
+        assert_eq!(fs::read_to_string(dst.join("file")).unwrap(), there);
+        assert_eq!(fs::read_link(dst.join("link")).unwrap(), Path::new(there));
+        assert_eq!(leftovers(&dst), Vec::<PathBuf>::new(), "cut: {cut}");
+    }
+}
+
+#[tokio::test]
+async fn a_link_a_direct_copy_would_replace_stays_if_the_source_cannot_be_read() {
+    let root = tempfile::tempdir().unwrap();
+    let (src, dst) = both_sides(root.path(), &[("file", "new", "")]);
+    symlink("elsewhere", dst.join("file")).unwrap();
+    fs::set_permissions(src.join("file"), fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(src.join("file")).is_ok() {
+        // Root reads it anyway.
+        return;
+    }
+    let script = Script {
+        failures: &[Decision::Skip],
+        conflicts: &[Conflict::once(Choice::Overwrite)],
+        ..Script::default()
+    };
+    let options = CopyOptions {
+        atomic: false,
+        ..BOTH
+    };
+    let sources = vec![src.join("file")];
+    let (_, seen) = run_script(
+        (&LocalFs, sources),
+        (&LocalFs, dst.clone()),
+        options,
+        script,
+    )
+    .await;
+    assert_eq!(seen.steps, [Step::Read]);
+    assert_eq!(
+        fs::read_link(dst.join("file")).unwrap(),
+        Path::new("elsewhere")
+    );
+}
+
+#[tokio::test]
 async fn a_retry_after_a_lost_connection_replaces_what_the_failed_copy_left() {
     for atomic in [false, true] {
         let root = tempfile::tempdir().unwrap();

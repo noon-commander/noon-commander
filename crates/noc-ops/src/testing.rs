@@ -1,7 +1,9 @@
 //! What the tests of jobs share.
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
@@ -50,6 +52,93 @@ impl Vfs for Racing {
             std::fs::write(to, "other").unwrap();
         }
         LocalFs.rename(from, to, replace).await
+    }
+    async fn read_link(&self, path: &PathBuf) -> Result<Vec<u8>, VfsError> {
+        LocalFs.read_link(path).await
+    }
+    async fn create_symlink(&self, target: &[u8], path: &PathBuf) -> Result<(), VfsError> {
+        LocalFs.create_symlink(target, path).await
+    }
+    async fn set_permissions(&self, path: &PathBuf, mode: u32) -> Result<(), VfsError> {
+        LocalFs.set_permissions(path, mode).await
+    }
+    async fn set_modified(&self, path: &PathBuf, time: SystemTime) -> Result<(), VfsError> {
+        LocalFs.set_modified(path, time).await
+    }
+    async fn open_file_range(
+        &self,
+        path: &PathBuf,
+        offset: u64,
+        length: u64,
+    ) -> Result<LocalReader, VfsError> {
+        LocalFs.open_file_range(path, offset, length).await
+    }
+    async fn create_file(&self, path: &PathBuf, replace: bool) -> Result<LocalWriter, VfsError> {
+        LocalFs.create_file(path, replace).await
+    }
+}
+
+/// The local file system as an SFTP server without `posix-rename`: a rename replaces nothing,
+/// and a taken name is [`VfsError::AlreadyExists`] whether or not it is to be replaced. Each
+/// rename right after one to a hidden name, which puts a target aside, fails with the next of
+/// `fail` while there are any, as across file systems or with the connection lost.
+#[derive(Debug, Default)]
+pub(crate) struct NoReplace {
+    fail: Mutex<Vec<io::ErrorKind>>,
+    aside: AtomicBool,
+}
+
+impl NoReplace {
+    pub(crate) fn failing(fail: &[io::ErrorKind]) -> Self {
+        Self {
+            fail: Mutex::new(fail.to_vec()),
+            aside: AtomicBool::new(false),
+        }
+    }
+}
+
+impl Vfs for NoReplace {
+    type Path = PathBuf;
+    type Reader = LocalReader;
+    type Writer = LocalWriter;
+
+    async fn list_dir(&self, path: &PathBuf) -> Result<Vec<DirEntry>, VfsError> {
+        LocalFs.list_dir(path).await
+    }
+    async fn metadata(&self, path: &PathBuf) -> Result<Metadata, VfsError> {
+        LocalFs.metadata(path).await
+    }
+    async fn symlink_metadata(&self, path: &PathBuf) -> Result<Metadata, VfsError> {
+        LocalFs.symlink_metadata(path).await
+    }
+    async fn space(&self, path: &PathBuf) -> Result<Option<Space>, VfsError> {
+        LocalFs.space(path).await
+    }
+    async fn canonicalize(&self, path: &PathBuf) -> Result<PathBuf, VfsError> {
+        LocalFs.canonicalize(path).await
+    }
+    async fn create_dir(&self, path: &PathBuf) -> Result<(), VfsError> {
+        LocalFs.create_dir(path).await
+    }
+    async fn remove_file(&self, path: &PathBuf) -> Result<(), VfsError> {
+        LocalFs.remove_file(path).await
+    }
+    async fn remove_dir(&self, path: &PathBuf) -> Result<(), VfsError> {
+        LocalFs.remove_dir(path).await
+    }
+    async fn rename(&self, from: &PathBuf, to: &PathBuf, _replace: bool) -> Result<(), VfsError> {
+        if std::fs::symlink_metadata(to).is_ok() {
+            return Err(VfsError::AlreadyExists(to.display().to_string(), None));
+        }
+        if self.aside.swap(false, Ordering::Relaxed) {
+            let mut fail = self.fail.lock().unwrap();
+            if !fail.is_empty() {
+                return Err(VfsError::Io(fail.remove(0).into()));
+            }
+        }
+        let hidden = to.to_string_lossy().contains(".noc-");
+        self.aside.store(hidden, Ordering::Relaxed);
+        LocalFs.rename(from, to, false).await
     }
     async fn read_link(&self, path: &PathBuf) -> Result<Vec<u8>, VfsError> {
         LocalFs.read_link(path).await

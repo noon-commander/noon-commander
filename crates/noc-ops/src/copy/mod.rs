@@ -9,6 +9,7 @@ use crate::free_name::{free_name, numbered};
 use crate::job::{
     Choice, Conflict, Decision, Event, Outcome, Progress, Reporter, Rest, Step, Tally, file_size,
 };
+use crate::rename::{Aside, rename_aside};
 use crate::spelling::spelled_otherwise;
 
 /// How to copy.
@@ -266,31 +267,25 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
                 },
                 Err(error) => return Err(self.at_target(&target, Step::Inspect, error)),
             };
-            let renaming = |error| self.at_source(source, Step::Rename, error);
-            let stop = match vfs.rename(source, &target, replace).await {
-                Ok(()) => None,
-                Err(error) if error.is_cross_device() => {
-                    let answered = Answered {
-                        target: target.clone(),
-                        replace,
-                    };
-                    return Ok(Renamed::Copy(Some(answered)));
-                }
+            let renamed = match vfs.rename(source, &target, replace).await {
                 // Taken since it was looked at, which asks about it.
                 Err(VfsError::AlreadyExists(..)) if !replace => continue,
-                // Without posix-rename the target goes first.
-                Err(VfsError::AlreadyExists(..)) => match vfs.remove_file(&target).await {
-                    Ok(()) => vfs.rename(source, &target, false).await.err().map(renaming),
-                    Err(error) => Some(self.at_target(&target, Step::Remove, error)),
-                },
-                Err(error) => Some(renaming(error)),
+                // Without posix-rename; or across file systems over SFTP, which tells that no
+                // better than a taken name.
+                Err(VfsError::AlreadyExists(..)) => rename_aside(vfs, source, &target).await,
+                renamed => renamed.map_err(Aside::Source),
             };
-            return match stop {
-                None => {
+            return match renamed {
+                Ok(()) => {
                     self.placed(source, &target);
                     Ok(Renamed::Done { dir })
                 }
-                Some(stop) => Err(stop),
+                Err(Aside::Source(error)) if error.is_cross_device() => {
+                    let answered = Answered { target, replace };
+                    Ok(Renamed::Copy(Some(answered)))
+                }
+                Err(Aside::Source(error)) => Err(self.at_source(source, Step::Rename, error)),
+                Err(Aside::Target(error)) => Err(self.at_target(&target, Step::Rename, error)),
             };
         }
     }
@@ -1073,22 +1068,18 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
     }
 
     /// Copies a symlink, as a symlink; where it went, or `None` if the name is taken and stays.
+    /// What it replaces stays until the link is read, and if the copy is atomic until a link
+    /// made under a temporary name takes its place.
     async fn copy_link(
         &mut self,
         item: &Item<A::Path>,
         target: &B::Path,
     ) -> Result<Option<B::Path>, Stop<L>> {
+        let to = self.to.vfs;
         let mut target = target.clone();
         let plan = self.plan(item, &mut target).await?;
-        match plan {
-            Plan::New => {}
-            Plan::Skip => return Ok(None),
-            Plan::Replace(_) => self
-                .to
-                .vfs
-                .remove_file(&target)
-                .await
-                .map_err(|error| self.at_target(&target, Step::Remove, error))?,
+        if matches!(plan, Plan::Skip) {
+            return Ok(None);
         }
         let link = self
             .from
@@ -1096,12 +1087,49 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             .read_link(&item.source)
             .await
             .map_err(|error| self.at_source(&item.source, Step::Read, error))?;
-        self.to
-            .vfs
-            .create_symlink(&link, &target)
+        match plan {
+            Plan::Replace(_) if self.options.atomic => {
+                return self.link_over(item, &link, target).await;
+            }
+            Plan::Replace(_) => to
+                .remove_file(&target)
+                .await
+                .map_err(|error| self.at_target(&target, Step::Remove, error))?,
+            Plan::New | Plan::Skip => {}
+        }
+        to.create_symlink(&link, &target)
             .await
             .map_err(|error| self.at_target(&target, Step::Create, error))?;
         Ok(Some(target))
+    }
+
+    /// Makes a symlink to `link` under a temporary name beside `target`, and renames it over
+    /// what is there, as [`Self::rename_over`] does a file; where it went, or `None` if skipped.
+    async fn link_over(
+        &mut self,
+        item: &Item<A::Path>,
+        link: &[u8],
+        target: B::Path,
+    ) -> Result<Option<B::Path>, Stop<L>> {
+        let to = self.to.vfs;
+        let (Some(dir), Some(name)) = (target.parent(), target.name()) else {
+            let error = VfsError::Io(io::ErrorKind::InvalidInput.into());
+            return Err(self.at_target(&target, Step::Create, error));
+        };
+        let temporary = loop {
+            let temporary = dir.join_name(&temporary_name(name));
+            match to.create_symlink(link, &temporary).await {
+                Ok(()) => break temporary,
+                Err(VfsError::AlreadyExists(..)) => {}
+                Err(error) => return Err(self.at_target(&target, Step::Create, error)),
+            }
+        };
+        let result = self.rename_over(item, &temporary, target, true).await;
+        if !matches!(result, Ok(Some(_))) {
+            // A link left over holds no data, and an error here would hide the first.
+            let _ = to.remove_file(&temporary).await;
+        }
+        result
     }
 
     /// Copies a file to `target`, through a temporary name if the copy is atomic; where it
@@ -1122,9 +1150,17 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             }
         }
         let plan = self.plan(item, &mut target).await?;
+        if matches!(plan, Plan::Skip) {
+            return Ok(None);
+        }
+        let mut reader = self
+            .from
+            .vfs
+            .open_file(&item.source)
+            .await
+            .map_err(|error| self.at_source(&item.source, Step::Read, error))?;
         let replace = match plan {
-            Plan::New => false,
-            Plan::Skip => return Ok(None),
+            Plan::New | Plan::Skip => false,
             // Written directly, a file would go through a symlink to whatever it points to.
             Plan::Replace(FileKind::Symlink) if !self.options.atomic => {
                 to.remove_file(&target)
@@ -1134,12 +1170,6 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             }
             Plan::Replace(_) => true,
         };
-        let mut reader = self
-            .from
-            .vfs
-            .open_file(&item.source)
-            .await
-            .map_err(|error| self.at_source(&item.source, Step::Read, error))?;
         let (writer, written) = self.create(&target, replace).await?;
         let result = self
             .transfer(item, &mut reader, writer, (&written, &target))
@@ -1160,7 +1190,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
     /// Gives the copy of `item` written at `written` its name `target`, replacing what is
     /// there if `replace`; where it went, or `None` if it is skipped. A name taken since it was
     /// looked at is asked about, the copy kept. Servers without `posix-rename` refuse to
-    /// rename over a file, so then the target goes first.
+    /// rename over a file, so then the target goes aside until the copy has its name.
     async fn rename_over(
         &mut self,
         item: &Item<A::Path>,
@@ -1183,12 +1213,9 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                 Err(error) => return Err(self.at_target(&target, Step::Rename, error)),
             }
         }
-        if let Err(error) = to.remove_file(&target).await {
-            return Err(self.at_target(&target, Step::Remove, error));
-        }
-        match to.rename(written, &target, false).await {
+        match rename_aside(to, written, &target).await {
             Ok(()) => Ok(Some(target)),
-            Err(error) => Err(self.at_target(&target, Step::Rename, error)),
+            Err(error) => Err(self.at_target(&target, Step::Rename, error.into())),
         }
     }
 
@@ -1337,8 +1364,9 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
     }
 }
 
-/// A hidden name for writing a copy of `name` before it gets its real one.
-fn temporary_name(name: &[u8]) -> Vec<u8> {
+/// A hidden name for writing a copy of `name` before it gets its real one, or for putting
+/// aside what has that name.
+pub(crate) fn temporary_name(name: &[u8]) -> Vec<u8> {
     let number = TEMPORARY.fetch_add(1, Ordering::Relaxed);
     let suffix = format!(".noc-{}-{number}", std::process::id());
     // Long names would leave no room for the suffix in a file system's limit of 255 bytes.

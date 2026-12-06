@@ -235,6 +235,53 @@ fn ctrl_d_lists_the_matches_and_typing_filters_them() {
 }
 
 #[test]
+fn ctrl_d_in_the_list_lists_what_was_typed_again_and_the_list_stays_meanwhile() {
+    let mut app = loaded();
+    app.handle(action(Action::GoToDir));
+    type_text(&mut app, "left/p");
+    let (generation, ..) = names_request(&keys(&mut app, &["tab"]));
+    app.names(
+        generation,
+        Ok(names_of(&[("plum", true), ("pear", true)])),
+        &[],
+    );
+    assert_eq!(field(&app), "left/pear/|");
+    // Ctrl+d puts back what was typed and lists its directory again, not the one chosen; the
+    // list stays until the names come, so that it does not blink.
+    let (generation, dir, ..) = names_request(&keys(&mut app, &["ctrl-d"]));
+    assert_eq!(dir, local("/srv/left"));
+    assert_eq!(field(&app), "left/p|");
+    assert_eq!(app.context(), Context::Completion);
+    assert!(screen_of(&mut app, 20).contains("plum/"));
+    let three = names_of(&[("plum", true), ("pear", true), ("peach", true)]);
+    app.names(generation, Ok(three), &[]);
+    assert!(screen_of(&mut app, 20).contains("peach/"));
+    assert_eq!(field(&app), "left/p|", "none put in");
+    // Moved in it meanwhile, it stays, and its next edit filters the names that came.
+    let (generation, ..) = names_request(&keys(&mut app, &["ctrl-d"]));
+    keys(&mut app, &["down"]);
+    assert_eq!(field(&app), "left/peach/|");
+    let four = names_of(&[
+        ("plum", true),
+        ("pear", true),
+        ("peach", true),
+        ("pea", true),
+    ]);
+    app.names(generation, Ok(four), &[]);
+    assert_eq!(field(&app), "left/peach/|");
+    assert_eq!(app.context(), Context::Completion);
+    assert!(keys(&mut app, &["backspace", "backspace", "backspace"]).is_empty());
+    assert_eq!(field(&app), "left/pea|");
+    let text = screen_of(&mut app, 20);
+    assert!(text.contains("pea/") && !text.contains("plum/"), "{text}");
+    // Nothing matching now closes it.
+    let (generation, ..) = names_request(&keys(&mut app, &["ctrl-d"]));
+    app.names(generation, Ok(names_of(&[("apple", true)])), &[]);
+    assert!(app.completion.is_none());
+    assert_eq!(field(&app), "left/pea|");
+}
+
+#[test]
 fn right_on_what_is_no_directory_closes_the_list_and_moves_the_cursor() {
     let mut app = loaded();
     app.handle(action(Action::GoToDir));
@@ -326,6 +373,14 @@ fn typing_on_the_command_line_filters_the_list_in_its_word() {
     assert!(keys(&mut app, &["b"]).is_empty());
     let text = screen_of(&mut app, 20);
     assert!(text.contains("bravo") && !text.contains("alpha"), "{text}");
+    // Ctrl+d in it puts back what was typed and lists it again, the list staying meanwhile.
+    keys(&mut app, &["down"]);
+    assert_eq!(line_text(&app), "cat beta|");
+    let (generation, ..) = names_request(&keys(&mut app, &["ctrl-d"]));
+    assert_eq!(line_text(&app), "cat b|");
+    assert_eq!(app.context(), Context::CommandCompletion);
+    app.names(generation, Ok(entries.clone()), &[]);
+    assert_eq!(app.context(), Context::CommandCompletion);
     keys(&mut app, &["r", "tab"]);
     assert_eq!(line_text(&app), "cat bravo|", "the only one, kept");
     assert_eq!(app.context(), Context::CommandLine);

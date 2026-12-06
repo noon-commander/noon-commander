@@ -1,6 +1,6 @@
 # 0125. The list of completions filters as it is typed
 
-- Status: Accepted
+- Status: Accepted; amended by [ADR 0127](0127-tab-goes-round-a-combo-box-and-ctrl-d-lists-in-place.md): Ctrl+d in the list lists what was typed again, the list staying
 - Date: 2026-12-05
 - Amends: [ADR 0022](0022-vim-modes.md)
 

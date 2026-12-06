@@ -325,7 +325,8 @@ impl Choices {
     /// Down and Up put the next match in and the one before, and the page keys as many on as
     /// the list shows, round through what was typed; Tab as Down, but it keeps the only match;
     /// Ctrl+y keeps the match, or the first where none is chosen, Enter what is in the field,
-    /// the match or what was typed, and Ctrl+e puts back what was typed.
+    /// the match or what was typed, and Ctrl+e puts back what was typed; Ctrl+d puts it back
+    /// too, but the list stays, for it to be listed again.
     pub(crate) fn handle(&mut self, action: Action) -> ChoicesEvent {
         self.rows.follow();
         let page = self.rows.shown();
@@ -338,6 +339,7 @@ impl Choices {
             Action::Up => self.moved(false, 1),
             Action::PageDown => self.moved(true, page),
             Action::PageUp => self.moved(false, page),
+            Action::ListCompletions => None,
             Action::AcceptCompletion => {
                 self.chosen = self.chosen.or(Some(0));
                 return self.show(true);

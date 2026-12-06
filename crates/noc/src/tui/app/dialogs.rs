@@ -31,6 +31,10 @@ impl App {
             return effects;
         }
         if self.choose(Completes::Field, input) {
+            // Ctrl+d put back what was typed, which it lists again, the list staying meanwhile.
+            if input == Resolved::Action(Action::ListCompletions) {
+                return self.complete(Pick::None, None);
+            }
             return Vec::new();
         }
         if let Some(pick) = pick_of(input) {

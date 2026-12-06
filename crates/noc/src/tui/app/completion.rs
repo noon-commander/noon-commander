@@ -150,7 +150,9 @@ impl App {
 
     /// Starts `completing` under a new generation, which it returns for the listing of its
     /// names; or, after an edit that leaves the directory as `old` had it, with the names of
-    /// `old`, which it filters at once or still waits for, with no listing.
+    /// `old`, which it filters at once or still waits for, with no listing. The list that shows
+    /// for the same directory, as Ctrl+d lists it again, stays until the names come, so that it
+    /// does not blink.
     fn begin(&mut self, completing: Completing, old: Option<Completing>) -> Option<u64> {
         if let Some(old) = old.filter(|old| old.keep == completing.keep) {
             self.completion = Some(Completing {
@@ -161,9 +163,15 @@ impl App {
             self.offer();
             return None;
         }
+        let shown = self
+            .completion
+            .take()
+            .filter(|now| now.target == completing.target && now.keep == completing.keep)
+            .and_then(|now| now.choices);
         self.completions += 1;
         self.completion = Some(Completing {
             generation: self.completions,
+            choices: shown,
             ..completing
         });
         Some(self.completions)
@@ -268,7 +276,10 @@ impl App {
         if completing.generation != generation || completing.names.is_some() {
             return;
         }
-        if self.before_cursor(completing.target) != Some(completing.before.as_str()) {
+        // A list that stayed while it was listed again keeps what was chosen in it meanwhile,
+        // and its next edit filters these names.
+        let moved = self.before_cursor(completing.target) != Some(completing.before.as_str());
+        if moved && completing.choices.is_none() {
             self.completion = None;
             return;
         }
@@ -289,7 +300,9 @@ impl App {
         if let Some(completing) = &mut self.completion {
             completing.names = Some(candidates);
         }
-        self.offer();
+        if !moved {
+            self.offer();
+        }
     }
 
     /// Matches the names listed against the part typed: one goes in the field; of several, the
@@ -306,7 +319,10 @@ impl App {
         let (target, quote, pick) = (completing.target, completing.quote, completing.pick);
         let keep = completing.keep.clone();
         let text = match complete::complete(&completing.prefix, names, hidden) {
-            Outcome::Nothing => None,
+            Outcome::Nothing => {
+                completing.choices = None;
+                None
+            }
             Outcome::One(candidate) if pick != Pick::None => Some(candidate.typed(quote)),
             Outcome::One(candidate) => {
                 completing.choices = Some(Choices::new(vec![candidate], quote, None));

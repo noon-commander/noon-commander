@@ -1094,6 +1094,8 @@ pub(crate) fn describe(context: Context, action: Action) -> Option<String> {
         (Context::Dialog | Context::DialogInput, Action::Cancel) => fl!("help-dialog-cancel"),
         (Context::ComboBox, Action::Home) => fl!("help-first-row"),
         (Context::ComboBox, Action::End) => fl!("help-last-row"),
+        (Context::ComboBox, Action::NextField) => fl!("help-combo-box-next"),
+        (Context::ComboBox, Action::PrevField) => fl!("help-combo-box-prev"),
         (Context::ComboBox, Action::Confirm) => fl!("help-combo-box-take"),
         (Context::ComboBox, Action::Cancel) => fl!("help-combo-box-close"),
         (Context::Jump, Action::Confirm) => fl!("help-jump-go"),
@@ -1607,6 +1609,8 @@ mod tests {
         assert!(has("Ctrl+d, Ctrl+Space", &fl!("help-complete-list")));
         assert!(has("Ctrl+y", &fl!("help-complete-take")));
         assert!(has("Enter, Ctrl+m", &fl!("help-complete-keep")));
+        assert!(has("Tab, Ctrl+i", &fl!("help-combo-box-next")));
+        assert!(has("Shift+Tab", &fl!("help-combo-box-prev")));
         assert!(has("Ctrl+e, Esc, Ctrl+[", &fl!("help-complete-close")));
         assert!(has("/", &fl!("help-list-filter")));
         // One key, three meanings, by mode and context.

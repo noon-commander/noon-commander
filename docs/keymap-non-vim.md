@@ -162,6 +162,7 @@ The panels group keys of noc's own under a first key, as vim groups its own unde
 
 | Keys | Action | From | Vim-style keys | Without kitty | Why |
 | ---- | ------ | ---- | -------------- | ------------- | --- |
+| Tab<br>Ctrl+i<br>Shift+Tab | `next_field`<br>`next_field`<br>`prev_field` | noc | j, Ctrl+n; k, Ctrl+p (vim), but not round | Same | One row on or back, round, as in the list of completions ([ADR 0127](adr/0127-tab-goes-round-a-combo-box-and-ctrl-d-lists-in-place.md)). vim's Tab is Ctrl+i, which goes forward through the jump list, which a list has not. |
 | Space | `confirm` | noc | Enter (vim) | Same | Take the choice under the cursor and close the list, as Enter does: Space opened it on the box, so Space again takes what it shows, as the space bar does in the lists of macOS and of browsers ([ADR 0057](adr/0057-combo-boxes.md)). vim's Space goes right, which a list has not. |
 | q<br>F10 | `cancel` | less, ranger, mc | Esc, Ctrl+c (vim); q (less, ranger) | Same | Close the list with the choice it had, as in `dialog`; the dialog stays. |
 | Alt and a letter | — | Far, mc | — | Esc and a quick letter arrive as Alt and the letter too, and take its choice rather than close the list | Take the choice whose letter is highlighted in the list, as the letters of dialogs act on their elements ([ADR 0033](adr/0033-letters-in-dialogs.md)); other Alt keys do nothing. Not in the preset: `Context::alt_letters_are_hotkeys` asks for it. |

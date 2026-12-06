@@ -443,6 +443,15 @@ fn the_help_shows_tab_where_it_does_what_it_does() {
 }
 
 #[test]
+fn tab_and_shift_tab_go_round_the_list_of_a_combo_box() {
+    let list = (Mode::Normal, Context::ComboBox);
+    assert_eq!(
+        typed(list, &["tab", "ctrl-i", "backtab"]),
+        actions(&[Action::NextField, Action::NextField, Action::PrevField])
+    );
+}
+
+#[test]
 fn the_list_of_completions_is_vims_pop_up_menu_and_passes_other_keys_to_the_field() {
     let list = (Mode::Insert, Context::Completion);
     assert_eq!(
@@ -472,10 +481,10 @@ fn the_list_of_completions_is_vims_pop_up_menu_and_passes_other_keys_to_the_fiel
             Action::CancelCompletion
         ])
     );
-    // The path field's keys, which close the list.
+    // The path field's keys, which close the list; Ctrl+d lists the matches again.
     assert_eq!(
-        typed(list, &["ctrl-c", "f10"]),
-        actions(&[Action::Cancel; 2])
+        typed(list, &["ctrl-c", "f10", "ctrl-d"]),
+        actions(&[Action::Cancel, Action::Cancel, Action::ListCompletions])
     );
     // Over the command line, the list's keys, then the line's.
     let line = (Mode::Insert, Context::CommandCompletion);

@@ -119,9 +119,9 @@ impl ComboBox {
     }
 
     /// Takes a key, typed with `extra`, while the list is open: Up and Down move its cursor as
-    /// many rows as the count says, the page keys a page, Home and End to the first row and the
-    /// last, or to the row a count gives; Enter takes the row and closes the list, and Esc
-    /// closes it as it was. It is modal: other keys do nothing.
+    /// many rows as the count says, Tab and Shift+Tab too but round, the page keys a page, Home
+    /// and End to the first row and the last, or to the row a count gives; Enter takes the row
+    /// and closes the list, and Esc closes it as it was. It is modal: other keys do nothing.
     pub(crate) fn handle(&mut self, action: Action, extra: Extra) -> ComboEvent {
         let len = self.items.len();
         let Some(list) = &mut self.list else {
@@ -129,6 +129,8 @@ impl ComboBox {
         };
         let bottom = len.saturating_sub(1);
         let times = extra.times();
+        // Round the rows: going back `times` rows is going on the rest of a lap.
+        let (on, back) = (times % len.max(1), len - times % len.max(1));
         let cursor = &mut list.cursor;
         // The row a count gives, from 1, or `or` without one.
         let counted = |or: usize| {
@@ -140,6 +142,8 @@ impl ComboBox {
         match action {
             Action::Up => *cursor = cursor.saturating_sub(times),
             Action::Down => *cursor = cursor.saturating_add(times).min(bottom),
+            Action::NextField => *cursor = (*cursor + on) % len.max(1),
+            Action::PrevField => *cursor = (*cursor + back) % len.max(1),
             Action::PageUp | Action::PageDown => {
                 list.rows.page(action == Action::PageDown, times, cursor);
             }
@@ -414,10 +418,27 @@ mod tests {
         );
         combo.open();
         key(&mut combo, Action::End);
-        key(&mut combo, Action::NextField);
+        key(&mut combo, Action::Left);
         assert!(combo.is_open(), "other keys do nothing");
         assert_eq!(key(&mut combo, Action::Cancel), ComboEvent::Closed);
         assert_eq!(combo.chosen(), 1, "Esc keeps the choice");
+    }
+
+    #[test]
+    fn tab_and_shift_tab_go_round_the_list() {
+        let mut combo = algorithms();
+        combo.open();
+        key(&mut combo, Action::PrevField);
+        assert_eq!(key(&mut combo, Action::Confirm), ComboEvent::Chosen(4));
+        combo.open();
+        key(&mut combo, Action::NextField);
+        assert_eq!(key(&mut combo, Action::Confirm), ComboEvent::Chosen(0));
+        combo.open();
+        counted(&mut combo, Action::NextField, 7);
+        assert_eq!(key(&mut combo, Action::Confirm), ComboEvent::Chosen(2));
+        combo.open();
+        counted(&mut combo, Action::PrevField, 8);
+        assert_eq!(key(&mut combo, Action::Confirm), ComboEvent::Chosen(4));
     }
 
     #[test]

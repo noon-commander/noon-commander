@@ -605,7 +605,7 @@ A text field for a path, in Go to directory, F5, F6, and F7, in Insert mode; it 
 | ----------- | ------ | :----: | --- | -- | --- | ---- | ------ |
 | Complete the path: one match goes in, or the first of several, which a list shows | `complete` | ⏳ | Tab<br>Ctrl+i | Alt+Tab | — | — | Tab |
 | Complete the path from the last match: one goes in, or the last of several, which a list shows | `complete_last` | ⏳ | Shift+Tab | — | — | — | — |
-| List the matches, putting none in; typing filters them | `list_completions` | ⏳ | Ctrl+d<br>Ctrl+Space | — | — | — | — |
+| List the matches, putting none in; typing filters them. In the list, put back what was typed and list them again | `list_completions` | ⏳ | Ctrl+d<br>Ctrl+Space | — | — | — | — |
 
 ## Fields that search (`search_input`, Insert and Normal mode)
 
@@ -628,7 +628,7 @@ A field that searches, while it has the focus: quick search, the filter of a lis
 
 ## Completion list (`completion`, Insert mode)
 
-Under a path field, or over the command line, after a Tab or a Shift+Tab that found several matches, or Ctrl+d, in Insert mode, as vim's command-line completion with defaults.vim's 'wildmenu' ([ADR 0125](adr/0125-the-list-of-completions-filters-as-it-is-typed.md)): the first match goes in with the Tab, on the command line the entry under the panel's cursor where it is one of them, the last with Shift+Tab, none with Ctrl+d, and each move puts the next one in the field at once, round through what was typed; the list shows as a column, as vim's pop-up menu ('wildoptions' pum) shows them, with its keys: Up and Down go through the matches, and Left and Right complete in the directory above and in the one chosen. Tab keeps the only match left. Case never counts, as with vim's 'fileignorecase' on macOS. Ctrl+y keeps the match, or the first where none is chosen, Enter what is in the field, the match or what was typed, and Ctrl+e and Esc put back what was typed, closing the list and staying in the field, in Insert mode. Keys it does not bind go to the field: its edits filter the list, with none chosen, and close it where nothing matches, or on the command line in another word; the others close it with the match in the field, and Ctrl+c closes the dialog or the command line, as in vim; Alt and a letter are the dialog's, as in the field. Over the command line the list falls back to `command_line`. ranger has no list: Tab and Shift+Tab put the next and the previous choice in the console's line.
+Under a path field, or over the command line, after a Tab or a Shift+Tab that found several matches, or Ctrl+d, in Insert mode, as vim's command-line completion with defaults.vim's 'wildmenu' ([ADR 0125](adr/0125-the-list-of-completions-filters-as-it-is-typed.md)): the first match goes in with the Tab, on the command line the entry under the panel's cursor where it is one of them, the last with Shift+Tab, none with Ctrl+d, and each move puts the next one in the field at once, round through what was typed; the list shows as a column, as vim's pop-up menu ('wildoptions' pum) shows them, with its keys: Up and Down go through the matches, and Left and Right complete in the directory above and in the one chosen. Tab keeps the only match left. Case never counts, as with vim's 'fileignorecase' on macOS. Ctrl+y keeps the match, or the first where none is chosen, Enter what is in the field, the match or what was typed, and Ctrl+e and Esc put back what was typed, closing the list and staying in the field, in Insert mode. Ctrl+d puts back what was typed too and lists its directory again, the list staying until the names come ([ADR 0127](adr/0127-tab-goes-round-a-combo-box-and-ctrl-d-lists-in-place.md)). Keys it does not bind go to the field: its edits filter the list, with none chosen, and close it where nothing matches, or on the command line in another word; the others close it with the match in the field, and Ctrl+c closes the dialog or the command line, as in vim; Alt and a letter are the dialog's, as in the field. Over the command line the list falls back to `command_line`. ranger has no list: Tab and Shift+Tab put the next and the previous choice in the console's line.
 
 | Description | Action | Status | noc | mc | far | yazi | ranger |
 | ----------- | ------ | :----: | --- | -- | --- | ---- | ------ |
@@ -646,12 +646,14 @@ Under a path field, or over the command line, after a Tab or a Shift+Tab that fo
 
 ## List of a combo box (`combo_box`, Normal mode)
 
-The list of the choices of a combo box, open under the box in a dialog, the search of a tree, or the Configuration dialog, after Space, Alt and the letter of the box, or a click on it, as Far's combo boxes open their list ([ADR 0057](adr/0057-combo-boxes.md)). It has the keys until it closes, as a menu: it falls back to `global` only, and the line of the mode says Combo box. Moving its cursor does not change the choice; Enter takes the row under it. A count moves as many rows, or to that row with g g and G. Alt and the letter of a choice takes it, where its choices have letters, as the algorithms of f # do; other Alt keys do nothing. mc has no combo box: its dialogs set one of a few choices with radio buttons. yazi and ranger ask their questions in their input boxes and console.
+The list of the choices of a combo box, open under the box in a dialog, the search of a tree, or the Configuration dialog, after Space, Alt and the letter of the box, or a click on it, as Far's combo boxes open their list ([ADR 0057](adr/0057-combo-boxes.md)). It has the keys until it closes, as a menu: it falls back to `global` only, and the line of the mode says Combo box. Moving its cursor does not change the choice; Enter takes the row under it. Tab and Shift+Tab move it round, from the last row to the first, as in the list of completions ([ADR 0127](adr/0127-tab-goes-round-a-combo-box-and-ctrl-d-lists-in-place.md)). A count moves as many rows, or to that row with g g and G. Alt and the letter of a choice takes it, where its choices have letters, as the algorithms of f # do; other Alt keys do nothing. mc has no combo box: its dialogs set one of a few choices with radio buttons. yazi and ranger ask their questions in their input boxes and console.
 
 | Description | Action | Status | noc | mc | far | yazi | ranger |
 | ----------- | ------ | :----: | --- | -- | --- | ---- | ------ |
 | One row up | `up` | ⏳ | k<br>Up<br>Ctrl+p | — | Up | — | — |
 | One row down | `down` | ⏳ | j<br>Down<br>Ctrl+n | — | Down | — | — |
+| One row down, from the last to the first | `next_field` | ⏳ | Tab<br>Ctrl+i | — | — | — | — |
+| One row up, from the first to the last | `prev_field` | ⏳ | Shift+Tab | — | — | — | — |
 | One page up | `page_up` | ⏳ | Ctrl+b<br>PgUp | — | PgUp | — | — |
 | One page down | `page_down` | ⏳ | Ctrl+f<br>PgDn | — | PgDn | — | — |
 | The first row; with a count, that row | `home` | ⏳ | g g<br>Home | — | Home | — | — |
@@ -867,7 +869,7 @@ F9 or g m; Shift+F9 or g M, on the command that ran from it last. It falls back 
 | One command of Normal mode, then Insert mode again | `normal_once` | ⏳ | Ctrl+o | — | — | — | — |
 | Complete the word before the cursor, as vim's :! does: the first as a command of $PATH, the others as files, escaped for the shell; on a host, files there | `complete` | ⏳ | Tab<br>Ctrl+i | Alt+Tab | — | — | Tab |
 | Complete the word before the cursor from the last match | `complete_last` | ⏳ | Shift+Tab | — | — | — | Shift+Tab |
-| List the matches of the word before the cursor, putting none in; typing filters them | `list_completions` | ⏳ | Ctrl+d<br>Ctrl+Space | — | Ctrl+Space | — | — |
+| List the matches of the word before the cursor, putting none in; typing filters them. In the list, put back what was typed and list them again | `list_completions` | ⏳ | Ctrl+d<br>Ctrl+Space | — | Ctrl+Space | — | — |
 | Run the command; after a \\ at the end of the line, a new line | `confirm` | ✅ | Enter<br>Ctrl+m | Enter | Enter | Enter | Enter<br>Ctrl+j |
 | Close the command line; after Ctrl+f, leave Insert mode for Normal mode, as in vim's window of the command line | `cancel` | ⏳ | Esc<br>Ctrl+[ | — | Esc | Esc Esc | Esc<br>Ctrl+g |
 | Close the command line, in any mode | `abort` | ⏳ | Ctrl+c<br>F10 | — | — | Ctrl+c | Ctrl+c |

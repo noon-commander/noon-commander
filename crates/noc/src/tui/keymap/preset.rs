@@ -599,8 +599,9 @@ pub(super) const PRESET: Preset = &[
     // left, and Ctrl+y the first where none is chosen. Enter keeps what is in the field, the
     // match chosen, as in vim's pop-up menu of Insert mode, or what was typed, and Esc puts back
     // what was typed, both closing the list and staying in the field.
-    // Other keys go to the field: its edits filter the list; the rest close it, and Ctrl+c
-    // closes the dialog or the command line, as in vim.
+    // Other keys go to the field: its edits filter the list, and Ctrl+d puts back what was
+    // typed and lists it again; the rest close it, and Ctrl+c closes the dialog or the command
+    // line, as in vim.
     (
         Mode::Insert,
         Context::Completion,
@@ -617,14 +618,17 @@ pub(super) const PRESET: Preset = &[
             (Action::CancelCompletion, &["ctrl-e", "esc", "ctrl-["]),
         ]),
     ),
-    // The open list of a combo box, as a menu: the keys of the lists move its cursor, Enter or
-    // Space takes the row, and Esc closes it with the choice it had (ADR 0057).
+    // The open list of a combo box, as a menu: the keys of the lists move its cursor, Tab and
+    // Shift+Tab round, as in the list of completions, Enter or Space takes the row, and Esc
+    // closes it with the choice it had (ADR 0057, ADR 0127).
     (
         Mode::Normal,
         Context::ComboBox,
         Bound::Keys(&[
             (Action::Up, &["k", "up", "ctrl-p"]),
             (Action::Down, &["j", "down", "ctrl-n"]),
+            (Action::NextField, &["tab", "ctrl-i"]),
+            (Action::PrevField, &["backtab"]),
             (Action::PageUp, &["ctrl-b", "pageup"]),
             (Action::PageDown, &["ctrl-f", "pagedown"]),
             (Action::Home, &["g g", "home"]),

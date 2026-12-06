@@ -60,6 +60,9 @@ impl App {
             return effects;
         }
         if self.choose(Completes::CommandLine, input) {
+            if input == Resolved::Action(Action::ListCompletions) {
+                return self.complete_command(Pick::None, None);
+            }
             return Vec::new();
         }
         if let Some(pick) = pick_of(input) {

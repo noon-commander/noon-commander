@@ -130,7 +130,7 @@ impl Decor {
     }
 
     /// The icon or the marker of an entry's kind; with icons, devicons' for a file it knows.
-    fn kind(self, entry: &DirEntry) -> char {
+    pub(crate) fn kind(self, entry: &DirEntry) -> char {
         let kinds = self.glyphs().kinds;
         match entry.metadata.kind {
             FileKind::Dir => kinds.dir,

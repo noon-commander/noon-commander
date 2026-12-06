@@ -450,9 +450,10 @@ impl App {
         let x = line
             .x
             .saturating_add(column)
+            .saturating_sub(choices.lead())
             .min(line.right().saturating_sub(width + side))
             .max(line.x + side);
-        // The names start under the word, their blanks around them.
+        // The names start under the word, their icons and blanks around them.
         let field = Rect::new(x - PAD, line.y, width + 2 * PAD, 1);
         // Above the first row of the line.
         let screen = frame.area();

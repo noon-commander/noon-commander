@@ -533,14 +533,19 @@ async fn names_to_complete_tell_directories_and_links_to_them() {
     std::fs::write(tmp.path().join("file"), "").unwrap();
     std::os::unix::fs::symlink("dir", tmp.path().join("link")).unwrap();
     let dir = Some(Location::Local(tmp.path().to_path_buf()));
-    let mut names = names_in(dir, None).await.unwrap();
-    names.sort();
+    let mut names: Vec<_> = names_in(dir, None)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|entry| (entry.name, entry.metadata.kind, entry.target_kind))
+        .collect();
+    names.sort_by(|one, other| one.0.cmp(&other.0));
     assert_eq!(
         names,
         [
-            (b"dir".to_vec(), true),
-            (b"file".to_vec(), false),
-            (b"link".to_vec(), true)
+            (b"dir".to_vec(), FileKind::Dir, None),
+            (b"file".to_vec(), FileKind::File, None),
+            (b"link".to_vec(), FileKind::Symlink, Some(FileKind::Dir))
         ]
     );
     let missing = Some(Location::Local(tmp.path().join("gone")));
@@ -645,15 +650,16 @@ fn commands_are_the_executable_files_of_path_each_once() {
     file(more.join("mytool"), 0o700);
     file(more.join("MyCase"), 0o100);
     std::fs::create_dir(bin.join("mydir")).unwrap();
+    std::fs::set_permissions(bin.join("mydir"), std::fs::Permissions::from_mode(0o755)).unwrap();
     std::os::unix::fs::symlink("mytool", bin.join("mylink")).unwrap();
     std::os::unix::fs::symlink("mynotes", bin.join("mynotelink")).unwrap();
     std::os::unix::fs::symlink("gone", bin.join("mygone")).unwrap();
     let names = |dirs: &[PathBuf], prefix: &str| -> Vec<String> {
         commands_in(dirs, prefix, false)
             .into_iter()
-            .map(|(name, dir)| {
-                assert!(!dir);
-                String::from_utf8(name).unwrap()
+            .map(|entry| {
+                assert!(!entry.is_dir_like());
+                String::from_utf8(entry.name).unwrap()
             })
             .collect()
     };
@@ -669,15 +675,28 @@ fn commands_are_the_executable_files_of_path_each_once() {
         names(std::slice::from_ref(&bin), ""),
         ["mylink", "mytool", "other"]
     );
-    // A path to a program offers the directories too, as vim's `:!` does.
-    let with_dirs: Vec<(String, bool)> = commands_in(&[bin], "my", true)
+    // A path to a program offers the directories too, as vim's `:!` does; a link is one, in
+    // the mode of what it leads to, as the panels show it.
+    let with_dirs: Vec<_> = commands_in(&[bin], "my", true)
         .into_iter()
-        .map(|(name, dir)| (String::from_utf8(name).unwrap(), dir))
+        .map(|entry| {
+            let name = String::from_utf8(entry.name).unwrap();
+            let kinds = (entry.metadata.kind, entry.target_kind);
+            (name, kinds, entry.metadata.permissions)
+        })
         .collect();
-    let expected = [("mydir", true), ("mylink", false), ("mytool", false)];
+    let expected = [
+        ("mydir", (FileKind::Dir, None), Some(0o755)),
+        (
+            "mylink",
+            (FileKind::Symlink, Some(FileKind::File)),
+            Some(0o755),
+        ),
+        ("mytool", (FileKind::File, None), Some(0o755)),
+    ];
     assert_eq!(
         with_dirs,
-        expected.map(|(name, dir)| (name.to_owned(), dir))
+        expected.map(|(name, kinds, mode)| (name.to_owned(), kinds, mode))
     );
 }
 

@@ -786,10 +786,10 @@ fn names_request(effects: &[Effect]) -> (u64, Location, bool, bool) {
 }
 
 /// Entries as [`Done::Names`] has them.
-fn names_of(entries: &[(&str, bool)]) -> Vec<(Vec<u8>, bool)> {
+fn names_of(entries: &[(&str, bool)]) -> Vec<DirEntry> {
     entries
         .iter()
-        .map(|(name, dir)| (name.as_bytes().to_vec(), *dir))
+        .map(|&(name, is_dir)| if is_dir { dir(name) } else { file(name, 1) })
         .collect()
 }
 

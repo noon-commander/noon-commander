@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use noc_vfs::Location;
+use noc_vfs::{DirEntry, Location};
 
 use crate::tui::cd;
 use crate::tui::complete::{self, Candidate, Choices, Kind, Offer, Outcome, Quote};
@@ -267,7 +267,7 @@ impl App {
     pub(crate) fn names(
         &mut self,
         generation: u64,
-        entries: Result<Vec<(Vec<u8>, bool)>, String>,
+        entries: Result<Vec<DirEntry>, String>,
         hosts: &[String],
     ) {
         let Some(completing) = &self.completion else {
@@ -287,15 +287,17 @@ impl App {
             tracing::debug!(%reason, "cannot list names to complete");
             Vec::new()
         });
-        let mut candidates = complete::from_names(entries, completing.offer);
+        let mut candidates = complete::from_names(entries, completing.offer, self.decor);
         let aliases = match completing.hosts {
             FieldHosts::All => hosts,
             FieldHosts::Connected => &completing.connected[..],
             FieldHosts::None => &[],
         };
+        let server = self.decor.icons().then_some(self.theme.glyphs.hosts.idle);
         candidates.extend(aliases.iter().map(|alias| Candidate {
             name: alias.clone(),
             kind: Kind::Host,
+            icon: server,
         }));
         if let Some(completing) = &mut self.completion {
             completing.names = Some(candidates);

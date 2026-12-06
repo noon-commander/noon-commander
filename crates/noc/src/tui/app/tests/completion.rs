@@ -346,6 +346,30 @@ fn shift_tab_completes_from_the_last_match() {
 }
 
 #[test]
+fn with_icons_the_names_still_start_under_the_word_their_icons_before_it() {
+    let config = Config {
+        ui: UiConfig {
+            icons: true,
+            ..ui()
+        },
+        ..config()
+    };
+    let (mut app, effects) = App::new(Path::new("/srv"), Path::new("/home/me"), &config);
+    answer(&mut app, effects, &Listing::Dir(vec![dir("left")]));
+    app.handle(action(Action::Shell));
+    type_text(&mut app, "cat ");
+    let (generation, ..) = names_request(&keys(&mut app, &["ctrl-d"]));
+    let entries = names_of(&[("main.rs", false), ("src", true)]);
+    app.names(generation, Ok(entries.clone()), &[]);
+    let (word, line) = find(&mut app, "cat ");
+    for (entry, above) in entries.iter().zip([3, 2]) {
+        let icon = Decor::new(true).kind(entry);
+        let (at, row) = find(&mut app, &format!("{icon} {}", entry.display_name()));
+        assert_eq!((at + 2, row + above), (word + 4, line), "{icon}");
+    }
+}
+
+#[test]
 fn page_keys_go_as_far_as_the_list_shows() {
     let mut app = loaded();
     app.handle(action(Action::GoToDir));

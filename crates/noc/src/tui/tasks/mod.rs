@@ -229,11 +229,11 @@ pub(crate) enum Done {
     /// The hosts and volumes of `recent.toml`, of [`RecentChange::Load`], or why they could not
     /// be read.
     Recent(Result<Recent, String>),
-    /// The names of the [`Effect::ListNames`] `generation`: each with whether it is a
-    /// directory, or why there are none; and the aliases of the hosts.
+    /// The entries of the [`Effect::ListNames`] `generation`, or why there are none; and the
+    /// aliases of the hosts.
     Names {
         generation: u64,
-        entries: Result<Vec<(Vec<u8>, bool)>, String>,
+        entries: Result<Vec<DirEntry>, String>,
         hosts: Vec<String>,
     },
     /// What a tool said it is, after an [`Effect::Detect`].
@@ -1160,12 +1160,12 @@ impl Tasks {
     }
 }
 
-/// The names in `dir`, each with whether it is a directory, read through `host` if it is
-/// remote; nothing without a host to read it through.
+/// The entries of `dir`, read through `host` if it is remote; nothing without a host to read it
+/// through.
 async fn names_in(
     dir: Option<Location>,
     host: Option<HostHandle>,
-) -> Result<Vec<(Vec<u8>, bool)>, String> {
+) -> Result<Vec<DirEntry>, String> {
     let entries = match dir {
         Some(Location::Local(path)) => LocalFs.list_dir(&path).await,
         Some(Location::Remote { path, .. }) => {
@@ -1182,24 +1182,15 @@ async fn names_in(
         }
         None => return Ok(Vec::new()),
     };
-    entries
-        .map(|entries| {
-            entries
-                .into_iter()
-                .map(|entry| {
-                    let dir = entry.is_dir_like();
-                    (entry.name, dir)
-                })
-                .collect()
-        })
-        .map_err(|error| describe::vfs_error(&error))
+    entries.map_err(|error| describe::vfs_error(&error))
 }
 
 /// The commands in `dirs` whose names start with `prefix` regardless of case: the regular files,
 /// and links to them, with an execute bit, each name once; `with_dirs`, the directories too, as
 /// vim's `:!` offers them for a path. Directories that are not absolute, or cannot be read,
-/// hold none. Blocks.
-fn commands_in(dirs: &[PathBuf], prefix: &str, with_dirs: bool) -> Vec<(Vec<u8>, bool)> {
+/// hold none. As entries whose kind and mode are those of what a link leads to, a link marked as
+/// one. Blocks.
+fn commands_in(dirs: &[PathBuf], prefix: &str, with_dirs: bool) -> Vec<DirEntry> {
     let prefix = prefix.to_lowercase();
     let mut names = BTreeMap::new();
     for dir in dirs.iter().filter(|dir| dir.is_absolute()) {
@@ -1222,14 +1213,28 @@ fn commands_in(dirs: &[PathBuf], prefix: &str, with_dirs: bool) -> Vec<(Vec<u8>,
             let runs = metadata.is_file() && metadata.permissions().mode() & 0o111 != 0;
             let dir = with_dirs && metadata.is_dir();
             if runs || dir {
-                names.insert(name.to_owned(), dir);
+                let kind = if dir { FileKind::Dir } else { FileKind::File };
+                let link = entry.file_type().is_ok_and(|kind| kind.is_symlink());
+                let metadata = Metadata {
+                    kind: if link { FileKind::Symlink } else { kind },
+                    size: None,
+                    permissions: Some(metadata.permissions().mode() & 0o7777),
+                    modified: None,
+                    uid: None,
+                    gid: None,
+                    inode: None,
+                };
+                let entry = DirEntry {
+                    name: name.as_bytes().to_vec(),
+                    metadata,
+                    target_kind: link.then_some(kind),
+                    link_target: None,
+                };
+                names.insert(name.to_owned(), entry);
             }
         }
     }
-    names
-        .into_iter()
-        .map(|(name, dir)| (name.into_bytes(), dir))
-        .collect()
+    names.into_values().collect()
 }
 
 /// Starts the task that adds directories to zoxide, one after another, so that no two zoxide

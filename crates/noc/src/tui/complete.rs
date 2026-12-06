@@ -8,10 +8,13 @@
 //! cursor first where it is one of several (ADR 0124).
 
 use noc_scroll::scrollbar::Bar;
+use noc_vfs::DirEntry;
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
+use ratatui::text::Span;
 
 use super::cells::{self, Align};
+use super::decor::Decor;
 use super::keymap::Action;
 use super::mouse::{Pointer, Press};
 use super::pop_up_list::PopUpList;
@@ -20,6 +23,8 @@ use super::window::Colors;
 
 /// What sh reads as more than a character of a name, which a backslash goes before.
 const SHELL_SPECIAL: &str = " \t\\'\"$`&;|<>()*?[]#!{}";
+/// Cells of an icon and the blank after it, in front of a name in the list.
+const ICON_CELLS: usize = 2;
 
 /// What a field takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,11 +44,13 @@ pub(crate) enum Quote {
     Shell,
 }
 
-/// A name that completes the text, and what goes after it.
+/// A name that completes the text, what goes after it, and with `ui.icons` the icon in front of
+/// it in the list, as the panels have it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Candidate {
     pub(crate) name: String,
     pub(crate) kind: Kind,
+    pub(crate) icon: Option<char>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -260,23 +267,29 @@ pub(crate) fn complete(prefix: &str, candidates: &[Candidate], hidden: bool) -> 
     }
 }
 
-/// Names from a directory listing, as candidates: those that a field can hold, of what it
-/// takes. Names that are not UTF-8 or hold control characters cannot be typed, so they are left
-/// out.
+/// Entries of a directory listing, as candidates: those that a field can hold, of what it
+/// takes, with the icons of `decor`'s, where it has icons. Names that are not UTF-8 or hold
+/// control characters cannot be typed, so they are left out.
 pub(crate) fn from_names(
-    entries: impl IntoIterator<Item = (Vec<u8>, bool)>,
+    entries: impl IntoIterator<Item = DirEntry>,
     offer: Offer,
+    decor: Decor,
 ) -> Vec<Candidate> {
     entries
         .into_iter()
-        .filter(|(_, dir)| *dir || offer == Offer::Any)
-        .filter_map(|(name, dir)| {
-            let name = String::from_utf8(name).ok()?;
+        .filter(|entry| offer == Offer::Any || entry.is_dir_like())
+        .filter_map(|entry| {
+            let kind = if entry.is_dir_like() {
+                Kind::Dir
+            } else {
+                Kind::File
+            };
+            let icon = decor.icons().then(|| decor.kind(&entry));
+            let name = String::from_utf8(entry.name).ok()?;
             if name.chars().any(char::is_control) || name == "." || name == ".." {
                 return None;
             }
-            let kind = if dir { Kind::Dir } else { Kind::File };
-            Some(Candidate { name, kind })
+            Some(Candidate { name, kind, icon })
         })
         .collect()
 }
@@ -406,10 +419,20 @@ impl Choices {
         Some(self.show(close))
     }
 
-    /// The widest row, in cells.
+    /// The widest row, in cells, its icon too.
     pub(crate) fn width(&self) -> u16 {
-        let widest = self.items.iter().map(|item| row_text(item).1).max();
+        let widest = self
+            .items
+            .iter()
+            .map(|item| icon_cells(item) + row_text(item).1)
+            .max();
         u16::try_from(widest.unwrap_or(0)).unwrap_or(u16::MAX)
+    }
+
+    /// The cells in front of the names: their icons and a blank, or none.
+    pub(crate) fn lead(&self) -> u16 {
+        let lead = self.items.iter().map(icon_cells).max().unwrap_or(0);
+        u16::try_from(lead).unwrap_or(0)
     }
 
     /// Draws the list in a frame around `field`'s columns, under it, or above it where there is
@@ -427,18 +450,25 @@ impl Choices {
             width: field.width.saturating_add(2),
             ..field
         };
-        let row = |row: usize, width, style| {
+        let row = |row: usize, width: usize, style| {
             let Some(item) = self.items.get(row) else {
                 return Vec::new();
             };
+            // The icon toned down, as in the panels.
+            let mut spans: Vec<Span<'static>> = item
+                .icon
+                .map(|icon| Span::styled(format!("{icon} "), Theme::icon(style)))
+                .into_iter()
+                .collect();
             let styles = (style, theme.truncated_cursor);
-            cells::fit(
+            spans.extend(cells::fit(
                 &row_text(item).0,
-                width,
+                width.saturating_sub(icon_cells(item)),
                 Align::Left,
                 styles,
                 theme.glyphs.marks,
-            )
+            ));
+            spans
         };
         let place = (around, area);
         self.rows.render(
@@ -452,6 +482,10 @@ impl Choices {
     }
 }
 
+fn icon_cells(item: &Candidate) -> usize {
+    item.icon.map_or(0, |_| ICON_CELLS)
+}
+
 /// The row of `item` as the list shows it, safe for the terminal, and its width in cells.
 fn row_text(item: &Candidate) -> (String, usize) {
     let text = cells::sanitize(item.text().as_bytes());
@@ -461,9 +495,10 @@ fn row_text(item: &Candidate) -> (String, usize) {
 
 #[cfg(test)]
 mod tests {
+    use noc_vfs::{FileKind, Metadata};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
-    use ratatui::style::Style;
+    use ratatui::style::{Modifier, Style};
 
     use super::*;
 
@@ -471,6 +506,7 @@ mod tests {
         Candidate {
             name: name.to_owned(),
             kind: Kind::Dir,
+            icon: None,
         }
     }
 
@@ -478,6 +514,7 @@ mod tests {
         Candidate {
             name: name.to_owned(),
             kind: Kind::File,
+            icon: None,
         }
     }
 
@@ -485,6 +522,24 @@ mod tests {
         Candidate {
             name: name.to_owned(),
             kind: Kind::Host,
+            icon: None,
+        }
+    }
+
+    fn entry(name: &[u8], kind: FileKind, mode: u32, target_kind: Option<FileKind>) -> DirEntry {
+        DirEntry {
+            name: name.to_vec(),
+            metadata: Metadata {
+                kind,
+                size: None,
+                permissions: Some(mode),
+                modified: None,
+                uid: None,
+                gid: None,
+                inode: None,
+            },
+            target_kind,
+            link_target: None,
         }
     }
 
@@ -676,16 +731,80 @@ mod tests {
     #[test]
     fn listings_become_candidates_that_can_be_typed() {
         let entries = vec![
-            (b"src".to_vec(), true),
-            (b"notes".to_vec(), false),
-            (b"\xff".to_vec(), true),
-            (b"a\nb".to_vec(), true),
+            entry(b"src", FileKind::Dir, 0o755, None),
+            entry(b"notes", FileKind::File, 0o644, None),
+            entry(b"\xff", FileKind::Dir, 0o755, None),
+            entry(b"a\nb", FileKind::Dir, 0o755, None),
         ];
-        assert_eq!(from_names(entries.clone(), Offer::Dirs), vec![dir("src")]);
+        let plain = Decor::new(false);
         assert_eq!(
-            from_names(entries, Offer::Any),
-            vec![dir("src"), file("notes")]
+            from_names(entries.clone(), Offer::Dirs, plain),
+            vec![dir("src")]
         );
+        assert_eq!(
+            from_names(entries, Offer::Any, plain),
+            vec![dir("src"), file("notes")],
+            "no icons without them"
+        );
+    }
+
+    #[test]
+    fn candidates_have_the_icons_of_the_panels() {
+        let decor = Decor::new(true);
+        let entries = vec![
+            entry(b"src", FileKind::Dir, 0o755, None),
+            entry(b"opt", FileKind::Symlink, 0o777, Some(FileKind::Dir)),
+            entry(b"conf", FileKind::Symlink, 0o777, Some(FileKind::File)),
+            entry(b"gone", FileKind::Symlink, 0o777, None),
+            entry(b"run", FileKind::File, 0o755, None),
+            entry(b"main.rs", FileKind::File, 0o644, None),
+        ];
+        let candidates = from_names(entries.clone(), Offer::Any, decor);
+        for (candidate, entry) in candidates.iter().zip(&entries) {
+            assert_eq!(
+                candidate.icon,
+                Some(decor.kind(entry)),
+                "{}",
+                candidate.name
+            );
+        }
+        let kinds: Vec<Kind> = candidates.iter().map(|candidate| candidate.kind).collect();
+        let (dir, file) = (Kind::Dir, Kind::File);
+        assert_eq!(
+            kinds,
+            [dir, dir, file, file, file, file],
+            "a link as what it leads to"
+        );
+    }
+
+    #[test]
+    fn an_icon_goes_toned_down_in_front_of_its_name() {
+        let theme = Theme::mc_classic();
+        let icon = |name: &str| Candidate {
+            icon: Some('I'),
+            ..dir(name)
+        };
+        let choices = Choices::new(vec![icon("alpha"), icon("beta")], Quote::Plain, Some(0));
+        assert_eq!((choices.width(), choices.lead()), (8, 2));
+        assert_eq!(
+            Choices::new(vec![dir("alpha")], Quote::Plain, None).lead(),
+            0
+        );
+        let terminal = draw_themed(&choices, Rect::new(2, 1, 10, 1), &theme);
+        let buffer = terminal.backend().buffer();
+        let alpha = crate::tui::mouse::find(buffer, "I alpha/");
+        assert_eq!(alpha.x, 3, "after the frame and a blank");
+        let plain = Colors::plain(&theme);
+        for (y, row) in [
+            (alpha.y, plain.selected_style()),
+            (alpha.y + 1, plain.input_style()),
+        ] {
+            let mark = buffer[(alpha.x, y)].style();
+            let want = Theme::icon(Style::reset().patch(row));
+            assert_eq!((mark.fg, mark.bg), (want.fg, want.bg), "the row's colors");
+            assert!(mark.add_modifier.contains(Modifier::DIM), "dim");
+            assert!(!buffer[(alpha.x + 2, y)].modifier.contains(Modifier::DIM));
+        }
     }
 
     #[test]

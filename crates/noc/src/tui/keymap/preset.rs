@@ -564,12 +564,16 @@ pub(super) const PRESET: Preset = &[
             (Action::Cancel, &["ctrl-c", "f10"]),
         ]),
     ),
-    // Path fields: Tab completes, as on vim's command line; Shift+Tab and Down still leave the
-    // field.
+    // Path fields: Tab completes, as on vim's command line, Shift+Tab from the last match, and
+    // Ctrl+d lists the matches, as there, as does Ctrl+Space; Up and Down still leave the field.
     (
         Mode::Insert,
         Context::PathInput,
-        Bound::Keys(&[(Action::Complete, &["tab", "ctrl-i"])]),
+        Bound::Keys(&[
+            (Action::Complete, &["tab", "ctrl-i"]),
+            (Action::CompleteLast, &["backtab"]),
+            (Action::ListCompletions, &["ctrl-d", "ctrl-space"]),
+        ]),
     ),
     // A field that searches, while it has the focus: quick search, the filter of a list while
     // it takes the keys, and such a field of a dialog, as the text of the search of a tree; its
@@ -587,25 +591,30 @@ pub(super) const PRESET: Preset = &[
         Context::SearchInput,
         Bound::Keys(SEARCH_INPUT),
     ),
-    // The list of completions under a path field or over the command line, as vim's `wildmenu`:
-    // Tab, Ctrl+n, and Down put the next match in the field, Shift+Tab, Ctrl+p, and Up the one
-    // before, round through what was typed; Left and Right complete in the directory above and
-    // in the one chosen, as vim's pop-up menu; Ctrl+y keeps the match, and Ctrl+e puts back
-    // what was typed. Other keys close the list and go to the field: Enter confirms with the
-    // match in it, Esc goes to Normal mode, or closes the command line, and Ctrl+c closes, as
-    // in vim.
+    // The list of completions under a path field or over the command line, as vim's pop-up
+    // menu of the command line: Tab, Ctrl+n, and Down put the next match in the field,
+    // Shift+Tab, Ctrl+p, and Up the one before, round through what was typed, and the page keys
+    // a page of them; Left and Right complete in the directory above and in the one chosen;
+    // Ctrl+y keeps the match, and Ctrl+e puts back what was typed. Tab keeps the only match
+    // left, and Ctrl+y the first where none is chosen. Enter keeps what is in the field, the
+    // match chosen, as in vim's pop-up menu of Insert mode, or what was typed, and Esc puts back
+    // what was typed, both closing the list and staying in the field.
+    // Other keys go to the field: its edits filter the list; the rest close it, and Ctrl+c
+    // closes the dialog or the command line, as in vim.
     (
         Mode::Insert,
         Context::Completion,
         Bound::Keys(&[
-            (Action::Down, &["tab", "ctrl-i", "ctrl-n", "down"]),
+            (Action::Complete, &["tab", "ctrl-i"]),
+            (Action::Down, &["ctrl-n", "down"]),
             (Action::Up, &["backtab", "ctrl-p", "up"]),
             (Action::PageDown, &["pagedown"]),
             (Action::PageUp, &["pageup"]),
-            (Action::Left, &["left"]),
-            (Action::Right, &["right"]),
+            (Action::CompleteParent, &["left"]),
+            (Action::CompleteInto, &["right"]),
             (Action::AcceptCompletion, &["ctrl-y"]),
-            (Action::CancelCompletion, &["ctrl-e"]),
+            (Action::Confirm, &["enter", "ctrl-m"]),
+            (Action::CancelCompletion, &["ctrl-e", "esc", "ctrl-["]),
         ]),
     ),
     // The open list of a combo box, as a menu: the keys of the lists move its cursor, Enter or
@@ -803,7 +812,8 @@ pub(super) const PRESET: Preset = &[
     // Shift+Enter does where the terminal speaks the kitty keyboard protocol. Ctrl+b and Ctrl+e go
     // to the start and the end of the line, Ctrl+p and Ctrl+n through the history, and Ctrl+f to
     // Normal mode, in place of vim's window of the command line. Tab completes as vim's `:!`
-    // does.
+    // does, Shift+Tab from the last match, and Ctrl+d lists the matches, as there, as does
+    // Ctrl+Space.
     (
         Mode::Insert,
         Context::CommandLine,
@@ -818,6 +828,8 @@ pub(super) const PRESET: Preset = &[
             (Action::NewerCommand, &["ctrl-n"]),
             (Action::NormalOnce, &["ctrl-o"]),
             (Action::Complete, &["tab", "ctrl-i"]),
+            (Action::CompleteLast, &["backtab"]),
+            (Action::ListCompletions, &["ctrl-d", "ctrl-space"]),
             (Action::Confirm, &["enter", "ctrl-m"]),
             (Action::Cancel, &["esc", "ctrl-["]),
             (Action::Abort, &["ctrl-c", "f10"]),

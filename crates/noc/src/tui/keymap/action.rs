@@ -64,7 +64,7 @@ pub(crate) enum Context {
     /// A text field for a path, which Tab completes; falls back to `DialogInput`.
     PathInput,
     /// The list of completions under a path field, or over the command line; keys it does not
-    /// bind go to the field.
+    /// bind go to the field, whose edits filter it.
     Completion,
     /// The open list of a combo box, in a dialog or the Configuration dialog, which has the keys
     /// until it closes; falls back to `Global`.
@@ -609,13 +609,27 @@ pub(crate) enum Action {
     /// Types the key after it as it is: vim's Ctrl+v.
     InsertLiteral,
     /// Completes the word before the cursor, in a path field or on the command line: one match
-    /// goes in, or the first of several, which a list shows.
+    /// goes in, or the first of several, which a list shows. In the list, the next match, or
+    /// the only one, which it keeps.
     Complete,
-    /// Keeps the match in the field and closes the list of completions: vim's Ctrl+y.
+    /// Completes the word before the cursor from the last match: one goes in, or the last of
+    /// several, which a list shows; vim's Shift+Tab on its command line.
+    CompleteLast,
+    /// Lists the matches of the word before the cursor, putting none in: vim's Ctrl+d on its
+    /// command line.
+    ListCompletions,
+    /// Keeps the match in the field, or the first where none is chosen, and closes the list of
+    /// completions: vim's Ctrl+y.
     AcceptCompletion,
     /// Closes the list of completions and puts back what was typed: vim's Ctrl+e.
     CancelCompletion,
-    /// Accepts the dialog, or activates the focused button.
+    /// Completes again in the directory above the one listed: vim's Left in its pop-up menu of
+    /// the command line.
+    CompleteParent,
+    /// Completes in the directory chosen: vim's Right in its pop-up menu of the command line.
+    CompleteInto,
+    /// Accepts the dialog, or activates the focused button; in the list of completions, keeps
+    /// what is in the field and closes the list.
     Confirm,
     /// Switches the focused check box, opens the list of the focused combo box, or presses the
     /// focused button.
@@ -849,8 +863,12 @@ impl Action {
         Self::PasteRegister,
         Self::InsertLiteral,
         Self::Complete,
+        Self::CompleteLast,
+        Self::ListCompletions,
         Self::AcceptCompletion,
         Self::CancelCompletion,
+        Self::CompleteParent,
+        Self::CompleteInto,
         Self::Confirm,
         Self::Toggle,
         Self::Cancel,

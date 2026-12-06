@@ -14,7 +14,7 @@ A key is vim's where vim, or nvim, binds it in that mode to the same command, or
 - Esc and Ctrl+c leave a mode and give a command up, as in vim, and in noc close what is in front too. Enter takes what was typed, as on vim's command line, or what is under the cursor, as in netrw and the quickfix list; Ctrl+y too in the lists and menus, as in vim's pop-up menu. Ctrl+[ and Ctrl+m are bound wherever Esc and Enter are, and Ctrl+i wherever Tab is but in the panels; they go with those keys here.
 - Text fields, quick search, and the command line take the keys of vim's Insert, Normal, and Visual mode, of its command line and the window of it, and of its pop-up menu. Alt and a key stand for Esc and the key, as in nvim, but in dialogs, where Alt and a letter are the dialog's letters ([ADR 0033](adr/0033-letters-in-dialogs.md)).
 
-Every other key is here: keys that vim does not bind, and keys that it binds to something that a listing, a dialog, or a pager has not. These contexts have only vim's keys, and no section: `input` and `rename` in every mode, `path_input`, `completion`, `jump`, `key_hints`, and `user_screen`; the letters of dialogs, which `path_input` and `completion` take too, are under `dialog`. The mouse is not in the keymap ([ADR 0018](adr/0018-mouse-support.md)); keymap-compare.md lists what it does.
+Every other key is here: keys that vim does not bind, and keys that it binds to something that a listing, a dialog, or a pager has not. These contexts have only vim's keys, and no section: `input` and `rename` in every mode, `completion`, `jump`, `key_hints`, and `user_screen`; the letters of dialogs, which `path_input` and `completion` take too, are under `dialog`. The mouse is not in the keymap ([ADR 0018](adr/0018-mouse-support.md)); keymap-compare.md lists what it does.
 
 ## Vim-style keys
 
@@ -143,6 +143,12 @@ The panels group keys of noc's own under a first key, as vim groups its own unde
 | ---- | ------ | ---- | -------------- | ------------- | --- |
 | F10 | `cancel` | mc | Ctrl+c (vim) | Same | As in `dialog`. |
 
+## Path fields (`path_input`, Insert mode)
+
+| Keys | Action | From | Vim-style keys | Without kitty | Why |
+| ---- | ------ | ---- | -------------- | ------------- | --- |
+| Ctrl+Space | `list_completions` | Far | Ctrl+d (vim) | Same: terminals send it as NUL, which reads as Ctrl+Space | List the matches with none put in, as Far's Ctrl+Space lists those of its command line ([ADR 0125](adr/0125-the-list-of-completions-filters-as-it-is-typed.md)). vim's Ctrl+Space in Insert mode puts in the text typed last and leaves Insert mode, as Ctrl+@. macOS takes it to switch the input source where that shortcut is on; Ctrl+d does the same in every terminal. |
+
 ## Fields that search (`search_input`, Insert and Normal mode)
 
 | Keys | Action | From | Vim-style keys | Without kitty | Why |
@@ -235,6 +241,7 @@ The panels group keys of noc's own under a first key, as vim groups its own unde
 | Keys | Action | From | Vim-style keys | Without kitty | Why |
 | ---- | ------ | ---- | -------------- | ------------- | --- |
 | Ctrl+j<br>Shift+Enter | `new_line` | noc | Ctrl+j (noc) | Same<br>Shift+Enter arrives as Enter, and runs the command | A new line in the command, which may span lines ([ADR 0019](adr/0019-shell-command-line.md)). vim's command line has one line, and its Ctrl+j runs it, as Enter does. Ctrl+j arrives as LF where Enter arrives as CR, so it works in every terminal; Shift+Enter, only with the kitty keyboard protocol. |
+| Ctrl+Space | `list_completions` | Far | Ctrl+d (vim) | Same: terminals send it as NUL, which reads as Ctrl+Space | As in `path_input`. vim's command line types Ctrl+Space as a character. |
 | F10 | `abort` | mc | Ctrl+c (vim) | Same | Close the command line in any mode, as F10 cancels a dialog ([ADR 0022](adr/0022-vim-modes.md)). |
 
 ## Command line (`command_line`, Normal and Visual mode)

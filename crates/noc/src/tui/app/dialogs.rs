@@ -18,13 +18,14 @@ use crate::tui::panel::{self, location_text};
 use crate::tui::transfer::{self};
 
 use super::{
-    Again, App, Change, Completes, Effect, HOST_OTHER_DIR, HOST_RUN, HOST_START_DIR, Handover,
-    Host, Open, Purpose, Way, choices_for,
+    Again, App, Change, Completes, Completing, Effect, HOST_OTHER_DIR, HOST_RUN, HOST_START_DIR,
+    Handover, Host, Open, Pick, Purpose, Way, choices_for, pick_of,
 };
 
 impl App {
     /// Gives a key to the dialog in front, and does what it was for once it closes. In a path
-    /// field, Tab completes, and the list of completions takes the keys while it shows.
+    /// field, Tab completes, Shift+Tab from the last match, Ctrl+d lists the matches, and the
+    /// list of completions takes the keys while it shows; edits of the field filter it.
     pub(super) fn handle_dialog(&mut self, input: Resolved) -> Vec<Effect> {
         if let Some(effects) = self.change_dir(Completes::Field, input) {
             return effects;
@@ -32,11 +33,10 @@ impl App {
         if self.choose(Completes::Field, input) {
             return Vec::new();
         }
-        if input == Resolved::Action(Action::Complete) {
-            return self.complete();
+        if let Some(pick) = pick_of(input) {
+            return self.complete(pick, None);
         }
-        // Any other key makes a completion on its way too late.
-        self.completion = None;
+        let filtering = self.take_completion(Completes::Field);
         let Some(open) = self.dialogs.front_mut() else {
             return Vec::new();
         };
@@ -45,11 +45,34 @@ impl App {
             extra: self.extra,
         };
         let event = open.dialog.handle_typed(typed, &mut self.registers);
-        self.dialog_event(event)
+        let edited = matches!(event, DialogEvent::Pending)
+            && filtering
+                .as_ref()
+                .is_some_and(|(_, text)| open.dialog.text() != text);
+        let mut effects = self.dialog_event(event);
+        if edited && let Some((old, _)) = filtering {
+            effects.extend(self.complete(Pick::None, Some(old)));
+        }
+        effects
+    }
+
+    /// Takes the completion for `target` away, as any key that is not the list's and starts
+    /// none does; with the text of `target` now, if its list shows, or is on its way after
+    /// Ctrl+d or an edit, for an edit to filter it.
+    pub(super) fn take_completion(&mut self, target: Completes) -> Option<(Completing, String)> {
+        let completing = self.completion.take().filter(|completing| {
+            completing.target == target
+                && (completing.choices.is_some() || completing.pick == Pick::None)
+        })?;
+        let text = match target {
+            Completes::Field => self.dialogs.front()?.dialog.text(),
+            Completes::CommandLine => self.command_line.as_ref()?.text(),
+        };
+        Some((completing, text.to_owned()))
     }
 
     /// Gives a key to the list of completions for `target`, if it shows; whether the key was
-    /// the list's. Any other key closes it, keeping the text, and goes on to the field.
+    /// the list's. Any other key goes on to the field.
     pub(super) fn choose(&mut self, target: Completes, input: Resolved) -> bool {
         let Some(choices) = choices_for(&mut self.completion, target) else {
             return false;
@@ -63,12 +86,12 @@ impl App {
 
     /// Left and Right in the list of completions for `target`, as in vim's pop-up menu of the
     /// command line: Left completes again in the parent of the directory listed, and Right in
-    /// the directory chosen; `None` where the key is not one of them, or Right has no
-    /// directory to go into.
+    /// the directory chosen; with none to go into, Right closes the list and goes to the field.
+    /// `None` where the key is not one of them.
     pub(super) fn change_dir(&mut self, target: Completes, input: Resolved) -> Option<Vec<Effect>> {
         let up = match input {
-            Resolved::Action(Action::Left) => true,
-            Resolved::Action(Action::Right) => false,
+            Resolved::Action(Action::CompleteParent) => true,
+            Resolved::Action(Action::CompleteInto) => false,
             _ => return None,
         };
         let completing = self
@@ -79,15 +102,22 @@ impl App {
         let (lead, word) = before.split_at(completing.word.min(before.len()));
         let word = if up {
             complete::up_dir(word)
+        } else if let Some(word) = complete::down_dir(word) {
+            word
         } else {
-            complete::down_dir(word)?
+            self.completion = None;
+            let right = Resolved::Action(Action::Right);
+            return Some(match target {
+                Completes::Field => self.handle_dialog(right),
+                Completes::CommandLine => self.handle_command_line(right),
+            });
         };
         let before = format!("{lead}{word}");
         self.completion = None;
         self.put_before_cursor(target, &before);
         Some(match target {
-            Completes::Field => self.complete(),
-            Completes::CommandLine => self.complete_command(),
+            Completes::Field => self.complete(Pick::First, None),
+            Completes::CommandLine => self.complete_command(Pick::First, None),
         })
     }
 
@@ -98,7 +128,6 @@ impl App {
             return false;
         };
         let ChoicesEvent::Show { text, close } = event else {
-            self.completion = None;
             return false;
         };
         let target = completing.target;

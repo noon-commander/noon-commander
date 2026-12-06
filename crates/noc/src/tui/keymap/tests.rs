@@ -443,49 +443,75 @@ fn the_help_shows_tab_where_it_does_what_it_does() {
 }
 
 #[test]
-fn the_list_of_completions_is_vims_wildmenu_and_passes_other_keys_to_the_field() {
+fn the_list_of_completions_is_vims_pop_up_menu_and_passes_other_keys_to_the_field() {
     let list = (Mode::Insert, Context::Completion);
     assert_eq!(
-        typed(list, &["tab", "ctrl-i", "ctrl-n", "down"]),
-        actions(&[Action::Down; 4])
+        typed(list, &["tab", "ctrl-i"]),
+        actions(&[Action::Complete; 2])
+    );
+    assert_eq!(
+        typed(list, &["ctrl-n", "down"]),
+        actions(&[Action::Down; 2])
     );
     assert_eq!(
         typed(list, &["backtab", "ctrl-p", "up"]),
         actions(&[Action::Up; 3])
     );
     assert_eq!(
-        typed(list, &["ctrl-y", "ctrl-e", "ctrl-c"]),
+        typed(list, &["left", "right"]),
+        actions(&[Action::CompleteParent, Action::CompleteInto])
+    );
+    // Enter keeps what is in the field, which the list takes, and Esc puts back what was typed
+    // as Ctrl+e does.
+    assert_eq!(
+        typed(list, &["ctrl-y", "enter", "ctrl-e", "esc"]),
         actions(&[
             Action::AcceptCompletion,
+            Action::Confirm,
             Action::CancelCompletion,
-            Action::Cancel
+            Action::CancelCompletion
         ])
     );
     // The path field's keys, which close the list.
     assert_eq!(
-        typed(list, &["enter", "f10", "esc"]),
-        actions(&[Action::Confirm, Action::Cancel, Action::NormalMode])
+        typed(list, &["ctrl-c", "f10"]),
+        actions(&[Action::Cancel; 2])
     );
     // Over the command line, the list's keys, then the line's.
     let line = (Mode::Insert, Context::CommandCompletion);
     assert_eq!(
-        typed(line, &["tab", "backtab", "ctrl-y", "ctrl-e"]),
+        typed(
+            line,
+            &["tab", "backtab", "ctrl-y", "enter", "ctrl-e", "esc"]
+        ),
         actions(&[
-            Action::Down,
+            Action::Complete,
             Action::Up,
             Action::AcceptCompletion,
+            Action::Confirm,
+            Action::CancelCompletion,
             Action::CancelCompletion
         ])
     );
+    // Shift+Tab completes from the last match, and Ctrl+d lists the matches, as Ctrl+Space does,
+    // in a path field and on the command line.
+    for place in [
+        (Mode::Insert, Context::PathInput),
+        (Mode::Insert, Context::CommandLine),
+    ] {
+        assert_eq!(
+            typed(place, &["backtab", "ctrl-d", "ctrl-space"]),
+            actions(&[
+                Action::CompleteLast,
+                Action::ListCompletions,
+                Action::ListCompletions
+            ]),
+            "{place:?}"
+        );
+    }
     assert_eq!(
-        typed(line, &["enter", "ctrl-b", "ctrl-j", "f10", "esc"]),
-        actions(&[
-            Action::Confirm,
-            Action::TextStart,
-            Action::NewLine,
-            Action::Abort,
-            Action::Cancel
-        ])
+        typed(line, &["ctrl-b", "ctrl-j", "f10"]),
+        actions(&[Action::TextStart, Action::NewLine, Action::Abort])
     );
     assert_eq!(typed(line, &["x"]), inserts("x"));
 }

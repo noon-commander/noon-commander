@@ -76,6 +76,7 @@
 - [x] Release workflow from signed tags: macOS binaries for arm64 and x86_64 with build provenance attestations, and a Homebrew tap ([ADR 0014](adr/0014-release-workflow-and-homebrew-tap.md))
 - [x] Go to directory (`g d`), as mc's Quick cd, with `~`, `..`, `-`, `host:path`, and `:path` for the local side ([ADR 0065](adr/0065-a-colon-without-a-host-is-local.md))
 - [x] Tab completion of paths in Go to directory, F5, F6, and F7, with a list of choices
+- [x] The list of completions filtered as it is typed, Enter and Esc staying in the field; Shift+Tab completes from the last match, and Ctrl+d and Ctrl+Space list the matches ([ADR 0125](adr/0125-the-list-of-completions-filters-as-it-is-typed.md))
 - [x] Shift+F6 renames the entry under the cursor in its row, in Insert mode with the cursor before the last extension
 - [x] Shift+F5 (`y p`) copies the entry under the cursor, not the marked ones, in the dialog of F5 opening with its name, as mc does; a copy never goes over its source under a name in another case, where the file system ignores case
 - [x] Fuzzy search as fzf does it in quick search, the location menu, and the zoxide window ([ADR 0016](adr/0016-fuzzy-search.md))
@@ -121,7 +122,7 @@
 - [ ] More of vim's commands in text fields: `r`, `u`, `U`, `D`, `X`, `C`, `S`, and `J` in Visual mode, and `U` in Normal mode; Shift and Ctrl with Left and Right move in Visual mode as `w`, `W`, `b`, and `B`; Ctrl+r Ctrl+r, Ctrl+r Ctrl+o, and Ctrl+r Ctrl+p put a register in Insert mode, as Ctrl+r does
 - [ ] More of vim's keys: in text fields `g e`, `g E`, `|`, the operators `g u`, `g U`, and `g ~`, Ctrl+a and Ctrl+x, `g v`, `g i`, `g I`, `g p`, and `g P`; in the panels a count before `%`, and in Visual mode Ctrl+o, Tab, `O`, and `g v`
 - [ ] More of vim's keys in text fields: `g _`, `%`, `v` and `V` after an operator (`d v e`), `V`, search (`*`, `#`, `/`, `?`, `n`, `N`), macros (`q`, `@`), and marks (`m`, `` ` ``), so that `q a` no longer falls through to `a` and `m b` to `b`; in Insert mode Ctrl+a and the register `.` (`" . p`, Ctrl+r `.`), Ctrl+q as Ctrl+v, and Ctrl+g `u`, where Ctrl+g now does nothing and `u` is typed
-- [ ] The keys of vim's command line for completion: Shift+Tab with no list goes back from the last match, Ctrl+d lists the matches, Ctrl+l puts in what they share, and Ctrl+a all of them
+- [ ] The keys of vim's command line for completion: Ctrl+l puts in what the matches share, and Ctrl+a all of them
 - [ ] Text objects in text fields: `iw`, `aw`, `iW`, `aW`, quotes, and brackets (`c i w`, `d i "`, `c i (`); `c i w` only moves the cursor until then
 - [ ] Registers as vim's: `"0` the last yank, `"1` … `"9` and `"-` the deletes; any other name than these, `a` … `z`, `A` … `Z`, `"`, and `_` gives the command up
 - [ ] `p` in Visual mode puts in place of the selection; `Y` yanks the line, as vim's `y y`

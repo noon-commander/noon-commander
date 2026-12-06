@@ -8,7 +8,7 @@ use crate::tui::cd;
 use crate::tui::complete::{self, Candidate, Choices, Kind, Offer, Outcome, Quote};
 use crate::tui::panel::{Destination, Panel};
 
-use super::{App, Completes, Completing, Effect, FieldCompletion, FieldHosts, Host, Purpose};
+use super::{App, Completes, Completing, Effect, FieldCompletion, FieldHosts, Host, Pick, Purpose};
 
 impl App {
     /// What the path field of a dialog for `purpose` completes: from which directory, what it
@@ -65,8 +65,10 @@ impl App {
     }
 
     /// Completes the path before the cursor in the field of the dialog in front: lists the
-    /// directory it is in, read as that dialog reads its text, and the hosts it may name.
-    pub(super) fn complete(&mut self) -> Vec<Effect> {
+    /// directory it is in, read as that dialog reads its text, and the hosts it may name. `pick`
+    /// says which match goes in first, if any; after an edit, `old` is the completion whose
+    /// list showed, or was on its way.
+    pub(super) fn complete(&mut self, pick: Pick, old: Option<Completing>) -> Vec<Effect> {
         let Some(open) = self.dialogs.front() else {
             return Vec::new();
         };
@@ -86,7 +88,7 @@ impl App {
             return Vec::new();
         };
         let before = open.dialog.around_cursor().0.to_owned();
-        if before == "~" {
+        if before == "~" && pick != Pick::None {
             open.dialog.replace_before_cursor("~/");
             return Vec::new();
         }
@@ -119,9 +121,10 @@ impl App {
         // A host that is not connected has nothing to list.
         let host = self.handle_for(&dir).unwrap_or(None);
         let list_hosts = split.hosts && hosts == FieldHosts::All;
-        let generation = self.start_completion(Completing {
+        let completing = Completing {
             generation: 0,
             target: Completes::Field,
+            pick,
             before,
             keep: split.dir,
             word,
@@ -131,8 +134,12 @@ impl App {
             hosts: if split.hosts { hosts } else { FieldHosts::None },
             connected,
             cursor: None,
+            names: None,
             choices: None,
-        });
+        };
+        let Some(generation) = self.begin(completing, old) else {
+            return Vec::new();
+        };
         vec![Effect::ListNames {
             generation,
             dir: Some(dir),
@@ -141,22 +148,34 @@ impl App {
         }]
     }
 
-    /// Waits for the listing of `completing`, under a new generation, which it returns.
-    fn start_completion(&mut self, completing: Completing) -> u64 {
+    /// Starts `completing` under a new generation, which it returns for the listing of its
+    /// names; or, after an edit that leaves the directory as `old` had it, with the names of
+    /// `old`, which it filters at once or still waits for, with no listing.
+    fn begin(&mut self, completing: Completing, old: Option<Completing>) -> Option<u64> {
+        if let Some(old) = old.filter(|old| old.keep == completing.keep) {
+            self.completion = Some(Completing {
+                generation: old.generation,
+                names: old.names,
+                ..completing
+            });
+            self.offer();
+            return None;
+        }
         self.completions += 1;
-        let generation = self.completions;
         self.completion = Some(Completing {
-            generation,
+            generation: self.completions,
             ..completing
         });
-        generation
+        Some(self.completions)
     }
 
     /// Completes the word before the cursor on the command line, as vim's `:!` does: in a
     /// local panel, the first word as a command of `$PATH`, unless it names a directory, and
     /// the others as files from the panel's directory, where the command runs; on a host, every
-    /// word as files there, through its session. Names go in escaped for the shell.
-    pub(super) fn complete_command(&mut self) -> Vec<Effect> {
+    /// word as files there, through its session. Names go in escaped for the shell. With
+    /// `pick` and `old`, as [`App::complete`]; an edit into another word closes the list,
+    /// as a blank ends vim's completion.
+    pub(super) fn complete_command(&mut self, pick: Pick, old: Option<Completing>) -> Vec<Effect> {
         let Some(line) = &mut self.command_line else {
             return Vec::new();
         };
@@ -166,14 +185,20 @@ impl App {
         let word = complete::word(command);
         let keep = format!("{lead}{}", word.keep);
         let start = lead.len() + word.start;
+        if old.as_ref().is_some_and(|old| old.word != start) {
+            return Vec::new();
+        }
         let before = line.before_cursor().to_owned();
-        if word.dir.is_empty() && &before[keep.len()..] == "~" {
+        if pick != Pick::None && word.dir.is_empty() && &before[keep.len()..] == "~" {
             line.replace_before_cursor(&format!("{keep}~/"));
             return Vec::new();
         }
         let here = self.panel(self.active).location().clone();
         let commands = word.first && word.dir.is_empty() && matches!(here, Location::Local(_));
         let dir = cd::directory(&word.dir, &here, &self.home, None, |_| false);
+        // Commands are listed by their prefix: a shorter one lists them again.
+        let by_prefix = word.first && matches!(dir, Location::Local(_));
+        let old = old.filter(|old| !by_prefix || word.prefix.starts_with(&old.prefix));
         // `~` on a host is relative, where the panels' paths are absolute.
         let listed = self.absolute(dir.clone());
         let cursor = self
@@ -181,9 +206,10 @@ impl App {
             .under_cursor()
             .filter(|(at, _)| !commands && *at == listed)
             .map(|(_, entry)| entry.name.clone());
-        let generation = self.start_completion(Completing {
+        let completing = Completing {
             generation: 0,
             target: Completes::CommandLine,
+            pick,
             before,
             keep,
             word: start,
@@ -193,8 +219,12 @@ impl App {
             hosts: FieldHosts::None,
             connected: Vec::new(),
             cursor,
+            names: None,
             choices: None,
-        });
+        };
+        let Some(generation) = self.begin(completing, old) else {
+            return Vec::new();
+        };
         if commands {
             return vec![Effect::ListCommands {
                 generation,
@@ -224,9 +254,8 @@ impl App {
         }]
     }
 
-    /// Takes the result of an [`Effect::ListNames`] or [`Effect::ListCommands`]: one match
-    /// goes in the field; of several, the one under the panel's cursor, on the command line,
-    /// else the first, goes in, and a list of them shows.
+    /// Takes the result of an [`Effect::ListNames`] or [`Effect::ListCommands`], and offers
+    /// the names that match.
     pub(crate) fn names(
         &mut self,
         generation: u64,
@@ -236,7 +265,7 @@ impl App {
         let Some(completing) = &self.completion else {
             return;
         };
-        if completing.generation != generation || completing.choices.is_some() {
+        if completing.generation != generation || completing.names.is_some() {
             return;
         }
         if self.before_cursor(completing.target) != Some(completing.before.as_str()) {
@@ -257,24 +286,50 @@ impl App {
             name: alias.clone(),
             kind: Kind::Host,
         }));
-        let (target, quote) = (completing.target, completing.quote);
+        if let Some(completing) = &mut self.completion {
+            completing.names = Some(candidates);
+        }
+        self.offer();
+    }
+
+    /// Matches the names listed against the part typed: one goes in the field; of several, the
+    /// one `pick` says goes in, and a list of them shows. With `Pick::None`, a list shows even
+    /// one, with none put in. With none, it closes.
+    fn offer(&mut self) {
+        let hidden = self.config.ui.show_hidden;
+        let Some(completing) = &mut self.completion else {
+            return;
+        };
+        let Some(names) = &completing.names else {
+            return;
+        };
+        let (target, quote, pick) = (completing.target, completing.quote, completing.pick);
         let keep = completing.keep.clone();
-        let outcome =
-            complete::complete(&completing.prefix, candidates, self.config.ui.show_hidden);
-        let text = match outcome {
+        let text = match complete::complete(&completing.prefix, names, hidden) {
             Outcome::Nothing => None,
-            Outcome::One(candidate) => Some(candidate.typed(quote)),
+            Outcome::One(candidate) if pick != Pick::None => Some(candidate.typed(quote)),
+            Outcome::One(candidate) => {
+                completing.choices = Some(Choices::new(vec![candidate], quote, None));
+                None
+            }
             Outcome::List(items) => {
-                let chosen = completing
-                    .cursor
-                    .as_deref()
-                    .and_then(|name| items.iter().position(|item| item.name.as_bytes() == name));
-                let choices = Choices::new(items, quote, chosen.unwrap_or(0));
-                let first = choices.current();
-                if let Some(completing) = &mut self.completion {
-                    completing.choices = Some(choices);
-                }
-                first
+                let chosen = match pick {
+                    Pick::First => Some(
+                        completing
+                            .cursor
+                            .as_deref()
+                            .and_then(|name| {
+                                items.iter().position(|item| item.name.as_bytes() == name)
+                            })
+                            .unwrap_or(0),
+                    ),
+                    Pick::Last => items.len().checked_sub(1),
+                    Pick::None => None,
+                };
+                let choices = Choices::new(items, quote, chosen);
+                let text = choices.current();
+                completing.choices = Some(choices);
+                text
             }
         };
         if !self.lists(target) {

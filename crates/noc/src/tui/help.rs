@@ -1470,13 +1470,21 @@ fn describe_completion(context: Context, action: Action) -> Option<String> {
     let text = match (context, action) {
         (Context::PathInput, Action::Complete) => fl!("help-complete"),
         (Context::CommandLine, Action::Complete) => fl!("help-command-complete"),
+        (Context::PathInput | Context::CommandLine, Action::CompleteLast) => {
+            fl!("help-complete-last")
+        }
+        (Context::PathInput | Context::CommandLine, Action::ListCompletions) => {
+            fl!("help-complete-list")
+        }
+        (Context::Completion, Action::Complete) => fl!("help-complete-tab"),
         (Context::Completion, Action::Down) => fl!("help-complete-next"),
         (Context::Completion, Action::Up) => fl!("help-complete-prev"),
         (Context::Completion, Action::PageDown) => fl!("help-complete-page-down"),
         (Context::Completion, Action::PageUp) => fl!("help-complete-page-up"),
-        (Context::Completion, Action::Left) => fl!("help-complete-parent"),
-        (Context::Completion, Action::Right) => fl!("help-complete-into"),
+        (Context::Completion, Action::CompleteParent) => fl!("help-complete-parent"),
+        (Context::Completion, Action::CompleteInto) => fl!("help-complete-into"),
         (Context::Completion, Action::AcceptCompletion) => fl!("help-complete-take"),
+        (Context::Completion, Action::Confirm) => fl!("help-complete-keep"),
         (Context::Completion, Action::CancelCompletion) => fl!("help-complete-close"),
         _ => return None,
     };
@@ -1590,10 +1598,16 @@ mod tests {
         // Tab completes in path fields and on the command line, and goes on in the list.
         assert!(has("Tab, Ctrl+i", &fl!("help-complete")));
         assert!(has("Tab, Ctrl+i", &fl!("help-command-complete")));
-        assert!(has("Tab, Ctrl+i, Ctrl+n, Down", &fl!("help-complete-next")));
+        assert!(has("Tab, Ctrl+i", &fl!("help-complete-tab")));
+        assert!(has("Shift+Tab", &fl!("help-complete-last")));
+        assert!(has("Ctrl+n, Down", &fl!("help-complete-next")));
         assert!(has("Shift+Tab, Ctrl+p, Up", &fl!("help-complete-prev")));
-        assert!(has("Ctrl+y", "Keep the match, and close the list"));
-        assert!(has("Ctrl+e", &fl!("help-complete-close")));
+        assert!(has("Left", &fl!("help-complete-parent")));
+        assert!(has("Right", &fl!("help-complete-into")));
+        assert!(has("Ctrl+d, Ctrl+Space", &fl!("help-complete-list")));
+        assert!(has("Ctrl+y", &fl!("help-complete-take")));
+        assert!(has("Enter, Ctrl+m", &fl!("help-complete-keep")));
+        assert!(has("Ctrl+e, Esc, Ctrl+[", &fl!("help-complete-close")));
         assert!(has("/", &fl!("help-list-filter")));
         // One key, three meanings, by mode and context.
         let ctrl_u: Vec<&str> = all_entries(&help)

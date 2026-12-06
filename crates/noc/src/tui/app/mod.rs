@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::cells::{self};
 use super::command::{CommandLine, Run};
-use super::complete::{Choices, Offer, Quote};
+use super::complete::{Candidate, Choices, Offer, Quote};
 use super::configuration::Configuration;
 use super::decor::Decor;
 use super::dialog::{Button, Dialog, DialogEvent, Reply};
@@ -825,18 +825,42 @@ enum Completes {
     CommandLine,
 }
 
-/// A Tab in a path field or on the command line: what it waits for, then the list it shows.
+/// Which match a completion puts in the field first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pick {
+    /// The first, or on the command line the entry under the panel's cursor: Tab.
+    First,
+    /// The last: Shift+Tab.
+    Last,
+    /// None, the list only showing them: Ctrl+d, or an edit while a list showed.
+    None,
+}
+
+/// Which match the completion that `input` starts puts in first: Tab, Shift+Tab, and Ctrl+d
+/// start one.
+fn pick_of(input: Resolved) -> Option<Pick> {
+    match input {
+        Resolved::Action(Action::Complete) => Some(Pick::First),
+        Resolved::Action(Action::CompleteLast) => Some(Pick::Last),
+        Resolved::Action(Action::ListCompletions) => Some(Pick::None),
+        _ => None,
+    }
+}
+
+/// A Tab, a Shift+Tab, a Ctrl+d, or an edit while a list showed, in a path field or on the
+/// command line: what it waits for, then the list it shows.
 #[derive(Debug)]
 struct Completing {
     generation: u64,
     target: Completes,
-    /// The text before the cursor at the Tab: a reply for other text is dropped, and Ctrl+e
-    /// puts it back.
+    pick: Pick,
+    /// The text before the cursor at the Tab, or since the last edit: a reply for other text
+    /// is dropped, and Ctrl+e puts it back.
     before: String,
     /// What stays of it, before the part completed.
     keep: String,
     /// Where the path completed starts in it, for Left and Right in the list, which go up and
-    /// down its directories.
+    /// down its directories, and the word on the command line, which an edit stays in.
     word: usize,
     /// The part completed, as names are matched: without the escapes of the command line.
     prefix: String,
@@ -849,6 +873,9 @@ struct Completing {
     /// The name under the panel's cursor, in the directory listed: the match that goes in
     /// first, on the command line.
     cursor: Option<Vec<u8>>,
+    /// The names listed, hosts too, once they came: an edit in the same directory filters
+    /// them without listing it again.
+    names: Option<Vec<Candidate>>,
     choices: Option<Choices>,
 }
 
@@ -1621,15 +1648,27 @@ impl App {
 
     /// Takes pasted text: the command line gets all of it, line breaks included, and runs
     /// nothing; a text field gets it but its control characters, as one change in any mode;
-    /// quick search and the filter of a list get its characters, a list in Normal mode typing
-    /// in its filter first; panels and menus whose keys are commands take none of it.
+    /// either filters a list of completions as an edit does; quick search and the filter of a
+    /// list get its characters, a list in Normal mode typing in its filter first; panels and
+    /// menus whose keys are commands take none of it.
     pub(crate) fn paste(&mut self, text: &str) -> Vec<Effect> {
         let typed = || text.chars().filter(|c| !c.is_control());
         match self.place() {
             (_, Context::CommandLine | Context::CommandCompletion) => {
-                self.completion = None;
+                let filtering = self.take_completion(Completes::CommandLine);
                 if let Some(line) = &mut self.command_line {
                     line.paste(text, &mut self.registers);
+                }
+                if let Some((old, text)) = filtering {
+                    if self
+                        .command_line
+                        .as_ref()
+                        .is_some_and(|line| line.text() == text)
+                    {
+                        self.completion = Some(old);
+                    } else {
+                        return self.complete_command(Pick::None, Some(old));
+                    }
                 }
             }
             (_, Context::Rename) => {
@@ -1640,11 +1679,22 @@ impl App {
                 self.registers = registers;
             }
             (_, Context::DialogInput | Context::PathInput | Context::Completion) => {
-                self.completion = None;
+                let filtering = self.take_completion(Completes::Field);
                 match (self.dialogs.front_mut(), &mut self.configuration) {
                     (Some(open), _) => open.dialog.paste(text, &mut self.registers),
                     (None, Some(configuration)) => configuration.paste(text, &mut self.registers),
                     (None, None) => {}
+                }
+                if let Some((old, text)) = filtering {
+                    if self
+                        .dialogs
+                        .front()
+                        .is_some_and(|open| open.dialog.text() == text)
+                    {
+                        self.completion = Some(old);
+                    } else {
+                        return self.complete(Pick::None, Some(old));
+                    }
                 }
             }
             (_, Context::QuickSearch) => {

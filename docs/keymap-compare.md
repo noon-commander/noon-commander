@@ -599,11 +599,13 @@ Text selected in a dialog's text field. It falls back to `input` in Visual mode,
 
 ## Path fields (`path_input`, Insert mode)
 
-A text field for a path, in Go to directory, F5, F6, and F7, in Insert mode; it falls back to `dialog_input`, then as text fields do. Tab completes as vim's command line: one match goes in, or the first of several, which the completion list shows. Shift+Tab and Down still leave the field. yazi lists the choices for a path as it is typed, without a key; ranger completes on its console without a list.
+A text field for a path, in Go to directory, F5, F6, and F7, in Insert mode; it falls back to `dialog_input`, then as text fields do. Tab completes as vim's command line: one match goes in, or the first of several, which the completion list shows; Shift+Tab from the last, as vim's, so that it no longer leaves the field in Insert mode. Ctrl+d lists the matches with none put in, as vim's Ctrl+d on its command line, and so does Ctrl+Space, as Far's on its command line ([ADR 0125](adr/0125-the-list-of-completions-filters-as-it-is-typed.md)). Up and Down still leave the field. yazi lists the choices for a path as it is typed, without a key; ranger completes on its console without a list.
 
 | Description | Action | Status | noc | mc | far | yazi | ranger |
 | ----------- | ------ | :----: | --- | -- | --- | ---- | ------ |
 | Complete the path: one match goes in, or the first of several, which a list shows | `complete` | ⏳ | Tab<br>Ctrl+i | Alt+Tab | — | — | Tab |
+| Complete the path from the last match: one goes in, or the last of several, which a list shows | `complete_last` | ⏳ | Shift+Tab | — | — | — | — |
+| List the matches, putting none in; typing filters them | `list_completions` | ⏳ | Ctrl+d<br>Ctrl+Space | — | — | — | — |
 
 ## Fields that search (`search_input`, Insert and Normal mode)
 
@@ -626,18 +628,20 @@ A field that searches, while it has the focus: quick search, the filter of a lis
 
 ## Completion list (`completion`, Insert mode)
 
-Under a path field, or over the command line, after a Tab that found several matches, in Insert mode, as vim's command-line completion with defaults.vim's 'wildmenu': the first match goes in with the Tab, on the command line the entry under the panel's cursor where it is one of them, and each move puts the next one in the field at once, round through what was typed; the list shows as a column, as vim's pop-up menu ('wildoptions' pum) shows them, with its keys: Up and Down go through the matches, and Left and Right complete in the directory above and in the one chosen. Case never counts, as with vim's 'fileignorecase' on macOS. Ctrl+y keeps the match and Ctrl+e puts back what was typed. Keys it does not bind close it and go to the field with the match in it: Enter confirms, Esc goes to Normal mode, or closes the command line, and Ctrl+c closes the dialog or the command line, as in vim; Alt and a letter are the dialog's, as in the field. Over the command line the list falls back to `command_line`. ranger has no list: Tab and Shift+Tab put the next and the previous choice in the console's line.
+Under a path field, or over the command line, after a Tab or a Shift+Tab that found several matches, or Ctrl+d, in Insert mode, as vim's command-line completion with defaults.vim's 'wildmenu' ([ADR 0125](adr/0125-the-list-of-completions-filters-as-it-is-typed.md)): the first match goes in with the Tab, on the command line the entry under the panel's cursor where it is one of them, the last with Shift+Tab, none with Ctrl+d, and each move puts the next one in the field at once, round through what was typed; the list shows as a column, as vim's pop-up menu ('wildoptions' pum) shows them, with its keys: Up and Down go through the matches, and Left and Right complete in the directory above and in the one chosen. Tab keeps the only match left. Case never counts, as with vim's 'fileignorecase' on macOS. Ctrl+y keeps the match, or the first where none is chosen, Enter what is in the field, the match or what was typed, and Ctrl+e and Esc put back what was typed, closing the list and staying in the field, in Insert mode. Keys it does not bind go to the field: its edits filter the list, with none chosen, and close it where nothing matches, or on the command line in another word; the others close it with the match in the field, and Ctrl+c closes the dialog or the command line, as in vim; Alt and a letter are the dialog's, as in the field. Over the command line the list falls back to `command_line`. ranger has no list: Tab and Shift+Tab put the next and the previous choice in the console's line.
 
 | Description | Action | Status | noc | mc | far | yazi | ranger |
 | ----------- | ------ | :----: | --- | -- | --- | ---- | ------ |
-| The next match in the field; after the last, what was typed | `down` | ⏳ | Tab<br>Ctrl+i<br>Ctrl+n<br>Down | — | — | Alt+j<br>Down<br>Ctrl+n | Tab |
+| The next match in the field; the only one left, kept, and the list closed | `complete` | ⏳ | Tab<br>Ctrl+i | — | — | — | Tab |
+| The next match in the field; after the last, what was typed | `down` | ⏳ | Ctrl+n<br>Down | — | — | Alt+j<br>Down<br>Ctrl+n | — |
 | The match before in the field; before the first, what was typed | `up` | ⏳ | Shift+Tab<br>Ctrl+p<br>Up | — | — | Alt+k<br>Up<br>Ctrl+p | Shift+Tab |
-| A page of matches down | `page_down` | ⏳ | PgDn | — | — | — | — |
-| A page of matches up | `page_up` | ⏳ | PgUp | — | — | — | — |
-| Complete in the directory above the one listed, as vim's pop-up menu | `left` | ⏳ | Left | — | — | — | — |
-| Complete in the directory chosen, as vim's pop-up menu | `right` | ⏳ | Right | — | — | — | — |
-| Keep the match, and close the list | `accept_completion` | ⏳ | Ctrl+y | — | — | Tab | — |
-| Put back what was typed, and close the list | `cancel_completion` | ⏳ | Ctrl+e | — | — | Ctrl+c | — |
+| As many matches down as the list shows | `page_down` | ⏳ | PgDn | — | — | — | — |
+| As many matches up as the list shows | `page_up` | ⏳ | PgUp | — | — | — | — |
+| Complete in the directory above the one listed, as vim's pop-up menu | `complete_parent` | ⏳ | Left | — | — | — | — |
+| Complete in the directory chosen, as vim's pop-up menu; where the text names no directory, close the list and move the cursor | `complete_into` | ⏳ | Right | — | — | — | — |
+| Keep the match, or the first where none is chosen, and close the list | `accept_completion` | ⏳ | Ctrl+y | — | — | Tab | — |
+| Keep what is in the field, the match or what was typed, and close the list; the next Enter confirms | `confirm` | ⏳ | Enter<br>Ctrl+m | — | — | — | — |
+| Put back what was typed, and close the list | `cancel_completion` | ⏳ | Ctrl+e<br>Esc<br>Ctrl+[ | — | — | Ctrl+c | — |
 | Put the choice in the field and run it | — | ⏳ | — | — | — | Enter | — |
 
 ## List of a combo box (`combo_box`, Normal mode)
@@ -848,7 +852,7 @@ F9 or g m; Shift+F9 or g M, on the command that ran from it last. It falls back 
 
 ## Command line (`command_line`, Insert mode)
 
-`i`, `!`, and `:` open it, in Insert mode, as vim's command line: Esc closes it, and Ctrl+f goes to Normal mode, in place of vim's window of the command line, after which Esc leaves Insert mode, as in that window; Ctrl+c and F10 close it in any mode. Ctrl+o runs one command of Normal mode, then Insert mode comes back. Tab completes the word before the cursor as vim's :! does, with the completion list. It falls back to `input`, whose Home and End go to the start and the end of the line here and whose Ctrl+u deletes to the start, then to `global`; other keys, but characters, do nothing. Ctrl+j arrives as LF where Enter arrives as CR, so it starts a new line in every terminal; Shift+Enter does where the terminal speaks the kitty keyboard protocol. In mc and Far the command line is always under the panels, so their keys here are pressed in the panels. yazi asks for a shell command in an input box (; and : in the panels), and ranger's console (: and !) is its command line. The keys of their input lines that noc lacks, such as the clipboard, are under `input`, as are yazi's modes.
+`i`, `!`, and `:` open it, in Insert mode, as vim's command line: Esc closes it, and Ctrl+f goes to Normal mode, in place of vim's window of the command line, after which Esc leaves Insert mode, as in that window; Ctrl+c and F10 close it in any mode. Ctrl+o runs one command of Normal mode, then Insert mode comes back. Tab completes the word before the cursor as vim's :! does, with the completion list, Shift+Tab from the last match, as vim's, and Ctrl+d lists its matches, as Ctrl+Space does. It falls back to `input`, whose Home and End go to the start and the end of the line here and whose Ctrl+u deletes to the start, then to `global`; other keys, but characters, do nothing. Ctrl+j arrives as LF where Enter arrives as CR, so it starts a new line in every terminal; Shift+Enter does where the terminal speaks the kitty keyboard protocol. In mc and Far the command line is always under the panels, so their keys here are pressed in the panels. yazi asks for a shell command in an input box (; and : in the panels), and ranger's console (: and !) is its command line. The keys of their input lines that noc lacks, such as the clipboard, are under `input`, as are yazi's modes.
 
 | Description | Action | Status | noc | mc | far | yazi | ranger |
 | ----------- | ------ | :----: | --- | -- | --- | ---- | ------ |
@@ -862,6 +866,8 @@ F9 or g m; Shift+F9 or g M, on the command that ran from it last. It falls back 
 | The command after in the history of the panel's host | `newer_command` | ✅ | Ctrl+n | Alt+n<br>Ctrl+Up | Ctrl+x | Ctrl+n | Ctrl+n |
 | One command of Normal mode, then Insert mode again | `normal_once` | ⏳ | Ctrl+o | — | — | — | — |
 | Complete the word before the cursor, as vim's :! does: the first as a command of $PATH, the others as files, escaped for the shell; on a host, files there | `complete` | ⏳ | Tab<br>Ctrl+i | Alt+Tab | — | — | Tab |
+| Complete the word before the cursor from the last match | `complete_last` | ⏳ | Shift+Tab | — | — | — | Shift+Tab |
+| List the matches of the word before the cursor, putting none in; typing filters them | `list_completions` | ⏳ | Ctrl+d<br>Ctrl+Space | — | Ctrl+Space | — | — |
 | Run the command; after a \\ at the end of the line, a new line | `confirm` | ✅ | Enter<br>Ctrl+m | Enter | Enter | Enter | Enter<br>Ctrl+j |
 | Close the command line; after Ctrl+f, leave Insert mode for Normal mode, as in vim's window of the command line | `cancel` | ⏳ | Esc<br>Ctrl+[ | — | Esc | Esc Esc | Esc<br>Ctrl+g |
 | Close the command line, in any mode | `abort` | ⏳ | Ctrl+c<br>F10 | — | — | Ctrl+c | Ctrl+c |
@@ -878,7 +884,6 @@ F9 or g m; Shift+F9 or g M, on the command that ran from it last. It falls back 
 | Insert left / right panel path | — | ⏳ | — | — | Ctrl+[ / Ctrl+] | — | — |
 | Insert UNC path of left / right panel | — | ⏳ | — | — | Ctrl+Alt+[ / Ctrl+Alt+] | — | — |
 | Insert UNC path of active / passive panel | — | ⏳ | — | — | Alt+Shift+[ / Alt+Shift+] | — | — |
-| Completion | — | ⏳ | — | Alt+Tab | Ctrl+Space | — | Tab |
 | Insert character literally (quote); noc: Ctrl+v, under `input` | — | ⏳ | — | Ctrl+q | — | — | — |
 | Clear command line | — | ⏳ | — | — | Ctrl+y | — | — |
 | Select block in command line | — | ⏳ | — | Shift+Left<br>Shift+Right<br>Shift+Home<br>Shift+End<br>Ctrl+Shift+Left<br>Ctrl+Shift+Right | Alt+Shift+Left<br>Alt+Shift+Right<br>Alt+Shift+Home<br>Alt+Shift+End | — | — |

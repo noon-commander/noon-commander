@@ -67,12 +67,12 @@ fn tab_completes_go_to_dir_from_the_directory_typed() {
     assert_eq!(dir, local("/srv/left/project-b"));
     app.names(generation, Ok(two.clone()), &[]);
     assert_eq!(field(&app), "left/project-b/x/|");
-    keys(&mut app, &["down", "ctrl-e"]);
+    keys(&mut app, &["ctrl-n", "ctrl-e"]);
     assert_eq!(field(&app), "left/project-b/|");
     assert_eq!(app.place(), (Mode::Insert, Context::PathInput));
 
-    // Right completes in the directory chosen, and Left in the one above, as vim's
-    // pop-up menu of the command line.
+    // Right completes in the directory chosen, and Left in the one above, as vim's pop-up
+    // menu of the command line.
     let (generation, ..) = names_request(&keys(&mut app, &["tab"]));
     app.names(generation, Ok(two.clone()), &[]);
     let (generation, dir, ..) = names_request(&keys(&mut app, &["right"]));
@@ -90,18 +90,23 @@ fn tab_completes_go_to_dir_from_the_directory_typed() {
     keys(&mut app, &["down", "down", "ctrl-e"]);
     assert_eq!(field(&app), "left/project-b/|");
 
-    // Other keys close the list and go to the field, with the match in it: Esc to Normal
-    // mode, as in vim; typing edits the field.
+    // Esc puts back what was typed, as Ctrl+e, in Insert mode; then it goes to Normal mode.
     let (generation, ..) = names_request(&app.handle(action(Action::Complete)));
     app.names(generation, Ok(two.clone()), &[]);
     keys(&mut app, &["esc"]);
+    assert_eq!(app.place(), (Mode::Insert, Context::PathInput));
+    assert_eq!(field(&app), "left/project-b/|");
+    keys(&mut app, &["esc"]);
     assert_eq!(app.place(), (Mode::Normal, Context::PathInput));
-    assert_eq!(app.dialogs[0].dialog.text(), "left/project-b/x/");
+
+    // Other keys close the list and go to the field, with the match in it; typing edits the
+    // field, and lists the directory it goes into.
     app.dialogs[0].dialog.set_text(0, "left/");
     let (generation, ..) = names_request(&app.handle(action(Action::Complete)));
     app.names(generation, Ok(two.clone()), &[]);
-    app.handle(Resolved::Insert('z'));
-    assert_eq!(app.context(), Context::PathInput);
+    let (_, dir, ..) = names_request(&app.handle(Resolved::Insert('z')));
+    assert_eq!(dir, local("/srv/left/x"));
+    assert_eq!(app.context(), Context::PathInput, "until the names come");
     assert_eq!(field(&app), "left/x/z|");
 
     // A reply to text that changed since is dropped.
@@ -123,7 +128,7 @@ fn tab_completes_go_to_dir_from_the_directory_typed() {
 }
 
 #[test]
-fn enter_in_the_list_of_completions_confirms_with_the_match() {
+fn enter_in_the_list_of_completions_keeps_the_match_and_the_next_confirms() {
     let mut app = loaded();
     app.handle(action(Action::GoToDir));
     type_text(&mut app, "ri");
@@ -133,12 +138,227 @@ fn enter_in_the_list_of_completions_confirms_with_the_match() {
         Ok(names_of(&[("right", true), ("rig", true)])),
         &[],
     );
-    let effects = keys(&mut app, &["tab", "enter"]);
+    assert!(keys(&mut app, &["tab", "enter"]).is_empty());
+    assert_eq!(field(&app), "right/|");
+    assert_eq!(
+        app.context(),
+        Context::PathInput,
+        "the list closed, the dialog not"
+    );
+    // With none chosen, what was typed: a new name stays as it is.
+    app.dialogs[0].dialog.set_text(0, "ri");
+    let (generation, ..) = names_request(&keys(&mut app, &["ctrl-d"]));
+    app.names(
+        generation,
+        Ok(names_of(&[("right", true), ("rig", true)])),
+        &[],
+    );
+    assert!(keys(&mut app, &["enter"]).is_empty());
+    assert_eq!(field(&app), "ri|");
+    assert_eq!(app.context(), Context::PathInput);
+    app.dialogs[0].dialog.set_text(0, "right/");
+    let effects = keys(&mut app, &["enter"]);
     assert!(app.dialogs.is_empty());
     let [Effect::List { request, .. }] = &effects[..] else {
         panic!("expected a listing, got {effects:?}");
     };
     assert_eq!(request.location, local("/srv/right"));
+}
+
+#[test]
+fn ctrl_d_lists_the_matches_and_typing_filters_them() {
+    let mut app = loaded();
+    app.handle(action(Action::GoToDir));
+    type_text(&mut app, "left/p");
+    let (generation, dir, ..) = names_request(&keys(&mut app, &["ctrl-d"]));
+    assert_eq!(dir, local("/srv/left"));
+    let entries = names_of(&[
+        ("plum", true),
+        ("pear", true),
+        ("plan", true),
+        ("apple", true),
+    ]);
+    app.names(generation, Ok(entries.clone()), &[]);
+    assert_eq!(field(&app), "left/p|", "none put in");
+    assert_eq!(app.context(), Context::Completion);
+    let text = screen_of(&mut app, 20);
+    assert!(
+        text.contains("pear/") && text.contains("plum/") && !text.contains("apple/"),
+        "{text}"
+    );
+
+    // Typing filters the names listed, without listing them again, and Backspace widens them.
+    assert!(keys(&mut app, &["l"]).is_empty());
+    assert_eq!(field(&app), "left/pl|");
+    let text = screen_of(&mut app, 20);
+    assert!(text.contains("plan/") && !text.contains("pear/"), "{text}");
+    assert!(keys(&mut app, &["backspace"]).is_empty());
+    assert!(screen_of(&mut app, 20).contains("pear/"));
+    // Tab puts in the next, from what was typed, and keeps the only one left.
+    keys(&mut app, &["tab"]);
+    assert_eq!(field(&app), "left/pear/|");
+    keys(&mut app, &["ctrl-e", "l", "u"]);
+    assert_eq!(field(&app), "left/plu|");
+    assert_eq!(app.context(), Context::PathInput, "Ctrl+e closed it");
+    let (generation, ..) = names_request(&keys(&mut app, &["ctrl-d"]));
+    app.names(generation, Ok(entries.clone()), &[]);
+    assert_eq!(app.context(), Context::Completion, "a list of one");
+    keys(&mut app, &["tab"]);
+    assert_eq!(field(&app), "left/plum/|");
+    assert_eq!(app.context(), Context::PathInput, "kept");
+
+    // A `/` lists the directory it names; Ctrl+y keeps the first, none being chosen.
+    app.dialogs[0].dialog.set_text(0, "left/");
+    let (generation, ..) = names_request(&keys(&mut app, &["ctrl-space"]));
+    app.names(generation, Ok(entries.clone()), &[]);
+    let (generation, dir, ..) = names_request(&keys(&mut app, &["p", "e", "a", "r", "/"]));
+    assert_eq!(dir, local("/srv/left/pear"));
+    app.names(generation, Ok(names_of(&[("a", true), ("b", true)])), &[]);
+    assert_eq!(field(&app), "left/pear/|");
+    keys(&mut app, &["ctrl-y"]);
+    assert_eq!(field(&app), "left/pear/a/|");
+    assert_eq!(app.context(), Context::PathInput);
+
+    // What was typed before the names came filters them; nothing matching closes the list.
+    app.dialogs[0].dialog.set_text(0, "left/");
+    let (generation, ..) = names_request(&keys(&mut app, &["ctrl-d"]));
+    assert!(keys(&mut app, &["p", "l"]).is_empty(), "no new listing");
+    app.names(generation, Ok(entries.clone()), &[]);
+    let text = screen_of(&mut app, 20);
+    assert!(text.contains("plan/") && !text.contains("pear/"), "{text}");
+    // A paste filters it too, but one the field takes nothing of leaves it.
+    assert!(app.paste("\n").is_empty());
+    assert_eq!(app.context(), Context::Completion);
+    assert!(app.paste("z").is_empty());
+    assert!(app.completion.is_none());
+    assert_eq!(field(&app), "left/plz|");
+}
+
+#[test]
+fn right_on_what_is_no_directory_closes_the_list_and_moves_the_cursor() {
+    let mut app = loaded();
+    app.handle(action(Action::GoToDir));
+    type_text(&mut app, "p");
+    let (generation, ..) = names_request(&keys(&mut app, &["left", "ctrl-d"]));
+    app.names(
+        generation,
+        Ok(names_of(&[("pear", true), ("plum", true)])),
+        &[],
+    );
+    assert_eq!(app.context(), Context::Completion);
+    assert_eq!(field(&app), "|p");
+    assert!(
+        keys(&mut app, &["right"]).is_empty(),
+        "what was typed is no directory"
+    );
+    assert!(app.completion.is_none());
+    assert_eq!(field(&app), "p|");
+
+    // On the command line too.
+    app.handle(action(Action::Cancel));
+    app.handle(action(Action::Shell));
+    type_text(&mut app, "cat a");
+    let (generation, ..) = names_request(&keys(&mut app, &["left", "ctrl-d"]));
+    app.names(generation, Ok(names_of(&[("a", false), ("b", false)])), &[]);
+    assert_eq!(line_text(&app), "cat |a");
+    assert!(keys(&mut app, &["right"]).is_empty());
+    assert_eq!(app.context(), Context::CommandLine);
+    assert_eq!(line_text(&app), "cat a|");
+}
+
+#[test]
+fn shift_tab_completes_from_the_last_match() {
+    let mut app = loaded();
+    app.handle(action(Action::GoToDir));
+    type_text(&mut app, "left/p");
+    let (generation, ..) = names_request(&keys(&mut app, &["backtab"]));
+    let entries = names_of(&[("plum", true), ("pear", true), ("plan", true)]);
+    app.names(generation, Ok(entries), &[]);
+    assert_eq!(field(&app), "left/plum/|", "the last in the list's order");
+    assert_eq!(app.context(), Context::Completion);
+    keys(&mut app, &["backtab"]);
+    assert_eq!(field(&app), "left/plan/|", "then the one before");
+    // One match goes in, as with Tab.
+    keys(&mut app, &["ctrl-e"]);
+    app.dialogs[0].dialog.set_text(0, "left/pe");
+    let (generation, ..) = names_request(&keys(&mut app, &["backtab"]));
+    app.names(generation, Ok(names_of(&[("pear", true)])), &[]);
+    assert_eq!(field(&app), "left/pear/|");
+    assert_eq!(app.context(), Context::PathInput);
+
+    // On the command line too, from the last though the panel's cursor is on another.
+    app.handle(action(Action::Cancel));
+    app.handle(action(Action::Down));
+    assert_eq!(cursor_name(&app, Side::Left), "left");
+    app.handle(action(Action::Shell));
+    type_text(&mut app, "cat ");
+    let (generation, ..) = names_request(&keys(&mut app, &["backtab"]));
+    let two = names_of(&[("left", true), ("right", true)]);
+    app.names(generation, Ok(two), &[]);
+    assert_eq!(line_text(&app), "cat right/|");
+}
+
+#[test]
+fn page_keys_go_as_far_as_the_list_shows() {
+    let mut app = loaded();
+    app.handle(action(Action::GoToDir));
+    let (generation, ..) = names_request(&keys(&mut app, &["tab"]));
+    let names: Vec<String> = (0..30).map(|n| format!("d{n:02}")).collect();
+    let entries: Vec<(&str, bool)> = names.iter().map(|name| (name.as_str(), true)).collect();
+    app.names(generation, Ok(names_of(&entries)), &[]);
+    assert_eq!(field(&app), "d00/|");
+    // Ten rows show, at most.
+    screen_of(&mut app, 30);
+    keys(&mut app, &["pagedown"]);
+    assert_eq!(field(&app), "d10/|");
+}
+
+#[test]
+fn typing_on_the_command_line_filters_the_list_in_its_word() {
+    let mut app = loaded();
+    app.handle(action(Action::Shell));
+    type_text(&mut app, "cat ");
+    let (generation, ..) = names_request(&keys(&mut app, &["ctrl-d"]));
+    let entries = names_of(&[("alpha", false), ("beta", false), ("bravo", false)]);
+    app.names(generation, Ok(entries.clone()), &[]);
+    assert_eq!(line_text(&app), "cat |");
+    assert_eq!(app.context(), Context::CommandCompletion);
+    assert!(keys(&mut app, &["b"]).is_empty());
+    let text = screen_of(&mut app, 20);
+    assert!(text.contains("bravo") && !text.contains("alpha"), "{text}");
+    keys(&mut app, &["r", "tab"]);
+    assert_eq!(line_text(&app), "cat bravo|", "the only one, kept");
+    assert_eq!(app.context(), Context::CommandLine);
+
+    // Commands are listed by their prefix: a longer one filters them, a shorter one lists them
+    // again.
+    keys(&mut app, &["ctrl-u"]);
+    type_text(&mut app, "gitk");
+    let (generation, _, prefix) = commands_request(&keys(&mut app, &["ctrl-d"]));
+    assert_eq!(prefix, "gitk");
+    app.names(generation, Ok(names_of(&[("gitk", false)])), &[]);
+    let (generation, _, prefix) = commands_request(&keys(&mut app, &["backspace"]));
+    assert_eq!(prefix, "git");
+    app.names(
+        generation,
+        Ok(names_of(&[("gitk", false), ("git", false)])),
+        &[],
+    );
+    assert_eq!(line_text(&app), "git|");
+    assert!(keys(&mut app, &["k"]).is_empty());
+    keys(&mut app, &["tab"]);
+    assert_eq!(line_text(&app), "gitk|", "the only one left");
+    assert_eq!(app.context(), Context::CommandLine);
+    keys(&mut app, &["ctrl-u"]);
+    type_text(&mut app, "cat bravo");
+
+    // A blank starts another word, which closes the list.
+    let (generation, ..) = names_request(&keys(&mut app, &["ctrl-d"]));
+    app.names(generation, Ok(entries), &[]);
+    assert_eq!(app.context(), Context::CommandCompletion);
+    assert!(keys(&mut app, &["space"]).is_empty());
+    assert!(app.completion.is_none());
+    assert_eq!(line_text(&app), "cat bravo |");
 }
 
 #[test]
@@ -322,19 +542,25 @@ fn tab_on_the_command_line_completes_a_command_then_files_escaped_for_the_shell(
 fn the_list_on_the_command_line_passes_other_keys_to_the_line() {
     let mut app = loaded();
     let two = names_of(&[("left", true), ("right", true)]);
-    // Enter runs the command with the match in it, as vim's.
+    // Enter keeps the match, and the next one runs the command with it.
     app.handle(action(Action::Shell));
     type_text(&mut app, "cat ");
     let (generation, ..) = names_request(&keys(&mut app, &["ctrl-i"]));
     app.names(generation, Ok(two.clone()), &[]);
     assert_eq!(line_text(&app), "cat left/|");
     keys(&mut app, &["tab", "enter"]);
+    assert!(app.take_run().is_none(), "the list closed, the line not");
+    assert_eq!(line_text(&app), "cat right/|");
+    keys(&mut app, &["enter"]);
     assert_eq!(app.take_run().expect("a command").command, "cat right/");
-    // Esc closes the line, as vim's.
+    // Esc puts back what was typed; the next one closes the line, as vim's.
     app.handle(action(Action::Shell));
     type_text(&mut app, "cat ");
     let (generation, ..) = names_request(&keys(&mut app, &["tab"]));
     app.names(generation, Ok(two), &[]);
+    keys(&mut app, &["esc"]);
+    assert_eq!(line_text(&app), "cat |");
+    assert_eq!(app.context(), Context::CommandLine);
     keys(&mut app, &["esc"]);
     assert!(app.command_line.is_none());
     // In Normal mode, Tab does nothing.
@@ -463,7 +689,7 @@ fn a_click_on_the_list_over_the_command_line_puts_a_match_in() {
     let (x, y) = find(&mut app, "gamma");
     // Three lines up: alpha, what was typed, and round to gamma.
     press(&mut app, Press::WheelUp, x, y);
-    assert_eq!(line_text(&app), "cat gamma|", "the wheel moves as Up");
+    assert_eq!(line_text(&app), "cat gamma|", "the wheel moves as Ctrl+p");
     press(&mut app, Press::Click, 0, 0);
     assert_eq!(
         app.context(),

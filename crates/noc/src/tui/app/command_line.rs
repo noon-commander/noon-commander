@@ -20,7 +20,8 @@ use crate::tui::panel::{home_text, location_text};
 use crate::tui::search::Slot;
 
 use super::{
-    Again, App, Completes, Effect, Handover, HistoryChange, Host, Message, PROMPT_DIR_WIDTH, Way,
+    Again, App, Completes, Effect, Handover, HistoryChange, Host, Message, PROMPT_DIR_WIDTH, Pick,
+    Way, pick_of,
 };
 
 impl App {
@@ -51,8 +52,9 @@ impl App {
     }
 
     /// Gives a key to the command line: Enter hands its command to the event loop, to run in
-    /// the active panel's directory, Tab completes, and the list of completions takes the keys
-    /// while it shows.
+    /// the active panel's directory, Tab completes, Shift+Tab from the last match, Ctrl+d lists
+    /// the matches, and the list of completions takes the keys while it shows; edits of the
+    /// line filter it.
     pub(super) fn handle_command_line(&mut self, input: Resolved) -> Vec<Effect> {
         if let Some(effects) = self.change_dir(Completes::CommandLine, input) {
             return effects;
@@ -60,11 +62,10 @@ impl App {
         if self.choose(Completes::CommandLine, input) {
             return Vec::new();
         }
-        if input == Resolved::Action(Action::Complete) {
-            return self.complete_command();
+        if let Some(pick) = pick_of(input) {
+            return self.complete_command(pick, None);
         }
-        // Any other key makes a completion on its way too late.
-        self.completion = None;
+        let filtering = self.take_completion(Completes::CommandLine);
         let Some(line) = &mut self.command_line else {
             return Vec::new();
         };
@@ -73,6 +74,12 @@ impl App {
             extra: self.extra,
         };
         let event = line.handle_typed(typed, &mut self.registers);
+        if event == CommandEvent::None
+            && let Some((old, text)) = filtering
+            && line.text() != text
+        {
+            return self.complete_command(Pick::None, Some(old));
+        }
         match event {
             CommandEvent::None => Vec::new(),
             CommandEvent::Close => {

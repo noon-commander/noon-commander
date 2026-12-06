@@ -51,6 +51,9 @@ pub(crate) struct Theme {
     pub(crate) device: Style,
     /// FIFO, socket, or unknown kind.
     pub(crate) special: Style,
+    /// Whether the colors of kinds show over `dialog_input` too, in the list of completions:
+    /// not on the cyan of mc-classic, where mc's own cursor drops them as well.
+    pub(crate) kinds_on_fields: bool,
     /// The unit after a size in the size column, from M on: M, G, then T and above; bytes and
     /// K are as the text. Bolder and brighter as files grow, so that big ones show; the digits
     /// keep the row's colors.
@@ -289,6 +292,7 @@ impl Theme {
             stale_link: fg(Color::LightRed),
             device: fg(Color::LightMagenta),
             special: fg(Color::Black),
+            kinds_on_fields: false,
             size_units: [
                 Style::new().bold(),
                 fg(Color::LightCyan).bold(),
@@ -409,6 +413,7 @@ impl Theme {
             stale_link: plain,
             device: plain,
             special: plain,
+            kinds_on_fields: true,
             // Without colors, weight alone.
             size_units: [plain.bold(), plain.bold(), plain.bold()],
             // Without colors, connected hosts stand out by weight; a failure has a glyph or
@@ -512,6 +517,7 @@ impl Theme {
             stale_link: fg(p.red),
             device: fg(p.pink),
             special: fg(p.overlay1),
+            kinds_on_fields: true,
             // Catppuccin writes numbers in peach.
             size_units: [Style::new().bold(), fg(p.peach).bold(), fg(p.red).bold()],
             host_idle: fg(p.overlay1),
@@ -622,6 +628,7 @@ impl Theme {
             stale_link: fg(p.red),
             device: fg(p.pink),
             special: fg(p.faint),
+            kinds_on_fields: true,
             size_units: [Style::new().bold(), fg(p.accent).bold(), fg(p.red).bold()],
             host_idle: fg(p.faint),
             host_connecting: fg(p.accent),
@@ -760,6 +767,16 @@ impl Theme {
                 self.executable
             }
             FileKind::File => self.file,
+        }
+    }
+
+    /// The style of an entry's name by its kind over `dialog_input`: as in the panels where
+    /// those colors show there, else none.
+    pub(crate) fn field_entry(&self, entry: &DirEntry) -> Style {
+        if self.kinds_on_fields {
+            self.entry(entry)
+        } else {
+            Style::new()
         }
     }
 
@@ -1826,6 +1843,26 @@ mod tests {
             theme.host_status(HostStatus::Connected).fg,
             Some(Color::LightGreen)
         );
+    }
+
+    #[test]
+    fn kinds_keep_their_colors_over_fields_where_those_show() {
+        // Bold or colored in every theme, so that each one tells.
+        let dir = entry(FileKind::Dir, 0o755, None);
+        assert_eq!(
+            Theme::mc_classic().field_entry(&dir),
+            Style::new(),
+            "not on cyan"
+        );
+        let mocha = Theme::by_name("catppuccin-mocha", ColorDepth::TrueColor).unwrap();
+        for theme in [
+            Theme::terminal(),
+            mocha,
+            Theme::by_name("noon-dark", ColorDepth::TrueColor).unwrap(),
+        ] {
+            assert_ne!(theme.entry(&dir), Style::new());
+            assert_eq!(theme.field_entry(&dir), theme.entry(&dir));
+        }
     }
 
     #[test]

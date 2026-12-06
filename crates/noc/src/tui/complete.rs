@@ -11,6 +11,7 @@ use noc_scroll::scrollbar::Bar;
 use noc_vfs::DirEntry;
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
+use ratatui::style::Style;
 use ratatui::text::Span;
 
 use super::cells::{self, Align};
@@ -44,13 +45,14 @@ pub(crate) enum Quote {
     Shell,
 }
 
-/// A name that completes the text, what goes after it, and with `ui.icons` the icon in front of
-/// it in the list, as the panels have it.
+/// A name that completes the text, what goes after it, and as the panels have them, the icon in
+/// front of it in the list with `ui.icons`, and the color of its kind over fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Candidate {
     pub(crate) name: String,
     pub(crate) kind: Kind,
     pub(crate) icon: Option<char>,
+    pub(crate) style: Style,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -268,12 +270,12 @@ pub(crate) fn complete(prefix: &str, candidates: &[Candidate], hidden: bool) -> 
 }
 
 /// Entries of a directory listing, as candidates: those that a field can hold, of what it
-/// takes, with the icons of `decor`'s, where it has icons. Names that are not UTF-8 or hold
-/// control characters cannot be typed, so they are left out.
+/// takes, with the icons of `decor`'s, where it has icons, and the colors of `theme`'s. Names
+/// that are not UTF-8 or hold control characters cannot be typed, so they are left out.
 pub(crate) fn from_names(
     entries: impl IntoIterator<Item = DirEntry>,
     offer: Offer,
-    decor: Decor,
+    (decor, theme): (Decor, &Theme),
 ) -> Vec<Candidate> {
     entries
         .into_iter()
@@ -285,11 +287,17 @@ pub(crate) fn from_names(
                 Kind::File
             };
             let icon = decor.icons().then(|| decor.kind(&entry));
+            let style = theme.field_entry(&entry);
             let name = String::from_utf8(entry.name).ok()?;
             if name.chars().any(char::is_control) || name == "." || name == ".." {
                 return None;
             }
-            Some(Candidate { name, kind, icon })
+            Some(Candidate {
+                name,
+                kind,
+                icon,
+                style,
+            })
         })
         .collect()
 }
@@ -437,7 +445,8 @@ impl Choices {
 
     /// Draws the list in a frame around `field`'s columns, under it, or above it where there is
     /// more room there, within `area`, in the colors of text fields of `colors`, as the list of
-    /// a combo box.
+    /// a combo box, each name in the color of its kind but under the cursor, whose colors
+    /// replace it, as in the panels.
     pub(crate) fn render(
         &self,
         frame: &mut Frame<'_>,
@@ -450,9 +459,14 @@ impl Choices {
             width: field.width.saturating_add(2),
             ..field
         };
-        let row = |row: usize, width: usize, style| {
+        let row = |row: usize, width: usize, style: Style| {
             let Some(item) = self.items.get(row) else {
                 return Vec::new();
+            };
+            let style = if self.chosen == Some(row) {
+                style
+            } else {
+                style.patch(item.style)
             };
             // The icon toned down, as in the panels.
             let mut spans: Vec<Span<'static>> = item
@@ -498,15 +512,17 @@ mod tests {
     use noc_vfs::{FileKind, Metadata};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
-    use ratatui::style::{Modifier, Style};
+    use ratatui::style::Modifier;
 
     use super::*;
+    use crate::tui::theme::ColorDepth;
 
     fn dir(name: &str) -> Candidate {
         Candidate {
             name: name.to_owned(),
             kind: Kind::Dir,
             icon: None,
+            style: Style::new(),
         }
     }
 
@@ -515,6 +531,7 @@ mod tests {
             name: name.to_owned(),
             kind: Kind::File,
             icon: None,
+            style: Style::new(),
         }
     }
 
@@ -523,6 +540,7 @@ mod tests {
             name: name.to_owned(),
             kind: Kind::Host,
             icon: None,
+            style: Style::new(),
         }
     }
 
@@ -736,7 +754,7 @@ mod tests {
             entry(b"\xff", FileKind::Dir, 0o755, None),
             entry(b"a\nb", FileKind::Dir, 0o755, None),
         ];
-        let plain = Decor::new(false);
+        let plain = (Decor::new(false), &Theme::mc_classic());
         assert_eq!(
             from_names(entries.clone(), Offer::Dirs, plain),
             vec![dir("src")]
@@ -744,13 +762,14 @@ mod tests {
         assert_eq!(
             from_names(entries, Offer::Any, plain),
             vec![dir("src"), file("notes")],
-            "no icons without them"
+            "no icons without them, and no colors on the cyan of mc-classic"
         );
     }
 
     #[test]
-    fn candidates_have_the_icons_of_the_panels() {
+    fn candidates_have_the_icons_and_the_colors_of_the_panels() {
         let decor = Decor::new(true);
+        let theme = Theme::by_name("noon-dark", ColorDepth::TrueColor).unwrap();
         let entries = vec![
             entry(b"src", FileKind::Dir, 0o755, None),
             entry(b"opt", FileKind::Symlink, 0o777, Some(FileKind::Dir)),
@@ -759,14 +778,11 @@ mod tests {
             entry(b"run", FileKind::File, 0o755, None),
             entry(b"main.rs", FileKind::File, 0o644, None),
         ];
-        let candidates = from_names(entries.clone(), Offer::Any, decor);
+        let candidates = from_names(entries.clone(), Offer::Any, (decor, &theme));
         for (candidate, entry) in candidates.iter().zip(&entries) {
-            assert_eq!(
-                candidate.icon,
-                Some(decor.kind(entry)),
-                "{}",
-                candidate.name
-            );
+            let name = &candidate.name;
+            assert_eq!(candidate.icon, Some(decor.kind(entry)), "{name}");
+            assert_eq!(candidate.style, theme.entry(entry), "{name}");
         }
         let kinds: Vec<Kind> = candidates.iter().map(|candidate| candidate.kind).collect();
         let (dir, file) = (Kind::Dir, Kind::File);
@@ -805,6 +821,38 @@ mod tests {
             assert!(mark.add_modifier.contains(Modifier::DIM), "dim");
             assert!(!buffer[(alpha.x + 2, y)].modifier.contains(Modifier::DIM));
         }
+    }
+
+    #[test]
+    fn names_are_in_the_colors_of_their_kinds_but_under_the_cursor() {
+        let theme = Theme::by_name("noon-dark", ColorDepth::TrueColor).unwrap();
+        let of = |name: &str, style| Candidate {
+            icon: Some('I'),
+            style,
+            ..file(name)
+        };
+        let items = vec![of("alpha", theme.directory), of("beta", theme.executable)];
+        let choices = Choices::new(items, Quote::Plain, Some(0));
+        let terminal = draw_themed(&choices, Rect::new(2, 1, 10, 1), &theme);
+        let buffer = terminal.backend().buffer();
+        let at = |text: &str| crate::tui::mouse::find(buffer, text);
+        let colors = |at: Position| (buffer[at].fg, buffer[at].bg);
+        let plain = Colors::plain(&theme);
+        let field = plain.input_style().bg.unwrap();
+        let beta = at("beta");
+        let executable = theme.executable.fg.unwrap();
+        assert_eq!(colors(beta), (executable, field), "over the field");
+        let icon = Position::new(beta.x - 2, beta.y);
+        assert_eq!(colors(icon), (executable, field), "the icon too");
+        assert!(buffer[icon].modifier.contains(Modifier::DIM), "toned down");
+        let cursor = Style::reset().patch(plain.selected_style());
+        let alpha = at("alpha");
+        assert_eq!(
+            colors(alpha),
+            (cursor.fg.unwrap(), cursor.bg.unwrap()),
+            "the cursor's colors in place of the kind's"
+        );
+        assert!(!buffer[alpha].modifier.contains(Modifier::BOLD));
     }
 
     #[test]

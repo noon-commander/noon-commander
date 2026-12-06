@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use noc_vfs::{DirEntry, Location};
+use ratatui::style::Style;
 
 use crate::tui::cd;
 use crate::tui::complete::{self, Candidate, Choices, Kind, Offer, Outcome, Quote};
@@ -287,7 +288,8 @@ impl App {
             tracing::debug!(%reason, "cannot list names to complete");
             Vec::new()
         });
-        let mut candidates = complete::from_names(entries, completing.offer, self.decor);
+        let looks = (self.decor, &self.theme);
+        let mut candidates = complete::from_names(entries, completing.offer, looks);
         let aliases = match completing.hosts {
             FieldHosts::All => hosts,
             FieldHosts::Connected => &completing.connected[..],
@@ -298,6 +300,7 @@ impl App {
             name: alias.clone(),
             kind: Kind::Host,
             icon: server,
+            style: Style::new(),
         }));
         if let Some(completing) = &mut self.completion {
             completing.names = Some(candidates);

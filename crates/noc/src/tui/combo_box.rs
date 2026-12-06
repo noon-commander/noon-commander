@@ -17,15 +17,14 @@ use super::cells::{self, Align};
 use super::keymap::{Action, Extra};
 use super::label::Label;
 use super::mouse::{Pointer, Press};
-use super::pop_up_list::PopUpList;
+use super::pop_up_list::{PAD, PopUpList};
 use super::theme::Theme;
 use super::window::Colors;
 
 /// Cells of the box around the choice: `[`, and a blank, the arrow, and `]` after it.
 const BOX_CELLS: usize = 4;
-/// Cells of a row of the list around the choice: the mark of the one chosen and a blank before
-/// it, and a blank after it.
-const ROW_CELLS: usize = 3;
+/// Cells of a row of the list before the choice: the mark of the one chosen and a blank.
+const ROW_CELLS: usize = 2;
 
 /// What a key or a press did to the list of a combo box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -293,7 +292,8 @@ impl ComboBox {
         let (Some(list), Some(anchor)) = (&self.list, self.drawn.get()) else {
             return;
         };
-        let width = u16::try_from(self.widest() + ROW_CELLS + 2).unwrap_or(u16::MAX);
+        let cells = self.widest() + ROW_CELLS + 2 * usize::from(PAD) + 2;
+        let width = u16::try_from(cells).unwrap_or(u16::MAX);
         let cursor = list.cursor;
         let (_, symbol) = colors.input_marks();
         let place = (anchor, area);
@@ -314,7 +314,7 @@ impl ComboBox {
             ];
             if let Some(item) = self.items.get(row) {
                 let styles = (style, theme.truncated_cursor);
-                let room = width.saturating_sub(2);
+                let room = width.saturating_sub(ROW_CELLS);
                 spans.extend(item.fit(room, styles, hotkey, theme.glyphs.marks));
             }
             spans
@@ -502,10 +502,12 @@ mod tests {
             );
             assert!(under.modifier.contains(want.add_modifier));
             assert_ne!(want, theme.dialog_input, "apart from the rows");
-            // The mark of the choice, SHA-256, two cells before it in the list, in the color of
-            // titles; under the cursor, in the cursor's.
-            assert_eq!(buffer[(5, 2)].symbol(), "S");
-            let mark = &buffer[(3, 2)];
+            // The mark of the choice, SHA-256, two cells before it in the list, after a blank,
+            // in the color of titles; under the cursor, in the cursor's.
+            assert_eq!(buffer[(6, 2)].symbol(), "S");
+            assert_eq!(buffer[(3, 2)].symbol(), " ");
+            assert_eq!(buffer[(3, 2)].bg, input, "the blank");
+            let mark = &buffer[(4, 2)];
             assert_eq!(mark.symbol(), theme.glyphs.choice.to_string());
             let symbol = theme.dialog_input.patch(theme.dialog_symbol);
             assert_eq!((Some(mark.fg), Some(mark.bg)), (symbol.fg, symbol.bg));
@@ -513,10 +515,14 @@ mod tests {
         combo.handle(Action::Up, Extra::default());
         let theme = Theme::mc_classic();
         let terminal = draw_themed(&combo, (24, 9), Position::new(2, 0), &theme);
-        let mark = &terminal.backend().buffer()[(3, 2)];
+        let buffer = terminal.backend().buffer();
         assert!(
-            mark.modifier.contains(Modifier::REVERSED),
+            buffer[(4, 2)].modifier.contains(Modifier::REVERSED),
             "under the cursor"
+        );
+        assert!(
+            buffer[(3, 2)].modifier.contains(Modifier::REVERSED),
+            "its blanks too"
         );
     }
 
@@ -566,7 +572,7 @@ mod tests {
                 let under = Style::reset().patch(selected);
                 assert_eq!(colors(style("SHA-512")), colors(under), "{name} {tone:?}");
                 assert_ne!(selected, input, "{name} {tone:?}: the cursor apart");
-                let mark = buffer[(3, 2)].style();
+                let mark = buffer[(4, 2)].style();
                 let symbol = Style::reset().patch(input.patch(symbol));
                 assert_eq!(colors(mark), colors(symbol), "{name} {tone:?}: the mark");
             }

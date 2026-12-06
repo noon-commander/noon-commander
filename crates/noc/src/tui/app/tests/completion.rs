@@ -373,6 +373,12 @@ fn typing_on_the_command_line_filters_the_list_in_its_word() {
     assert!(keys(&mut app, &["b"]).is_empty());
     let text = screen_of(&mut app, 20);
     assert!(text.contains("bravo") && !text.contains("alpha"), "{text}");
+    // The names start under the word, a blank and the frame before them.
+    let (word, line) = find(&mut app, "cat b");
+    let (name, row) = find(&mut app, "bravo");
+    assert_eq!((name, row + 2), (word + 4, line));
+    let (bar, _) = find(&mut app, "│ bravo");
+    assert_eq!(bar + 2, name);
     // Ctrl+d in it puts back what was typed and lists it again, the list staying meanwhile.
     keys(&mut app, &["down"]);
     assert_eq!(line_text(&app), "cat beta|");

@@ -792,6 +792,12 @@ mod tests {
         assert_eq!(colors(style("beta/")), want(plain.input_style()));
         assert_eq!(colors(style("alpha/")), want(plain.selected_style()));
         assert_eq!(colors(buffer[(1, 2)].style()), want(plain.input_style()));
+        // A blank on either side of a row, inside the frame, in the colors of the row.
+        let alpha = crate::tui::mouse::find(buffer, "alpha/");
+        assert_eq!(alpha.x, 3, "after the frame and a blank");
+        let blank = &buffer[(2, alpha.y)];
+        assert_eq!(blank.symbol(), " ");
+        assert_eq!(colors(blank.style()), want(plain.selected_style()));
     }
 
     #[test]

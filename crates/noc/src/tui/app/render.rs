@@ -21,6 +21,7 @@ use crate::tui::jump::JumpMenu;
 use crate::tui::keymap::{Action, Context, Mode};
 use crate::tui::menu::LocationMenu;
 use crate::tui::panel::{HostState, Panel, View};
+use crate::tui::pop_up_list::PAD;
 use crate::tui::progress::Awaits;
 use crate::tui::pulldown::{self};
 use crate::tui::reading::Reading;
@@ -424,7 +425,7 @@ impl App {
     }
 
     /// The list of completions over the command line in `line`, after `prompt`, if it shows:
-    /// its rows start where the names completed start on the line.
+    /// its names start where the names completed start on the line.
     fn render_command_choices(&mut self, frame: &mut Frame<'_>, line: Rect, prompt: &str) {
         if !self.typing_command() {
             return;
@@ -443,14 +444,16 @@ impl App {
         let Some(choices) = &mut completing.choices else {
             return;
         };
-        let width = choices.width().min(line.width.saturating_sub(2));
-        // On the screen, with room for the frame on both sides.
+        // On the screen, with room for the frame and the blank on both sides.
+        let side = 1 + PAD;
+        let width = choices.width().min(line.width.saturating_sub(2 * side));
         let x = line
             .x
             .saturating_add(column)
-            .min(line.right().saturating_sub(width + 1))
-            .max(line.x + 1);
-        let field = Rect::new(x, line.y, width, 1);
+            .min(line.right().saturating_sub(width + side))
+            .max(line.x + side);
+        // The names start under the word, their blanks around them.
+        let field = Rect::new(x - PAD, line.y, width + 2 * PAD, 1);
         // Above the first row of the line.
         let screen = frame.area();
         let above = Rect::new(screen.x, screen.y, screen.width, field.bottom() - screen.y);

@@ -9,7 +9,7 @@ The list of a combo box ([ADR 0057](0057-combo-boxes.md)) and the list of comple
 
 ## Decision
 
-- **One pop-up list** (`PopUpList`, `tui/pop_up_list.rs`) places the list, draws its frame, its rows, and its scroll bar, scrolls its rows as vim's window does (`tui/scroll.rs`), and knows where it drew them, for the mouse. The combo box and the list of completions hold one each.
+- **One pop-up list** (`PopUpList`, `tui/pop_up_list.rs`) places the list, draws its frame, its rows with a blank on either side inside the frame, as vim's pop-up menu leaves, and its scroll bar, scrolls its rows as vim's window does (`tui/scroll.rs`), and knows where it drew them, for the mouse. The combo box and the list of completions hold one each.
 - **What differs stays with its owner**: what a row says, how wide the list is, and the keys. In a combo box the cursor moves apart from the choice until Enter takes it; in the list of completions the match chosen is in the field, round through what was typed, and dragging the thumb leaves it where it is until the next move.
 - **The list of completions looks and scrolls as the list of a combo box**: in the colors of text fields, of the tone of a red or yellow dialog too, the match chosen in the colors of the choice under the cursor, with rows kept above and below it.
 

@@ -20,6 +20,8 @@ use super::window::{self, Colors, pop_up};
 
 /// Rows the list shows at most.
 const MAX_ROWS: usize = 10;
+/// Blank cells on either side of a row, inside the frame, as vim's pop-up menu leaves.
+pub(crate) const PAD: u16 = 1;
 
 /// The rows on screen, as vim's window shows lines, and where the last render drew them.
 #[derive(Debug)]
@@ -102,10 +104,10 @@ impl PopUpList {
     }
 
     /// Draws the list from `anchor` within `area`, at least `width` cells wide with its frame
-    /// and as wide as `anchor`, on its column where it fits: in the colors of text fields of
-    /// `colors`, `cursor`'s row in those of the choice under the cursor (see
-    /// [`Colors::selected_style`]). `row` gives the text of a row, in as many cells as it
-    /// says, in the style it gives.
+    /// and its [`PAD`], and as wide as `anchor`, on its column where it fits: in the colors of
+    /// text fields of `colors`, `cursor`'s row in those of the choice under the cursor (see
+    /// [`Colors::selected_style`]), its blanks too. `row` gives the text of a row, in as many
+    /// cells as it says, in the style it gives.
     pub(crate) fn render(
         &self,
         frame: &mut Frame<'_>,
@@ -156,7 +158,9 @@ impl PopUpList {
             };
             let y = inner.y + u16::try_from(offset).unwrap_or(0);
             let line = Rect::new(inner.x, y, inner.width, 1);
-            let spans = row(index, usize::from(inner.width), style);
+            let room = usize::from(inner.width.saturating_sub(2 * PAD));
+            let mut spans = vec![Span::styled(" ".repeat(usize::from(PAD)), style)];
+            spans.extend(row(index, room, style));
             frame.render_widget(Line::from(spans).style(style), line);
             drawn.rows.push((index, line));
         }

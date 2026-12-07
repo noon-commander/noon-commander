@@ -429,7 +429,11 @@ impl Vfs for SftpFs {
         let result = self.sftp.fs().rename(wire_path(from), wire_path(to)).await;
         match result {
             Ok(()) => Ok(()),
-            Err(err @ Error::SftpError(SftpErrorKind::Failure, _)) => {
+            // Not of posix-rename, which replaces: its failure is no taken name, and may be
+            // another file system, so what is there stays for a copy to replace.
+            Err(err @ Error::SftpError(SftpErrorKind::Failure, _))
+                if !(replace && self.sftp.support_posix_rename()) =>
+            {
                 Err(self.naming_error(err, to).await)
             }
             Err(err) => Err(VfsError::remote(err, from)),
@@ -802,6 +806,25 @@ mod tests {
         };
         assert!(server.fs.sftp.support_posix_rename(), "OpenSSH has it");
         fixture::check_changes(&server.fs, dir.path(), |name: &str| RemotePath::from(name)).await;
+        server.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_rename_that_fails_to_replace_tells_of_no_taken_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(server) = Server::start(dir.path()).await else {
+            return;
+        };
+        std::fs::write(dir.path().join("file"), "data").unwrap();
+        std::fs::create_dir(dir.path().join("dir")).unwrap();
+        let (file, sub) = (RemotePath::from("file"), RemotePath::from("dir"));
+        // A plain failure of posix-rename, as across file systems.
+        let err = server.fs.rename(&file, &sub, true).await.unwrap_err();
+        assert!(err.is_cross_device(), "{err:?}");
+        let err = server.fs.rename(&file, &sub, false).await.unwrap_err();
+        assert_matches!(err, VfsError::AlreadyExists(..));
+        assert!(dir.path().join("file").is_file());
+        assert!(dir.path().join("dir").is_dir());
         server.stop().await;
     }
 

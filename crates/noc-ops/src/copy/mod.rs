@@ -203,7 +203,9 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
                 Ok(renamed) => return Ok(renamed),
                 Err(Stop::Aborted) => return Err(Aborted),
                 Err(Stop::Failed(path, step, error)) => {
-                    match self.reporter.ask(path, step, error).await {
+                    let decision = self.reporter.ask(path, step, error).await;
+                    self.put_back().await;
+                    match decision {
                         Decision::Retry => {}
                         Decision::Skip => return Ok(Renamed::Skipped { dir: false }),
                         Decision::Abort => return Err(Aborted),
@@ -270,8 +272,7 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
             let renamed = match vfs.rename(source, &target, replace).await {
                 // Taken since it was looked at, which asks about it.
                 Err(VfsError::AlreadyExists(..)) if !replace => continue,
-                // Without posix-rename; or across file systems over SFTP, which tells that no
-                // better than a taken name.
+                // Without posix-rename.
                 Err(VfsError::AlreadyExists(..)) => rename_aside(vfs, source, &target).await,
                 renamed => renamed.map_err(Aside::Source),
             };
@@ -285,6 +286,10 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
                     Ok(Renamed::Copy(Some(answered)))
                 }
                 Err(Aside::Source(error)) => Err(self.at_source(source, Step::Rename, error)),
+                Err(Aside::Left(error, aside)) => {
+                    self.aside = Some((aside, target));
+                    Err(self.at_source(source, Step::Rename, error))
+                }
                 Err(Aside::Target(error)) => Err(self.at_target(&target, Step::Rename, error)),
             };
         }
@@ -517,6 +522,9 @@ struct Job<'a, 'r, A: Vfs, B: Vfs, L> {
     /// a host whose connection was lost: the next copy of a file replaces it if it is its
     /// target, else removes it first.
     leftover: Option<B::Path>,
+    /// What a rename that failed put aside and could not put back, and the name it goes back
+    /// to once the failure is answered.
+    aside: Option<(B::Path, B::Path)>,
 }
 
 impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
@@ -542,6 +550,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             answered: Vec::new(),
             granted: None,
             leftover: None,
+            aside: None,
         }
     }
 
@@ -625,7 +634,9 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                     Err(Stop::Aborted) => return Err(Aborted),
                     Err(Stop::Failed(path, step, error)) => {
                         (self.bytes_done, self.bytes_total) = (before, total);
-                        match self.reporter.ask(path, step, error).await {
+                        let decision = self.reporter.ask(path, step, error).await;
+                        self.put_back().await;
+                        match decision {
                             Decision::Retry => {}
                             Decision::Skip => break None,
                             Decision::Abort => return Err(Aborted),
@@ -1215,7 +1226,34 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         }
         match rename_aside(to, written, &target).await {
             Ok(()) => Ok(Some(target)),
+            Err(Aside::Left(error, aside)) => {
+                let stop = self.at_target(&target, Step::Rename, error);
+                self.aside = Some((aside, target));
+                Err(stop)
+            }
             Err(error) => Err(self.at_target(&target, Step::Rename, error.into())),
+        }
+    }
+
+    /// Puts back what a rename put aside and could not put back itself, as when the connection
+    /// was lost, once its failure is answered: a retry finds it where it was, and a skip leaves
+    /// it so. If that fails too, it stays aside for the next answer, unless it is gone or its
+    /// name is taken.
+    async fn put_back(&mut self) {
+        let Some((aside, target)) = self.aside.take() else {
+            return;
+        };
+        match self.to.vfs.rename(&aside, &target, false).await {
+            Ok(()) => {}
+            Err(error @ (VfsError::NotFound(..) | VfsError::AlreadyExists(..))) => {
+                tracing::warn!(
+                    path = %aside.display(),
+                    target = %target.display(),
+                    ?error,
+                    "cannot put back what a failed rename was to replace"
+                );
+            }
+            Err(_) => self.aside = Some((aside, target)),
         }
     }
 
@@ -1364,8 +1402,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
     }
 }
 
-/// A hidden name for writing a copy of `name` before it gets its real one, or for putting
-/// aside what has that name.
+/// A hidden name for writing a copy of `name` before it gets its real one.
 pub(crate) fn temporary_name(name: &[u8]) -> Vec<u8> {
     let number = TEMPORARY.fetch_add(1, Ordering::Relaxed);
     let suffix = format!(".noc-{}-{number}", std::process::id());

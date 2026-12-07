@@ -1535,9 +1535,9 @@ async fn a_move_across_file_systems_keeps_what_it_replaces_until_the_copy_takes_
     // rename names the source, a failed copy the target.
     let (crossing, cut) = (io::ErrorKind::CrossesDevices, io::ErrorKind::BrokenPipe);
     for (fail, there, failed) in [
-        (vec![crossing], "new", None),
-        (vec![crossing, cut], "old", Some("dst/a")),
-        (vec![cut], "old", Some("src/a")),
+        (vec![vec![crossing]], "new", None),
+        (vec![vec![crossing], vec![cut]], "old", Some("dst/a")),
+        (vec![vec![cut]], "old", Some("src/a")),
     ] {
         let root = tempfile::tempdir().unwrap();
         let (src, dst) = both_sides(root.path(), &[("a", "new", "old")]);
@@ -1572,7 +1572,7 @@ async fn without_posix_rename_what_a_copy_replaces_stays_until_the_copy_takes_it
         symlink("new", src.join("link")).unwrap();
         symlink("old", dst.join("link")).unwrap();
         let fail = if cut {
-            vec![io::ErrorKind::BrokenPipe; 2]
+            vec![vec![io::ErrorKind::BrokenPipe]; 2]
         } else {
             Vec::new()
         };
@@ -1595,6 +1595,62 @@ async fn without_posix_rename_what_a_copy_replaces_stays_until_the_copy_takes_it
         assert_eq!(fs::read_link(dst.join("link")).unwrap(), Path::new(there));
         assert_eq!(leftovers(&dst), Vec::<PathBuf>::new(), "cut: {cut}");
     }
+}
+
+#[tokio::test]
+async fn what_a_failed_rename_could_not_put_back_goes_back_once_the_failure_is_answered() {
+    let cut = io::ErrorKind::BrokenPipe;
+    for (moving, answer, there) in [
+        (true, Decision::Retry, "new"),
+        (true, Decision::Skip, "old"),
+        (false, Decision::Retry, "new"),
+        (false, Decision::Skip, "old"),
+    ] {
+        let case = format!("moving: {moving}, {answer:?}");
+        let root = tempfile::tempdir().unwrap();
+        let (src, dst) = both_sides(root.path(), &[("a", "new", "old")]);
+        // Asked again on Retry: the target is back.
+        let script = Script {
+            failures: &[answer],
+            conflicts: &[
+                Conflict::once(Choice::Overwrite),
+                Conflict::once(Choice::Overwrite),
+            ],
+            ..Script::default()
+        };
+        // The rename fails, and so does putting back what it put aside, as with the connection
+        // lost; it is back by the answer.
+        let vfs = testing::NoReplace::failing(&[vec![cut, cut]]);
+        let sources = vec![src.join("a")];
+        let (_, seen) = if moving {
+            run_move(&vfs, sources, dst.clone(), script).await
+        } else {
+            run_script((&LocalFs, sources), (&vfs, dst.clone()), BOTH, script).await
+        };
+        assert_eq!(seen.steps, [Step::Rename], "{case}");
+        assert_eq!(fs::read_to_string(dst.join("a")).unwrap(), there, "{case}");
+        assert_eq!(leftovers(&dst), Vec::<PathBuf>::new(), "{case}");
+    }
+}
+
+#[tokio::test]
+async fn what_cannot_go_back_at_the_answer_goes_back_after_the_next() {
+    let root = tempfile::tempdir().unwrap();
+    let (src, dst) = both_sides(root.path(), &[("a", "new", "old")]);
+    let script = Script {
+        failures: &[Decision::Skip, Decision::Skip],
+        conflicts: &[Conflict::once(Choice::Overwrite)],
+        ..Script::default()
+    };
+    // Still lost at the first answer; the source that is gone fails once it is back.
+    let cut = io::ErrorKind::BrokenPipe;
+    let vfs = testing::NoReplace::failing(&[vec![cut, cut, cut]]);
+    let sources = vec![src.join("a"), src.join("gone")];
+    let (_, seen) = run_move(&vfs, sources, dst.clone(), script).await;
+    assert_eq!(seen.steps, [Step::Rename, Step::Inspect]);
+    assert_eq!(fs::read_to_string(dst.join("a")).unwrap(), "old");
+    assert_eq!(fs::read_to_string(src.join("a")).unwrap(), "new");
+    assert_eq!(leftovers(&dst), Vec::<PathBuf>::new());
 }
 
 #[tokio::test]

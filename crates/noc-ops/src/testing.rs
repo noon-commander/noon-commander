@@ -80,19 +80,20 @@ impl Vfs for Racing {
 
 /// The local file system as an SFTP server without `posix-rename`: a rename replaces nothing,
 /// and a taken name is [`VfsError::AlreadyExists`] whether or not it is to be replaced. Each
-/// rename right after one to a hidden name, which puts a target aside, fails with the next of
-/// `fail` while there are any, as across file systems or with the connection lost.
+/// rename to a `.noc-` name, which puts a target aside, takes the next list of `fail`, if any:
+/// the renames after it fail with its errors in turn, as across file systems or with the
+/// connection lost, until it runs out.
 #[derive(Debug, Default)]
 pub(crate) struct NoReplace {
-    fail: Mutex<Vec<io::ErrorKind>>,
-    aside: AtomicBool,
+    fail: Mutex<Vec<Vec<io::ErrorKind>>>,
+    failing: Mutex<Vec<io::ErrorKind>>,
 }
 
 impl NoReplace {
-    pub(crate) fn failing(fail: &[io::ErrorKind]) -> Self {
+    pub(crate) fn failing(fail: &[Vec<io::ErrorKind>]) -> Self {
         Self {
             fail: Mutex::new(fail.to_vec()),
-            aside: AtomicBool::new(false),
+            failing: Mutex::default(),
         }
     }
 }
@@ -130,14 +131,19 @@ impl Vfs for NoReplace {
         if std::fs::symlink_metadata(to).is_ok() {
             return Err(VfsError::AlreadyExists(to.display().to_string(), None));
         }
-        if self.aside.swap(false, Ordering::Relaxed) {
+        if to.to_string_lossy().contains(".noc-") {
             let mut fail = self.fail.lock().unwrap();
-            if !fail.is_empty() {
-                return Err(VfsError::Io(fail.remove(0).into()));
+            *self.failing.lock().unwrap() = if fail.is_empty() {
+                Vec::new()
+            } else {
+                fail.remove(0)
+            };
+        } else {
+            let mut failing = self.failing.lock().unwrap();
+            if !failing.is_empty() {
+                return Err(VfsError::Io(failing.remove(0).into()));
             }
         }
-        let hidden = to.to_string_lossy().contains(".noc-");
-        self.aside.store(hidden, Ordering::Relaxed);
         LocalFs.rename(from, to, false).await
     }
     async fn read_link(&self, path: &PathBuf) -> Result<Vec<u8>, VfsError> {

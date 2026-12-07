@@ -72,31 +72,47 @@ pub async fn rename<V: Vfs>(
 
 /// Which rename of [`rename_aside`] failed.
 #[derive(Debug)]
-pub(crate) enum Aside {
+pub(crate) enum Aside<P> {
     /// That of what has the name, to put it aside: all is as it was.
     Target(VfsError),
-    /// That of `from` to the name, after which what had it goes back, if it can.
+    /// That of `from` to the name, after which what had it is back.
     Source(VfsError),
+    /// That of `from` to the name, and that of what had it back from where it stays aside, as
+    /// when the connection is lost.
+    Left(VfsError, P),
 }
 
-impl From<Aside> for VfsError {
-    fn from(aside: Aside) -> Self {
+impl<P> From<Aside<P>> for VfsError {
+    fn from(aside: Aside<P>) -> Self {
         match aside {
-            Aside::Target(error) | Aside::Source(error) => error,
+            Aside::Target(error) | Aside::Source(error) | Aside::Left(error, _) => error,
         }
     }
 }
 
+/// The name beside `name` of what has it while it is aside, in sight: one left there, as when
+/// the connection is lost, shows next to where it was.
+fn aside_name(name: &[u8]) -> Vec<u8> {
+    let temporary = temporary_name(name);
+    // Without the dot that hides it; a name too long to keep leaves the suffix, whose dot goes.
+    let start = if temporary[1..].starts_with(name) {
+        1
+    } else {
+        2
+    };
+    temporary[start..].to_vec()
+}
+
 /// Renames `from` to `to`, which something other than a directory has, where the backend
 /// does not replace in one step, as an SFTP server without `posix-rename`: what has the name
-/// goes aside under a hidden one, back there if the rename fails, and away once it is done.
-/// So a failure never loses it. A directory there, as one put there since it was looked at,
-/// is [`VfsError::AlreadyExists`].
+/// goes aside under another, back there if the rename fails, and away once it is done. So a
+/// failure never loses it. A directory there, as one put there since it was looked at, is
+/// [`VfsError::AlreadyExists`].
 pub(crate) async fn rename_aside<V: Vfs>(
     vfs: &V,
     from: &V::Path,
     to: &V::Path,
-) -> Result<(), Aside> {
+) -> Result<(), Aside<V::Path>> {
     let (Some(dir), Some(name)) = (to.parent(), to.name()) else {
         return Err(Aside::Target(VfsError::Io(
             io::ErrorKind::InvalidInput.into(),
@@ -106,7 +122,7 @@ pub(crate) async fn rename_aside<V: Vfs>(
     if existing.kind == FileKind::Dir {
         return Err(Aside::Target(VfsError::AlreadyExists(to.display(), None)));
     }
-    let aside = dir.join_name(&temporary_name(name));
+    let aside = dir.join_name(&aside_name(name));
     vfs.rename(to, &aside, false).await.map_err(Aside::Target)?;
     match vfs.rename(from, to, false).await {
         Ok(()) => {
@@ -119,20 +135,20 @@ pub(crate) async fn rename_aside<V: Vfs>(
             }
             Ok(())
         }
-        Err(renaming) => {
-            // shortcut: what goes back nowhere, as when the connection is lost, stays under its
-            // hidden name, which only the log tells, and nothing if a cancelled job is dropped
-            // in between; offer it back if that matters.
-            if let Err(error) = vfs.rename(&aside, to, false).await {
+        Err(renaming) => match vfs.rename(&aside, to, false).await {
+            Ok(()) => Err(Aside::Source(renaming)),
+            // A job puts it back once the failure is answered; elsewhere, and for a cancelled
+            // job dropped in between, it stays in sight beside its name.
+            Err(error) => {
                 tracing::warn!(
                     path = %aside.display(),
                     target = %to.display(),
                     ?error,
                     "cannot put back what a failed rename was to replace"
                 );
+                Err(Aside::Left(renaming, aside))
             }
-            Err(Aside::Source(renaming))
-        }
+        },
     }
 }
 
@@ -218,17 +234,30 @@ mod tests {
         fs::write(dir.join("a"), "a").unwrap();
         fs::write(dir.join("b"), "b").unwrap();
         fs::create_dir(dir.join("d")).unwrap();
+        let cut = io::ErrorKind::BrokenPipe;
         for from in ["a", "d"] {
-            let cut = testing::NoReplace::failing(&[io::ErrorKind::BrokenPipe]);
-            let failed = rename(&cut, &dir.join(from), &dir.join("b"), true).await;
+            let vfs = testing::NoReplace::failing(&[vec![cut]]);
+            let failed = rename(&vfs, &dir.join(from), &dir.join("b"), true).await;
             assert_matches!(
                 failed,
-                Err(RenameError::Vfs(VfsError::Io(e))) if e.kind() == io::ErrorKind::BrokenPipe,
+                Err(RenameError::Vfs(VfsError::Io(e))) if e.kind() == cut,
                 "{from}"
             );
             assert_eq!(names(dir), ["a", "b", "d"], "{from}");
             assert_eq!(fs::read_to_string(dir.join("b")).unwrap(), "b", "{from}");
         }
+
+        // Nor can it go back: it stays in sight beside its name.
+        let vfs = testing::NoReplace::failing(&[vec![cut, cut]]);
+        let failed = rename(&vfs, &dir.join("a"), &dir.join("b"), true).await;
+        assert_matches!(failed, Err(RenameError::Vfs(VfsError::Io(_))));
+        let left = names(dir);
+        assert_matches!(
+            left.as_slice(),
+            [a, aside, d] if a == "a" && aside.starts_with("b.noc-") && d == "d"
+        );
+        assert_eq!(fs::read_to_string(dir.join(&left[1])).unwrap(), "b");
+        fs::rename(dir.join(&left[1]), dir.join("b")).unwrap();
 
         let vfs = testing::NoReplace::default();
         rename(&vfs, &dir.join("a"), &dir.join("b"), true)
@@ -252,6 +281,19 @@ mod tests {
         let refused = rename_aside(&LocalFs, &dir.join("a"), &dir.join("d")).await;
         assert_matches!(refused, Err(Aside::Target(VfsError::AlreadyExists(..))));
         assert_eq!(names(dir), ["a", "d"]);
+    }
+
+    #[test]
+    fn what_goes_aside_stays_in_sight() {
+        assert!(aside_name(b"b").starts_with(b"b.noc-"));
+        assert!(
+            aside_name(b".rc").starts_with(b".rc.noc-"),
+            "hidden as it was"
+        );
+        assert!(
+            aside_name(&[b'a'; 250]).starts_with(b"noc-"),
+            "too long to keep"
+        );
     }
 
     #[tokio::test]

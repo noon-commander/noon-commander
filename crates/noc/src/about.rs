@@ -5,6 +5,7 @@
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt as _;
+use std::path::{Path, PathBuf};
 
 use noc_locale::{Formats, Origin};
 use noc_tools::ToolError;
@@ -83,10 +84,14 @@ pub(crate) enum Fact {
     Fd,
     Language,
     Formats,
+    EditorPath,
+    ZoxidePath,
+    RipgrepPath,
+    FdPath,
 }
 
 impl Fact {
-    pub(crate) const ALL: [Self; 21] = [
+    pub(crate) const ALL: [Self; 25] = [
         Self::Name,
         Self::Version,
         Self::Commit,
@@ -108,6 +113,10 @@ impl Fact {
         Self::Fd,
         Self::Language,
         Self::Formats,
+        Self::EditorPath,
+        Self::ZoxidePath,
+        Self::RipgrepPath,
+        Self::FdPath,
     ];
 
     /// Its key in `noc debug version`.
@@ -134,7 +143,27 @@ impl Fact {
             Self::Fd => "fd",
             Self::Language => "language",
             Self::Formats => "formats",
+            Self::EditorPath => "editor-path",
+            Self::ZoxidePath => "zoxide-path",
+            Self::RipgrepPath => "ripgrep-path",
+            Self::FdPath => "fd-path",
         }
+    }
+
+    /// Where the program of this fact is, which the report has at its end, the help under it.
+    pub(crate) fn path(self) -> Option<Self> {
+        match self {
+            Self::Editor => Some(Self::EditorPath),
+            Self::Zoxide => Some(Self::ZoxidePath),
+            Self::Ripgrep => Some(Self::RipgrepPath),
+            Self::Fd => Some(Self::FdPath),
+            _ => None,
+        }
+    }
+
+    /// Whether this fact is where a program is.
+    pub(crate) fn is_path(self) -> bool {
+        Self::ALL.iter().any(|fact| fact.path() == Some(self))
     }
 
     pub(crate) fn topic(self) -> Topic {
@@ -147,7 +176,14 @@ impl Fact {
             Self::Terminal | Self::Term | Self::Multiplexer | Self::Colors | Self::Keyboard => {
                 Topic::Terminal
             }
-            Self::Editor | Self::Zoxide | Self::Ripgrep | Self::Fd => Topic::Tools,
+            Self::Editor
+            | Self::Zoxide
+            | Self::Ripgrep
+            | Self::Fd
+            | Self::EditorPath
+            | Self::ZoxidePath
+            | Self::RipgrepPath
+            | Self::FdPath => Topic::Tools,
             Self::Language | Self::Formats => Topic::Region,
         }
     }
@@ -185,11 +221,13 @@ pub(crate) struct Report {
     pub(crate) terminal: Terminal,
     /// The command of F4.
     pub(crate) editor: Option<String>,
-    pub(crate) zoxide: Detected,
+    /// Where the program of [`editor`](Self::editor) is.
+    pub(crate) editor_path: Detected,
+    pub(crate) zoxide: Program,
     /// The ripgrep of `f /`, for local directories.
-    pub(crate) ripgrep: Detected,
+    pub(crate) ripgrep: Program,
     /// The fd of `f f`, likewise.
-    pub(crate) fd: Detected,
+    pub(crate) fd: Program,
     /// The language of the messages, as [`crate::i18n::selected`] tells it.
     pub(crate) language: Option<String>,
     /// Where the formats of dates, numbers, and names come from, as [`formats_text`] tells it.
@@ -204,20 +242,21 @@ impl Report {
             system: System::default(),
             terminal: Terminal::default(),
             editor: None,
-            zoxide: Detected::Unchecked,
-            ripgrep: Detected::Unchecked,
-            fd: Detected::Unchecked,
+            editor_path: Detected::Unchecked,
+            zoxide: Program::default(),
+            ripgrep: Program::default(),
+            fd: Program::default(),
             language: None,
             formats: None,
         }
     }
 
-    /// Takes what `tool` said it is.
-    pub(crate) fn set(&mut self, tool: Tool, detected: Detected) {
+    /// Takes what `tool` said it is, and where it is.
+    pub(crate) fn set(&mut self, tool: Tool, program: Program) {
         match tool {
-            Tool::Zoxide => self.zoxide = detected,
-            Tool::Ripgrep => self.ripgrep = detected,
-            Tool::Fd => self.fd = detected,
+            Tool::Zoxide => self.zoxide = program,
+            Tool::Ripgrep => self.ripgrep = program,
+            Tool::Fd => self.fd = program,
         }
     }
 
@@ -255,11 +294,15 @@ impl Report {
                 keyboard => text(keyboard.name()),
             },
             Fact::Editor => known(&self.editor),
-            Fact::Zoxide => self.zoxide.value(),
-            Fact::Ripgrep => self.ripgrep.value(),
-            Fact::Fd => self.fd.value(),
+            Fact::Zoxide => self.zoxide.version.value(),
+            Fact::Ripgrep => self.ripgrep.version.value(),
+            Fact::Fd => self.fd.version.value(),
             Fact::Language => known(&self.language),
             Fact::Formats => known(&self.formats),
+            Fact::EditorPath => self.editor_path.value(),
+            Fact::ZoxidePath => self.zoxide.path.value(),
+            Fact::RipgrepPath => self.ripgrep.path.value(),
+            Fact::FdPath => self.fd.path.value(),
         }
     }
 }
@@ -396,13 +439,36 @@ pub(crate) enum Tool {
     Fd,
 }
 
-/// Whether a program is there, and what it says it is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What an external program says it is, and where it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Program {
+    pub(crate) version: Detected,
+    pub(crate) path: Detected,
+}
+
+impl Program {
+    /// Asks `program`, named `name` in the log, what it is with `version`, and finds it.
+    async fn detect(
+        name: &str,
+        program: &Path,
+        version: impl Future<Output = Result<String, ToolError>>,
+    ) -> Self {
+        let (version, path) = tokio::join!(version, locate(program));
+        Self {
+            version: Detected::of(name, version),
+            path,
+        }
+    }
+}
+
+/// Whether a program is there, and what it says it is, or where it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) enum Detected {
-    /// It says it is this, such as `zoxide 0.9.8`.
+    /// It says it is this, such as `zoxide 0.9.8`, or it is there, such as `/usr/bin/zoxide`.
     Found(String),
     Missing,
     /// Not asked yet, or it did not say.
+    #[default]
     Unchecked,
 }
 
@@ -429,19 +495,42 @@ impl Detected {
     }
 }
 
-/// Asks `zoxide` what it is.
-pub(crate) async fn detect_zoxide(zoxide: &Zoxide) -> Detected {
-    Detected::of("zoxide", zoxide.version().await)
+/// Asks `zoxide` what it is, and finds it.
+pub(crate) async fn detect_zoxide(zoxide: &Zoxide) -> Program {
+    Program::detect("zoxide", zoxide.program(), zoxide.version()).await
 }
 
-/// Asks `rg` what it is.
-pub(crate) async fn detect_ripgrep(ripgrep: &Ripgrep) -> Detected {
-    Detected::of("rg", ripgrep.version().await)
+/// Asks `rg` what it is, and finds it.
+pub(crate) async fn detect_ripgrep(ripgrep: &Ripgrep) -> Program {
+    Program::detect("rg", ripgrep.program(), ripgrep.version()).await
 }
 
-/// Asks `fd` what it is.
-pub(crate) async fn detect_fd(fd: &Fd) -> Detected {
-    Detected::of("fd", fd.version().await)
+/// Asks `fd` what it is, and finds it.
+pub(crate) async fn detect_fd(fd: &Fd) -> Program {
+    Program::detect("fd", fd.program(), fd.version()).await
+}
+
+/// Where the program of `editor` is. Blocks.
+pub(crate) fn editor_path(editor: &Editor) -> Detected {
+    located(noc_tools::locate(editor.program()))
+}
+
+/// Where `program` is, found in a blocking task.
+async fn locate(program: &Path) -> Detected {
+    let program = program.to_path_buf();
+    tokio::task::spawn_blocking(move || located(noc_tools::locate(&program)))
+        .await
+        .unwrap_or(Detected::Unchecked)
+}
+
+/// What [`noc_tools::locate`] found, as the report has it.
+fn located(path: Option<PathBuf>) -> Detected {
+    match path {
+        Some(path) => {
+            known(path.as_os_str().as_bytes()).map_or(Detected::Unchecked, Detected::Found)
+        }
+        None => Detected::Missing,
+    }
 }
 
 /// The system the binary runs on.
@@ -532,9 +621,11 @@ pub(crate) fn known(bytes: &[u8]) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use noc_locale::Origin;
 
-    use super::{Fact, origin_text, os_release_name, plist_string};
+    use super::{Detected, Fact, located, origin_text, os_release_name, plist_string};
 
     #[test]
     fn every_fact_is_listed_once_with_a_key_of_its_own() {
@@ -573,15 +664,39 @@ mod tests {
             Fact::Fd => 18,
             Fact::Language => 19,
             Fact::Formats => 20,
+            Fact::EditorPath => 21,
+            Fact::ZoxidePath => 22,
+            Fact::RipgrepPath => 23,
+            Fact::FdPath => 24,
         };
         for (index, fact) in Fact::ALL.into_iter().enumerate() {
             assert_eq!(place(fact), index, "{fact:?}");
         }
+        assert_eq!(place(Fact::FdPath) + 1, Fact::ALL.len(), "the last is last");
+    }
+
+    #[test]
+    fn every_path_is_of_one_program_and_shares_its_topic() {
+        for fact in Fact::ALL {
+            if let Some(path) = fact.path() {
+                assert!(path.is_path() && !fact.is_path(), "{fact:?}");
+                assert_eq!(path.topic(), fact.topic(), "{fact:?}");
+            }
+        }
+        let paths = Fact::ALL.iter().filter(|fact| fact.is_path()).count();
         assert_eq!(
-            place(Fact::Formats) + 1,
-            Fact::ALL.len(),
-            "the last is last"
+            paths,
+            Fact::ALL.iter().filter_map(|fact| fact.path()).count()
         );
+    }
+
+    #[test]
+    fn a_path_is_terminal_safe_and_a_missing_one_not_found() {
+        assert_eq!(
+            located(Some(PathBuf::from("/opt/a\x1b[2Jb/rg"))),
+            Detected::Found("/opt/a?[2Jb/rg".to_owned())
+        );
+        assert_eq!(located(None), Detected::Missing);
     }
 
     #[test]

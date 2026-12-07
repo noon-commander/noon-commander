@@ -1,7 +1,8 @@
 //! Running a helper program in the background and reading what it prints.
 
 use std::ffi::OsStr;
-use std::path::Path;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -87,6 +88,31 @@ where
     Ok(())
 }
 
+/// Where `program` is, as running it would find it: a name in the first directory of `PATH`
+/// that has it as a file with an execute bit, a path with a `/` as it is; links are not
+/// followed. `None` if there is none. Blocks.
+pub fn locate(program: &Path) -> Option<PathBuf> {
+    find(program, std::env::var_os("PATH").as_deref())
+}
+
+/// [`locate`] in the directories of `path`, a value of `PATH`.
+fn find(program: &Path, path: Option<&OsStr>) -> Option<PathBuf> {
+    // shortcut: any execute bit counts, not whether this user may run it, as for completion;
+    // check with access(2) if a program this user cannot run ever shadows one in `PATH`.
+    let runs = |file: &Path| {
+        std::fs::metadata(file)
+            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+    };
+    if program.as_os_str().as_encoded_bytes().contains(&b'/') {
+        return runs(program).then(|| program.to_path_buf());
+    }
+    // shortcut: without `PATH`, finds nothing where exec would search the default path of the
+    // system; upgrade if anyone runs Noon Commander without one.
+    std::env::split_paths(path?)
+        .map(|dir| dir.join(program))
+        .find(|file| runs(file))
+}
+
 /// The last line with text, trimmed: usually why a program gave up.
 pub(crate) fn last_line(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes)
@@ -107,6 +133,43 @@ mod tests {
 
     fn sh(script: &str) -> [&str; 2] {
         ["-c", script]
+    }
+
+    #[test]
+    fn finds_the_first_program_in_path_that_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let make = |sub: &str, mode: u32| {
+            let sub = dir.path().join(sub);
+            std::fs::create_dir_all(&sub).unwrap();
+            let file = sub.join("tool");
+            std::fs::write(&file, "").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+            sub
+        };
+        let plain = make("plain", 0o644);
+        let first = make("first", 0o755);
+        let second = make("second", 0o700);
+        let named_dir = dir.path().join("named");
+        std::fs::create_dir_all(named_dir.join("tool")).unwrap();
+        // A link to a program, as Homebrew's, is where it was found, not where it leads.
+        let linked = dir.path().join("linked");
+        std::fs::create_dir_all(&linked).unwrap();
+        std::os::unix::fs::symlink(second.join("tool"), linked.join("tool")).unwrap();
+        let path = std::env::join_paths([&named_dir, &plain, &linked, &first]).unwrap();
+        assert_eq!(
+            find(Path::new("tool"), Some(&path)),
+            Some(linked.join("tool"))
+        );
+        let path = std::env::join_paths([&named_dir, &plain, &first, &second]).unwrap();
+        let found = |program: &str| find(Path::new(program), Some(&path));
+        assert_eq!(found("tool"), Some(first.join("tool")));
+        assert_eq!(found("missing"), None);
+        assert_eq!(find(Path::new("tool"), None), None);
+        // A path with a `/` is not looked up in `PATH`.
+        let at = second.join("tool");
+        assert_eq!(found(at.to_str().unwrap()), Some(at));
+        assert_eq!(found(plain.join("tool").to_str().unwrap()), None);
+        assert_eq!(found(named_dir.join("tool").to_str().unwrap()), None);
     }
 
     #[tokio::test]

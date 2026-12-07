@@ -40,7 +40,7 @@ use super::panel::{ListError, ListRequest, Listed, Listing};
 use super::places::{self, Places};
 use super::progress::{Counts, Found};
 use super::tabs::PanelId;
-use crate::about::{self, Detected, Tool};
+use crate::about::{self, Program, Tool};
 use crate::context::Context;
 use crate::i18n::fl;
 
@@ -236,8 +236,8 @@ pub(crate) enum Done {
         entries: Result<Vec<DirEntry>, String>,
         hosts: Vec<String>,
     },
-    /// What a tool said it is, after an [`Effect::Detect`].
-    Detected(Tool, Detected),
+    /// What a tool said it is, and where it is, after an [`Effect::Detect`].
+    Detected(Tool, Program),
     /// The formats of [`Effect::Formats`], made.
     Formats(Box<Formats>),
     /// zoxide's answer to the [`Effect::ZoxideQuery`] `generation`, or why there is none.
@@ -730,10 +730,10 @@ impl Tasks {
         });
     }
 
-    /// Asks `tool` what it is.
+    /// Asks `tool` what it is, and finds it.
     fn detect(&self, tool: Tool) {
         let done = self.done.clone();
-        let detection: BoxFuture<'static, Detected> = match tool {
+        let detection: BoxFuture<'static, Program> = match tool {
             Tool::Zoxide => {
                 let zoxide = self.context.zoxide();
                 async move { about::detect_zoxide(&zoxide).await }.boxed()

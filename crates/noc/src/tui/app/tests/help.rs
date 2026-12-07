@@ -1,4 +1,12 @@
 use super::*;
+use crate::about::Detected;
+
+fn found(version: &str, path: &str) -> Program {
+    Program {
+        version: Detected::Found(version.to_owned()),
+        path: Detected::Found(path.to_owned()),
+    }
+}
 
 #[test]
 fn the_help_opens_on_about_and_then_where_it_was_left() {
@@ -46,7 +54,7 @@ fn slash_searches_the_help_in_insert_mode_and_it_keeps_how_it_matches() {
     assert_eq!(app.place(), (Mode::Normal, Context::Help));
     assert_eq!(app.search_opens(Slot::Help).way(), Way::Regex);
     // An answer of a tool keeps the search, and the next help opens without it.
-    app.detected(Tool::Fd, Detected::Found("fd 10.5.0".to_owned()));
+    app.detected(Tool::Fd, found("fd 10.5.0", "/usr/bin/fd"));
     assert!(screen_of(&mut app, 30).contains("Filter: regex"));
     keys(&mut app, &["esc", "g", "?"]);
     assert_eq!(app.context(), Context::Help);
@@ -61,14 +69,24 @@ fn about_shows_the_tools_once_they_answer_and_asks_again_for_another_program() {
     app.handle(action(Action::End));
     let text = screen_of(&mut app, 40);
     assert!(text.contains("External tools"), "{text}");
-    app.detected(Tool::Zoxide, Detected::Found("zoxide 0.9.8".to_owned()));
-    app.detected(Tool::Ripgrep, Detected::Found("ripgrep 15.2.0".to_owned()));
-    app.detected(Tool::Fd, Detected::Found("fd 10.5.0".to_owned()));
+    app.detected(Tool::Zoxide, found("zoxide 0.9.8", "/usr/bin/zoxide"));
+    app.detected(
+        Tool::Ripgrep,
+        found("ripgrep 15.2.0", "/opt/homebrew/bin/rg"),
+    );
+    app.detected(Tool::Fd, found("fd 10.5.0", "/usr/bin/fd"));
     let text = screen_of(&mut app, 40);
     assert!(
-        ["zoxide 0.9.8", "ripgrep 15.2.0", "fd 10.5.0"]
-            .iter()
-            .all(|version| text.contains(version)),
+        [
+            "zoxide 0.9.8",
+            "/usr/bin/zoxide",
+            "ripgrep 15.2.0",
+            "/opt/homebrew/bin/rg",
+            "fd 10.5.0",
+            "/usr/bin/fd",
+        ]
+        .iter()
+        .all(|fact| text.contains(fact)),
         "the open help shows them: {text}"
     );
     assert_eq!(app.context(), Context::Help);

@@ -13,18 +13,20 @@ use noc_tools::editor::Editor;
 use rustix::termios::{Termios, tcgetpgrp};
 
 use crate::about::{
-    Build, Detected, Fact, Keyboard, Report, System, Terminal, editor_command, formats_text, known,
+    Build, Fact, Keyboard, Program, Report, System, Terminal, editor_command, editor_path,
+    formats_text, known,
 };
 use crate::tty::changed_modes;
 
-/// Prints the report, with what zoxide, ripgrep, and fd said they are. Blocks while the
-/// terminal is asked.
+/// Prints the report, with what zoxide, ripgrep, and fd said they are, and where they are.
+/// Blocks while the terminal is asked, and while the editor is found.
 pub(super) fn print(
-    (zoxide, ripgrep, fd): (Detected, Detected, Detected),
+    (zoxide, ripgrep, fd): (Program, Program, Program),
     formats: &Formats,
 ) -> ExitCode {
     // The terminal is in raw mode while it is asked, so the report is ready before printing.
     let answers = Answers::query();
+    let editor = Editor::from_env();
     let report = Report {
         system: System::current(),
         terminal: Terminal::from_env(
@@ -32,7 +34,8 @@ pub(super) fn print(
             answers.name,
             answers.keyboard,
         ),
-        editor: editor_command(&Editor::from_env()),
+        editor: editor_command(&editor),
+        editor_path: editor_path(&editor),
         zoxide,
         ripgrep,
         fd,
@@ -177,9 +180,17 @@ mod tests {
     use noc_tools::editor::Editor;
 
     use super::{
-        Answers, Build, Detected, Keyboard, Report, System, Terminal, editor_command, text,
+        Answers, Build, Keyboard, Program, Report, System, Terminal, editor_command, text,
     };
+    use crate::about::Detected;
     use crate::tui::ColorDepth;
+
+    fn found(version: &str, path: &str) -> Program {
+        Program {
+            version: Detected::Found(version.to_owned()),
+            path: Detected::Found(path.to_owned()),
+        }
+    }
 
     fn env_with(vars: &[(&str, &str)], answers: Answers) -> Terminal {
         let vars: HashMap<String, OsString> = vars
@@ -232,22 +243,36 @@ mod tests {
             system,
             terminal,
             editor: Some("nvim -p".to_owned()),
-            zoxide: Detected::Found("zoxide 0.9.8".to_owned()),
-            ripgrep: Detected::Found("ripgrep 15.2.0".to_owned()),
-            fd: Detected::Found("fd 10.5.0".to_owned()),
+            editor_path: Detected::Found("/usr/bin/nvim".to_owned()),
+            zoxide: found("zoxide 0.9.8", "/usr/bin/zoxide"),
+            ripgrep: found("ripgrep 15.2.0", "/opt/homebrew/bin/rg"),
+            fd: found("fd 10.5.0", "/home/me/.cargo/bin/fd"),
             language: Some("en-US".to_owned()),
             formats: Some("iso".to_owned()),
         };
         insta::assert_snapshot!(text(&report));
+        let missing = Program {
+            version: Detected::Missing,
+            path: Detected::Missing,
+        };
         let missing = Report {
-            zoxide: Detected::Missing,
-            ripgrep: Detected::Missing,
-            fd: Detected::Missing,
+            editor_path: Detected::Missing,
+            zoxide: missing.clone(),
+            ripgrep: missing.clone(),
+            fd: missing,
             ..report
         };
         assert!(
             text(&missing).contains(
-                "zoxide       not found\nripgrep      not found\nfd           not found\n"
+                "zoxide        not found\nripgrep       not found\nfd            not found\n"
+            ),
+            "{}",
+            text(&missing)
+        );
+        assert!(
+            text(&missing).ends_with(
+                "editor-path   not found\nzoxide-path   not found\nripgrep-path  not found\n\
+                 fd-path       not found\n"
             ),
             "{}",
             text(&missing)

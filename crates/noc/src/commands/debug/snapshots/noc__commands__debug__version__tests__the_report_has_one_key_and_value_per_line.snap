@@ -2,24 +2,28 @@
 source: crates/noc/src/commands/debug/version.rs
 expression: text(&report)
 ---
-name         Noon Commander
-version      1.2.3
-commit       0123456789ab
-dirty        no
-commit-time  2026-10-12T14:03:27Z
-target       aarch64-apple-darwin
-profile      release
-os           macOS 26.0
-kernel       Darwin 25.0.0
-arch         unknown
-terminal     kitty 0.35.2
-term         xterm-kitty
-multiplexer  tmux
-colors       truecolor
-keyboard     kitty
-editor       nvim -p
-zoxide       zoxide 0.9.8
-ripgrep      ripgrep 15.2.0
-fd           fd 10.5.0
-language     en-US
-formats      iso
+name          Noon Commander
+version       1.2.3
+commit        0123456789ab
+dirty         no
+commit-time   2026-10-12T14:03:27Z
+target        aarch64-apple-darwin
+profile       release
+os            macOS 26.0
+kernel        Darwin 25.0.0
+arch          unknown
+terminal      kitty 0.35.2
+term          xterm-kitty
+multiplexer   tmux
+colors        truecolor
+keyboard      kitty
+editor        nvim -p
+zoxide        zoxide 0.9.8
+ripgrep       ripgrep 15.2.0
+fd            fd 10.5.0
+language      en-US
+formats       iso
+editor-path   /usr/bin/nvim
+zoxide-path   /usr/bin/zoxide
+ripgrep-path  /opt/homebrew/bin/rg
+fd-path       /home/me/.cargo/bin/fd

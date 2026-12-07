@@ -85,7 +85,7 @@ use parked::Parked;
 use tasks::{Done, Tasks};
 use told::Told;
 
-use crate::about::{self, Build, Report, System, Tool};
+use crate::about::{self, Build, Detected, Report, System, Tool};
 use crate::context::Context;
 use crate::i18n::fl;
 use crate::logging::Failure;
@@ -149,7 +149,7 @@ fn take_done(app: &mut App, tasks: &mut Tasks, done: Done) -> bool {
         Done::Polled { id, result } => tasks.run(app.polled(id, result)),
         Done::Siblings { id, result } => tasks.run(app.siblings(id, result)),
         Done::Sniffed { id, result } => tasks.run(app.sniffed(id, result)),
-        Done::Detected(tool, detected) => app.detected(tool, detected),
+        Done::Detected(tool, program) => app.detected(tool, program),
         Done::Formats(formats) => {
             noc_locale::set_current(*formats);
             app.formats_changed();
@@ -388,8 +388,7 @@ pub(crate) async fn run(
     let mut told = Told::listen();
     let mut interrupt = signal(SignalKind::interrupt())?;
     let tz = region(&context).await?;
-    // Reads the macOS version or the Linux distribution, for the About page of the help.
-    let system = tokio::task::spawn_blocking(System::current).await?;
+    let found = tokio::task::spawn_blocking(system_and_editor).await?;
     let restore = Restore::default();
     let mut terminal = take_terminal()?;
     release_mouse_on_panic();
@@ -420,7 +419,7 @@ pub(crate) async fn run(
     #[cfg(debug_assertions)]
     let done_tx = fake_space(slow_down(done_tx, &debug), debug.space);
     let mut tasks = Tasks::start(Arc::clone(&context), done_tx).await;
-    let (mut app, effects) = start_app(&context, (&start, log), (&tz, system), asked.modes.keys());
+    let (mut app, effects) = start_app(&context, (&start, log), (&tz, found), asked.modes.keys());
     #[cfg(debug_assertions)]
     debug_app(&mut app, &mut tasks, debug);
     tasks.run(effects);
@@ -529,13 +528,20 @@ fn give_back(mut terminal: Tty) {
     }
 }
 
-/// The app with both panels on `start`, set up for this terminal and `system`, saying why it
-/// cannot write `log` if it cannot, and the work it asks for first: the saved workspaces, the
-/// history, the places used last, and the volumes, which tell which one a panel is on.
+/// The macOS version or the Linux distribution, and where the editor is, for the About page of
+/// the help. Blocks.
+fn system_and_editor() -> (System, Detected) {
+    (System::current(), about::editor_path(&Editor::from_env()))
+}
+
+/// The app with both panels on `start`, set up for this terminal and `system`, with the editor
+/// at `editor_path`, saying why it cannot write `log` if it cannot, and the work it asks for
+/// first: the saved workspaces, the history, the places used last, and the volumes, which tell
+/// which one a panel is on.
 fn start_app(
     context: &Context,
     (start, log): (&Path, &Result<PathBuf, Failure>),
-    (tz, system): (&TimeZone, System),
+    (tz, (system, editor_path)): (&TimeZone, (System, Detected)),
     keyboard: Keyboard,
 ) -> (App, Vec<app::Effect>) {
     let (mut app, mut effects) = App::new(start, &context.paths.home, &context.config());
@@ -569,6 +575,7 @@ fn start_app(
                 keyboard_protocol,
             ),
             editor: about::editor_command(&Editor::from_env()),
+            editor_path,
             language: Some(crate::i18n::selected()),
             formats: Some(about::formats_text(&noc_locale::current())),
             ..Report::new(Build::current())

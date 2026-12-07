@@ -748,12 +748,17 @@ help-about-multiplexer = Multiplexer
 help-about-colors = Colors
 # Whether the terminal speaks the kitty keyboard protocol: kitty or legacy.
 help-about-keyboard = Keyboard
-# The programs other than ssh that Noon Commander runs, and what each says it is.
+# The programs other than ssh that Noon Commander runs, what each says it is, and under each
+# where it is, as found in PATH.
 help-about-tools = External tools
 help-about-editor = Editor
+help-about-editor-path = Editor path
 help-about-zoxide = zoxide
+help-about-zoxide-path = zoxide path
 help-about-ripgrep = ripgrep
+help-about-ripgrep-path = ripgrep path
 help-about-fd = fd
+help-about-fd-path = fd path
 # The language of the interface, and where the formats of dates, numbers, and the order of
 # names come from: ui.formats, a variable such as LC_TIME, or the settings of the system.
 help-about-region = Language and formats

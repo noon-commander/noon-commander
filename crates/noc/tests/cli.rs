@@ -188,6 +188,8 @@ fn debug_version_has_one_line_per_key() {
     );
     let fake_fd = sandbox.path("fd");
     write_executable(&fake_fd, "#!/bin/sh\necho 'fd 10.5.0-fake'\n");
+    let fake_editor = sandbox.path("edit");
+    write_executable(&fake_editor, "#!/bin/sh\n");
     sandbox.write_config(&format!(
         "[ui]\nformats = \"iso\"\n[zoxide]\nprogram = {}\n[search]\nprogram = {}\nfd = {}\n",
         quote(fake_zoxide),
@@ -197,7 +199,8 @@ fn debug_version_has_one_line_per_key() {
     let output = sandbox
         .command()
         .args(["debug", "version"])
-        .env("VISUAL", "nano -w")
+        .env("VISUAL", "edit -w")
+        .env("PATH", fake_editor.parent().unwrap())
         .output()
         .unwrap();
     assert!(output.status.success());
@@ -234,6 +237,10 @@ fn debug_version_has_one_line_per_key() {
             "fd",
             "language",
             "formats",
+            "editor-path",
+            "zoxide-path",
+            "ripgrep-path",
+            "fd-path",
         ],
         "{text}"
     );
@@ -242,13 +249,25 @@ fn debug_version_has_one_line_per_key() {
     assert_eq!(value("version"), env!("CARGO_PKG_VERSION"));
     // stdin is not a terminal, so the terminal is not asked.
     assert_eq!(value("keyboard"), "unchecked");
-    assert_eq!(value("editor"), "nano -w");
+    assert_eq!(value("editor"), "edit -w");
     assert_eq!(value("zoxide"), "zoxide 0.9.8-fake");
     assert_eq!(value("ripgrep"), "ripgrep 15.2.0-fake", "its first line");
     assert_eq!(value("fd"), "fd 10.5.0-fake");
     assert_eq!(value("language"), "en-US", "the only one so far");
     assert_eq!(value("formats"), "iso");
+    assert_eq!(
+        value("editor-path"),
+        fake_editor.to_str().unwrap(),
+        "found in PATH"
+    );
+    assert_eq!(value("zoxide-path"), fake_zoxide);
+    assert_eq!(value("ripgrep-path"), fake_rg.to_str().unwrap());
+    assert_eq!(value("fd-path"), fake_fd.to_str().unwrap());
+}
 
+#[test]
+fn debug_version_says_which_programs_are_not_found() {
+    let sandbox = Sandbox::new(&[]);
     sandbox.write_config(
         "[zoxide]\nprogram = '/nonexistent/zoxide'\n\
          [search]\nprogram = '/nonexistent/rg'\nfd = '/nonexistent/fd'\n",
@@ -260,7 +279,15 @@ fn debug_version_has_one_line_per_key() {
         .unwrap();
     let text = stdout(&output);
     assert!(
-        text.contains("zoxide       not found\nripgrep      not found\nfd           not found\n"),
+        text.contains(
+            "zoxide        not found\nripgrep       not found\nfd            not found\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.ends_with(
+            "zoxide-path   not found\nripgrep-path  not found\nfd-path       not found\n"
+        ),
         "{text}"
     );
 }

@@ -22,3 +22,4 @@ pub mod shell;
 pub mod zoxide;
 
 pub use error::ToolError;
+pub use process::locate;

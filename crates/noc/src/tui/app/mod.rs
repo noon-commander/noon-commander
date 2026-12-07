@@ -49,7 +49,7 @@ use super::theme::{ColorDepth, Theme};
 use super::transfer::{self, Sources};
 use super::window::Tone;
 use super::workspaces::WorkspacesWindow;
-use crate::about::{Build, Detected, Tool};
+use crate::about::{Build, Program, Tool};
 use crate::i18n::fl;
 
 mod checksums;
@@ -1749,9 +1749,9 @@ impl App {
         self.about = about;
     }
 
-    /// Tells what `tool` is on the About page of the help, open or not.
-    pub(crate) fn detected(&mut self, tool: Tool, detected: Detected) {
-        self.about.report.set(tool, detected);
+    /// Tells what `tool` is, and where, on the About page of the help, open or not.
+    pub(crate) fn detected(&mut self, tool: Tool, program: Program) {
+        self.about.report.set(tool, program);
         self.refresh_help();
     }
 

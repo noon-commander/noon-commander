@@ -345,7 +345,12 @@ fn about_entries(about: &About) -> Vec<Entry> {
         ),
     ];
     let mut topic = None;
-    for each in Fact::ALL {
+    // Where a program is, under it, though the report has it at its end.
+    let facts = Fact::ALL
+        .into_iter()
+        .filter(|fact| !fact.is_path())
+        .flat_map(|fact| std::iter::once(fact).chain(fact.path()));
+    for each in facts {
         let Some(name) = fact_name(each) else {
             continue;
         };
@@ -409,6 +414,10 @@ fn fact_name(fact: Fact) -> Option<String> {
         Fact::Fd => fl!("help-about-fd"),
         Fact::Language => fl!("help-about-language"),
         Fact::Formats => fl!("help-about-formats"),
+        Fact::EditorPath => fl!("help-about-editor-path"),
+        Fact::ZoxidePath => fl!("help-about-zoxide-path"),
+        Fact::RipgrepPath => fl!("help-about-ripgrep-path"),
+        Fact::FdPath => fl!("help-about-fd-path"),
     })
 }
 
@@ -2011,11 +2020,19 @@ mod tests {
     use ratatui::layout::Position;
 
     use super::*;
-    use crate::about::{self, Detected, Keyboard, System, Tool};
+    use crate::about::{self, Detected, Keyboard, Program, System, Tool};
     use crate::tui::ColorDepth;
 
     fn action(action: Action) -> Resolved {
         Resolved::Action(action)
+    }
+
+    /// A program that says it is `version`, not found anywhere yet.
+    fn says(version: Detected) -> Program {
+        Program {
+            version,
+            ..Program::default()
+        }
     }
 
     fn build() -> Build {
@@ -2648,7 +2665,7 @@ mod tests {
         let mut about = About::new(build());
         about
             .report
-            .set(Tool::Fd, Detected::Found("fd page".to_owned()));
+            .set(Tool::Fd, says(Detected::Found("fd page".to_owned())));
         let mut help = Help::new(&Keymap::default(), &about);
         help.handle(action(Action::QuickSearch));
         for c in "page".chars() {
@@ -2660,7 +2677,7 @@ mod tests {
         help.set_about(&about);
         assert_eq!(help.row, Row::Group(7));
         help.choose(Row::About);
-        about.report.set(Tool::Fd, Detected::Missing);
+        about.report.set(Tool::Fd, says(Detected::Missing));
         help.set_about(&about);
         assert_matches!(help.row, Row::Group(_));
         assert!(help.sidebar_rows().contains(&help.row), "{:?}", help.row);
@@ -2674,15 +2691,15 @@ mod tests {
         let mut about = About::new(build());
         about
             .report
-            .set(Tool::Fd, Detected::Found("fd page".to_owned()));
+            .set(Tool::Fd, says(Detected::Found("fd page".to_owned())));
         help.set_about(&about);
         assert_eq!(help.search.found.len(), count + 1, "About matches now");
         assert_eq!(help.search.marked(), marked);
-        about.report.set(Tool::Fd, Detected::Missing);
+        about.report.set(Tool::Fd, says(Detected::Missing));
         help.set_about(&about);
         assert_eq!(help.search.marked(), marked);
         // A line that no longer matches gives the mark to the next one found, not the first.
-        let page = |tool: &str| Detected::Found(format!("{tool} page"));
+        let page = |tool: &str| says(Detected::Found(format!("{tool} page")));
         about.report.set(Tool::Zoxide, page("zoxide"));
         about.report.set(Tool::Fd, page("fd"));
         let mut help = Help::new(&Keymap::default(), &about);
@@ -2693,7 +2710,7 @@ mod tests {
         help.handle(action(Action::Down));
         assert_eq!(help.search.current, 1);
         assert_eq!(help.search.marked().map(|at| at.section), Some(None));
-        about.report.set(Tool::Fd, Detected::Missing);
+        about.report.set(Tool::Fd, says(Detected::Missing));
         help.set_about(&about);
         let next = help.search.found.iter().find(|at| at.section.is_some());
         assert_eq!(help.search.marked().as_ref(), next);
@@ -3059,9 +3076,19 @@ mod tests {
                 keyboard: Keyboard::Kitty,
             },
             editor: Some("nvim -p".to_owned()),
-            zoxide: Detected::Missing,
-            ripgrep: Detected::Found("ripgrep 15.2.0".to_owned()),
-            fd: Detected::Found("fd 10.5.0".to_owned()),
+            editor_path: Detected::Found("/usr/bin/nvim".to_owned()),
+            zoxide: Program {
+                version: Detected::Missing,
+                path: Detected::Missing,
+            },
+            ripgrep: Program {
+                version: Detected::Found("ripgrep 15.2.0".to_owned()),
+                path: Detected::Found("/opt/homebrew/bin/rg".to_owned()),
+            },
+            fd: Program {
+                version: Detected::Found("fd 10.5.0".to_owned()),
+                path: Detected::Found("/home/me/.cargo/bin/fd".to_owned()),
+            },
             language: Some("en-US".to_owned()),
             formats: Some("iso".to_owned()),
         };

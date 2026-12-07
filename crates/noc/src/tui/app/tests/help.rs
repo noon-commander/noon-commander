@@ -34,7 +34,7 @@ fn the_help_opens_on_about_and_then_where_it_was_left() {
         !text.contains("Search and renaming") && text.contains("Keys ▸"),
         "{text}"
     );
-    let (x, y) = find(&mut app, " Keys ");
+    let (x, y) = find(&mut app, " Keys ▸");
     press(&mut app, Press::Click, x, y);
     assert!(screen_of(&mut app, 30).contains("Search and renaming"));
     app.handle(action(Action::Cancel));

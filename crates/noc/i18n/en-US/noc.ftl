@@ -702,7 +702,9 @@ dialog-save = &Save…
 
 ## Help screen (src/tui/help). Prefix: help-. One line per key: say what it does, briefly.
 
-help-title = Help
+# The title of the help names the section shown: About, or a group of keys under Keys.
+help-title = Help · { $section }
+help-title-keys = Help · { $keys } · { $group }
 # In the bottom frame, on the right: how far the last row on screen is.
 help-position = { $percent }%
 # The same, once the end of the help shows.

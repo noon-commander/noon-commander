@@ -352,6 +352,10 @@ pub(crate) const LINE: &str = "─";
 pub(crate) const COLUMN: char = '│';
 pub(crate) const COLUMN_FOOT: char = '┴';
 pub(crate) const COLUMN_HEAD: char = '┬';
+/// In front of each group under Keys in the sidebar of the help, and of the last of them, as
+/// `tree` draws its branches.
+pub(crate) const BRANCH: &str = "├─";
+pub(crate) const LAST_BRANCH: &str = "└─";
 
 /// The lines of frames, by `ui.borders`: double, as mc's, or single.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

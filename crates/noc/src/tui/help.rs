@@ -9,6 +9,7 @@ use noc_scroll::scrollbar::{self, Bar};
 use noc_scroll::scrolled;
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::cells::{self, Align};
@@ -25,8 +26,6 @@ use crate::i18n::fl;
 
 /// Widest the key column gets; longer lists of keys go on to the next lines.
 const MAX_KEYS_WIDTH: usize = 16;
-/// How far the groups of keys are indented under Keys in the sidebar.
-const GROUP_INDENT: &str = "  ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Entry {
@@ -584,6 +583,22 @@ impl Help {
         }
     }
 
+    /// The title of the window, with the section shown: `Help · About`, `Help · Keys · Panels`.
+    fn title(&self) -> String {
+        let name = |text: String| Label::parse(&text).text;
+        match self.shown() {
+            None => fl!("help-title", section = name(fl!("help-section-about"))),
+            Some(group) => fl!(
+                "help-title-keys",
+                keys = name(fl!("help-section-keys")),
+                group = self
+                    .groups
+                    .get(group)
+                    .map_or_default(|group| group.title.text.clone())
+            ),
+        }
+    }
+
     /// Opens Keys under the cursor, or gives the keys to the text.
     fn open(&mut self) {
         if self.row == Row::Keys && !self.keys_open {
@@ -725,13 +740,21 @@ impl Help {
         let fold = if self.keys_open { open } else { closed };
         let about = top(categories::ABOUT, fl!("help-section-about"));
         let keys = format!("{}{fold} ", top(categories::KEYS, fl!("help-section-keys")));
+        let last = self.groups.len().saturating_sub(1);
         let groups: Vec<Label> = self
             .groups
             .iter()
-            .map(|group| {
+            .enumerate()
+            .map(|(index, group)| {
+                let branch = if index == last {
+                    glyphs::LAST_BRANCH
+                } else {
+                    glyphs::BRANCH
+                };
+                let lead = format!(" {branch} ");
                 let mut title = group.title.clone();
-                let indent = GROUP_INDENT.chars().count();
-                title.text = format!("{GROUP_INDENT}{} ", title.text);
+                title.text = format!("{lead}{} ", title.text);
+                let indent = lead.chars().count();
                 title.hotkey = title.hotkey.map(|(at, letter)| (at + indent, letter));
                 title
             })
@@ -752,7 +775,7 @@ impl Help {
     pub(crate) fn render(&mut self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         let colors = Colors::plain(theme);
         let size = window::large(area);
-        let inner = draw_box(frame, area, size, &fl!("help-title"), colors, theme);
+        let inner = draw_box(frame, area, size, &self.title(), colors, theme);
         let rows = self.sidebar_rows();
         let (texts, sidebar_width) = self.sidebar_texts(theme);
         let sidebar = Sidebar {
@@ -767,6 +790,15 @@ impl Help {
             .iter()
             .filter_map(|(index, area)| Some((*rows.get(*index)?, *area)))
             .collect();
+        // The branch of the chosen group stays a part of the tree, out of the row's highlight.
+        if let Row::Group(_) = self.row
+            && let Some((_, row)) = self.drawn_rows.iter().find(|(row, _)| *row == self.row)
+        {
+            let branch = cells::width(&format!(" {}", glyphs::BRANCH));
+            let width = u16::try_from(branch).unwrap_or(u16::MAX).min(row.width);
+            let style = Style::reset().patch(colors.body).patch(theme.dialog);
+            frame.buffer_mut().set_style(Rect { width, ..*row }, style);
+        }
         let text = drawn.content;
         self.drawn_text = text;
         let lines = self.lines(usize::from(text.width), theme);
@@ -1924,7 +1956,60 @@ mod tests {
         let screen = draw(&mut help, 120, 30);
         assert!(!screen.contains("Panels"), "{screen}");
         assert!(screen.contains("Keys ▸"), "{screen}");
+        assert!(screen.contains(" Help · Keys · Viewer "), "{screen}");
         assert!(!help.keys_open);
+        help.handle(Resolved::Hotkey('a'));
+        assert!(draw(&mut help, 120, 30).contains(" Help · About "));
+    }
+
+    #[test]
+    fn the_branch_of_the_chosen_group_keeps_the_look_of_the_tree() {
+        for theme in [Theme::mc_classic(), Theme::terminal()] {
+            let mut help = on(1);
+            for focus in [Focus::Text, Focus::Sidebar] {
+                help.focus = focus;
+                let mut terminal = Terminal::new(TestBackend::new(120, 26)).unwrap();
+                terminal
+                    .draw(|frame| help.render(frame, frame.area(), &theme))
+                    .unwrap();
+                let buffer = terminal.backend().buffer();
+                let cells = |name: &str| {
+                    let at = super::super::mouse::find(buffer, name);
+                    let style = |x: u16| buffer[(x, at.y)].style();
+                    (
+                        [style(at.x - 1), style(at.x), style(at.x + 1)],
+                        style(at.x + 3),
+                    )
+                };
+                let (branch, name) = cells("├─ Panels");
+                let (other_branch, other_name) = cells("├─ Everywhere");
+                assert_eq!(branch, other_branch, "{focus:?}");
+                assert_ne!(name, other_name, "the name stands out: {focus:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn groups_hang_on_branches_under_keys() {
+        for glyphs in [&glyphs::Glyphs::NERD, &glyphs::Glyphs::PLAIN] {
+            let (texts, _) = help().sidebar_texts(&Theme::terminal().with_glyphs(glyphs));
+            let groups: Vec<&str> = texts[2..].iter().map(|row| row.text.as_str()).collect();
+            let (last, others) = groups.split_last().unwrap();
+            assert_eq!(*last, " └─ Tips ", "icons: {}", glyphs.icons);
+            assert_eq!(others[0], " ├─ Everywhere ");
+            assert!(
+                others.iter().all(|row| row.starts_with(" ├─ ")),
+                "{others:?}"
+            );
+        }
+        // The longest group still fits with icons on a screen of 80 columns.
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let theme = Theme::terminal().with_glyphs(&glyphs::Glyphs::NERD);
+        terminal
+            .draw(|frame| on(1).render(frame, frame.area(), &theme))
+            .unwrap();
+        let screen = terminal.backend().to_string();
+        assert!(screen.contains(" Search and renaming │"), "{screen}");
     }
 
     #[test]
@@ -2081,14 +2166,14 @@ mod tests {
         assert_eq!((help.row, help.focus), (Row::Group(7), Focus::Sidebar));
         help.pointer(click(at(" About ")));
         assert_eq!(help.row, Row::About);
-        help.pointer(click(at(" Keys ")));
+        help.pointer(click(at(" Keys ▾")));
         assert_eq!(help.row, Row::Keys);
         assert!(!help.keys_open);
         assert_eq!(help.shown(), Some(7));
         help.pointer(click(Position::new(80, 15)));
         assert_eq!(help.focus, Focus::Text);
         draw(&mut help, 120, 30);
-        help.pointer(click(at(" Keys ")));
+        help.pointer(click(at(" Keys ▾")));
         assert!(help.keys_open);
     }
 

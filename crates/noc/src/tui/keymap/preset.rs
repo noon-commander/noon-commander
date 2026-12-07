@@ -564,14 +564,14 @@ pub(super) const PRESET: Preset = &[
             (Action::Cancel, &["ctrl-c", "f10"]),
         ]),
     ),
-    // Path fields: Tab completes, as on vim's command line, Shift+Tab from the last match, and
-    // Ctrl+d lists the matches, as there, as does Ctrl+Space; Up and Down still leave the field.
+    // Path fields: Tab completes, as on vim's command line with `wildmode=longest:full,full`, as
+    // does Shift+Tab, and Ctrl+d lists the matches, as there, as does Ctrl+Space (ADR 0129); Up
+    // and Down still leave the field.
     (
         Mode::Insert,
         Context::PathInput,
         Bound::Keys(&[
-            (Action::Complete, &["tab", "ctrl-i"]),
-            (Action::CompleteLast, &["backtab"]),
+            (Action::Complete, &["tab", "ctrl-i", "backtab"]),
             (Action::ListCompletions, &["ctrl-d", "ctrl-space"]),
         ]),
     ),
@@ -596,9 +596,10 @@ pub(super) const PRESET: Preset = &[
     // Shift+Tab, Ctrl+p, and Up the one before, round through what was typed, and the page keys
     // a page of them; Left and Right complete in the directory above and in the one chosen;
     // Ctrl+y keeps the match, and Ctrl+e puts back what was typed. Tab keeps the only match
-    // left, and Ctrl+y the first where none is chosen. Enter keeps what is in the field, the
-    // match chosen, as in vim's pop-up menu of Insert mode, or what was typed, and Esc puts back
-    // what was typed, both closing the list and staying in the field.
+    // left, and Ctrl+y the one Tab would put in where none is chosen: the first, or on the
+    // command line the entry under the panel's cursor (ADR 0129). Enter keeps what is in the
+    // field, the match chosen, as in vim's pop-up menu of Insert mode, or what was typed, and Esc
+    // puts back what was typed, both closing the list and staying in the field.
     // Other keys go to the field: its edits filter the list, and Ctrl+d puts back what was
     // typed and lists it again; the rest close it, and Ctrl+c closes the dialog or the command
     // line, as in vim.
@@ -816,8 +817,8 @@ pub(super) const PRESET: Preset = &[
     // Shift+Enter does where the terminal speaks the kitty keyboard protocol. Ctrl+b and Ctrl+e go
     // to the start and the end of the line, Ctrl+p and Ctrl+n through the history, and Ctrl+f to
     // Normal mode, in place of vim's window of the command line. Tab completes as vim's `:!`
-    // does, Shift+Tab from the last match, and Ctrl+d lists the matches, as there, as does
-    // Ctrl+Space.
+    // does, with `wildmode=longest:full,full`, as does Shift+Tab, and Ctrl+d lists the matches,
+    // as there, as does Ctrl+Space (ADR 0129).
     (
         Mode::Insert,
         Context::CommandLine,
@@ -831,8 +832,7 @@ pub(super) const PRESET: Preset = &[
             (Action::OlderCommand, &["ctrl-p"]),
             (Action::NewerCommand, &["ctrl-n"]),
             (Action::NormalOnce, &["ctrl-o"]),
-            (Action::Complete, &["tab", "ctrl-i"]),
-            (Action::CompleteLast, &["backtab"]),
+            (Action::Complete, &["tab", "ctrl-i", "backtab"]),
             (Action::ListCompletions, &["ctrl-d", "ctrl-space"]),
             (Action::Confirm, &["enter", "ctrl-m"]),
             (Action::Cancel, &["esc", "ctrl-["]),

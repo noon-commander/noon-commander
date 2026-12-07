@@ -610,12 +610,9 @@ pub(crate) enum Action {
     /// Types the key after it as it is: vim's Ctrl+v.
     InsertLiteral,
     /// Completes the word before the cursor, in a path field or on the command line: one match
-    /// goes in, or the first of several, which a list shows. In the list, the next match, or
-    /// the only one, which it keeps.
+    /// goes in, or the start that several share, which a list shows. In the list, the next
+    /// match, or the only one, which it keeps.
     Complete,
-    /// Completes the word before the cursor from the last match: one goes in, or the last of
-    /// several, which a list shows; vim's Shift+Tab on its command line.
-    CompleteLast,
     /// Lists the matches of the word before the cursor, putting none in: vim's Ctrl+d on its
     /// command line.
     ListCompletions,
@@ -864,7 +861,6 @@ impl Action {
         Self::PasteRegister,
         Self::InsertLiteral,
         Self::Complete,
-        Self::CompleteLast,
         Self::ListCompletions,
         Self::AcceptCompletion,
         Self::CancelCompletion,

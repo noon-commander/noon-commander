@@ -25,8 +25,8 @@ use super::{
 
 impl App {
     /// Gives a key to the dialog in front, and does what it was for once it closes. In a path
-    /// field, Tab completes, Shift+Tab from the last match, Ctrl+d lists the matches, and the
-    /// list of completions takes the keys while it shows; edits of the field filter it.
+    /// field, Tab or Shift+Tab completes, Ctrl+d lists the matches, and the list of completions
+    /// takes the keys while it shows; edits of the field filter it.
     pub(super) fn handle_dialog(&mut self, input: Resolved) -> Vec<Effect> {
         if self.switch_completion(Completes::Field, input) {
             return Vec::new();
@@ -123,7 +123,8 @@ impl App {
 
     /// Left and Right in the list of completions for `target`, as in vim's pop-up menu of the
     /// command line: Left completes again in the parent of the directory listed, and Right in
-    /// the directory chosen; with none to go into, Right closes the list and goes to the field.
+    /// the directory chosen, as Tab does there; with none to go into, Right closes the list and
+    /// goes to the field.
     /// `None` where the key is not one of them.
     pub(super) fn change_dir(&mut self, target: Completes, input: Resolved) -> Option<Vec<Effect>> {
         let up = match input {
@@ -153,8 +154,8 @@ impl App {
         self.completion = None;
         self.put_before_cursor(target, &before);
         Some(match target {
-            Completes::Field => self.complete(Pick::First, None),
-            Completes::CommandLine => self.complete_command(Pick::First, None),
+            Completes::Field => self.complete(Pick::Common, None),
+            Completes::CommandLine => self.complete_command(Pick::Common, None),
         })
     }
 
@@ -164,8 +165,13 @@ impl App {
         let Some(completing) = &self.completion else {
             return false;
         };
-        let ChoicesEvent::Show { text, close } = event else {
-            return false;
+        let (text, close) = match event {
+            ChoicesEvent::Show { text, close } => (text, close),
+            ChoicesEvent::Closed => {
+                self.completion = None;
+                return true;
+            }
+            ChoicesEvent::Passed => return false,
         };
         let target = completing.target;
         let before = match text {

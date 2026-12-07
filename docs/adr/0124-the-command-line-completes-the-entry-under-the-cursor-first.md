@@ -1,6 +1,6 @@
 # 0124. The command line completes the entry under the cursor first
 
-- Status: Accepted
+- Status: Accepted; amended by [ADR 0129](0129-tab-puts-in-the-start-the-matches-share.md): the entry under the cursor goes in with the first move in the list, after the Tab that shows it
 - Date: 2026-12-05
 - Amends: [ADR 0022](0022-vim-modes.md)
 

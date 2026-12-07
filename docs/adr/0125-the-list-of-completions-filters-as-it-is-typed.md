@@ -1,6 +1,6 @@
 # 0125. The list of completions filters as it is typed
 
-- Status: Accepted; amended by [ADR 0127](0127-tab-goes-round-a-combo-box-and-ctrl-d-lists-in-place.md): Ctrl+d in the list lists what was typed again, the list staying; by [ADR 0128](0128-the-list-of-completions-matches-as-a-field-that-searches.md): the list matches as a field that searches, and the commands of `$PATH` are listed whole
+- Status: Accepted; amended by [ADR 0127](0127-tab-goes-round-a-combo-box-and-ctrl-d-lists-in-place.md): Ctrl+d in the list lists what was typed again, the list staying; by [ADR 0128](0128-the-list-of-completions-matches-as-a-field-that-searches.md): the list matches as a field that searches, and the commands of `$PATH` are listed whole; by [ADR 0129](0129-tab-puts-in-the-start-the-matches-share.md): Tab and Shift+Tab put in the start the matches share and show them with none chosen
 - Date: 2026-12-05
 - Amends: [ADR 0022](0022-vim-modes.md)
 

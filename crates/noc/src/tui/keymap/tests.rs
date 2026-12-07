@@ -502,8 +502,8 @@ fn the_list_of_completions_is_vims_pop_up_menu_and_passes_other_keys_to_the_fiel
             Action::CancelCompletion
         ])
     );
-    // Shift+Tab completes from the last match, and Ctrl+d lists the matches, as Ctrl+Space does,
-    // in a path field and on the command line.
+    // Shift+Tab completes as Tab, and Ctrl+d lists the matches, as Ctrl+Space does, in a path
+    // field and on the command line.
     for place in [
         (Mode::Insert, Context::PathInput),
         (Mode::Insert, Context::CommandLine),
@@ -511,7 +511,7 @@ fn the_list_of_completions_is_vims_pop_up_menu_and_passes_other_keys_to_the_fiel
         assert_eq!(
             typed(place, &["backtab", "ctrl-d", "ctrl-space"]),
             actions(&[
-                Action::CompleteLast,
+                Action::Complete,
                 Action::ListCompletions,
                 Action::ListCompletions
             ]),

@@ -68,8 +68,8 @@ impl App {
 
     /// Completes the path before the cursor in the field of the dialog in front: lists the
     /// directory it is in, read as that dialog reads its text, and the hosts it may name. `pick`
-    /// says which match goes in first, if any; after an edit, `old` is the completion whose
-    /// list showed, or was on its way.
+    /// says what goes in, if anything; after an edit, `old` is the completion whose list showed,
+    /// or was on its way.
     pub(super) fn complete(&mut self, pick: Pick, old: Option<Completing>) -> Vec<Effect> {
         let Some(open) = self.dialogs.front() else {
             return Vec::new();
@@ -309,8 +309,10 @@ impl App {
     }
 
     /// Matches the names listed against the part typed, as the list matches now: one goes in the
-    /// field; of several, the one `pick` says goes in, and a list of them shows. With
-    /// `Pick::None`, a list shows even one, with none put in. With none, it closes.
+    /// field; of several, a list of them shows, with none chosen, and with `Pick::Common` the
+    /// start they share goes in, though what was typed stays what the list puts back, as in
+    /// vim (ADR 0129). With `Pick::None`, a list shows even one, with none put in. With none,
+    /// it closes.
     pub(super) fn offer(&mut self) {
         let hidden = self.config.ui.show_hidden;
         let Some(completing) = &mut self.completion else {
@@ -326,29 +328,23 @@ impl App {
                 completing.choices = None;
                 None
             }
-            Outcome::One(candidate) if pick != Pick::None => Some(candidate.typed(quote)),
+            Outcome::One(candidate) if pick == Pick::Common => Some(candidate.typed(quote)),
             Outcome::One(candidate) => {
-                completing.choices = Some(Choices::new(vec![candidate], quote, None));
+                completing.choices = Some(Choices::new(vec![candidate], quote, 0));
                 None
             }
             Outcome::List(items) => {
-                let chosen = match pick {
-                    Pick::First => Some(
-                        completing
-                            .cursor
-                            .as_deref()
-                            .and_then(|name| {
-                                items.iter().position(|item| item.name.as_bytes() == name)
-                            })
-                            .unwrap_or(0),
-                    ),
-                    Pick::Last => items.len().checked_sub(1),
+                let common = match pick {
+                    Pick::Common => complete::common(&completing.prefix, &items, completing.input),
                     Pick::None => None,
                 };
-                let choices = Choices::new(items, quote, chosen);
-                let text = choices.current();
-                completing.choices = Some(choices);
-                text
+                let first = completing
+                    .cursor
+                    .as_deref()
+                    .and_then(|name| items.iter().position(|item| item.name.as_bytes() == name))
+                    .unwrap_or(0);
+                completing.choices = Some(Choices::new(items, quote, first));
+                common.map(|common| quote.quoted(&common))
             }
         };
         if !self.lists(target) {

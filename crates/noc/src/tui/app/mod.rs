@@ -823,23 +823,20 @@ enum Completes {
     CommandLine,
 }
 
-/// Which match a completion puts in the field first.
+/// What a completion puts in the field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pick {
-    /// The first, or on the command line the entry under the panel's cursor: Tab.
-    First,
-    /// The last: Shift+Tab.
-    Last,
+    /// The only match, or the start that several share: Tab, Shift+Tab, and Left and Right in
+    /// the list (ADR 0129).
+    Common,
     /// None, the list only showing them: Ctrl+d, or an edit while a list showed.
     None,
 }
 
-/// Which match the completion that `input` starts puts in first: Tab, Shift+Tab, and Ctrl+d
-/// start one.
+/// What the completion that `input` starts puts in: Tab, Shift+Tab, and Ctrl+d start one.
 fn pick_of(input: Resolved) -> Option<Pick> {
     match input {
-        Resolved::Action(Action::Complete) => Some(Pick::First),
-        Resolved::Action(Action::CompleteLast) => Some(Pick::Last),
+        Resolved::Action(Action::Complete) => Some(Pick::Common),
         Resolved::Action(Action::ListCompletions) => Some(Pick::None),
         _ => None,
     }
@@ -868,8 +865,8 @@ struct Completing {
     hosts: FieldHosts,
     /// The hosts that were connected at the Tab.
     connected: Vec<String>,
-    /// The name under the panel's cursor, in the directory listed: the match that goes in
-    /// first, on the command line.
+    /// The name under the panel's cursor, in the directory listed: the match that the first
+    /// Tab in the list puts in, on the command line.
     cursor: Option<Vec<u8>>,
     /// The names listed, hosts too, once they came: an edit in the same directory filters
     /// them without listing it again.

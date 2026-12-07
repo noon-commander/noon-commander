@@ -52,9 +52,8 @@ impl App {
     }
 
     /// Gives a key to the command line: Enter hands its command to the event loop, to run in
-    /// the active panel's directory, Tab completes, Shift+Tab from the last match, Ctrl+d lists
-    /// the matches, and the list of completions takes the keys while it shows; edits of the
-    /// line filter it.
+    /// the active panel's directory, Tab or Shift+Tab completes, Ctrl+d lists the matches, and
+    /// the list of completions takes the keys while it shows; edits of the line filter it.
     pub(super) fn handle_command_line(&mut self, input: Resolved) -> Vec<Effect> {
         if self.switch_completion(Completes::CommandLine, input) {
             return Vec::new();

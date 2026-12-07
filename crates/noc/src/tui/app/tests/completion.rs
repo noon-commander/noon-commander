@@ -28,8 +28,8 @@ fn tab_completes_go_to_dir_from_the_directory_typed() {
     app.names(generation, Ok(names_of(&entries)), &[]);
     assert_eq!(
         field(&app),
-        "left/project-a/|",
-        "the first in the list's order, whole; no files"
+        "left/project-|",
+        "the start they share, as vim's wildmode=longest:full,full; no files"
     );
     assert_eq!(app.place(), (Mode::Insert, Context::Completion));
     let text = screen_of(&mut app, 20);
@@ -43,11 +43,16 @@ fn tab_completes_go_to_dir_from_the_directory_typed() {
         keys(&mut app, keys_typed);
         field(&app)
     };
+    assert_eq!(
+        after(&["tab"]),
+        "left/project-a/|",
+        "the first in the list's order"
+    );
     assert_eq!(after(&["tab"]), "left/project-b/|");
     assert_eq!(
         after(&["tab"]),
         "left/pr|",
-        "after the last, what was typed"
+        "after the last, what was typed, without the start they share, as in vim"
     );
     assert_eq!(after(&["ctrl-n"]), "left/project-a/|");
     assert_eq!(after(&["backtab"]), "left/pr|", "before the first, too");
@@ -67,29 +72,12 @@ fn tab_completes_go_to_dir_from_the_directory_typed() {
     let (generation, dir, ..) = names_request(&keys(&mut app, &["tab"]));
     assert_eq!(dir, local("/srv/left/project-b"));
     app.names(generation, Ok(two.clone()), &[]);
+    assert_eq!(field(&app), "left/project-b/|", "nothing they share");
+    keys(&mut app, &["ctrl-n"]);
     assert_eq!(field(&app), "left/project-b/x/|");
-    keys(&mut app, &["ctrl-n", "ctrl-e"]);
+    keys(&mut app, &["ctrl-e"]);
     assert_eq!(field(&app), "left/project-b/|");
     assert_eq!(app.place(), (Mode::Insert, Context::PathInput));
-
-    // Right completes in the directory chosen, and Left in the one above, as vim's pop-up
-    // menu of the command line.
-    let (generation, ..) = names_request(&keys(&mut app, &["tab"]));
-    app.names(generation, Ok(two.clone()), &[]);
-    let (generation, dir, ..) = names_request(&keys(&mut app, &["right"]));
-    assert_eq!(field(&app), "left/project-b/x/|");
-    assert_eq!(dir, local("/srv/left/project-b/x"));
-    app.names(generation, Ok(two.clone()), &[]);
-    assert_eq!(field(&app), "left/project-b/x/x/|");
-    let (generation, dir, ..) = names_request(&keys(&mut app, &["left"]));
-    assert_eq!(
-        (field(&app), dir),
-        ("left/project-b/|".to_owned(), local("/srv/left/project-b"))
-    );
-    app.names(generation, Ok(two.clone()), &[]);
-    assert_eq!(field(&app), "left/project-b/x/|");
-    keys(&mut app, &["down", "down", "ctrl-e"]);
-    assert_eq!(field(&app), "left/project-b/|");
 
     // Esc puts back what was typed, as Ctrl+e, in Insert mode; then it goes to Normal mode.
     let (generation, ..) = names_request(&app.handle(action(Action::Complete)));
@@ -105,6 +93,7 @@ fn tab_completes_go_to_dir_from_the_directory_typed() {
     app.dialogs[0].dialog.set_text(0, "left/");
     let (generation, ..) = names_request(&app.handle(action(Action::Complete)));
     app.names(generation, Ok(two.clone()), &[]);
+    keys(&mut app, &["down"]);
     let (_, dir, ..) = names_request(&app.handle(Resolved::Insert('z')));
     assert_eq!(dir, local("/srv/left/x"));
     assert_eq!(app.context(), Context::PathInput, "until the names come");
@@ -129,6 +118,70 @@ fn tab_completes_go_to_dir_from_the_directory_typed() {
 }
 
 #[test]
+fn left_and_right_in_the_list_complete_as_tab_in_the_directory_above_and_the_one_chosen() {
+    let mut app = loaded();
+    app.handle(action(Action::GoToDir));
+    type_text(&mut app, "left/project-b/");
+    let two = names_of(&[("x", true), ("y", true)]);
+    let (generation, ..) = names_request(&keys(&mut app, &["tab"]));
+    app.names(generation, Ok(two.clone()), &[]);
+    let (generation, dir, ..) = names_request(&keys(&mut app, &["down", "right"]));
+    assert_eq!(field(&app), "left/project-b/x/|");
+    assert_eq!(dir, local("/srv/left/project-b/x"));
+    let shared = names_of(&[("report-1", true), ("report-2", true)]);
+    app.names(generation, Ok(shared), &[]);
+    assert_eq!(field(&app), "left/project-b/x/report-|");
+    assert_eq!(app.context(), Context::Completion);
+    keys(&mut app, &["tab"]);
+    let (generation, dir, ..) = names_request(&keys(&mut app, &["left"]));
+    assert_eq!(
+        (field(&app), dir),
+        ("left/project-b/|".to_owned(), local("/srv/left/project-b"))
+    );
+    app.names(generation, Ok(two), &[]);
+    assert_eq!(field(&app), "left/project-b/|");
+    keys(&mut app, &["down", "down", "ctrl-e"]);
+    assert_eq!(field(&app), "left/project-b/|");
+}
+
+#[test]
+fn tab_puts_in_the_start_the_matches_share_which_ctrl_e_takes_out_as_in_vim() {
+    let mut app = loaded();
+    app.handle(action(Action::GoToDir));
+    type_text(&mut app, "left/doc");
+    let (generation, ..) = names_request(&keys(&mut app, &["tab"]));
+    let entries = names_of(&[
+        ("Documents", true),
+        ("Documentation", true),
+        ("Downloads", true),
+    ]);
+    app.names(generation, Ok(entries.clone()), &[]);
+    assert_eq!(field(&app), "left/Document|", "as the names have it");
+    assert_eq!(app.context(), Context::Completion);
+    let text = screen_of(&mut app, 20);
+    assert!(
+        text.contains("Documents/") && !text.contains("Downloads/"),
+        "{text}"
+    );
+    keys(&mut app, &["tab"]);
+    assert_eq!(field(&app), "left/Documentation/|", "then the first");
+    keys(&mut app, &["tab", "tab"]);
+    assert_eq!(field(&app), "left/doc|", "round, what was typed");
+    // Esc puts back what was typed, as Ctrl+e; Enter keeps what is in the field.
+    keys(&mut app, &["ctrl-e"]);
+    let (generation, ..) = names_request(&keys(&mut app, &["tab"]));
+    app.names(generation, Ok(entries.clone()), &[]);
+    keys(&mut app, &["esc"]);
+    assert_eq!(field(&app), "left/doc|");
+    assert_eq!(app.context(), Context::PathInput);
+    let (generation, ..) = names_request(&keys(&mut app, &["tab"]));
+    app.names(generation, Ok(entries), &[]);
+    assert!(keys(&mut app, &["enter"]).is_empty());
+    assert_eq!(field(&app), "left/Document|");
+    assert_eq!(app.context(), Context::PathInput, "the dialog stays");
+}
+
+#[test]
 fn enter_in_the_list_of_completions_keeps_the_match_and_the_next_confirms() {
     let mut app = loaded();
     app.handle(action(Action::GoToDir));
@@ -139,7 +192,8 @@ fn enter_in_the_list_of_completions_keeps_the_match_and_the_next_confirms() {
         Ok(names_of(&[("right", true), ("rig", true)])),
         &[],
     );
-    assert!(keys(&mut app, &["tab", "enter"]).is_empty());
+    assert_eq!(field(&app), "rig|", "the start they share");
+    assert!(keys(&mut app, &["tab", "tab", "enter"]).is_empty());
     assert_eq!(field(&app), "right/|");
     assert_eq!(
         app.context(),
@@ -247,6 +301,7 @@ fn ctrl_d_in_the_list_lists_what_was_typed_again_and_the_list_stays_meanwhile() 
         Ok(names_of(&[("plum", true), ("pear", true)])),
         &[],
     );
+    keys(&mut app, &["tab"]);
     assert_eq!(field(&app), "left/pear/|");
     // Ctrl+d puts back what was typed and lists its directory again, not the one chosen; the
     // list stays until the names come, so that it does not blink.
@@ -316,15 +371,17 @@ fn right_on_what_is_no_directory_closes_the_list_and_moves_the_cursor() {
 }
 
 #[test]
-fn shift_tab_completes_from_the_last_match() {
+fn shift_tab_completes_as_tab_then_goes_from_the_last_match() {
     let mut app = loaded();
     app.handle(action(Action::GoToDir));
     type_text(&mut app, "left/p");
     let (generation, ..) = names_request(&keys(&mut app, &["backtab"]));
     let entries = names_of(&[("plum", true), ("pear", true), ("plan", true)]);
     app.names(generation, Ok(entries), &[]);
-    assert_eq!(field(&app), "left/plum/|", "the last in the list's order");
+    assert_eq!(field(&app), "left/p|", "none put in, as with Tab");
     assert_eq!(app.context(), Context::Completion);
+    keys(&mut app, &["backtab"]);
+    assert_eq!(field(&app), "left/plum/|", "the last in the list's order");
     keys(&mut app, &["backtab"]);
     assert_eq!(field(&app), "left/plan/|", "then the one before");
     // One match goes in, as with Tab.
@@ -344,6 +401,8 @@ fn shift_tab_completes_from_the_last_match() {
     let (generation, ..) = names_request(&keys(&mut app, &["backtab"]));
     let two = names_of(&[("left", true), ("right", true)]);
     app.names(generation, Ok(two), &[]);
+    assert_eq!(line_text(&app), "cat |");
+    keys(&mut app, &["backtab"]);
     assert_eq!(line_text(&app), "cat right/|");
 }
 
@@ -379,9 +438,11 @@ fn page_keys_go_as_far_as_the_list_shows() {
     let names: Vec<String> = (0..30).map(|n| format!("d{n:02}")).collect();
     let entries: Vec<(&str, bool)> = names.iter().map(|name| (name.as_str(), true)).collect();
     app.names(generation, Ok(names_of(&entries)), &[]);
-    assert_eq!(field(&app), "d00/|");
-    // Ten rows show, at most.
+    assert_eq!(field(&app), "d|");
+    // From what was typed, the first; then ten rows on, as ten show at most.
     screen_of(&mut app, 30);
+    keys(&mut app, &["pagedown"]);
+    assert_eq!(field(&app), "d00/|");
     keys(&mut app, &["pagedown"]);
     assert_eq!(field(&app), "d10/|");
 }
@@ -461,6 +522,7 @@ fn ctrl_s_in_the_list_matches_what_was_typed_again_its_way_and_case_kept() {
         ("Pie", true),
     ]);
     app.names(generation, Ok(entries.clone()), &[]);
+    keys(&mut app, &["tab"]);
     assert_eq!(field(&app), "left/pear/|");
     let text = screen_of(&mut app, 20);
     assert!(
@@ -563,6 +625,7 @@ fn a_click_on_a_glyph_of_the_list_switches_it_as_the_keys_after_ctrl_s() {
     let (generation, ..) = names_request(&keys(&mut app, &["tab"]));
     let entries = names_of(&[("alpha", true), ("beta", true)]);
     app.names(generation, Ok(entries), &[]);
+    keys(&mut app, &["tab"]);
     assert_eq!(field(&app), "alpha/|");
     let (x, y) = find(&mut app, "Aa ~");
     press(&mut app, Press::Click, x + 3, y);
@@ -582,7 +645,7 @@ fn a_click_on_the_list_of_completions_puts_a_match_in_and_a_double_click_keeps_i
     let (generation, ..) = names_request(&app.handle(action(Action::Complete)));
     let entries = names_of(&[("alpha", true), ("beta", true), ("gamma", true)]);
     app.names(generation, Ok(entries), &[]);
-    assert_eq!(field(&app), "alpha/|");
+    assert_eq!(field(&app), "|");
     let (x, y) = find(&mut app, "gamma/");
     press(&mut app, Press::Click, x, y);
     assert_eq!(field(&app), "gamma/|");
@@ -612,7 +675,7 @@ fn go_to_dir_completes_hosts_and_home() {
     app.names(
         generation,
         Ok(names_of(&[("left", true)])),
-        &["web".to_owned(), "worker".to_owned()],
+        &["web".to_owned(), "db".to_owned()],
     );
     assert_eq!(field(&app), "web:|");
     // On a host that is not connected, there is nothing to read.
@@ -682,8 +745,10 @@ fn tab_on_the_command_line_completes_a_command_then_files_escaped_for_the_shell(
     assert_eq!(dirs, path);
     let commands = names_of(&[("mytool", false), ("my tool", false)]);
     app.names(generation, Ok(commands), &[]);
-    assert_eq!(line_text(&app), "my\\ tool|", "the first, escaped");
+    assert_eq!(line_text(&app), "my|", "nothing more they share");
     assert_eq!(app.place(), (Mode::Insert, Context::CommandCompletion));
+    keys(&mut app, &["tab"]);
+    assert_eq!(line_text(&app), "my\\ tool|", "the first, escaped");
     // The list goes above the line, where the name starts, after the prompt `/srv $ `.
     assert_eq!(find(&mut app, "mytool"), (7, 8));
     assert_eq!(find(&mut app, "my tool"), (7, 7));
@@ -697,10 +762,32 @@ fn tab_on_the_command_line_completes_a_command_then_files_escaped_for_the_shell(
     assert_eq!((dir, through, hosts), (local("/srv"), false, false));
     let entries = [("src dir", true), ("srv.txt", false), ("other", false)];
     app.names(generation, Ok(names_of(&entries)), &[]);
+    assert_eq!(line_text(&app), "mytool sr|");
+    keys(&mut app, &["tab"]);
     assert_eq!(line_text(&app), "mytool src\\ dir/|");
     keys(&mut app, &["tab"]);
     assert_eq!(line_text(&app), "mytool srv.txt|");
     keys(&mut app, &["ctrl-e"]);
+    assert_eq!(line_text(&app), "mytool sr|");
+    // The start they share goes in escaped too, and edits filter by it.
+    type_text(&mut app, "c");
+    let (generation, ..) = names_request(&keys(&mut app, &["tab"]));
+    let shared = [("src dir a", false), ("src dir b", false), ("srv", false)];
+    app.names(generation, Ok(names_of(&shared)), &[]);
+    assert_eq!(line_text(&app), "mytool src\\ dir\\ |");
+    keys(&mut app, &["b"]);
+    let text = screen_of(&mut app, 20);
+    assert!(
+        text.contains("src dir b") && !text.contains("src dir a"),
+        "{text}"
+    );
+    keys(&mut app, &["tab"]);
+    assert_eq!(
+        line_text(&app),
+        "mytool src\\ dir\\ b|",
+        "the only one left"
+    );
+    app.command_line.as_mut().unwrap().set_text("mytool sr");
     assert_eq!(line_text(&app), "mytool sr|");
 
     // Escapes are taken out to match, and the word's directory is where it looks.
@@ -760,8 +847,8 @@ fn the_list_on_the_command_line_passes_other_keys_to_the_line() {
     type_text(&mut app, "cat ");
     let (generation, ..) = names_request(&keys(&mut app, &["ctrl-i"]));
     app.names(generation, Ok(two.clone()), &[]);
-    assert_eq!(line_text(&app), "cat left/|");
-    keys(&mut app, &["tab", "enter"]);
+    assert_eq!(line_text(&app), "cat |");
+    keys(&mut app, &["tab", "tab", "enter"]);
     assert!(app.take_run().is_none(), "the list closed, the line not");
     assert_eq!(line_text(&app), "cat right/|");
     keys(&mut app, &["enter"]);
@@ -771,6 +858,8 @@ fn the_list_on_the_command_line_passes_other_keys_to_the_line() {
     type_text(&mut app, "cat ");
     let (generation, ..) = names_request(&keys(&mut app, &["tab"]));
     app.names(generation, Ok(two), &[]);
+    keys(&mut app, &["tab"]);
+    assert_eq!(line_text(&app), "cat left/|");
     keys(&mut app, &["esc"]);
     assert_eq!(line_text(&app), "cat |");
     assert_eq!(app.context(), Context::CommandLine);
@@ -793,6 +882,8 @@ fn the_command_line_puts_in_the_entry_under_the_cursor_first() {
     type_text(&mut app, "cat ");
     let (generation, ..) = names_request(&keys(&mut app, &["tab"]));
     app.names(generation, Ok(two.clone()), &[]);
+    assert_eq!(line_text(&app), "cat |", "none yet");
+    keys(&mut app, &["tab"]);
     assert_eq!(
         line_text(&app),
         "cat right/|",
@@ -801,13 +892,20 @@ fn the_command_line_puts_in_the_entry_under_the_cursor_first() {
     keys(&mut app, &["tab"]);
     assert_eq!(line_text(&app), "cat |", "after the last, what was typed");
     keys(&mut app, &["tab"]);
-    assert_eq!(line_text(&app), "cat left/|");
+    assert_eq!(line_text(&app), "cat left/|", "then round from the first");
+    // Ctrl+y, with none chosen, keeps the cursor's too.
+    keys(&mut app, &["ctrl-e"]);
+    let (generation, ..) = names_request(&keys(&mut app, &["ctrl-d"]));
+    app.names(generation, Ok(two.clone()), &[]);
+    keys(&mut app, &["ctrl-y"]);
+    assert_eq!(line_text(&app), "cat right/|");
 
     // `./` names the panel's directory too.
-    keys(&mut app, &["ctrl-e"]);
+    app.command_line.as_mut().unwrap().set_text("cat ");
     type_text(&mut app, "./");
     let (generation, ..) = names_request(&keys(&mut app, &["tab"]));
     app.names(generation, Ok(two), &[]);
+    keys(&mut app, &["tab"]);
     assert_eq!(line_text(&app), "cat ./right/|");
 
     // In another directory, the first, though a name there is the cursor's.
@@ -817,6 +915,7 @@ fn the_command_line_puts_in_the_entry_under_the_cursor_first() {
     assert_eq!(dir, local("/srv/left"));
     let other = names_of(&[("a", false), ("right", false)]);
     app.names(generation, Ok(other), &[]);
+    keys(&mut app, &["tab"]);
     assert_eq!(line_text(&app), "cat ./right/ left/a|");
 
     // A command from `$PATH`, the first too.
@@ -824,9 +923,10 @@ fn the_command_line_puts_in_the_entry_under_the_cursor_first() {
     app.handle(action(Action::Shell));
     type_text(&mut app, "ri");
     let (generation, ..) = commands_request(&keys(&mut app, &["tab"]));
-    let commands = names_of(&[("rig", false), ("right", false)]);
+    let commands = names_of(&[("ria", false), ("right", false)]);
     app.names(generation, Ok(commands), &[]);
-    assert_eq!(line_text(&app), "rig|");
+    keys(&mut app, &["tab"]);
+    assert_eq!(line_text(&app), "ria|");
 }
 
 #[test]
@@ -838,6 +938,7 @@ fn on_dotdot_the_command_line_puts_in_the_directory_shown_first() {
     let (generation, dir, ..) = names_request(&keys(&mut app, &["tab"]));
     assert_eq!(dir, local("/srv"));
     app.names(generation, Ok(names_of(&[("a", true), ("x", true)])), &[]);
+    keys(&mut app, &["tab"]);
     assert_eq!(line_text(&app), "cat ../x/|");
 }
 
@@ -855,6 +956,7 @@ fn on_a_host_the_command_line_finds_the_cursor_from_the_home_directory_too() {
     );
     let entries = names_of(&[("app", true), ("notes", false)]);
     app.names(generation, Ok(entries), &[]);
+    keys(&mut app, &["tab"]);
     assert_eq!(line_text(&app), "cat ~/notes|");
 }
 

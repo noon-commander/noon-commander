@@ -1504,9 +1504,6 @@ fn describe_completion(context: Context, action: Action) -> Option<String> {
     let text = match (context, action) {
         (Context::PathInput, Action::Complete) => fl!("help-complete"),
         (Context::CommandLine, Action::Complete) => fl!("help-command-complete"),
-        (Context::PathInput | Context::CommandLine, Action::CompleteLast) => {
-            fl!("help-complete-last")
-        }
         (Context::PathInput | Context::CommandLine, Action::ListCompletions) => {
             fl!("help-complete-list")
         }
@@ -1630,10 +1627,9 @@ mod tests {
         ));
         assert!(has("u", "Undo the last change"));
         // Tab completes in path fields and on the command line, and goes on in the list.
-        assert!(has("Tab, Ctrl+i", &fl!("help-complete")));
-        assert!(has("Tab, Ctrl+i", &fl!("help-command-complete")));
+        assert!(has("Tab, Ctrl+i, Shift+Tab", &fl!("help-complete")));
+        assert!(has("Tab, Ctrl+i, Shift+Tab", &fl!("help-command-complete")));
         assert!(has("Tab, Ctrl+i", &fl!("help-complete-tab")));
-        assert!(has("Shift+Tab", &fl!("help-complete-last")));
         assert!(has("Ctrl+n, Down", &fl!("help-complete-next")));
         assert!(has("Shift+Tab, Ctrl+p, Up", &fl!("help-complete-prev")));
         assert!(has("Left", &fl!("help-complete-parent")));

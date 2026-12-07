@@ -1,8 +1,8 @@
-//! Tab completion, as vim's command line completes with `wildmenu` and `wildmode=full`: the
-//! last part of a path is completed from what its directory holds. One match goes in with `/`
-//! after a directory and `:` after a host; of several, the first goes in whole and a list of
-//! them shows by the field, where Tab and the arrows put the others in, round through what was
-//! typed; Shift+Tab starts from the last, and edits of the field filter the list (ADR 0125). The
+//! Tab completion, as vim's command line completes with `wildmenu` and
+//! `wildmode=longest:full,full`: the last part of a path is completed from what its directory
+//! holds. One match goes in with `/` after a directory and `:` after a host; of several, the start
+//! they share goes in, and a list of them shows by the field, where Tab and the arrows put them
+//! in, round through what was typed (ADR 0129); edits of the field filter the list (ADR 0125). The
 //! fields of Go to directory, F5, F6, and F7 complete paths; the command line completes the word
 //! before the cursor, escaped for sh, as vim's `:!` does, and puts in the entry under the panel's
 //! cursor first where it is one of several (ADR 0124). The list matches names by their start, or
@@ -52,6 +52,16 @@ pub(crate) enum Quote {
     Shell,
 }
 
+impl Quote {
+    /// `name`, or a part of it, as it goes in the text.
+    pub(crate) fn quoted(self, name: &str) -> String {
+        match self {
+            Self::Plain => name.to_owned(),
+            Self::Shell => escape(name),
+        }
+    }
+}
+
 /// A name that completes the text, what goes after it, and as the panels have them, the icon in
 /// front of it in the list with `ui.icons`, and the color of its kind over fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,10 +87,7 @@ impl Candidate {
 
     /// The name as it goes in the text, quoted as `quote` says, with its mark after it.
     pub(crate) fn typed(&self, quote: Quote) -> String {
-        let name = match quote {
-            Quote::Plain => self.name.clone(),
-            Quote::Shell => escape(&self.name),
-        };
+        let name = quote.quoted(&self.name);
         match self.kind {
             Kind::File => name,
             Kind::Dir => format!("{name}/"),
@@ -299,6 +306,34 @@ pub(crate) fn complete(
     }
 }
 
+/// The start that all of `matches` share, as vim's `wildmode=longest` puts it in, where it
+/// starts with `prefix`, as `input` takes its case, and is longer: as the names have it, case
+/// too, and cut where it would split a character of one of them in NFC, which matching reads.
+/// As fzf matches, the names need not start with what was typed, and then none is shared.
+pub(crate) fn common(prefix: &str, matches: &[Candidate], input: Input) -> Option<String> {
+    let (first, others) = matches.split_first()?;
+    let mut common = first.name.as_str();
+    for other in others {
+        let same = common
+            .chars()
+            .zip(other.name.chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a.len_utf8())
+            .sum();
+        common = &common[..same];
+    }
+    while !matches
+        .iter()
+        .all(|item| noc_pattern::nfc(&item.name).starts_with(&*noc_pattern::nfc(common)))
+    {
+        let last = common.chars().next_back()?;
+        common = &common[..common.len() - last.len_utf8()];
+    }
+    let fold = !input.case().counts(prefix, false);
+    let (typed, shared) = (search::form(prefix, fold), search::form(common, fold));
+    (shared.len() > typed.len() && shared.starts_with(&typed)).then(|| common.to_owned())
+}
+
 /// Entries of a directory listing, as candidates: those that a field can hold, of what it
 /// takes, with the icons of `decor`'s, where it has icons, and the colors of `theme`'s. Names
 /// that are not UTF-8 or hold control characters cannot be typed, so they are left out.
@@ -333,14 +368,16 @@ pub(crate) fn from_names(
 }
 
 /// The list of matches by a field, after a Tab that found several, as vim's `wildmenu`, or
-/// after Ctrl+d or an edit, with no row chosen: the match on the row chosen is in the field;
-/// with none, what was typed is.
+/// after Ctrl+d or an edit, with no row chosen until a move: the match on the row chosen is in
+/// the field; with none, what was typed is.
 #[derive(Debug)]
 pub(crate) struct Choices {
     items: Vec<Candidate>,
     quote: Quote,
     /// The row whose match is in the field; `None` while what was typed is.
     chosen: Option<usize>,
+    /// The row the first move on goes to from what was typed; the first after that.
+    first: usize,
     rows: PopUpList,
     /// Where the last render drew the glyphs of how it matches, for the mouse.
     glyphs: Cell<Option<GlyphSpots>>,
@@ -352,25 +389,29 @@ pub(crate) enum ChoicesEvent {
     /// Put this in place of the part completed: a match, or for `None` what was typed; and
     /// with `close`, close the list.
     Show { text: Option<String>, close: bool },
+    /// Close the list and leave the field as it is: the match chosen, or what was typed with
+    /// the start the matches share that a Tab put in.
+    Closed,
     /// The key is not for the list: it goes to the field, whose edits filter the list, and
     /// any other key closes it, the text staying as it is.
     Passed,
 }
 
 impl Choices {
-    /// The list of `items`, whose row `chosen` is in the field, or with none what was typed,
-    /// quoted as `quote` says.
-    pub(crate) fn new(items: Vec<Candidate>, quote: Quote, chosen: Option<usize>) -> Self {
+    /// The list of `items`, quoted as `quote` says, with none chosen; the first move on goes to
+    /// the row `first`, on the command line the entry under the panel's cursor.
+    pub(crate) fn new(items: Vec<Candidate>, quote: Quote, first: usize) -> Self {
         Self {
             rows: PopUpList::new(items.len()),
             items,
             quote,
-            chosen,
+            chosen: None,
+            first,
             glyphs: Cell::default(),
         }
     }
 
-    /// The text of the match in the field; `None` while what was typed is.
+    /// The text of the match in the field; `None` while none is chosen.
     pub(crate) fn current(&self) -> Option<String> {
         let item = self.items.get(self.chosen?)?;
         Some(item.typed(self.quote))
@@ -378,13 +419,14 @@ impl Choices {
 
     /// Down and Up put the next match in and the one before, and the page keys as many on as
     /// the list shows, round through what was typed; Tab as Down, but it keeps the only match;
-    /// Ctrl+y keeps the match, or the first where none is chosen, Enter what is in the field,
-    /// the match or what was typed, and Ctrl+e puts back what was typed; Ctrl+d puts it back
-    /// too, but the list stays, for it to be listed again.
+    /// Ctrl+y keeps the match, or where none is chosen the one Tab would put in, Enter what is
+    /// in the field, and Ctrl+e puts back what was typed, without the start the matches share
+    /// that a Tab put in, as vim does; Ctrl+d puts it back too, but the list stays, for it to
+    /// be listed again.
     pub(crate) fn handle(&mut self, action: Action) -> ChoicesEvent {
         self.rows.follow();
         let page = self.rows.shown();
-        self.chosen = match action {
+        let chosen = match action {
             Action::Complete if self.items.len() == 1 => {
                 self.chosen = Some(0);
                 return self.show(true);
@@ -395,10 +437,10 @@ impl Choices {
             Action::PageUp => self.moved(false, page),
             Action::ListCompletions => None,
             Action::AcceptCompletion => {
-                self.chosen = self.chosen.or(Some(0));
+                self.chosen = self.chosen.or(Some(self.first));
                 return self.show(true);
             }
-            Action::Confirm => return self.show(true),
+            Action::Confirm => return ChoicesEvent::Closed,
             Action::CancelCompletion => {
                 return ChoicesEvent::Show {
                     text: None,
@@ -407,7 +449,15 @@ impl Choices {
             }
             _ => return ChoicesEvent::Passed,
         };
+        self.choose(chosen);
         self.show(false)
+    }
+
+    /// Puts the match of the row `chosen` in, or with `None` what was typed; from there on,
+    /// the list goes round from its first row.
+    fn choose(&mut self, chosen: Option<usize>) {
+        self.chosen = chosen;
+        self.first = 0;
     }
 
     fn show(&self, close: bool) -> ChoicesEvent {
@@ -418,11 +468,12 @@ impl Choices {
     }
 
     /// The row `by` rows on, or back, as vim goes: from the last row, or the first going back,
-    /// to what was typed; from there, to the first row, or the last going back.
+    /// to what was typed; from there, to the first row, or the row `first` at first, or the
+    /// last going back.
     fn moved(&self, forward: bool, by: usize) -> Option<usize> {
         let last = self.items.len().checked_sub(1)?;
         match (self.chosen, forward) {
-            (None, true) => Some(0),
+            (None, true) => Some(self.first.min(last)),
             (None, false) => Some(last),
             (Some(row), true) if row >= last => None,
             (Some(row), true) => Some((row + by).min(last)),
@@ -461,7 +512,8 @@ impl Choices {
             Press::DoubleClick => true,
             Press::RightClick | Press::WheelUp | Press::WheelDown | Press::Drag => return None,
         };
-        self.chosen = Some(self.rows.row_at(pointer.at)?);
+        let row = self.rows.row_at(pointer.at)?;
+        self.choose(Some(row));
         self.rows.hold();
         Some(self.show(close))
     }
@@ -618,6 +670,13 @@ mod tests {
             text: text.map(str::to_owned),
             close,
         }
+    }
+
+    /// The list of `items` with its first row chosen, as after a Tab in it.
+    fn chosen(items: Vec<Candidate>, quote: Quote) -> Choices {
+        let mut choices = Choices::new(items, quote, 0);
+        choices.handle(Action::Down);
+        choices
     }
 
     #[test]
@@ -931,18 +990,15 @@ mod tests {
             icon: Some('I'),
             ..dir(name)
         };
-        let choices = Choices::new(vec![icon("alpha"), icon("beta")], Quote::Plain, Some(0));
+        let choices = chosen(vec![icon("alpha"), icon("beta")], Quote::Plain);
         assert_eq!(choices.lead(), 2);
-        let long = Choices::new(vec![icon("a-long-directory")], Quote::Plain, None);
+        let long = Choices::new(vec![icon("a-long-directory")], Quote::Plain, 0);
         assert_eq!(
             long.width(),
             2 + 17,
             "the icon, then the name and its slash"
         );
-        assert_eq!(
-            Choices::new(vec![dir("alpha")], Quote::Plain, None).lead(),
-            0
-        );
+        assert_eq!(Choices::new(vec![dir("alpha")], Quote::Plain, 0).lead(), 0);
         let terminal = draw_themed(&choices, Rect::new(2, 1, 10, 1), &theme);
         let buffer = terminal.backend().buffer();
         let alpha = crate::tui::mouse::find(buffer, "I alpha/");
@@ -969,7 +1025,7 @@ mod tests {
             ..file(name)
         };
         let items = vec![of("alpha", theme.directory), of("beta", theme.executable)];
-        let choices = Choices::new(items, Quote::Plain, Some(0));
+        let choices = chosen(items, Quote::Plain);
         let terminal = draw_themed(&choices, Rect::new(2, 1, 10, 1), &theme);
         let buffer = terminal.backend().buffer();
         let at = |text: &str| crate::tui::mouse::find(buffer, text);
@@ -994,7 +1050,7 @@ mod tests {
 
     #[test]
     fn moves_go_round_through_what_was_typed() {
-        let mut choices = Choices::new(vec![dir("a"), dir("b"), host("c")], Quote::Plain, Some(0));
+        let mut choices = chosen(vec![dir("a"), dir("b"), host("c")], Quote::Plain);
         assert_eq!(choices.current().as_deref(), Some("a/"), "the first is in");
         assert_eq!(choices.handle(Action::Down), show(Some("b/"), false));
         assert_eq!(choices.handle(Action::Down), show(Some("c:"), false));
@@ -1016,7 +1072,7 @@ mod tests {
     #[test]
     fn pages_stop_at_the_ends_then_go_round_through_what_was_typed() {
         let items = (0..25).map(|n| file(&format!("f{n:02}"))).collect();
-        let mut choices = Choices::new(items, Quote::Plain, Some(0));
+        let mut choices = chosen(items, Quote::Plain);
         assert_eq!(choices.handle(Action::PageDown), show(Some("f10"), false));
         assert_eq!(choices.handle(Action::PageDown), show(Some("f20"), false));
         assert_eq!(choices.handle(Action::PageDown), show(Some("f24"), false));
@@ -1027,7 +1083,7 @@ mod tests {
         assert_eq!(choices.handle(Action::PageUp), show(Some("f14"), false));
         // Where fewer rows fit, as many as show.
         let items = (0..25).map(|n| file(&format!("f{n:02}"))).collect();
-        let mut choices = Choices::new(items, Quote::Plain, Some(0));
+        let mut choices = chosen(items, Quote::Plain);
         let text = draw(&mut choices, Rect::new(2, 1, 10, 1));
         assert_eq!(choices.rows.shown(), 4, "{text}");
         assert_eq!(choices.handle(Action::PageDown), show(Some("f04"), false));
@@ -1036,7 +1092,7 @@ mod tests {
 
     #[test]
     fn ctrl_y_keeps_the_match_ctrl_e_puts_back_what_was_typed_and_other_keys_pass() {
-        let mut choices = Choices::new(vec![dir("my dir"), file("x")], Quote::Shell, Some(0));
+        let mut choices = chosen(vec![dir("my dir"), file("x")], Quote::Shell);
         assert_eq!(
             choices.handle(Action::AcceptCompletion),
             show(Some("my\\ dir/"), true)
@@ -1045,12 +1101,12 @@ mod tests {
         assert_eq!(choices.handle(Action::CancelCompletion), show(None, true));
         assert_eq!(choices.handle(Action::Backspace), ChoicesEvent::Passed);
         assert_eq!(choices.handle(Action::NormalMode), ChoicesEvent::Passed);
-        // Enter keeps what is in the field.
-        assert_eq!(choices.handle(Action::Confirm), show(Some("x"), true));
-        // With none chosen, Ctrl+y keeps the first, and Enter what was typed.
-        let mut choices = Choices::new(vec![dir("a"), dir("b")], Quote::Plain, None);
+        // Enter keeps what is in the field, chosen or not.
+        assert_eq!(choices.handle(Action::Confirm), ChoicesEvent::Closed);
+        // With none chosen, Ctrl+y keeps the first.
+        let mut choices = Choices::new(vec![dir("a"), dir("b")], Quote::Plain, 0);
         assert_eq!(choices.current(), None, "what was typed is in");
-        assert_eq!(choices.handle(Action::Confirm), show(None, true));
+        assert_eq!(choices.handle(Action::Confirm), ChoicesEvent::Closed);
         assert_eq!(
             choices.handle(Action::AcceptCompletion),
             show(Some("a/"), true)
@@ -1058,11 +1114,58 @@ mod tests {
     }
 
     #[test]
+    fn the_start_the_matches_share_goes_in_as_the_names_have_it() {
+        let plain = input(Way::Plain);
+        let docs = [dir("Documents"), dir("Documentation")];
+        assert_eq!(common("Doc", &docs, plain).as_deref(), Some("Document"));
+        assert_eq!(
+            common("doc", &docs, plain).as_deref(),
+            Some("Document"),
+            "their case, as smart case matched them"
+        );
+        assert_eq!(common("Document", &docs, plain), None, "nothing more");
+        assert_eq!(common("doc", &[dir("Docs"), dir("docs")], plain), None);
+        assert_eq!(common("", &[dir("a"), dir("b")], plain), None);
+        let fzf = input(Way::Fzf);
+        assert_eq!(common("doc", &docs, fzf).as_deref(), Some("Document"));
+        let maps = [file("map.rs"), file("heatmap.rs")];
+        assert_eq!(common("map", &maps, fzf), None, "not their start");
+        // macOS keeps names decomposed: never half a character.
+        let accents = [dir("cafe\u{301}-a"), dir("cafe\u{300}-b")];
+        assert_eq!(common("ca", &accents, plain).as_deref(), Some("caf"));
+        let same = [dir("cafe\u{301}-a"), dir("cafe\u{301}-b")];
+        assert_eq!(
+            common("caf\u{e9}", &same, plain).as_deref(),
+            Some("cafe\u{301}-"),
+            "as the names have it"
+        );
+    }
+
+    #[test]
+    fn the_first_move_goes_to_the_row_it_was_given_then_round_from_the_first() {
+        let three = || vec![dir("a"), dir("b"), dir("c")];
+        let mut choices = Choices::new(three(), Quote::Plain, 1);
+        assert_eq!(choices.current(), None, "what was typed");
+        assert_eq!(choices.handle(Action::Complete), show(Some("b/"), false));
+        assert_eq!(choices.handle(Action::Down), show(Some("c/"), false));
+        assert_eq!(choices.handle(Action::Down), show(None, false));
+        assert_eq!(choices.handle(Action::Down), show(Some("a/"), false));
+        let mut choices = Choices::new(three(), Quote::Plain, 1);
+        assert_eq!(choices.handle(Action::Up), show(Some("c/"), false));
+        let mut choices = Choices::new(three(), Quote::Plain, 1);
+        assert_eq!(
+            choices.handle(Action::AcceptCompletion),
+            show(Some("b/"), true),
+            "Ctrl+y keeps the one Tab would put in"
+        );
+    }
+
+    #[test]
     fn tab_goes_on_as_down_but_keeps_the_only_match() {
-        let mut choices = Choices::new(vec![dir("a"), dir("b")], Quote::Plain, None);
+        let mut choices = Choices::new(vec![dir("a"), dir("b")], Quote::Plain, 0);
         assert_eq!(choices.handle(Action::Complete), show(Some("a/"), false));
         assert_eq!(choices.handle(Action::Complete), show(Some("b/"), false));
-        let mut one = Choices::new(vec![file("x")], Quote::Plain, None);
+        let mut one = Choices::new(vec![file("x")], Quote::Plain, 0);
         assert_eq!(one.handle(Action::Complete), show(Some("x"), true));
     }
 
@@ -1091,7 +1194,7 @@ mod tests {
 
     #[test]
     fn the_glyphs_of_how_it_matches_end_its_bottom_line_and_a_click_on_one_switches_it() {
-        let choices = Choices::new(vec![dir("alpha"), dir("beta")], Quote::Plain, None);
+        let choices = Choices::new(vec![dir("alpha"), dir("beta")], Quote::Plain, 0);
         let theme = Theme::terminal();
         let field = Rect::new(2, 1, 10, 1);
         let terminal = draw_matching(&choices, field, &theme, input(Way::Fzf));
@@ -1115,7 +1218,7 @@ mod tests {
 
     #[test]
     fn the_list_is_in_the_colors_of_fields_as_the_list_of_a_combo_box() {
-        let choices = Choices::new(vec![dir("alpha"), dir("beta")], Quote::Plain, Some(0));
+        let choices = chosen(vec![dir("alpha"), dir("beta")], Quote::Plain);
         let theme = Theme::mc_classic();
         let terminal = draw_themed(&choices, Rect::new(2, 1, 10, 1), &theme);
         let buffer = terminal.backend().buffer();
@@ -1139,7 +1242,7 @@ mod tests {
 
     #[test]
     fn the_list_goes_under_the_field_or_above_it() {
-        let mut choices = Choices::new(vec![dir("alpha"), dir("beta")], Quote::Plain, Some(0));
+        let mut choices = chosen(vec![dir("alpha"), dir("beta")], Quote::Plain);
         let below = draw(&mut choices, Rect::new(2, 1, 10, 1));
         let lines: Vec<&str> = below.lines().collect();
         assert!(
@@ -1153,19 +1256,15 @@ mod tests {
 
     #[test]
     fn the_list_is_as_wide_as_its_widest_row_but_never_narrower_than_vims_pop_up_menu() {
-        let short = Choices::new(vec![dir("alpha"), dir("beta")], Quote::Plain, None);
+        let short = Choices::new(vec![dir("alpha"), dir("beta")], Quote::Plain, 0);
         assert_eq!(short.width(), 15, "as vim's 'pumwidth'");
-        let long = Choices::new(
-            vec![dir("alpha"), dir("a-long-directory")],
-            Quote::Plain,
-            None,
-        );
+        let long = Choices::new(vec![dir("alpha"), dir("a-long-directory")], Quote::Plain, 0);
         assert_eq!(long.width(), 17);
     }
 
     #[test]
     fn a_click_puts_a_match_in_and_a_double_click_keeps_it() {
-        let mut choices = Choices::new(vec![dir("alpha"), dir("beta")], Quote::Plain, Some(0));
+        let mut choices = chosen(vec![dir("alpha"), dir("beta")], Quote::Plain);
         draw(&mut choices, Rect::new(2, 1, 10, 1));
         let press = |press, y| Pointer {
             press,
@@ -1183,7 +1282,7 @@ mod tests {
         assert_eq!(choices.pointer(press(Press::RightClick, 3)), None);
         // The rows stay, so that the second click of a double click finds the row clicked.
         let items = (0..25).map(|n| file(&format!("f{n:02}"))).collect();
-        let mut choices = Choices::new(items, Quote::Plain, None);
+        let mut choices = Choices::new(items, Quote::Plain, 0);
         draw(&mut choices, Rect::new(2, 1, 10, 1));
         assert_eq!(
             choices.pointer(press(Press::Click, 6)),
@@ -1199,11 +1298,7 @@ mod tests {
     #[test]
     fn its_thumb_scrolls_the_list_and_leaves_the_match_until_the_next_move() {
         let names = ["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9"];
-        let mut choices = Choices::new(
-            names.iter().map(|name| dir(name)).collect(),
-            Quote::Plain,
-            Some(0),
-        );
+        let mut choices = chosen(names.iter().map(|name| dir(name)).collect(), Quote::Plain);
         let field = Rect::new(2, 1, 10, 1);
         let top = draw(&mut choices, field);
         assert!(top.contains('▲') && top.contains('█'), "{top}");

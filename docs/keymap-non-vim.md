@@ -147,6 +147,7 @@ The panels group keys of noc's own under a first key, as vim groups its own unde
 
 | Keys | Action | From | Vim-style keys | Without kitty | Why |
 | ---- | ------ | ---- | -------------- | ------------- | --- |
+| Shift+Tab | `complete` | noc | — | Same | Complete as Tab: one match goes in; of several, the start they share, and the list shows them with none chosen, in which Shift+Tab then goes on from the last ([ADR 0129](adr/0129-tab-puts-in-the-start-the-matches-share.md)). vim's first Shift+Tab on its command line puts in the last match at once. |
 | Ctrl+Space | `list_completions` | Far | Ctrl+d (vim) | Same: terminals send it as NUL, which reads as Ctrl+Space | List the matches with none put in, as Far's Ctrl+Space lists those of its command line ([ADR 0125](adr/0125-the-list-of-completions-filters-as-it-is-typed.md)). vim's Ctrl+Space in Insert mode puts in the text typed last and leaves Insert mode, as Ctrl+@. macOS takes it to switch the input source where that shortcut is on; Ctrl+d does the same in every terminal. |
 
 ## Fields that search (`search_input`, Insert and Normal mode)
@@ -242,6 +243,7 @@ The panels group keys of noc's own under a first key, as vim groups its own unde
 | Keys | Action | From | Vim-style keys | Without kitty | Why |
 | ---- | ------ | ---- | -------------- | ------------- | --- |
 | Ctrl+j<br>Shift+Enter | `new_line` | noc | Ctrl+j (noc) | Same<br>Shift+Enter arrives as Enter, and runs the command | A new line in the command, which may span lines ([ADR 0019](adr/0019-shell-command-line.md)). vim's command line has one line, and its Ctrl+j runs it, as Enter does. Ctrl+j arrives as LF where Enter arrives as CR, so it works in every terminal; Shift+Enter, only with the kitty keyboard protocol. |
+| Shift+Tab | `complete` | noc | — | Same | As in `path_input`. |
 | Ctrl+Space | `list_completions` | Far | Ctrl+d (vim) | Same: terminals send it as NUL, which reads as Ctrl+Space | As in `path_input`. vim's command line types Ctrl+Space as a character. |
 | F10 | `abort` | mc | Ctrl+c (vim) | Same | Close the command line in any mode, as F10 cancels a dialog ([ADR 0022](adr/0022-vim-modes.md)). |
 

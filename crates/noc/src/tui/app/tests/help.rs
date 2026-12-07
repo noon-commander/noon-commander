@@ -43,6 +43,27 @@ fn the_help_opens_on_about_and_then_where_it_was_left() {
 }
 
 #[test]
+fn slash_searches_the_help_in_insert_mode_and_it_keeps_how_it_matches() {
+    let mut app = loaded();
+    app.handle(action(Action::Help));
+    keys(&mut app, &["/", "r", "e"]);
+    app.paste("gex");
+    assert_eq!(app.place(), (Mode::Insert, Context::Help));
+    assert_eq!(mode_of(&mut app), "INSERT · Help");
+    let text = screen_of(&mut app, 30);
+    assert!(text.contains("Filter: regex"), "{text}");
+    keys(&mut app, &["ctrl-s", "r", "esc"]);
+    assert_eq!(app.place(), (Mode::Normal, Context::Help));
+    assert_eq!(app.search_opens(Slot::Help).way(), Way::Regex);
+    // An answer of a tool keeps the search, and the next help opens without it.
+    app.detected(Tool::Fd, Detected::Found("fd 10.5.0".to_owned()));
+    assert!(screen_of(&mut app, 30).contains("Filter: regex"));
+    keys(&mut app, &["esc", "g", "?"]);
+    assert_eq!(app.context(), Context::Help);
+    assert!(!screen_of(&mut app, 30).contains("Filter:"));
+}
+
+#[test]
 fn about_shows_the_tools_once_they_answer_and_asks_again_for_another_program() {
     let mut app = loaded();
     app.handle(action(Action::Help));

@@ -1,6 +1,7 @@
 //! Giving an action to what has the keys.
 
 use crate::tui::find::{FindMode, FindWindow};
+use crate::tui::help::Help;
 use crate::tui::history::HistoryWindow;
 use crate::tui::jobs::JobsList;
 use crate::tui::jump::JumpMenu;
@@ -107,6 +108,7 @@ impl App {
                     .find(|open| matches!(open.purpose, Purpose::Pattern { .. }))
                     .and_then(|open| open.dialog.search(0)),
                 Slot::Completion => self.completion.as_ref().map(|completing| completing.input),
+                Slot::Help => self.help.as_ref().map(Help::input),
             };
             if let Some(input) = input {
                 self.searches.keep(slot, input);

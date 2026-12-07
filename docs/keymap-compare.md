@@ -543,7 +543,6 @@ A dialog whose focus is on a button, a check box, or a list, and the windows of 
 | Help: previous topic | — | ⏳ | — | F3<br>Left<br>l | Alt+F1<br>Backspace | — | — |
 | Help: contents | — | ⏳ | — | F2<br>c | Shift+F1 | — | — |
 | Help: plugins help | — | ⏳ | — | — | Shift+F2 | — | — |
-| Help: search | — | ⏳ | — | — | F7 | — | — |
 | Help: maximize/restore window | — | ⏳ | — | — | F5 | — | — |
 | Help: full list of help keys | — | ⏳ | — | F1 (again) | — | — | — |
 | The output of the job under the cursor | — | ⏳ | — | — | — | Enter (tasks) | — |
@@ -553,8 +552,8 @@ A dialog whose focus is on a button, a check box, or a list, and the windows of 
 
 ## Help (`help`, Normal mode)
 
-g ? or F1: About, and the keys of every mode and context, grouped by part of the app, and tips, in Normal mode, in sections on the left, as the Configuration dialog. It opens where it was left. It falls back to `dialog`, whose j, k, Ctrl+b, Ctrl+f, g g, G, Esc, and q choose a section or scroll the help and close it, Tab moves between the sections and the text, h and l fold and open Keys, then to `global`; the keys of the other programs' help that do the same are there too. It adds the keys of the viewer: Ctrl+y, Ctrl+e, Ctrl+u, and Ctrl+d, as in vim, and Space, f, b, d, and u, as in less and ranger's pager, which scroll as in the viewer; Space presses no button here. Each section has a letter, highlighted in its name, and Alt and it show the section, opening Keys for a group, with the text to scroll, as the letters of dialogs do
-([ADR 0033](adr/0033-letters-in-dialogs.md)).
+g ? or F1: About, and the keys of every mode and context, grouped by part of the app, and tips, in Normal mode, in sections on the left, as the Configuration dialog. It opens where it was left. It falls back to `dialog`, whose j, k, Ctrl+b, Ctrl+f, g g, G, Esc, and q choose a section or scroll the help and close it, Tab moves between the sections and the text, h and l fold and open Keys, then to `global`; the keys of the other programs' help that do the same are there too. It adds the keys of the viewer: Ctrl+y, Ctrl+e, Ctrl+u, and Ctrl+d, as in vim, and Space, f, b, d, and u, as in less and ranger's pager, which scroll as in the viewer; Space presses no button here. Each section has a letter, highlighted in its name, and Alt and it show the section, opening Keys for a group, with the text to scroll, as the letters of dialogs do ([ADR 0033](adr/0033-letters-in-dialogs.md)). `/` searches it, as vim's and less's `/`, in a filter across its top that takes text as those of the lists do (`list`, Insert mode): the sidebar and the text show only what matches, a line found is marked, Enter goes to it in the whole text, and `n` and `N` mark the next and the one before, through every section; Esc leaves the filter, then closes the help
+([ADR 0130](adr/0130-the-help-searches-in-a-filter-over-it.md)).
 
 | Description | Action | Status | noc | mc | far | yazi | ranger |
 | ----------- | ------ | :----: | --- | -- | --- | ---- | ------ |
@@ -565,6 +564,9 @@ g ? or F1: About, and the keys of every mode and context, grouped by part of the
 | A whole page down, as less's Space and f | `window_down` | ✅ | Space<br>f | Space<br>f | — | — | — |
 | Half a page up | `half_page_up` | ✅ | Ctrl+u<br>u | u | — | — | — |
 | Half a page down | `half_page_down` | ✅ | Ctrl+d<br>d | d | — | — | — |
+| Search the help, in a filter that keeps what matches | `quick_search` | ⏳ | / | — | F7 | — | — |
+| The next match, in any section | `next_match` | ⏳ | n | — | — | — | — |
+| The match before, in any section | `prev_match` | ⏳ | N | — | — | — | — |
 
 ## Text fields (`dialog_input`, Insert mode)
 
@@ -753,7 +755,7 @@ The keys that the windows listing items to choose from share, in Normal mode, af
 
 ## Lists (`list`, Insert mode)
 
-The filter takes text, in Insert mode, as every list opens and after `/`: characters are text, and the windows fall back to `list`, then to `input`, whose keys edit the filter, then to `global`. Home and End go to the start and the end of the filter here, and to the first and the last item in Normal mode. Ctrl+r types the text of a register, as in a text field. The filter searches, so `search_input` goes before them: Ctrl+s and a letter, or a click on a glyph at the end of the filter, which brings the keys back to it from the rows. Esc goes back to the rows with the filter kept, and Ctrl+c closes the window. mc, Far, and yazi have no modes in their lists: their keys are under Normal mode.
+The filter takes text, in Insert mode, as every list opens and after `/`: characters are text, and the windows fall back to `list`, then to `input`, whose keys edit the filter, then to `global`. So does the search of the help, after `/` there, where Up and Down mark the line found before and the next, and Enter goes to it ([ADR 0130](adr/0130-the-help-searches-in-a-filter-over-it.md)). Home and End go to the start and the end of the filter here, and to the first and the last item in Normal mode. Ctrl+r types the text of a register, as in a text field. The filter searches, so `search_input` goes before them: Ctrl+s and a letter, or a click on a glyph at the end of the filter, which brings the keys back to it from the rows. Esc goes back to the rows with the filter kept, and Ctrl+c closes the window. mc, Far, and yazi have no modes in their lists: their keys are under Normal mode.
 
 | Description | Action | Status | noc | mc | far | yazi | ranger |
 | ----------- | ------ | :----: | --- | -- | --- | ---- | ------ |

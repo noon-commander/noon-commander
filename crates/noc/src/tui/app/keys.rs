@@ -108,8 +108,10 @@ impl App {
             window.mode()
         } else if let Some(results) = self.results.front() {
             results.window.mode()
-        } else if self.in_front().is_some() || self.jobs_list.is_some() || self.help.is_some() {
+        } else if self.in_front().is_some() || self.jobs_list.is_some() {
             Mode::Normal
+        } else if let Some(help) = &self.help {
+            help.mode()
         } else if let Some(configuration) = &self.configuration {
             configuration.mode()
         } else if self.pulldown.is_some() || self.viewing.is_some() {
@@ -161,6 +163,7 @@ impl App {
             Context::Workspaces => self.workspaces_window.as_ref()?.search(),
             Context::CommandHistory => self.history_window.as_ref()?.search(),
             Context::Checksums => self.results.front()?.window.search(),
+            Context::Help => self.help.as_ref()?.search(),
             Context::DialogInput | Context::PathInput => {
                 self.dialogs.front()?.dialog.search_focused()
             }
@@ -276,6 +279,7 @@ impl App {
                     | Context::CommandHistory
                     | Context::KeyHints
                     | Context::Checksums
+                    | Context::Help
             )
         )
     }

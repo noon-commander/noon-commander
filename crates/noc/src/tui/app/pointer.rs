@@ -296,12 +296,7 @@ impl App {
                 let event = configuration.pointer(pointer);
                 return self.configuration_event(event);
             }
-            Front::Help => {
-                if let Some(help) = &mut self.help {
-                    help.pointer(pointer);
-                }
-                None
-            }
+            Front::Help => self.help.as_mut().and_then(|help| help.pointer(pointer)),
             Front::Dialog(_) | Front::PullDown | Front::Viewer | Front::Panels => None,
         };
         action.map_or_else(Vec::new, |action| self.handle(Resolved::Action(action)))

@@ -66,6 +66,7 @@
 - [x] Configuration dialog (Tools → Configuration…): categories with icons, scrolling settings with a scroll bar, Interface; writes changed keys to `config.toml` ([ADR 0009](adr/0009-configuration-dialog-writes-config-toml.md))
 - [x] Configuration: categories for `[transfer]`, `[ssh]`, `[discovery]`, `[volumes]`, applied at once
 - [x] Help (F1) in sections, as the Configuration dialog: About (version, build, system, files) and Keys, which folds, with a group per part of the app; it opens where it was left
+- [x] Search in the help: `/` filters its sections and lines in a filter over them, what matches highlighted, Enter goes to the line marked in the whole text, `n` and `N` to the next and the one before ([ADR 0130](adr/0130-the-help-searches-in-a-filter-over-it.md))
 - [x] Catppuccin themes in 24-bit color, Mocha and Latte, with the nearest of 256 colors where `COLORTERM` does not announce 24-bit color ([ADR 0010](adr/0010-truecolor-themes.md))
 - [x] Noon themes from the logo's colors, dark and light (`noon-dark`, `noon-light`)
 - [ ] More built-in dark and light pairs from the same palette roles: Gruvbox (dark/light), Rosé Pine (main/dawn), Tokyo Night (night/day), Solarized (dark/light)

@@ -1,6 +1,6 @@
 # 0046. Case, and the keys of fields that search
 
-- Status: Accepted; amended by [ADR 0047](0047-search-fields-remember-their-way-and-case.md), each field keeping its case, and the cases a kind of field can take; by [ADR 0128](0128-the-list-of-completions-matches-as-a-field-that-searches.md), the keys after Ctrl+s in the list of completions
+- Status: Accepted; amended by [ADR 0047](0047-search-fields-remember-their-way-and-case.md), each field keeping its case, and the cases a kind of field can take; by [ADR 0128](0128-the-list-of-completions-matches-as-a-field-that-searches.md), the keys after Ctrl+s in the list of completions; by [ADR 0130](0130-the-help-searches-in-a-filter-over-it.md), the keys after Ctrl+s in the search of the help
 - Date: 2026-10-24
 - Amends: [ADR 0030](0030-search-modes.md), [ADR 0044](0044-one-base-for-search-fields.md), [ADR 0045](0045-ctrl-s-switches-the-field-typed-in.md)
 

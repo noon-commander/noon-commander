@@ -58,7 +58,8 @@ pub(crate) enum Context {
     Rename,
     /// A dialog whose focus is on a button, a check box, or a list.
     Dialog,
-    /// The help of F1; falls back to `Dialog`, whose keys scroll it and close it.
+    /// The help of F1; falls back to `Dialog`, whose keys scroll it and close it, and while its
+    /// search takes text, to `List`, then to `Input`.
     Help,
     /// A dialog whose focus is on a text field; falls back to `Input`, then to `Dialog`.
     DialogInput,
@@ -151,6 +152,8 @@ impl Context {
             Self::Rename => &[Self::Rename, Self::Input, Self::Global],
             // Dialogs are modal: panel keys do nothing while one is open.
             Self::Dialog => &[Self::Dialog, Self::Global],
+            // The help's search takes text as the filters of the lists do.
+            Self::Help if filtering => &[Self::Help, Self::List, Self::Input, Self::Global],
             Self::Help => &[Self::Help, Self::Dialog, Self::Global],
             Self::DialogInput => &[Self::DialogInput, Self::Input, Self::Dialog, Self::Global],
             Self::PathInput => &[

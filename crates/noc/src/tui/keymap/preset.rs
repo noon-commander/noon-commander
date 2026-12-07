@@ -528,7 +528,8 @@ pub(super) const PRESET: Preset = &[
     // The help of F1, on top of the dialog's, which has j, k, Ctrl+b, Ctrl+f, g g, G, and q:
     // Ctrl+y and Ctrl+e scroll it by a line, and Ctrl+u and Ctrl+d by half a page, as in the
     // viewer; Space, f, and b turn the page, and u and d half of it, as in less. Space presses
-    // no button here.
+    // no button here. `/` searches it, as vim's and less's search, in a filter that takes text
+    // as those of the lists do, and n and N go to the next match and the one before.
     (
         Mode::Normal,
         Context::Help,
@@ -539,6 +540,9 @@ pub(super) const PRESET: Preset = &[
             (Action::WindowDown, &["space", "f"]),
             (Action::HalfPageUp, &["ctrl-u", "u"]),
             (Action::HalfPageDown, &["ctrl-d", "d"]),
+            (Action::QuickSearch, &["/"]),
+            (Action::NextMatch, &["n"]),
+            (Action::PrevMatch, &["shift-n"]),
         ]),
     ),
     // The text fields of dialogs: the field's keys, then the dialog's. In Insert mode, Up,

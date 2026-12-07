@@ -271,6 +271,31 @@ fn the_lists_take_their_filter_in_insert_mode() {
 }
 
 #[test]
+fn the_help_searches_with_slash_in_a_filter_as_those_of_the_lists() {
+    let help = (Mode::Normal, Context::Help);
+    let filter = (Mode::Insert, Context::Help);
+    assert_eq!(
+        typed(help, &["/", "n", "shift-n"]),
+        actions(&[Action::QuickSearch, Action::NextMatch, Action::PrevMatch])
+    );
+    assert_eq!(typed(filter, &["n", "/", "j"]), inserts("n/j"));
+    assert_eq!(
+        typed(filter, &["down", "backspace", "enter", "esc", "ctrl-c"]),
+        actions(&[
+            Action::Down,
+            Action::Backspace,
+            Action::Confirm,
+            Action::NormalMode,
+            Action::Cancel
+        ])
+    );
+    assert_eq!(
+        typed(filter, &["alt-p"]),
+        [Typed::from(Resolved::Hotkey('p'))]
+    );
+}
+
+#[test]
 fn e_edits_as_f4_does_where_it_is_no_text() {
     for (place, edit) in [
         (PANEL, Action::Edit),
@@ -728,6 +753,7 @@ fn the_keys_after_ctrl_s_switch_the_field_with_the_focus_and_nothing_elsewhere()
         (Mode::Insert, Context::QuickSearch),
         (Mode::Insert, Context::LocationMenu),
         (Mode::Insert, Context::KeyHints),
+        (Mode::Insert, Context::Help),
         (Mode::Insert, Context::DialogInput),
         (Mode::Normal, Context::DialogInput),
         (Mode::Insert, Context::FindInput),

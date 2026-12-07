@@ -1,10 +1,11 @@
 //! How every field that searches matches what is typed (ADR 0030, ADR 0044, ADR 0046,
 //! ADR 0047): quick search, the filters of the lists, the search of a tree, the marking of
-//! `g +` and `g -`, and the list of completions (ADR 0128). Each is a [`Kind`], which says the
-//! ways it matches, in the order Ctrl+s Ctrl+s goes round them, the way it starts in for each of
-//! `ui.default_search_mode`, and the cases it can take; an [`Input`] is one of them while it is
-//! open, with its way and whether case counts. Glyphs at the end of the field say both, in every
-//! field. Each field keeps how it was last until Noon Commander quits ([`Memory`]).
+//! `g +` and `g -`, the list of completions (ADR 0128), and the search of the help (ADR 0130).
+//! Each is a [`Kind`], which says the ways it matches, in the order Ctrl+s Ctrl+s goes round
+//! them, the way it starts in for each of `ui.default_search_mode`, and the cases it can take; an
+//! [`Input`] is one of them while it is open, with its way and whether case counts. Glyphs at the
+//! end of the field say both, in every field. Each field keeps how it was last until Noon
+//! Commander quits ([`Memory`]).
 
 use std::collections::HashMap;
 
@@ -172,6 +173,14 @@ impl Kind {
     pub(crate) const MARK: Self = Self {
         ways: &[Way::Glob, Way::Plain, Way::Regex],
         instead: Way::Glob,
+        target: Target::Names,
+        cases: &CASES,
+    };
+    /// The search of the help, `/` there: its lines keep their order, so fzf, which ranks, is
+    /// not among its ways.
+    pub(crate) const HELP: Self = Self {
+        ways: &[Way::Plain, Way::Regex],
+        instead: Way::Plain,
         target: Target::Names,
         cases: &CASES,
     };
@@ -346,11 +355,13 @@ pub(crate) enum Slot {
     Checksums,
     /// The list of completions, in every path field and on the command line.
     Completion,
+    /// The search of the help.
+    Help,
 }
 
 impl Slot {
     /// Every slot.
-    pub(crate) const ALL: [Self; 12] = [
+    pub(crate) const ALL: [Self; 13] = [
         Self::QuickSearch,
         Self::LocationMenu,
         Self::TabMenu,
@@ -363,6 +374,7 @@ impl Slot {
         Self::Mark,
         Self::Checksums,
         Self::Completion,
+        Self::Help,
     ];
 
     /// The kind of its field.
@@ -380,6 +392,7 @@ impl Slot {
             Self::FindFiles => Kind::FILES,
             Self::Mark => Kind::MARK,
             Self::Completion => Kind::COMPLETION,
+            Self::Help => Kind::HELP,
         }
     }
 }
@@ -806,6 +819,12 @@ mod tests {
                 Kind::COMPLETION,
                 &[Plain, Fzf],
                 [Plain, Fzf, Plain],
+            ),
+            (
+                "the search of the help",
+                Kind::HELP,
+                &[Plain, Regex],
+                [Plain, Plain, Regex],
             ),
         ];
         for (name, kind, ways, start) in kinds {

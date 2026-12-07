@@ -6,9 +6,13 @@ use crate::tui::cells::{self, Align, Cut};
 use crate::tui::glyphs;
 use crate::tui::theme::Theme;
 
-/// What goes in front of a heading `level` deep, from 1, as Markdown writes titles: `# `, `## `.
+/// What goes in front of a heading `level` deep, as Markdown writes titles: `# `, `## `; nothing
+/// 0 deep, as the groups of the location menu.
 pub(crate) fn heading_mark(level: usize) -> String {
-    format!("{} ", glyphs::HEADING.to_string().repeat(level))
+    match level {
+        0 => String::new(),
+        level => format!("{} ", glyphs::HEADING.to_string().repeat(level)),
+    }
 }
 
 /// `heading` `level` deep in `width` cells: after its mark, faint as the brackets of boxes,

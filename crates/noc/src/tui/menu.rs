@@ -26,7 +26,7 @@ use super::keymap::{Action, Mode, Resolved};
 use super::loading::Loading;
 use super::mouse::Pointer;
 use super::panel::{HostState, HostStatus, home_text, name_key};
-use super::picker::{Body, MenuLine, Pick, Picker, ShownRow, Shows};
+use super::picker::{Body, MenuLine, Pick, Picker, ShownRow, Shows, push_heading};
 use super::places::{KnownHost, Places, volume_name, volume_of};
 use super::search::{Input, Kind};
 use super::spinner::{Shine, Spin, Wait};
@@ -466,7 +466,7 @@ impl LocationMenu {
         for (row, item) in items.iter().enumerate() {
             if !ranked && group != Some(item.group()) {
                 group = Some(item.group());
-                lines.push(MenuLine::Heading(item.group().heading()));
+                push_heading(&mut lines, item.group().heading(), 0);
             }
             lines.push(MenuLine::Row(row));
         }

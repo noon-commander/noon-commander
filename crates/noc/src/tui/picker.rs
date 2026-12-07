@@ -65,8 +65,21 @@ pub(crate) enum Shows {
 pub(crate) enum MenuLine {
     /// A row, by its index among those the filter shows.
     Row(usize),
-    /// A heading above the rows after it, which shows with the first of them.
-    Heading(String),
+    /// A heading above the rows after it, which shows with the first of them, as many `#` deep
+    /// as `level` says.
+    Heading { text: String, level: usize },
+    /// The line over a heading, from [`push_heading`].
+    Blank,
+}
+
+/// Puts the heading `text` `level` deep at the end of `lines`, as the help puts its titles: after
+/// a blank line unless it is the first. 0 deep, as the groups of the location menu, it has
+/// neither the blank line nor a `#`.
+pub(crate) fn push_heading(lines: &mut Vec<MenuLine>, text: String, level: usize) {
+    if level > 0 && !lines.is_empty() {
+        lines.push(MenuLine::Blank);
+    }
+    lines.push(MenuLine::Heading { text, level });
 }
 
 /// Makes the words around the filter of its text.
@@ -814,7 +827,7 @@ impl Picker {
             .iter()
             .map(|shown| match shown {
                 MenuLine::Row(row) => Some(*row),
-                MenuLine::Heading(_) => None,
+                MenuLine::Heading { .. } | MenuLine::Blank => None,
             })
             .collect();
         // Five lines around the cursor show the heading of its rows with them too.
@@ -827,7 +840,8 @@ impl Picker {
         for (index, shown) in lines.iter().skip(offset).take(self.page).enumerate() {
             let y = u16::try_from(index).unwrap_or(u16::MAX).saturating_add(top);
             let text = match shown {
-                MenuLine::Heading(heading) => heading_line(heading, 1, width, theme),
+                MenuLine::Heading { text, level } => heading_line(text, *level, width, theme),
+                MenuLine::Blank => Line::default(),
                 MenuLine::Row(index) => {
                     self.drawn.rows.push((*index, line(y)));
                     row(ShownRow {
@@ -1177,6 +1191,31 @@ mod tests {
         assert_eq!(window::heading_mark(2), "## ");
         let cut = heading_line("Mounts", 1, 4, &theme);
         assert_eq!(cut.width(), 4, "cut to the width");
+        let plain = heading_line("Mounts", 0, 12, &theme);
+        assert_eq!(plain.to_string().trim_end(), "Mounts", "0 deep: no mark");
+    }
+
+    #[test]
+    fn a_heading_comes_after_a_blank_line_but_the_first_and_those_0_deep() {
+        let heading = |text: &str, level| MenuLine::Heading {
+            text: text.to_owned(),
+            level,
+        };
+        let mut lines = Vec::new();
+        push_heading(&mut lines, "Navigation".to_owned(), 1);
+        lines.push(MenuLine::Row(0));
+        push_heading(&mut lines, "Long lines".to_owned(), 1);
+        push_heading(&mut lines, "Mounts".to_owned(), 0);
+        assert_eq!(
+            lines,
+            [
+                heading("Navigation", 1),
+                MenuLine::Row(0),
+                MenuLine::Blank,
+                heading("Long lines", 1),
+                heading("Mounts", 0),
+            ]
+        );
     }
 
     #[test]

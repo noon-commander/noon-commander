@@ -351,8 +351,8 @@ pub(crate) const COLUMN_HEAD: char = '┬';
 /// `tree` draws its branches.
 pub(crate) const BRANCH: &str = "├─";
 pub(crate) const LAST_BRANCH: &str = "└─";
-/// In front of a heading, as many as it is deep, as Markdown writes titles: `# Favorites` in a
-/// list, `# Panels` over `## Navigation` in the help.
+/// In front of a heading, as many as it is deep, as Markdown writes titles: `# Navigation` in the
+/// key hints of Ctrl+k, `# Panels` over `## Navigation` in the help.
 pub(crate) const HEADING: char = '#';
 
 /// The lines of frames, by `ui.borders`: double, as mc's, or single.

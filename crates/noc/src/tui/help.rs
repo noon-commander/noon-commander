@@ -208,10 +208,7 @@ impl Part {
                 };
                 let group = keymap.group(mode, context, action);
                 if let Some(group) = group.filter(|group| last != Some(*group)) {
-                    if !rows.is_empty() {
-                        rows.push(Entry::Blank);
-                    }
-                    rows.push(Entry::Subheading(group_title(group)));
+                    push_title(&mut rows, Entry::Subheading(group_title(group)));
                     last = Some(group);
                 }
                 rows.push(Entry::Keys { keys, text });
@@ -219,16 +216,26 @@ impl Part {
             if rows.is_empty() {
                 continue;
             }
-            if !entries.is_empty() {
-                entries.push(Entry::Blank);
-            }
             if headed {
-                entries.push(Entry::Heading(title));
+                push_title(&mut entries, Entry::Heading(title));
             }
             entries.extend(rows);
         }
         entries
     }
+}
+
+/// Puts `title` at the end of `entries`, after a blank line unless it is the first or right
+/// under another title, as the lists put their headings (`picker::push_heading`).
+fn push_title(entries: &mut Vec<Entry>, title: Entry) {
+    let after = |last: &Entry| !matches!(last, Entry::Heading(_) | Entry::Subheading(_));
+    if entries
+        .last()
+        .is_some_and(|last| *last != Entry::Blank && after(last))
+    {
+        entries.push(Entry::Blank);
+    }
+    entries.push(title);
 }
 
 /// The tips, after the keys: how the modes, counts, and the windows work, each under its title
@@ -305,10 +312,7 @@ fn tips() -> Vec<Entry> {
     ];
     let mut entries = Vec::new();
     for (title, points) in tips {
-        if !entries.is_empty() {
-            entries.push(Entry::Blank);
-        }
-        entries.push(Entry::Heading(title));
+        push_title(&mut entries, Entry::Heading(title));
         entries.extend(points.into_iter().map(Entry::Point));
     }
     entries
@@ -347,8 +351,10 @@ fn about_entries(about: &About) -> Vec<Entry> {
         };
         if topic != Some(each.topic()) {
             topic = Some(each.topic());
-            entries.push(Entry::Blank);
-            entries.extend(topic_title(each.topic()).map(Entry::Heading));
+            match topic_title(each.topic()) {
+                Some(title) => push_title(&mut entries, Entry::Heading(title)),
+                None => entries.push(Entry::Blank),
+            }
         }
         entries.push(fact(name, report.value(each)));
     }
@@ -357,9 +363,8 @@ fn about_entries(about: &About) -> Vec<Entry> {
             name,
             value: home_text(path, &files.home),
         };
+        push_title(&mut entries, Entry::Heading(fl!("help-about-files")));
         entries.extend([
-            Entry::Blank,
-            Entry::Heading(fl!("help-about-files")),
             path(fl!("help-about-config"), &files.config),
             path(fl!("help-about-hosts"), &files.hosts),
             path(fl!("help-about-workspaces"), &files.workspaces),
@@ -1342,10 +1347,7 @@ impl Help {
         (kept.into_iter())
             .flat_map(|index| {
                 let level = levels.get(index).copied().unwrap_or(0);
-                let lead = match level {
-                    0 => 0,
-                    level => cells::width(&window::heading_mark(level)),
-                };
+                let lead = cells::width(&window::heading_mark(level));
                 let lines = (entries.get(index)).map_or_default(|entry| entry_lines(entry, level));
                 lines.into_iter().map(move |line| (index, lead, line))
             })

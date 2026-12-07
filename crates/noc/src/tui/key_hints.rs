@@ -13,7 +13,7 @@ use super::cells::{self, Align};
 use super::help;
 use super::keymap::{Action, Extra, Hints, Keymap, Mode, Resolved, Typed};
 use super::mouse::Pointer;
-use super::picker::{Body, MenuLine, Pick, Picker};
+use super::picker::{Body, MenuLine, Pick, Picker, push_heading};
 use super::search::{Input, Kind};
 use super::theme::Theme;
 use super::which_key;
@@ -158,7 +158,7 @@ impl KeyHintsWindow {
         for (index, row) in rows.iter().enumerate() {
             if headed && heading != Some(&row.heading) {
                 heading = Some(&row.heading);
-                lines.push(MenuLine::Heading(row.heading.clone()));
+                push_heading(&mut lines, row.heading.clone(), 1);
             }
             lines.push(MenuLine::Row(index));
         }
@@ -264,8 +264,8 @@ mod tests {
         KeyHintsWindow::lines(&shown, window.picker.ranked())
             .into_iter()
             .filter_map(|line| match line {
-                MenuLine::Heading(heading) => Some(heading),
-                MenuLine::Row(_) => None,
+                MenuLine::Heading { text, .. } => Some(text),
+                MenuLine::Row(_) | MenuLine::Blank => None,
             })
             .collect()
     }

@@ -1978,6 +1978,173 @@ async fn moves_on_a_host() {
     sftp.close().await.unwrap();
 }
 
+#[tokio::test]
+async fn a_directory_moves_over_a_file_it_was_asked_to_replace() {
+    /// Moves `src/d`, holding `a`, in `root` over the file `dst/d` with `vfs`.
+    async fn check<V: Vfs>(vfs: &V, source: V::Path, target: V::Path, root: &Path) {
+        let script = Script {
+            conflicts: &[Conflict::once(Choice::Overwrite)],
+            ..Script::default()
+        };
+        let (outcome, seen) = run_move(vfs, vec![source], target, script).await;
+        assert!(seen.failed.is_empty(), "{seen:?}");
+        assert_eq!((outcome.done, seen.exists.len()), (1, 1));
+        assert_eq!(fs::read_to_string(root.join("dst/d/a")).unwrap(), "a");
+        assert!(!root.join("src/d").exists());
+        assert_eq!(leftovers(&root.join("dst")), Vec::<PathBuf>::new());
+    }
+    fn dirs() -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("src/d")).unwrap();
+        fs::write(root.path().join("src/d/a"), "a").unwrap();
+        fs::create_dir(root.path().join("dst")).unwrap();
+        fs::write(root.path().join("dst/d"), "file").unwrap();
+        root
+    }
+
+    let root = dirs();
+    let (src, dst) = (root.path().join("src/d"), root.path().join("dst"));
+    check(&LocalFs, src, dst, root.path()).await;
+    let root = dirs();
+    let Some((_server, sftp)) = testing::sftp_server(root.path()).await else {
+        return;
+    };
+    let (src, dst) = (RemotePath::from("src/d"), RemotePath::from("dst"));
+    check(&sftp, src, dst, root.path()).await;
+    sftp.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_directory_moves_into_a_directory_a_symlink_has_its_name() {
+    let root = tempfile::tempdir().unwrap();
+    let (src, dst) = (root.path().join("src"), root.path().join("dst"));
+    fs::create_dir_all(src.join("d")).unwrap();
+    fs::write(src.join("d/a"), "a").unwrap();
+    fs::create_dir_all(dst.join("real")).unwrap();
+    symlink("real", dst.join("d")).unwrap();
+    let (outcome, seen) = run_move(
+        &LocalFs,
+        vec![src.join("d")],
+        dst.clone(),
+        Script::default(),
+    )
+    .await;
+    assert!(
+        seen.failed.is_empty() && seen.exists.is_empty(),
+        "merged: {seen:?}"
+    );
+    assert_eq!(outcome.done, 2, "the directory and what it holds");
+    assert_eq!(fs::read_to_string(dst.join("real/a")).unwrap(), "a");
+    assert!(dst.join("d").is_symlink());
+    assert!(!src.join("d").exists());
+}
+
+/// `src/d` holding `a` in a new directory, with `dst/d` a symlink to it, and `via` one to `src`.
+fn source_and_links() -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("src/d")).unwrap();
+    fs::write(root.path().join("src/d/a"), "a").unwrap();
+    fs::create_dir(root.path().join("dst")).unwrap();
+    symlink("../src/d", root.path().join("dst/d")).unwrap();
+    symlink("src", root.path().join("via")).unwrap();
+    root
+}
+
+/// Moves `source` to `target` with `vfs`, answering Overwrite for all and Skip on a failure.
+async fn move_over<V: Vfs>(vfs: &V, source: V::Path, target: V::Path) -> Seen {
+    let script = Script {
+        failures: &[Decision::Skip],
+        conflicts: &[all(Choice::Overwrite)],
+        ..Script::default()
+    };
+    run_move(vfs, vec![source], target, script).await.1
+}
+
+#[tokio::test]
+async fn a_directory_does_not_move_into_itself_through_a_symlink() {
+    // Into `via`, whose `d` is `src/d`; and locally to `dst`, through the symlink `d`.
+    let root = source_and_links();
+    let (src, path) = (root.path().join("src/d"), |name| root.path().join(name));
+    for target in ["via", "dst"] {
+        let seen = move_over(&LocalFs, src.clone(), path(target)).await;
+        assert_eq!(
+            seen.steps,
+            [Step::Create],
+            "the source itself: {target}: {seen:?}"
+        );
+        assert_eq!(fs::read_to_string(path("src/d/a")).unwrap(), "a");
+    }
+    assert!(path("dst/d").is_symlink());
+    let Some((_server, sftp)) = testing::sftp_server(root.path()).await else {
+        return;
+    };
+    let seen = move_over(&sftp, RemotePath::from("src/d"), RemotePath::from("via")).await;
+    assert_eq!(
+        seen.steps,
+        [Step::Create],
+        "by where the paths lead: {seen:?}"
+    );
+    assert_eq!(fs::read_to_string(path("src/d/a")).unwrap(), "a");
+    sftp.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_directory_that_cannot_take_the_place_of_a_file_across_file_systems_does_not_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let path = |name| root.path().join(name);
+    fs::create_dir_all(path("src/d")).unwrap();
+    fs::write(path("src/d/a"), "a").unwrap();
+    fs::create_dir(path("dst")).unwrap();
+    fs::write(path("dst/d"), "file").unwrap();
+    let vfs = testing::NoReplace::failing(&[vec![io::ErrorKind::CrossesDevices]]);
+    let seen = move_over(&vfs, path("src/d"), path("dst")).await;
+    assert_eq!(seen.steps, [Step::Rename], "{seen:?}");
+    assert_eq!(fs::read_to_string(path("src/d/a")).unwrap(), "a");
+    assert_eq!(fs::read_to_string(path("dst/d")).unwrap(), "file");
+    assert_eq!(leftovers(&path("dst")), Vec::<PathBuf>::new());
+}
+
+#[tokio::test]
+async fn on_a_host_a_directory_replaces_a_symlink_it_was_asked_to() {
+    // A host tells no inodes to show that the symlink leads to the source.
+    let root = source_and_links();
+    let Some((_server, sftp)) = testing::sftp_server(root.path()).await else {
+        return;
+    };
+    let seen = move_over(&sftp, RemotePath::from("src/d"), RemotePath::from("dst")).await;
+    assert!(seen.failed.is_empty(), "{seen:?}");
+    assert_eq!(seen.exists.len(), 1, "asked about the symlink");
+    assert_eq!(
+        fs::read_to_string(root.path().join("dst/d/a")).unwrap(),
+        "a"
+    );
+    assert!(!root.path().join("dst/d").is_symlink());
+    assert!(!root.path().join("src/d").exists());
+    sftp.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_rule_for_the_rest_by_size_keeps_a_file_a_directory_would_replace() {
+    let root = tempfile::tempdir().unwrap();
+    let (src, dst) = both_sides(root.path(), &[("a", "new", "old")]);
+    fs::create_dir(src.join("x")).unwrap();
+    fs::write(dst.join("x"), vec![7; 100_000]).unwrap();
+    let script = Script {
+        conflicts: &[Conflict {
+            this: Choice::Overwrite,
+            rest: Rest::OverwriteLarger,
+        }],
+        ..Script::default()
+    };
+    let sources = vec![src.join("a"), src.join("x")];
+    let (outcome, seen) = run_move(&LocalFs, sources, dst.clone(), script).await;
+    assert!(seen.failed.is_empty(), "{seen:?}");
+    assert_eq!((outcome.done, outcome.skipped), (1, 1));
+    assert_eq!(fs::read_to_string(dst.join("a")).unwrap(), "new");
+    assert_eq!(fs::read(dst.join("x")).unwrap().len(), 100_000);
+    assert!(src.join("x").is_dir());
+}
+
 /// Whether the file system of `dir` ignores case.
 fn ignores_case(dir: &Path) -> bool {
     fs::write(dir.join("probe"), "").unwrap();

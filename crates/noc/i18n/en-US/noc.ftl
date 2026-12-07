@@ -1448,6 +1448,9 @@ duplicate-not-utf8 = "{ $name }" cannot be edited: the name is not valid UTF-8; 
 # Over the path and why, each on a line of its own.
 rename-error = Cannot rename
 rename-dir-exists = A directory has that name
+# Why the rename failed, then the name of the file that had the new name: put aside to make
+# way, it could not go back, as when the connection is lost.
+rename-left-aside = { $reason }. The file that had the name is now "{ $name }"
 # A name with a slash, or . or ..: renaming only gives a new name in the same directory.
 rename-invalid = "{ $name }" cannot be a name: renaming does not move
 rename-not-utf8 = "{ $name }" cannot be edited: the name is not valid UTF-8; F6 can rename it

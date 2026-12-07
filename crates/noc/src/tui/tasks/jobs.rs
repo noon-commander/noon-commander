@@ -231,6 +231,12 @@ pub(super) async fn rename_on<V: Vfs>(
             Err(Refused::Failed(fl!("rename-dir-exists").into()))
         }
         Err(RenameError::Exists(_)) => Err(taken(vfs, Some(from), to).await),
+        Err(RenameError::LeftAside(error, name)) => {
+            let reason = describe::vfs_reason(&error);
+            let name = String::from_utf8_lossy(&name);
+            let text = fl!("rename-left-aside", reason = reason.text, name = name);
+            Err(Refused::Failed(describe::Reason { text, ..reason }))
+        }
         Err(RenameError::Vfs(error)) => Err(Refused::Failed(describe::vfs_reason(&error))),
     }
 }

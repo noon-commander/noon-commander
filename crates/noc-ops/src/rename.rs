@@ -7,14 +7,30 @@ use noc_vfs::{FileKind, Vfs, VfsError, VfsPath};
 use crate::copy::temporary_name;
 use crate::spelling::spelled_otherwise;
 
-/// Why [`rename`] left everything as it was.
+/// Why [`rename`] did not rename: all is as it was, but after [`RenameError::LeftAside`].
 #[derive(Debug, thiserror::Error)]
 pub enum RenameError {
     /// Another entry, of this kind, has the new name.
     #[error("the name is taken")]
     Exists(FileKind),
+    /// The rename failed, and the file that had the new name, put aside to make way, could
+    /// not go back, as when the connection is lost: it is in the same directory under this
+    /// name.
+    #[error("the file replaced is left aside")]
+    LeftAside(#[source] VfsError, Vec<u8>),
     #[error(transparent)]
     Vfs(#[from] VfsError),
+}
+
+impl<P: VfsPath> From<Aside<P>> for RenameError {
+    fn from(aside: Aside<P>) -> Self {
+        match aside {
+            Aside::Left(error, path) => {
+                Self::LeftAside(error, path.name().unwrap_or_default().to_vec())
+            }
+            other => Self::Vfs(other.into()),
+        }
+    }
 }
 
 /// Renames `from` to `to`, a new name in the same directory. A name that another entry has is
@@ -28,7 +44,8 @@ pub enum RenameError {
 /// [`RenameError::Exists`] if another entry has the name and is a directory or `replace` is
 /// not set, or took the name since it was free. [`RenameError::Vfs`] if `vfs` fails to tell
 /// of `from` or `to`, to list their directory, to put the entry replaced aside, or to rename;
-/// `from` that is not there is [`VfsError::NotFound`].
+/// `from` that is not there is [`VfsError::NotFound`]. [`RenameError::LeftAside`] if the
+/// entry replaced cannot go back after a failed rename.
 pub async fn rename<V: Vfs>(
     vfs: &V,
     from: &V::Path,
@@ -47,17 +64,13 @@ pub async fn rename<V: Vfs>(
     match taken {
         Some(kind) if !replace || kind == FileKind::Dir => return Err(RenameError::Exists(kind)),
         // No rename puts a directory in a file's place.
-        Some(_) if source.kind == FileKind::Dir => {
-            return Ok(rename_aside(vfs, from, to).await.map_err(VfsError::from)?);
-        }
+        Some(_) if source.kind == FileKind::Dir => return Ok(rename_aside(vfs, from, to).await?),
         Some(_) | None => {}
     }
     // Spelled otherwise, the name is the entry's own.
     match vfs.rename(from, to, taken.is_some() || respelled).await {
         // Without posix-rename the target goes aside.
-        Err(VfsError::AlreadyExists(..)) if taken.is_some() => {
-            rename_aside(vfs, from, to).await.map_err(VfsError::from)?;
-        }
+        Err(VfsError::AlreadyExists(..)) if taken.is_some() => rename_aside(vfs, from, to).await?,
         // Taken since it was looked at.
         Err(error @ VfsError::AlreadyExists(..)) if !respelled => {
             return Err(match vfs.symlink_metadata(to).await {
@@ -123,32 +136,53 @@ pub(crate) async fn rename_aside<V: Vfs>(
         return Err(Aside::Target(VfsError::AlreadyExists(to.display(), None)));
     }
     let aside = dir.join_name(&aside_name(name));
-    vfs.rename(to, &aside, false).await.map_err(Aside::Target)?;
-    match vfs.rename(from, to, false).await {
-        Ok(()) => {
-            if let Err(error) = vfs.remove_file(&aside).await {
-                tracing::warn!(
-                    path = %aside.display(),
-                    ?error,
-                    "cannot remove what a rename replaced"
-                );
+    let mut midway = Midway(Some(aside.display()));
+    let result = async {
+        vfs.rename(to, &aside, false).await.map_err(Aside::Target)?;
+        match vfs.rename(from, to, false).await {
+            Ok(()) => {
+                if let Err(error) = vfs.remove_file(&aside).await {
+                    tracing::warn!(
+                        path = %aside.display(),
+                        ?error,
+                        "cannot remove what a rename replaced"
+                    );
+                }
+                Ok(())
             }
-            Ok(())
+            Err(renaming) => match vfs.rename(&aside, to, false).await {
+                Ok(()) => Err(Aside::Source(renaming)),
+                // A job puts it back once the failure is answered; Shift+F6 tells where it is.
+                Err(error) => {
+                    tracing::warn!(
+                        path = %aside.display(),
+                        target = %to.display(),
+                        ?error,
+                        "cannot put back what a failed rename was to replace"
+                    );
+                    Err(Aside::Left(renaming, aside.clone()))
+                }
+            },
         }
-        Err(renaming) => match vfs.rename(&aside, to, false).await {
-            Ok(()) => Err(Aside::Source(renaming)),
-            // A job puts it back once the failure is answered; elsewhere, and for a cancelled
-            // job dropped in between, it stays in sight beside its name.
-            Err(error) => {
-                tracing::warn!(
-                    path = %aside.display(),
-                    target = %to.display(),
-                    ?error,
-                    "cannot put back what a failed rename was to replace"
-                );
-                Err(Aside::Left(renaming, aside))
-            }
-        },
+    }
+    .await;
+    midway.0 = None;
+    result
+}
+
+/// Logs where what a rename replaces may be, unless it is taken away first: the future of the
+/// rename was dropped, as a cancelled job is after its grace, while that may be aside, where
+/// it stays in sight beside its name.
+struct Midway(Option<String>);
+
+impl Drop for Midway {
+    fn drop(&mut self) {
+        if let Some(path) = &self.0 {
+            tracing::warn!(
+                path = %path,
+                "a rename was dropped while what it replaces may be aside"
+            );
+        }
     }
 }
 
@@ -250,8 +284,12 @@ mod tests {
         // Nor can it go back: it stays in sight beside its name.
         let vfs = testing::NoReplace::failing(&[vec![cut, cut]]);
         let failed = rename(&vfs, &dir.join("a"), &dir.join("b"), true).await;
-        assert_matches!(failed, Err(RenameError::Vfs(VfsError::Io(_))));
+        let Err(RenameError::LeftAside(VfsError::Io(_), name)) = failed else {
+            panic!("{failed:?}");
+        };
+        assert!(name.starts_with(b"b.noc-"), "{name:?}");
         let left = names(dir);
+        assert_eq!(left[1].as_bytes(), name, "the name it tells");
         assert_matches!(
             left.as_slice(),
             [a, aside, d] if a == "a" && aside.starts_with("b.noc-") && d == "d"

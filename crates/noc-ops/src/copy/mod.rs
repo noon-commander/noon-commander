@@ -246,7 +246,21 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
         };
         let mut target = target.clone();
         loop {
-            let replace = match vfs.symlink_metadata(&target).await {
+            let there = vfs.symlink_metadata(&target).await;
+            // Through a symlink too, as a copy goes into what it points to, where inodes tell
+            // that is not the source; a host, which tells none, asks about the symlink instead.
+            let into_dir = match &there {
+                Ok(existing) if dir && existing.kind == FileKind::Symlink => {
+                    item.metadata.inode.is_some()
+                        && vfs
+                            .metadata(&target)
+                            .await
+                            .is_ok_and(|metadata| metadata.kind == FileKind::Dir)
+                }
+                Ok(existing) => dir && existing.kind == FileKind::Dir,
+                Err(_) => false,
+            };
+            let replace = match there {
                 Err(VfsError::NotFound(..)) => false,
                 // A hard link, or a directory on the way spelled otherwise: a rename would do
                 // nothing.
@@ -254,8 +268,25 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
                     let error = VfsError::SameFile(target.display());
                     return Err(self.at_target(&target, Step::Create, error));
                 }
-                // Merged where it goes, which a question may have renamed.
-                Ok(existing) if existing.kind == FileKind::Dir && dir => {
+                // Merged where it goes, which a question may have renamed; unless that is the
+                // source, through a symlinked directory on the way, which a host that tells no
+                // inodes shows only by where its path leads.
+                // shortcut: a server whose realpath resolves no symlinks, as Go's pkg/sftp, or
+                // that ignores case shows nothing so, and the source goes over itself; compare
+                // listings if such servers matter.
+                Ok(_) if into_dir => {
+                    if item.metadata.inode.is_none() {
+                        let here = vfs.canonicalize(source).await;
+                        let here =
+                            here.map_err(|error| self.at_source(source, Step::Inspect, error))?;
+                        let there = vfs.canonicalize(&target).await;
+                        let there =
+                            there.map_err(|error| self.at_target(&target, Step::Inspect, error))?;
+                        if here == there {
+                            let error = VfsError::SameFile(target.display());
+                            return Err(self.at_target(&target, Step::Create, error));
+                        }
+                    }
                     let answered = Answered {
                         target,
                         replace: false,
@@ -269,19 +300,26 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
                 },
                 Err(error) => return Err(self.at_target(&target, Step::Inspect, error)),
             };
-            let renamed = match vfs.rename(source, &target, replace).await {
-                // Taken since it was looked at, which asks about it.
-                Err(VfsError::AlreadyExists(..)) if !replace => continue,
-                // Without posix-rename.
-                Err(VfsError::AlreadyExists(..)) => rename_aside(vfs, source, &target).await,
-                renamed => renamed.map_err(Aside::Source),
+            let renamed = if replace && dir {
+                // No rename puts a directory in a file's place.
+                rename_aside(vfs, source, &target).await
+            } else {
+                match vfs.rename(source, &target, replace).await {
+                    // Taken since it was looked at, which asks about it.
+                    Err(VfsError::AlreadyExists(..)) if !replace => continue,
+                    // Without posix-rename.
+                    Err(VfsError::AlreadyExists(..)) => rename_aside(vfs, source, &target).await,
+                    renamed => renamed.map_err(Aside::Source),
+                }
             };
             return match renamed {
                 Ok(()) => {
                     self.placed(source, &target);
                     Ok(Renamed::Done { dir })
                 }
-                Err(Aside::Source(error)) if error.is_cross_device() => {
+                // Not for a directory in the place of something else, where a copy could only
+                // fail, or on a host go into what a symlink there leads to: maybe the source.
+                Err(Aside::Source(error)) if error.is_cross_device() && !(replace && dir) => {
                     let answered = Answered { target, replace };
                     Ok(Renamed::Copy(Some(answered)))
                 }
@@ -448,7 +486,10 @@ pub async fn copy_within<V: Vfs, L>(
 /// it cannot: into a directory of the same name, which merges, or across file systems.
 /// Copies that remove their sources keep times and permissions, and the copy options
 /// otherwise apply. One source to its own name spelled otherwise, which a file system that
-/// ignores case or Unicode normalization takes for its name, takes that spelling.
+/// ignores case or Unicode normalization takes for its name, takes that spelling. A directory
+/// goes into a symlink to a directory where inodes tell it is not the source, and on a host
+/// replaces it, as asked; one that would go into itself fails, and so does one that is to
+/// replace something across file systems, which no copy can.
 pub async fn move_within<V: Vfs, L>(
     side: Endpoint<'_, V, L>,
     sources: Vec<V::Path>,
@@ -938,6 +979,9 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         match to.create_dir(target).await {
             Ok(()) => Ok(true),
             Err(VfsError::AlreadyExists(name, code)) => match to.metadata(target).await {
+                // shortcut: on a host, which tells no inodes, a symlink within the target that
+                // leads back into the source goes into it, and a copy goes over itself; compare
+                // where the paths lead, as a move's rename does, if that matters.
                 Ok(metadata) if metadata.same_object(&item.metadata) => {
                     Err(self.at_target(target, Step::Create, VfsError::SameFile(name)))
                 }
@@ -1053,6 +1097,9 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                     Err(error) => Err(self.at_target(target, Step::Inspect, error)),
                 };
             }
+            // A directory that a move would put in a file's place has no size or time to weigh
+            // against the file's, which keeps it.
+            _ if source.kind == FileKind::Dir => false,
             // Unknown times keep the target.
             Policy::OverwriteOlder => matches!(
                 (there.modified, source.modified),

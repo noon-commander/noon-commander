@@ -705,10 +705,9 @@ dialog-save = &Save…
 # The title of the help names the section shown: About, or a group of keys under Keys.
 help-title = Help · { $section }
 help-title-keys = Help · { $keys } · { $group }
-# In the bottom frame, on the right: how far the last row on screen is.
+# In the bottom frame, on the right: how far the last row on screen is; once the end of the
+# help shows, the viewer's viewer-mark-end in its place.
 help-position = { $percent }%
-# The same, once the end of the help shows.
-help-position-end = End
 # The sections down the left of the help, as the categories of the Configuration dialog. Keys
 # is a title over a group for each part of the app; keep their names short, for a narrow column.
 # An & marks the letter that Alt and it show the section by, as in the dialogs; letters must

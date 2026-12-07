@@ -376,10 +376,7 @@ fn a_read_that_takes_long_shows_a_window_that_stops_it() {
         "a stopped read starts no other"
     );
     let text = screen_of(&mut app, 16);
-    assert!(
-        text.contains("two") && text.contains("more below"),
-        "{text}"
-    );
+    assert!(text.contains("two") && text.contains("(MORE)"), "{text}");
     assert!(!text.contains("Reading"), "{text}");
 }
 
@@ -506,7 +503,7 @@ fn g_in_a_large_file_reads_its_last_part_alone_and_says_where_it_is_in_bytes() {
     assert!(app.read(id, Ok(last)).is_empty(), "it fills the screen");
     let text = screen_of(&mut app, 16);
     assert!(text.contains("line 40") && text.contains("EOF"), "{text}");
-    assert!(text.contains("1023M/1.0G End"), "{text}");
+    assert!(text.contains("1023M/1.0G (END)"), "{text}");
 }
 
 #[test]
@@ -530,7 +527,10 @@ fn a_small_file_is_read_on_behind_the_screen_without_a_window() {
     let rest = ViewerPart::new(want, b"three\n", (true, false), stamp);
     assert!(app.read(id, Ok(rest)).is_empty());
     let text = screen_of(&mut app, 16);
-    assert!(text.contains("1/3 End") && text.contains("three"), "{text}");
+    assert!(
+        text.contains("1/3 (END)") && text.contains("three"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -858,7 +858,7 @@ fn f_follows_the_end_of_the_file_as_it_grows_until_it_scrolls_up() {
         panic!("expected a look at the file");
     };
     assert_eq!(location, local("/srv/a1"));
-    assert!(screen_of(&mut app, 12).contains("Follow"));
+    assert!(screen_of(&mut app, 12).contains("(FOLLOW)"));
     let Effect::Poll(PollRequest { id, .. }) = one(app.polled(id, Ok(stamp(size)))) else {
         panic!("expected another look, the file as it was");
     };
@@ -881,13 +881,13 @@ fn f_follows_the_end_of_the_file_as_it_grows_until_it_scrolls_up() {
     };
     let text = screen_of(&mut app, 12);
     assert!(
-        text.contains("line 41") && text.contains("Follow"),
+        text.contains("line 41") && text.contains("(FOLLOW)"),
         "{text}"
     );
     // A move up stops it; a look on its way changes nothing.
     keys(&mut app, &["k"]);
     assert!(app.polled(id, Ok(stamp(1 << 20))).is_empty());
-    assert!(!screen_of(&mut app, 12).contains("Follow"));
+    assert!(!screen_of(&mut app, 12).contains("(FOLLOW)"));
     // F again stops it too; a file that cannot be looked at stops it, and says why.
     let Effect::Poll(PollRequest { id, .. }) = one(keys(&mut app, &["shift-f"])) else {
         panic!("expected a look at the file");

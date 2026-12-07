@@ -1349,7 +1349,7 @@ impl Help {
     fn render_position(&self, frame: &mut Frame<'_>, inner: Rect, theme: &Theme) {
         let bottom = self.offset + self.page;
         let position = if bottom >= self.rows {
-            fl!("help-position-end")
+            noc_viewer::end_mark()
         } else {
             let percent = (bottom * 100).checked_div(self.rows).unwrap_or(100);
             fl!("help-position", percent = percent)
@@ -2858,7 +2858,7 @@ mod tests {
         let bottom = draw(&mut help, 100, 20);
         assert!(bottom.contains("Make a directory"), "{bottom}");
         assert!(
-            !bottom.contains("EOF") && bottom.contains(" End "),
+            !bottom.contains("EOF") && bottom.contains(" (END) "),
             "no line after the text, and the frame says it ends: {bottom}"
         );
         for key in [
@@ -2880,7 +2880,7 @@ mod tests {
         assert!(bar_at_bottom(&bottom), "{bottom}");
         help.handle(action(Action::Up));
         let above = draw(&mut help, 100, 20);
-        assert!(!above.contains(" End "), "{above}");
+        assert!(!above.contains(" (END) "), "{above}");
         assert!(!bar_at_bottom(&above), "{above}");
         help.handle(action(Action::Home));
         assert_eq!(draw(&mut help, 100, 20), top);

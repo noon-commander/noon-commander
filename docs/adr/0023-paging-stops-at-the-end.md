@@ -1,6 +1,6 @@
 # 0023. Paging stops at the end, which is marked
 
-- Status: Accepted
+- Status: Accepted; amended by [ADR 0038](0038-viewer-reads-a-window-of-the-file.md); by [ADR 0131](0131-the-marks-of-the-end-are-capitals-in-parentheses.md), the marks `(END)` and `(EOF)` in place of `End` and `EOF`, the help's `(END)` taken from the viewer
 - Date: 2026-10-15
 
 ## Context

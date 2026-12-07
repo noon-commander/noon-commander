@@ -257,7 +257,7 @@ fn the_mouse_scrolls_by_the_arrows_and_the_track_and_drags_the_thumb() {
     assert!(app.dragging());
     press(&mut app, Press::Drag, x, down - 1);
     let end = screen_of(&mut app, 12);
-    assert!(end.contains(" End "), "{end}");
+    assert!(end.contains(" (END) "), "{end}");
     press(&mut app, Press::Click, 10, 1);
     assert!(!app.dragging(), "another press lets go");
     press(&mut app, Press::Drag, x, up + 1);

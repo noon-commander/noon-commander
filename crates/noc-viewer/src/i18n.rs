@@ -36,6 +36,13 @@ pub fn select_language(requested: &[LanguageIdentifier]) {
     select_into(&LOADER, requested);
 }
 
+/// The mark of the end of the text, in place of the percentage, which the help shows as the
+/// viewer does, so that both say it alike.
+#[must_use]
+pub fn end_mark() -> String {
+    fl!("viewer-mark-end")
+}
+
 fn select_into(loader: &FluentLanguageLoader, requested: &[LanguageIdentifier]) {
     match i18n_embed::select(loader, &Localizations, requested) {
         Ok(selected) => tracing::debug!(?requested, ?selected, "viewer language"),
@@ -73,8 +80,8 @@ mod tests {
             let loader: FluentLanguageLoader = fluent_language_loader!();
             select_into(&loader, &[language.parse().unwrap()]);
             assert_eq!(
-                i18n_embed_fl::fl!(loader, "viewer-end"),
-                "EOF",
+                i18n_embed_fl::fl!(loader, "viewer-mark-eof"),
+                "(EOF)",
                 "{language}"
             );
         }

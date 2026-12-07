@@ -1073,9 +1073,9 @@ impl Viewer {
     /// The line that marks the end of the text.
     fn end_text(&self) -> String {
         if self.at_file_end() {
-            fl!("viewer-end")
+            fl!("viewer-mark-eof")
         } else {
-            fl!("viewer-end-more")
+            fl!("viewer-mark-more")
         }
     }
 
@@ -1343,8 +1343,11 @@ mod tests {
         assert!(press(Motion::HalfPageDown).contains("8/20"));
         assert!(press(Motion::HalfPageUp).contains("6/20"));
         let end = press(Motion::End);
-        assert!(end.contains("17/20 End"), "{end}");
-        assert!(end.contains("line 20") && end.contains("─ EOF ─"), "{end}");
+        assert!(end.contains("17/20 (END)"), "{end}");
+        assert!(
+            end.contains("line 20") && end.contains("─ (EOF) ─"),
+            "{end}"
+        );
         for motion in [
             Motion::Down,
             Motion::PageDown,
@@ -1362,11 +1365,11 @@ mod tests {
         viewer.show(&numbered(20));
         draw(&mut viewer, 30, 6);
         viewer.handle(Command::Scroll(Motion::End));
-        assert!(draw(&mut viewer, 30, 6).contains("17/20 End"));
+        assert!(draw(&mut viewer, 30, 6).contains("17/20 (END)"));
         let taller = draw(&mut viewer, 30, 11);
-        assert!(taller.contains("12/20 End"), "{taller}");
+        assert!(taller.contains("12/20 (END)"), "{taller}");
         assert!(
-            taller.contains("line 12") && taller.contains("─ EOF ─"),
+            taller.contains("line 12") && taller.contains("─ (EOF) ─"),
             "{taller}"
         );
         let all = draw(&mut viewer, 30, 30);
@@ -1480,9 +1483,12 @@ mod tests {
         viewer.show(&numbered(3));
         let short = draw(&mut viewer, 20, 6);
         assert!(!short.contains('█') && !short.contains('░'), "{short}");
-        assert!(short.contains("1/3 End"), "{short}");
+        assert!(short.contains("1/3 (END)"), "{short}");
         let end_row = short.lines().nth(4).unwrap_or_default();
-        assert!(end_row.contains("─ EOF ─"), "right after the text: {short}");
+        assert!(
+            end_row.contains("─ (EOF) ─"),
+            "right after the text: {short}"
+        );
     }
 
     #[test]
@@ -1499,7 +1505,10 @@ mod tests {
         assert!(draw(&mut viewer, 20, 12).contains("7/20"));
         viewer.handle(Command::Top(99));
         let end = draw(&mut viewer, 20, 12);
-        assert!(end.contains("11/20 End"), "no further than the end: {end}");
+        assert!(
+            end.contains("11/20 (END)"),
+            "no further than the end: {end}"
+        );
         viewer.show(&numbered(3));
         draw(&mut viewer, 20, 12);
         assert_eq!(viewer.bar(), None, "the text fits");
@@ -1656,7 +1665,7 @@ mod tests {
         assert_eq!(marks[0], "»", "{screen}");
         let mut viewer = Viewer::new("f".to_owned(), SIZES);
         viewer.take(part(0, b"x\n", false));
-        let (screen, marks) = draw_marks(&mut viewer, 10, 4);
+        let (screen, marks) = draw_marks(&mut viewer, 5, 4);
         let rows: Vec<&str> = screen.lines().collect();
         assert!(rows[2].contains('»'), "{screen}");
         assert_eq!(marks[2], "»", "{screen}");
@@ -1915,7 +1924,7 @@ mod tests {
         assert_eq!(viewer.want(), None, "the screen shows no end");
         viewer.handle(Command::Scroll(Motion::WindowDown));
         let end = draw(&mut viewer, 20, 6);
-        assert!(end.contains("more below"), "{end}");
+        assert!(end.contains("(MORE)"), "{end}");
         assert_eq!(viewer.want(), Some(NEXT));
         viewer.stop();
         assert_eq!(viewer.want(), None, "stopped until the next move");
@@ -1943,7 +1952,7 @@ mod tests {
         viewer.handle(Command::Scroll(Motion::End));
         assert_eq!(viewer.want(), None, "the end is read");
         let end = draw(&mut viewer, 20, 6);
-        assert!(end.contains("21/24 End") && end.contains("EOF"), "{end}");
+        assert!(end.contains("21/24 (END)") && end.contains("EOF"), "{end}");
 
         viewer.handle(Command::Scroll(Motion::Home));
         let first = Want {
@@ -2018,7 +2027,7 @@ mod tests {
         }
         let screen = draw(&mut viewer, 20, 6);
         assert!(
-            screen.contains("21/24 End") && screen.contains("l024"),
+            screen.contains("21/24 (END)") && screen.contains("l024"),
             "{screen}"
         );
         assert_eq!(viewer.parts.held(), 1..2, "the part with the line alone");
@@ -2043,7 +2052,7 @@ mod tests {
         assert_eq!(viewer.want(), None);
         let end = draw(&mut viewer, 20, 6);
         // The lines before it were not counted: where it is goes in bytes.
-        assert!(end.contains("220B/240B End"), "{end}");
+        assert!(end.contains("220B/240B (END)"), "{end}");
         assert!(end.contains("l045") && end.contains("l048"), "{end}");
         assert!(end.contains("EOF") && !end.contains("l044"), "{end}");
 
@@ -2083,7 +2092,7 @@ mod tests {
         viewer.handle(Command::Scroll(Motion::End));
         feed(&mut viewer, &text);
         let end = draw(&mut viewer, 20, 6);
-        assert!(end.contains("45/48 End") && end.contains("l048"), "{end}");
+        assert!(end.contains("45/48 (END)") && end.contains("l048"), "{end}");
     }
 
     #[test]
@@ -2096,7 +2105,7 @@ mod tests {
         feed(&mut viewer, &text);
         let end = draw(&mut viewer, 20, 13);
         assert!(end.contains("l014") && !end.contains("l013"), "{end}");
-        assert!(end.contains("14/24 End") && end.contains("EOF"), "{end}");
+        assert!(end.contains("14/24 (END)") && end.contains("EOF"), "{end}");
     }
 
     #[test]
@@ -2109,7 +2118,7 @@ mod tests {
         assert_eq!(viewer.want(), Some(NEXT), "no further than a jump reads");
         feed(&mut viewer, &text);
         let end = draw(&mut viewer, 20, 6);
-        assert!(end.contains("13/16 End") && end.contains("l016"), "{end}");
+        assert!(end.contains("13/16 (END)") && end.contains("l016"), "{end}");
         assert_eq!(viewer.parts.held(), 0..2, "and held on the way");
 
         // A file of the system, which makes its text as it is read.
@@ -2176,7 +2185,7 @@ mod tests {
         assert_eq!(viewer.want(), Some(NEXT));
         feed(&mut viewer, &text);
         let end = draw(&mut viewer, 20, 6);
-        assert!(end.contains("45/48 End") && end.contains("l048"), "{end}");
+        assert!(end.contains("45/48 (END)") && end.contains("l048"), "{end}");
 
         // A byte more, and it jumps.
         let mut viewer = Viewer::new("f".to_owned(), sizes);
@@ -2346,7 +2355,7 @@ mod tests {
             viewer.handle(Command::Scroll(Motion::WindowDown));
         }
         let end = draw(&mut viewer, 20, 6);
-        assert!(end.contains("21/24 End") && end.contains("EOF"), "{end}");
+        assert!(end.contains("21/24 (END)") && end.contains("EOF"), "{end}");
         assert_eq!(viewer.parts.held(), 1..3);
         // The part read again on the way back finds more of the file: what was read stays.
         let text = short_lines(1..=28);
@@ -2361,7 +2370,7 @@ mod tests {
         viewer.handle(Command::Scroll(Motion::End));
         feed(&mut viewer, &text);
         let end = draw(&mut viewer, 20, 6);
-        assert!(end.contains("25/28 End") && end.contains("l028"), "{end}");
+        assert!(end.contains("25/28 (END)") && end.contains("l028"), "{end}");
     }
 
     #[test]
@@ -2379,7 +2388,7 @@ mod tests {
         feed(&mut viewer, &text);
         let end = draw(&mut viewer, 20, 6);
         assert!(end.contains("l049") && end.contains("EOF"), "{end}");
-        assert!(end.contains("225B/245B End"), "{end}");
+        assert!(end.contains("225B/245B (END)"), "{end}");
     }
 
     #[test]
@@ -2482,7 +2491,7 @@ mod tests {
         viewer.follow(true);
         feed(&mut viewer, &text);
         let end = draw(&mut viewer, 20, 6);
-        assert!(end.contains("21/24 Follow"), "{end}");
+        assert!(end.contains("21/24 (FOLLOW)"), "{end}");
         assert_eq!(viewer.check(stamp(&text)), Checked::Same);
         assert_eq!(viewer.want(), None);
         let grown = short_lines(1..=26);
@@ -2495,7 +2504,7 @@ mod tests {
         feed(&mut viewer, &grown);
         let end = draw(&mut viewer, 20, 6);
         assert!(
-            end.contains("23/26 Follow") && end.contains("l026"),
+            end.contains("23/26 (FOLLOW)") && end.contains("l026"),
             "{end}"
         );
 
@@ -2517,14 +2526,17 @@ mod tests {
             .collect();
         assert!(rows.contains(&"l026") && rows.contains(&"l027"), "{end}");
         assert!(!rows.contains(&"l0"), "one line: {end}");
-        assert!(end.contains("Follow"), "{end}");
+        assert!(end.contains("(FOLLOW)"), "{end}");
 
         // A file cut short, as a log emptied, is read again, to its end.
         let short = short_lines(1..=3);
         assert_eq!(viewer.check(stamp(&short)), Checked::Changed);
         feed(&mut viewer, &short);
         let end = draw(&mut viewer, 20, 6);
-        assert!(end.contains("1/3 Follow") && end.contains("l003"), "{end}");
+        assert!(
+            end.contains("1/3 (FOLLOW)") && end.contains("l003"),
+            "{end}"
+        );
         viewer.handle(Command::Scroll(Motion::Down));
         assert!(viewer.following(), "the end stays on screen");
         viewer.handle(Command::Scroll(Motion::Up));
@@ -2534,6 +2546,6 @@ mod tests {
             Checked::Same,
             "no longer follows"
         );
-        assert!(draw(&mut viewer, 20, 6).contains("1/3 End"));
+        assert!(draw(&mut viewer, 20, 6).contains("1/3 (END)"));
     }
 }

@@ -15,6 +15,6 @@ mod read;
 mod text;
 mod view;
 
-pub use i18n::select_language;
+pub use i18n::{end_mark, select_language};
 pub use read::{Part, Progress, Stamp, Want, part_of, read_part};
 pub use view::{Checked, Command, Sizes, Styles, Taken, Viewer};

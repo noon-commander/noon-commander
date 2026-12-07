@@ -139,11 +139,11 @@ pub(crate) struct Theme {
     pub(crate) dialog_hotkey_focused: Style,
     /// Text field in a dialog.
     pub(crate) dialog_input: Style,
-    /// Drawn over the others: the brackets of a check box and of a combo box, faint, so that
-    /// what is in them stands out; and what they show besides text, the check and the arrow, in
-    /// the color of titles, as the dot of the choice in the list of a combo box, and
-    /// the marks of the pull-down menu, over `menu`. On what has the focus or the cursor they
-    /// take its colors.
+    /// Drawn over the others: the brackets of a check box and of a combo box, and the `#` of
+    /// headings, faint, so that what is in them or after it stands out; and what they show
+    /// besides text, the check and the arrow, in the color of titles, as the dot of the choice in
+    /// the list of a combo box, and the marks of the pull-down menu, over `menu`. On what has the
+    /// focus or the cursor they take its colors.
     pub(crate) dialog_bracket: Style,
     pub(crate) dialog_symbol: Style,
     /// The progress bar of a job.

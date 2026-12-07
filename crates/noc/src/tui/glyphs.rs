@@ -351,6 +351,9 @@ pub(crate) const COLUMN_HEAD: char = '┬';
 /// `tree` draws its branches.
 pub(crate) const BRANCH: &str = "├─";
 pub(crate) const LAST_BRANCH: &str = "└─";
+/// In front of a heading, as many as it is deep, as Markdown writes titles: `# Favorites` in a
+/// list, `# Panels` over `## Navigation` in the help.
+pub(crate) const HEADING: char = '#';
 
 /// The lines of frames, by `ui.borders`: double, as mc's, or single.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -473,5 +476,6 @@ mod tests {
             assert_eq!(noc_text::width(text), 1, "{text:?}");
         }
         assert_eq!(noc_text::width(&MARKED_ROW.to_string()), 1);
+        assert_eq!(noc_text::width(&HEADING.to_string()), 1);
     }
 }

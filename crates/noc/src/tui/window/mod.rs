@@ -1,6 +1,6 @@
 //! What windows share: dialogs, lists, and the other windows over the panels. How wide they
-//! are, their colors, frames, buttons, gauges, and the skeletons that stand for rows still to
-//! come.
+//! are, their colors, frames, buttons, gauges, headings, and the skeletons that stand for rows
+//! still to come.
 
 use ratatui::layout::Rect;
 
@@ -8,12 +8,14 @@ mod buttons;
 mod colors;
 mod frame;
 mod gauge;
+mod heading;
 mod skeleton;
 
 pub(crate) use buttons::{button_line, button_spots};
 pub(crate) use colors::{Colors, Tone};
 pub(crate) use frame::{draw_box, draw_frame, draw_separator, frame_around, pop_up, right_frame};
 pub(crate) use gauge::{gauge, in_percent, ratio, still_gauge, tenths, unknown_gauge};
+pub(crate) use heading::{heading_line, heading_mark};
 pub(crate) use skeleton::{
     SKELETON_ROWS, cell_skeleton, draw_skeleton, draw_title_dots, shine_bar, status_skeleton,
 };

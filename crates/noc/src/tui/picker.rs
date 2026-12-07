@@ -13,7 +13,7 @@ use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
 use ratatui::text::{Line, Span};
 
-use super::cells::{self, Align, Cut};
+use super::cells;
 use super::dialog::Field;
 use super::glyphs;
 use super::keymap::{Action, Mode, Resolved};
@@ -25,7 +25,7 @@ use super::spinner::{Shine, Spin};
 use super::theme::Theme;
 use super::window::{
     self, Colors, draw_box, draw_separator, draw_skeleton, draw_title_dots, frame_around,
-    inner_width, right_frame,
+    heading_line, inner_width, right_frame,
 };
 use crate::i18n::fl;
 
@@ -827,7 +827,7 @@ impl Picker {
         for (index, shown) in lines.iter().skip(offset).take(self.page).enumerate() {
             let y = u16::try_from(index).unwrap_or(u16::MAX).saturating_add(top);
             let text = match shown {
-                MenuLine::Heading(heading) => heading_line(heading, width, theme),
+                MenuLine::Heading(heading) => heading_line(heading, 1, width, theme),
                 MenuLine::Row(index) => {
                     self.drawn.rows.push((*index, line(y)));
                     row(ShownRow {
@@ -999,20 +999,6 @@ fn draw_footer(
     glyph(inner.height, theme.lines().bottom_tee);
 }
 
-/// A heading over the rows after it, `width` cells across: its text alone, in the color of
-/// titles, so that no line but those that join the frame crosses the window.
-fn heading_line(heading: &str, width: usize, theme: &Theme) -> Line<'static> {
-    let styles = (theme.dialog_title, theme.truncated_dialog);
-    cells::fitted(
-        heading,
-        width,
-        (Align::Left, Cut::End),
-        styles,
-        theme.glyphs.marks,
-    )
-    .style(theme.dialog)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1175,18 +1161,21 @@ mod tests {
     }
 
     #[test]
-    fn a_heading_is_its_text_in_the_color_of_titles_without_a_line() {
-        let theme = Theme::terminal();
-        let line = heading_line("Mounts", 12, &theme);
+    fn a_heading_is_its_text_after_a_faint_mark_bold_in_the_color_of_titles_without_a_line() {
+        let theme = Theme::mc_classic();
+        let line = heading_line("Mounts", 1, 12, &theme);
         let text: String = line
             .spans
             .iter()
             .map(|span| span.content.as_ref())
             .collect();
-        assert_eq!(text.trim_end(), "Mounts");
+        assert_eq!(text.trim_end(), "# Mounts");
         assert!(!text.contains('─'), "{text}");
-        assert_eq!(line.spans[0].style, theme.dialog_title);
-        let cut = heading_line("Mounts", 4, &theme);
+        assert_eq!(line.spans[0].style, theme.dialog_bracket);
+        assert_eq!(line.spans[1].style, theme.dialog_title.bold());
+        assert_ne!(theme.dialog_bracket.fg, theme.dialog_title.fg);
+        assert_eq!(window::heading_mark(2), "## ");
+        let cut = heading_line("Mounts", 1, 4, &theme);
         assert_eq!(cut.width(), 4, "cut to the width");
     }
 

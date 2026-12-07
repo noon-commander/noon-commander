@@ -1189,7 +1189,7 @@ impl Help {
             .map(|at| at.entry);
         let mut matcher = (self.search.pattern()).map(|pattern| self.search.input.matcher(pattern));
         let buffer = frame.buffer_mut();
-        for (index, (entry, line)) in lines
+        for (index, (entry, lead, line)) in lines
             .into_iter()
             .skip(self.offset)
             .take(self.page)
@@ -1202,7 +1202,13 @@ impl Help {
                 buffer.set_style(row, colors.focused_style());
             }
             if let Some(matcher) = &mut matcher {
-                highlight(buffer, row, matcher, theme.find_match);
+                let lead = u16::try_from(lead).unwrap_or(u16::MAX).min(row.width);
+                let after = Rect {
+                    x: row.x + lead,
+                    width: row.width - lead,
+                    ..row
+                };
+                highlight(buffer, after, matcher, theme.find_match);
             }
         }
         if let Some(matcher) = &mut matcher {
@@ -1234,11 +1240,11 @@ impl Help {
 
     /// Scrolls the text so that the entry marked shows, in the middle if it was out of sight,
     /// as vim's `n` puts a match far off.
-    fn reveal(&mut self, lines: &[(usize, Line<'static>)]) {
+    fn reveal(&mut self, lines: &[(usize, usize, Line<'static>)]) {
         let Some(at) = self.search.marked().filter(|at| at.section == self.shown()) else {
             return;
         };
-        let Some(line) = lines.iter().position(|(entry, _)| *entry == at.entry) else {
+        let Some(line) = lines.iter().position(|(entry, ..)| *entry == at.entry) else {
             return;
         };
         if line < self.offset || line >= self.offset + self.page {
@@ -1259,9 +1265,10 @@ impl Help {
         }
     }
 
-    /// The lines of the text shown, in `width` cells, each with the index of its entry: those
-    /// that the search keeps while it filters, or why it keeps none.
-    fn lines(&self, width: usize, theme: &Theme) -> Vec<(usize, Line<'static>)> {
+    /// The lines of the text shown, in `width` cells, each with the index of its entry and the
+    /// cells before its text, the `#` of a title: those that the search keeps while it filters,
+    /// or why it keeps none.
+    fn lines(&self, width: usize, theme: &Theme) -> Vec<(usize, usize, Line<'static>)> {
         let nothing;
         let (entries, kept) = match self.kept(self.shown()) {
             Some([]) => {
@@ -1296,16 +1303,11 @@ impl Help {
         let marks = theme.glyphs.marks;
         let title = (theme.keys, theme.truncated_dialog);
         let body = (theme.dialog, theme.truncated_dialog);
-        let entry_lines = |entry: &Entry| -> Vec<Line<'static>> {
+        let entry_lines = |entry: &Entry, level: usize| -> Vec<Line<'static>> {
             match entry {
-                Entry::Heading(heading) => vec![heading_line(heading, width, theme)],
-                Entry::Subheading(title) => vec![Line::from(cells::fit(
-                    title,
-                    width,
-                    Align::Left,
-                    (theme.dialog_title, theme.truncated_dialog),
-                    marks,
-                ))],
+                Entry::Heading(title) | Entry::Subheading(title) => {
+                    vec![window::heading_line(title, level, width, theme)]
+                }
                 Entry::Keys { keys, text } => {
                     let room = width.saturating_sub(keys_width + 1);
                     let text = cells::fit(text, room, Align::Left, body, marks);
@@ -1336,10 +1338,16 @@ impl Help {
                 Entry::Blank => vec![Line::default()],
             }
         };
+        let levels = levels(entries);
         (kept.into_iter())
             .flat_map(|index| {
-                let lines = entries.get(index).map_or_default(entry_lines);
-                lines.into_iter().map(move |line| (index, line))
+                let level = levels.get(index).copied().unwrap_or(0);
+                let lead = match level {
+                    0 => 0,
+                    level => cells::width(&window::heading_mark(level)),
+                };
+                let lines = (entries.get(index)).map_or_default(|entry| entry_lines(entry, level));
+                lines.into_iter().map(move |line| (index, lead, line))
             })
             .collect()
     }
@@ -1406,33 +1414,20 @@ fn point_lines(text: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
         .collect()
 }
 
-/// `title` on a line across `width` cells, as `── Panels ──────`: the line as the frame is, the
-/// title in bold.
-fn heading_line(title: &str, width: usize, theme: &Theme) -> Line<'static> {
-    let styles = (theme.dialog_title.bold(), theme.truncated_dialog);
-    let marks = theme.glyphs.marks;
-    let lead = format!("{0}{0} ", glyphs::LINE);
-    // The lead, and a cell after the title.
-    let room = width.saturating_sub(cells::width(&lead) + 1);
-    if room == 0 {
-        return Line::from(cells::fit(title, width, Align::Left, styles, marks));
-    }
-    let title = cells::fit(
-        title,
-        cells::width(title).min(room),
-        Align::Left,
-        styles,
-        marks,
-    );
-    let used = cells::width(&lead) + title.iter().map(Span::width).sum::<usize>();
-    let rest = width.saturating_sub(used + 1);
-    let mut spans = vec![Span::styled(lead, theme.dialog)];
-    spans.extend(title);
-    spans.push(Span::styled(
-        format!(" {}", glyphs::LINE.repeat(rest)),
-        theme.dialog,
-    ));
-    Line::from(spans)
+/// How deep each of `entries` is among the titles, as Markdown counts its `#`: a title of a part
+/// 1, the name of a group of keys 2 under such a title and else 1, the rest 0.
+fn levels(entries: &[Entry]) -> Vec<usize> {
+    let mut titled = false;
+    (entries.iter())
+        .map(|entry| match entry {
+            Entry::Heading(_) => {
+                titled = true;
+                1
+            }
+            Entry::Subheading(_) => 1 + usize::from(titled),
+            _ => 0,
+        })
+        .collect()
 }
 
 /// `keys`, a list such as `Space, Shift+Down`, in lines of at most `width` cells, broken after
@@ -2622,6 +2617,31 @@ mod tests {
     }
 
     #[test]
+    fn a_regular_expression_from_the_start_finds_titles_after_their_marks() {
+        let theme = Theme::mc_classic();
+        let mut help = on(1);
+        help.handle(action(Action::QuickSearch));
+        help.handle(action(Action::SearchRegex));
+        for c in "^(g g|Panels|Navigation)".chars() {
+            help.handle(Resolved::Insert(c));
+        }
+        let mut terminal = Terminal::new(TestBackend::new(120, 26)).unwrap();
+        terminal
+            .draw(|frame| help.render(frame, frame.area(), &theme))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let lit = |text, past| {
+            let at = super::super::mouse::find(buffer, text);
+            buffer[(at.x + past, at.y)].bg == theme.find_match.bg.unwrap()
+        };
+        assert!(lit("g g, Home", 0), "a row of keys");
+        assert!(lit("# Panels", 2), "after the mark of a title");
+        assert!(!lit("# Panels", 0), "not the mark");
+        assert!(lit("## Navigation", 3), "after the mark of a group");
+        assert!(!lit("## Navigation", 1), "not the mark of a group");
+    }
+
+    #[test]
     fn about_that_stops_matching_leaves_the_cursor_on_a_section_that_does() {
         let mut about = About::new(build());
         about
@@ -2966,28 +2986,8 @@ mod tests {
     }
 
     #[test]
-    fn titles_are_lines_across_and_keys_have_a_color_of_their_own() {
-        let theme = Theme::terminal();
-        let text = |line: Line<'_>| {
-            line.spans
-                .iter()
-                .map(|span| span.content.as_ref())
-                .collect::<String>()
-        };
-        let line = heading_line("Panels", 20, &theme);
-        assert_eq!(text(line.clone()), "── Panels ──────────");
-        assert!(
-            line.spans[1]
-                .style
-                .add_modifier
-                .contains(ratatui::style::Modifier::BOLD)
-        );
-        assert_eq!(
-            text(heading_line("Panels in Visual mode", 12, &theme)),
-            "── Pane»ode "
-        );
-        assert_eq!(text(heading_line("Panels", 4, &theme)), "Pa»s");
-
+    fn titles_follow_a_faint_mark_as_deep_as_they_are_and_keys_have_a_color_of_their_own() {
+        use ratatui::style::Modifier;
         let theme = Theme::mc_classic();
         let mut terminal = Terminal::new(TestBackend::new(120, 26)).unwrap();
         let mut help = on(1);
@@ -2995,11 +2995,37 @@ mod tests {
             .draw(|frame| help.render(frame, frame.area(), &theme))
             .unwrap();
         let buffer = terminal.backend().buffer();
-        let at = super::super::mouse::find(buffer, "Ctrl+p");
-        assert_eq!(buffer[(at.x, at.y)].fg, theme.keys.fg.unwrap());
-        let at = super::super::mouse::find(buffer, "Panels ─");
-        assert_eq!(buffer[(at.x, at.y)].fg, theme.dialog_title.fg.unwrap());
+        let find = |text| super::super::mouse::find(buffer, text);
+        let (mark, group, keys) = (find("# Panels"), find("## Navigation"), find("k, Up"));
+        // The marks say how deep: nothing goes in.
+        assert_eq!((group.x, keys.x), (mark.x, mark.x));
+        for at in [(mark.x, mark.y), (group.x, group.y), (group.x + 1, group.y)] {
+            assert_eq!(buffer[at].fg, theme.dialog_bracket.fg.unwrap());
+        }
+        assert_ne!(theme.dialog_bracket.fg, theme.dialog_title.fg);
+        // No band: the row is the dialog's past the title.
+        assert_eq!(buffer[(mark.x + 40, mark.y)].bg, theme.dialog.bg.unwrap());
+        let title = (mark.x + 2, mark.y);
+        let subheading = (group.x + 3, group.y);
+        for at in [title, subheading] {
+            assert_eq!(buffer[at].fg, theme.dialog_title.fg.unwrap());
+            assert!(buffer[at].modifier.contains(Modifier::BOLD));
+        }
+        assert_eq!(buffer[(keys.x, keys.y)].fg, theme.keys.fg.unwrap());
         assert_ne!(theme.keys.fg, theme.dialog_title.fg);
+
+        let keys = || Entry::Keys {
+            keys: String::new(),
+            text: String::new(),
+        };
+        let title = || Entry::Heading(String::new());
+        let subheading = || Entry::Subheading(String::new());
+        // A group is as deep as the titles over it make it.
+        assert_eq!(levels(&[subheading(), keys()]), [1, 0]);
+        assert_eq!(
+            levels(&[title(), keys(), subheading(), keys(), title()]),
+            [1, 0, 2, 0, 1]
+        );
     }
 
     #[test]

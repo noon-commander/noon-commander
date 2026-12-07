@@ -1,6 +1,6 @@
 # 0086. Groups of keys live in the preset
 
-- Status: Accepted
+- Status: Accepted; amended by [ADR 0132](0132-one-look-for-headings.md)
 - Date: 2026-11-16
 - Amends: [ADR 0022](0022-vim-modes.md)
 

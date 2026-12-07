@@ -745,8 +745,8 @@ impl Help {
     }
 
     /// Matches the entries again, as what is typed or how it matches changed, or the entries
-    /// did: those each section keeps, and those whose own text matches. The mark stays where it
-    /// was, as far as there are as many.
+    /// did: those each section keeps, and those whose own text matches. The mark stays on its
+    /// entry, or goes to the next one found if that one no longer matches.
     fn refilter(&mut self) {
         let (mut kept, mut found) = (Vec::new(), Vec::new());
         if let Some(pattern) = self.search.pattern() {
@@ -765,7 +765,12 @@ impl Help {
                 kept.push(keep(entries, &own, finds(name.as_str())));
             }
         }
-        self.search.current = self.search.current.min(found.len().saturating_sub(1));
+        let marked = (self.search.marked()).map(|at| (place(at.section), at.entry));
+        self.search.current = marked
+            .and_then(|marked| {
+                (found.iter()).position(|at| (place(at.section), at.entry) >= marked)
+            })
+            .unwrap_or(0);
         self.search.kept = kept;
         self.search.found = found;
     }
@@ -2637,6 +2642,39 @@ mod tests {
         help.set_about(&about);
         assert_matches!(help.row, Row::Group(_));
         assert!(help.sidebar_rows().contains(&help.row), "{:?}", help.row);
+    }
+
+    #[test]
+    fn a_match_that_about_gains_or_loses_leaves_the_mark_on_its_line() {
+        let mut help = searching("page");
+        help.handle(action(Action::Down));
+        let (marked, count) = (help.search.marked(), help.search.found.len());
+        let mut about = About::new(build());
+        about
+            .report
+            .set(Tool::Fd, Detected::Found("fd page".to_owned()));
+        help.set_about(&about);
+        assert_eq!(help.search.found.len(), count + 1, "About matches now");
+        assert_eq!(help.search.marked(), marked);
+        about.report.set(Tool::Fd, Detected::Missing);
+        help.set_about(&about);
+        assert_eq!(help.search.marked(), marked);
+        // A line that no longer matches gives the mark to the next one found, not the first.
+        let page = |tool: &str| Detected::Found(format!("{tool} page"));
+        about.report.set(Tool::Zoxide, page("zoxide"));
+        about.report.set(Tool::Fd, page("fd"));
+        let mut help = Help::new(&Keymap::default(), &about);
+        help.handle(action(Action::QuickSearch));
+        for c in "page".chars() {
+            help.handle(Resolved::Insert(c));
+        }
+        help.handle(action(Action::Down));
+        assert_eq!(help.search.current, 1);
+        assert_eq!(help.search.marked().map(|at| at.section), Some(None));
+        about.report.set(Tool::Fd, Detected::Missing);
+        help.set_about(&about);
+        let next = help.search.found.iter().find(|at| at.section.is_some());
+        assert_eq!(help.search.marked().as_ref(), next);
     }
 
     #[test]

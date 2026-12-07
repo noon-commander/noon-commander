@@ -1,7 +1,7 @@
 //! The help of F1, laid out as the Configuration dialog: its sections down the left, and the
 //! text of the chosen one on the right, which scrolls. About says what the app is, what it was
-//! built from, what it runs on, and where it keeps its files. Keys, which folds, has the keys of
-//! each part of the app, read from the keymap, and tips.
+//! built from, what it runs on, and where it keeps its files. Keys, a title over its groups, has
+//! the keys of each part of the app, read from the keymap, and tips.
 
 use std::path::{Path, PathBuf};
 
@@ -419,14 +419,12 @@ fn topic_title(topic: Topic) -> Option<String> {
     })
 }
 
-/// Where the help was when it closed, to open there again: the section, whether Keys was open,
-/// what had the keys, and how far down the text was. At first, the top of About, with Keys
-/// open.
+/// Where the help was when it closed, to open there again: the section, the group of keys
+/// chosen last, what had the keys, and how far down the text was. At first, the top of About.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Spot {
     row: Row,
     group: usize,
-    keys_open: bool,
     focus: Focus,
     offset: usize,
 }
@@ -436,7 +434,6 @@ impl Default for Spot {
         Self {
             row: Row::About,
             group: 0,
-            keys_open: true,
             focus: Focus::Text,
             offset: 0,
         }
@@ -454,8 +451,9 @@ struct Group {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Row {
     About,
+    /// The title over the groups, which the cursor passes over.
     Keys,
-    /// A group of keys, by its index, shown while Keys is open.
+    /// A group of keys, by its index.
     Group(usize),
 }
 
@@ -576,11 +574,10 @@ fn keep(entries: &[Entry], own: &[bool], whole: bool) -> Vec<usize> {
 pub(crate) struct Help {
     about: Vec<Entry>,
     groups: Vec<Group>,
-    /// The row of the sidebar with the cursor: a group only while Keys is open.
+    /// The row of the sidebar with the cursor: About or a group, never Keys.
     row: Row,
-    /// The group of keys chosen last, which shows while Keys has the cursor.
+    /// The group of keys chosen last, which Keys goes back to.
     group: usize,
-    keys_open: bool,
     focus: Focus,
     /// First screen row of the text shown.
     offset: usize,
@@ -598,8 +595,7 @@ pub(crate) struct Help {
 
 impl Help {
     /// The help with the keys `keymap` binds to what the app can do, by part of the app, and
-    /// `about` on its About page. It opens at the top of About, with Keys open and the text
-    /// having the keys.
+    /// `about` on its About page. It opens at the top of About, the text having the keys.
     pub(crate) fn new(keymap: &Keymap, about: &About) -> Self {
         let groups = Part::ALL
             .into_iter()
@@ -616,7 +612,6 @@ impl Help {
             groups,
             row: Row::About,
             group: 0,
-            keys_open: true,
             focus: Focus::Text,
             offset: 0,
             rows: 0,
@@ -664,15 +659,13 @@ impl Help {
         let Spot {
             row,
             group,
-            keys_open,
             focus,
             offset,
         } = spot;
         self.group = group.min(self.groups.len().saturating_sub(1));
-        self.keys_open = keys_open;
         self.row = match row {
-            Row::Group(_) => self.keys_row(),
-            row => row,
+            Row::About => Row::About,
+            Row::Keys | Row::Group(_) => Row::Group(self.group),
         };
         self.focus = focus;
         self.offset = offset;
@@ -684,18 +677,8 @@ impl Help {
         Spot {
             row: self.row,
             group: self.group,
-            keys_open: self.keys_open,
             focus: self.focus,
             offset: self.offset,
-        }
-    }
-
-    /// The row of the group chosen last: its own while Keys is open, else that of Keys.
-    fn keys_row(&self) -> Row {
-        if self.keys_open {
-            Row::Group(self.group)
-        } else {
-            Row::Keys
         }
     }
 
@@ -711,8 +694,6 @@ impl Help {
         }
         if !groups.is_empty() {
             rows.push(Row::Keys);
-        }
-        if self.keys_open {
             rows.extend(groups);
         }
         rows
@@ -796,9 +777,8 @@ impl Help {
         self.show_marked();
     }
 
-    /// Shows the section of the entry marked, opening Keys for a group, and brings the entry
-    /// into sight; with none marked, the first section the search keeps, if it does not keep
-    /// the one shown.
+    /// Shows the section of the entry marked, and brings the entry into sight; with none
+    /// marked, the first section the search keeps, if it does not keep the one shown.
     fn show_marked(&mut self) {
         let section = match self.search.marked() {
             Some(at) => Some(at.section),
@@ -808,10 +788,7 @@ impl Help {
         };
         match section {
             Some(None) => self.choose(Row::About),
-            Some(Some(group)) => {
-                self.keys_open = true;
-                self.choose(Row::Group(group));
-            }
+            Some(Some(group)) => self.choose(Row::Group(group)),
             None => {}
         }
         self.search.reveal = true;
@@ -912,18 +889,20 @@ impl Help {
     }
 
     /// Puts the cursor of the sidebar on `row`, and the text at its top if it shows another.
-    /// Keys shows the group chosen last; while the search filters, the first it keeps if it
-    /// does not keep that one.
+    /// For Keys, a title, the cursor goes to the group chosen last, or, if the search filters
+    /// it out, to the first group it keeps.
     fn choose(&mut self, row: Row) {
         let shown = self.shown();
-        self.row = row;
-        if let Row::Group(group) = row {
-            self.group = group;
-        }
-        if row == Row::Keys
-            && !self.keeps(Some(self.group))
-            && let Some(group) = (0..self.groups.len()).find(|&group| self.keeps(Some(group)))
-        {
+        self.row = match row {
+            Row::Keys => Row::Group(
+                std::iter::once(self.group)
+                    .chain(0..self.groups.len())
+                    .find(|&group| self.keeps(Some(group)))
+                    .unwrap_or(self.group),
+            ),
+            row => row,
+        };
+        if let Row::Group(group) = self.row {
             self.group = group;
         }
         if self.shown() != shown {
@@ -955,27 +934,11 @@ impl Help {
         }
     }
 
-    /// Opens Keys under the cursor, or gives the keys to the text.
-    fn open(&mut self) {
-        if self.row == Row::Keys && !self.keys_open {
-            self.keys_open = true;
-        } else {
-            self.focus = Focus::Text;
-        }
-    }
-
-    /// Goes up from a group to Keys, or folds Keys.
-    fn fold(&mut self) {
-        match self.row {
-            Row::Group(_) => self.choose(Row::Keys),
-            Row::Keys => self.keys_open = false,
-            Row::About => {}
-        }
-    }
-
-    /// Moves the cursor of the sidebar `by` rows, up when negative, within them.
+    /// Moves the cursor of the sidebar `by` rows, up when negative, within them, passing over
+    /// Keys.
     fn move_by(&mut self, by: isize) {
-        let rows = self.sidebar_rows();
+        let mut rows = self.sidebar_rows();
+        rows.retain(|row| *row != Row::Keys);
         if rows.is_empty() {
             return;
         }
@@ -1005,12 +968,12 @@ impl Help {
     }
 
     /// Takes a key; `true` when the help should close. Tab moves between the sidebar and the
-    /// text. In the sidebar, Up and Down choose a section, Right and Enter open Keys or give
-    /// the keys to the text, and Left goes up to Keys and folds it; the other motions scroll
-    /// the text. In the text, the motions scroll it, never past its end at the bottom, Left
-    /// goes back to the sidebar, and Enter closes. Alt and the letter of a section show it,
-    /// from either. `/` gives the keys to the field of the search, and n and N mark the next
-    /// entry it found and the one before; Enter in the text it filters goes to the one marked.
+    /// text. In the sidebar, Up and Down choose a section, and Right and Enter give the keys to
+    /// the text; the other motions scroll the text. In the text, the motions scroll it, never
+    /// past its end at the bottom, Left goes back to the sidebar, and Enter closes. Alt and the
+    /// letter of a section show it, from either. `/` gives the keys to the field of the search,
+    /// and n and N mark the next entry it found and the one before; Enter in the text it
+    /// filters goes to the one marked.
     pub(crate) fn handle(&mut self, input: Resolved) -> bool {
         if let Resolved::Action(action) = input
             && let Some(switch) = Switch::of(action)
@@ -1037,7 +1000,10 @@ impl Help {
             (_, Action::PrevMatch) => self.step(false),
             (Focus::Text, Action::Confirm) if self.filter_shows() => self.go_to_marked(),
             (_, Action::Cancel) | (Focus::Text, Action::Confirm) => return true,
-            (Focus::Sidebar, Action::NextField | Action::PrevField) => self.focus = Focus::Text,
+            (
+                Focus::Sidebar,
+                Action::NextField | Action::PrevField | Action::Right | Action::Confirm,
+            ) => self.focus = Focus::Text,
             (Focus::Text, Action::NextField | Action::PrevField | Action::Left) => {
                 self.focus = Focus::Sidebar;
             }
@@ -1045,8 +1011,6 @@ impl Help {
             (Focus::Sidebar, Action::Down) => self.move_by(1),
             (Focus::Sidebar, Action::Home | Action::PageUp) => self.move_by(isize::MIN),
             (Focus::Sidebar, Action::End | Action::PageDown) => self.move_by(isize::MAX),
-            (Focus::Sidebar, Action::Right | Action::Confirm | Action::Toggle) => self.open(),
-            (Focus::Sidebar, Action::Left) => self.fold(),
             (_, action) => {
                 if let Some(motion) = action.motion() {
                     self.scroll(Scroll::By(motion));
@@ -1056,8 +1020,8 @@ impl Help {
         false
     }
 
-    /// Alt and `c`, as in the dialogs: the section with that letter shows, whole, Keys opening
-    /// for one of its groups, and its text has the keys, to scroll it. Nothing else has it.
+    /// Alt and `c`, as in the dialogs: the section with that letter shows, whole, Keys the
+    /// group chosen last, and its text has the keys, to scroll it. Nothing else has it.
     fn hotkey(&mut self, c: char) {
         let (about, keys) = (fl!("help-section-about"), fl!("help-section-keys"));
         let row = if Label::parse(&about).has(c) {
@@ -1071,15 +1035,12 @@ impl Help {
         };
         self.search.typing = false;
         self.search.filtering = false;
-        if row != Row::About {
-            self.keys_open = true;
-        }
         self.choose(row);
         self.focus = Focus::Text;
     }
 
     /// Takes a press of the mouse, where the help was drawn last: a click on a section shows
-    /// it, and one on Keys also opens or folds it; a click on the text gives it the keys. A
+    /// it, one on Keys the group chosen last; a click on the text gives it the keys. A
     /// click on the field of the search gives it the keys, and returns the key that one on a
     /// glyph at its end stands for: Ctrl+s Ctrl+s or Ctrl+s c.
     pub(crate) fn pointer(&mut self, Pointer { press, at }: Pointer) -> Option<Action> {
@@ -1101,12 +1062,7 @@ impl Help {
             .map(|(row, _)| *row);
         if let Some(row) = clicked {
             self.focus = Focus::Sidebar;
-            if row == Row::Keys {
-                self.choose(Row::Keys);
-                self.keys_open.toggle();
-            } else {
-                self.choose(row);
-            }
+            self.choose(row);
         } else if self.drawn_text.contains(at) {
             self.focus = Focus::Text;
         }
@@ -1114,8 +1070,7 @@ impl Help {
     }
 
     /// The texts of `rows` of the sidebar as it draws them, and the cells the widest of them
-    /// takes, of all the rows it can show, so that it keeps its width as Keys opens and folds
-    /// and as the search filters.
+    /// takes, of all the rows it can show, so that it keeps its width as the search filters.
     fn sidebar_texts(&self, rows: &[Row], theme: &Theme) -> (Vec<Label>, usize) {
         let icons = theme.glyphs.icons;
         let top = |icon: &str, title: String| {
@@ -1125,10 +1080,8 @@ impl Help {
                 format!(" {title} ")
             }
         };
-        let (closed, open) = theme.glyphs.folds;
-        let fold = if self.keys_open { open } else { closed };
         let about = top(categories::ABOUT, fl!("help-section-about"));
-        let keys = format!("{}{fold} ", top(categories::KEYS, fl!("help-section-keys")));
+        let keys = top(categories::KEYS, fl!("help-section-keys"));
         let group = |group: &Group, branch: &str| {
             let lead = format!(" {branch} ");
             let mut title = group.title.clone();
@@ -2076,7 +2029,7 @@ mod tests {
         Help::new(&Keymap::default(), &About::new(build()))
     }
 
-    /// The help on the group of keys `group`, with Keys open.
+    /// The help on the group of keys `group`.
     fn on(group: usize) -> Help {
         help().at(Spot {
             row: Row::Group(group),
@@ -2438,28 +2391,20 @@ mod tests {
             (help.row, help.shown(), help.focus),
             (Row::Group(7), Some(7), Focus::Text)
         );
-        help.handle(action(Action::Left));
-        help.handle(action(Action::Left));
-        help.handle(action(Action::Left));
-        assert!(!help.keys_open, "folded");
         help.handle(Resolved::Hotkey('I'));
-        assert_eq!(
-            (help.row, help.keys_open),
-            (Row::Group(8), true),
-            "Keys opens"
-        );
+        assert_eq!(help.row, Row::Group(8));
         help.handle(Resolved::Hotkey('a'));
         assert_eq!((help.row, help.shown()), (Row::About, None));
         help.handle(Resolved::Hotkey('k'));
         assert_eq!(
             (help.row, help.shown()),
-            (Row::Keys, Some(8)),
+            (Row::Group(8), Some(8)),
             "the group of before"
         );
         help.handle(Resolved::Hotkey('z'));
         assert_eq!(
             (help.row, help.focus),
-            (Row::Keys, Focus::Text),
+            (Row::Group(8), Focus::Text),
             "nothing has z"
         );
         assert!(!draw(&mut help, 120, 30).contains('&'));
@@ -2485,22 +2430,28 @@ mod tests {
     }
 
     #[test]
-    fn keys_stay_folded_and_show_the_group_chosen_last() {
+    fn keys_is_a_title_over_its_groups_that_the_cursor_passes_over() {
         let mut help = on(7);
-        help.handle(action(Action::NextField));
-        help.handle(action(Action::Left));
-        help.handle(action(Action::Left));
-        let mut help = self::help().at(help.spot());
-        assert_eq!(help.row, Row::Keys);
-        assert_eq!(help.shown(), Some(7));
-        assert_eq!(help.sidebar_rows(), [Row::About, Row::Keys]);
-        let screen = draw(&mut help, 120, 30);
-        assert!(!screen.contains("Panels"), "{screen}");
-        assert!(screen.contains("Keys ▸"), "{screen}");
-        assert!(screen.contains(" Help · Keys · Viewer "), "{screen}");
-        assert!(!help.keys_open);
         help.handle(Resolved::Hotkey('a'));
-        assert!(draw(&mut help, 120, 30).contains(" Help · About "));
+        let mut help = self::help().at(help.spot());
+        assert_eq!(help.row, Row::About);
+        help.handle(Resolved::Hotkey('k'));
+        assert_eq!((help.row, help.shown()), (Row::Group(7), Some(7)));
+        help.handle(action(Action::NextField));
+        help.handle(action(Action::Home));
+        help.handle(action(Action::Down));
+        assert_eq!(help.row, Row::Group(0), "past Keys");
+        help.handle(action(Action::Up));
+        assert_eq!(help.row, Row::About);
+        let screen = draw(&mut help, 120, 30);
+        assert!(
+            screen.contains(" Keys   ") && screen.contains("└─ Tips"),
+            "{screen}"
+        );
+        assert!(
+            !screen.contains('▸') && !screen.contains('▾'),
+            "no fold: {screen}"
+        );
     }
 
     #[test]
@@ -2642,9 +2593,9 @@ mod tests {
         }
         assert_eq!(help.row, Row::About);
         help.handle(action(Action::NormalMode));
-        help.handle(action(Action::NextField));
-        help.handle(action(Action::Down));
-        assert_eq!(help.row, Row::Keys);
+        // Keys, as a click on it, goes to the group chosen last, Everywhere, which it filters out.
+        help.choose(Row::Keys);
+        assert_matches!(help.row, Row::Group(1..));
         assert!(!kept_texts(&help).is_empty(), "{:?}", help.shown());
     }
 
@@ -2782,29 +2733,27 @@ mod tests {
     }
 
     #[test]
-    fn the_sidebar_chooses_opens_and_folds_sections() {
+    fn the_sidebar_chooses_sections_and_passes_over_keys() {
         let mut help = on(1);
         assert_eq!(help.row, Row::Group(1));
         help.handle(action(Action::NextField));
         assert_eq!(help.focus, Focus::Sidebar);
         help.handle(action(Action::Down));
         assert_eq!((help.row, help.shown()), (Row::Group(2), Some(2)));
-        // Left goes up to Keys, which shows the group chosen last; Left again folds it.
+        // Left there does nothing; Up goes past Keys to About.
         help.handle(action(Action::Left));
-        assert_eq!((help.row, help.shown()), (Row::Keys, Some(2)));
-        help.handle(action(Action::Left));
-        assert!(!help.keys_open);
-        assert_eq!(help.sidebar_rows(), [Row::About, Row::Keys]);
+        assert_eq!((help.row, help.focus), (Row::Group(2), Focus::Sidebar));
+        help.handle(action(Action::Up));
+        help.handle(action(Action::Up));
+        assert_eq!(help.row, Row::Group(0));
         help.handle(action(Action::Up));
         assert_eq!((help.row, help.shown()), (Row::About, None));
         help.handle(action(Action::End));
-        assert_eq!(help.row, Row::Keys);
-        // Right opens Keys, and then gives the keys to the text.
-        help.handle(action(Action::Right));
-        assert!(help.keys_open);
-        assert_eq!(help.focus, Focus::Sidebar);
-        help.handle(action(Action::End));
         assert_eq!(help.row, Row::Group(8));
+        // Right and Enter give the keys to the text.
+        help.handle(action(Action::Right));
+        assert_eq!(help.focus, Focus::Text);
+        help.handle(action(Action::Left));
         assert!(!help.handle(action(Action::Confirm)));
         assert_eq!(help.focus, Focus::Text);
         // In the text, Left goes back to the sidebar, and Enter closes.
@@ -2822,16 +2771,14 @@ mod tests {
         let mut help = on(1);
         draw(&mut help, 100, 20);
         help.handle(action(Action::PageDown));
-        assert!(help.offset > 0);
+        let offset = help.offset;
+        assert!(offset > 0);
+        // Keys goes to the group shown, where it was.
+        help.handle(Resolved::Hotkey('k'));
+        assert_eq!((help.row, help.offset), (Row::Group(1), offset));
         help.handle(action(Action::Left));
         help.handle(action(Action::Down));
         assert_eq!(help.offset, 0);
-        // Keys shows the same group as its last one, where it was.
-        help.handle(action(Action::Up));
-        help.handle(action(Action::PageDown));
-        let offset = help.offset;
-        help.handle(action(Action::Left));
-        assert_eq!((help.row, help.offset), (Row::Keys, offset));
     }
 
     #[test]
@@ -2915,7 +2862,7 @@ mod tests {
     }
 
     #[test]
-    fn clicks_choose_sections_and_fold_keys() {
+    fn clicks_choose_sections_and_keys_the_group_chosen_last() {
         let mut help = on(1);
         let screen = draw(&mut help, 120, 30);
         let at = |text: &str| {
@@ -2935,15 +2882,10 @@ mod tests {
         assert_eq!((help.row, help.focus), (Row::Group(7), Focus::Sidebar));
         help.pointer(click(at(" About ")));
         assert_eq!(help.row, Row::About);
-        help.pointer(click(at(" Keys ▾")));
-        assert_eq!(help.row, Row::Keys);
-        assert!(!help.keys_open);
-        assert_eq!(help.shown(), Some(7));
+        help.pointer(click(at(" Keys  ")));
+        assert_eq!((help.row, help.shown()), (Row::Group(7), Some(7)));
         help.pointer(click(Position::new(80, 15)));
         assert_eq!(help.focus, Focus::Text);
-        draw(&mut help, 120, 30);
-        help.pointer(click(at(" Keys ▾")));
-        assert!(help.keys_open);
     }
 
     #[test]
@@ -2998,15 +2940,6 @@ mod tests {
     #[test]
     fn draws_keys_and_what_they_do() {
         let mut help = on(1);
-        insta::assert_snapshot!(draw(&mut help, 120, 26));
-    }
-
-    #[test]
-    fn draws_the_sidebar_with_the_keys_and_keys_folded() {
-        let mut help = on(7);
-        help.handle(action(Action::NextField));
-        help.handle(action(Action::Left));
-        help.handle(action(Action::Left));
         insta::assert_snapshot!(draw(&mut help, 120, 26));
     }
 

@@ -95,8 +95,6 @@ pub(crate) struct Glyphs {
     /// In the viewer, in place of what cannot be shown: invalid UTF-8, and characters the
     /// terminal would act on. Quiet, as mc's `.`, and one cell in every font.
     pub(crate) hidden: &'static str,
-    /// After a section of the help that has sections of its own: closed, and open.
-    pub(crate) folds: (char, char),
     /// At the end of a combo box, whose list opens under it.
     pub(crate) combo_box: char,
     /// In front of what a list says of the rows it does not show, `24 more…`: in the location
@@ -168,8 +166,6 @@ impl Glyphs {
             after: "󰄾",
         },
         hidden: "·",
-        // nf-md-chevron_right and nf-md-chevron_down.
-        folds: ('󰅂', '󰅀'),
         // nf-md-chevron_down, as an open fold.
         combo_box: '󰅀',
         // nf-md-chevron_double_down: more below.
@@ -252,7 +248,6 @@ impl Glyphs {
             after: "»",
         },
         hidden: "·",
-        folds: ('▸', '▾'),
         // Far's arrow, as the scroll bar's.
         combo_box: '▼',
         // As an open fold.
@@ -423,14 +418,14 @@ mod tests {
     fn how_many_more_is_a_chevron_down() {
         // nf-md-chevron_double_down, the mark below the marks of text cut short.
         assert_eq!(u32::from(Glyphs::NERD.more), 0xf013c);
-        assert_eq!(Glyphs::PLAIN.more, Glyphs::PLAIN.folds.1, "an open fold");
+        assert_eq!(Glyphs::PLAIN.more, '▾', "an open fold");
     }
 
     #[test]
     fn the_side_with_the_keys_is_a_triangle_to_the_right() {
         // nf-md-menu_right.
         assert_eq!(u32::from(Glyphs::NERD.active), 0xf035f);
-        assert_eq!(Glyphs::PLAIN.active, Glyphs::PLAIN.folds.0, "a closed fold");
+        assert_eq!(Glyphs::PLAIN.active, '▸', "a closed fold");
     }
 
     #[test]
@@ -458,11 +453,7 @@ mod tests {
             }
             assert_eq!(noc_text::width(glyphs.marks.after), 1);
             assert_eq!(noc_text::width(&glyphs.root.to_string()), 1);
-            let (closed, open) = glyphs.folds;
-            assert_eq!(
-                noc_text::width(&format!("{closed}{open}{}", glyphs.bullet)),
-                3
-            );
+            assert_eq!(noc_text::width(&glyphs.bullet.to_string()), 1);
             assert_eq!(noc_text::width(&glyphs.combo_box.to_string()), 1);
             assert_eq!(noc_text::width(&glyphs.more.to_string()), 1);
             assert_eq!(noc_text::width(&glyphs.active.to_string()), 1);

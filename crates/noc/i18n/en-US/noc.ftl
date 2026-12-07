@@ -710,7 +710,7 @@ help-position = { $percent }%
 # The same, once the end of the help shows.
 help-position-end = End
 # The sections down the left of the help, as the categories of the Configuration dialog. Keys
-# folds, and has a group for each part of the app; keep their names short, for a narrow column.
+# is a title over a group for each part of the app; keep their names short, for a narrow column.
 # An & marks the letter that Alt and it show the section by, as in the dialogs; letters must
 # differ among all of them, and && stands for &.
 help-section-about = &About
@@ -1007,8 +1007,8 @@ help-case-ignore = Ignore case
 help-case-match = Match case
 help-dialog-up = Previous button; in this help, the section above, or one line up
 help-dialog-down = Next button; in this help, the section below, or one line down
-help-dialog-left = Previous button; in this help, back to the sections, then up to Keys, and fold it
-help-dialog-right = Next button; in this help, open Keys, or go to the text
+help-dialog-left = Previous button; in this help, back to the sections
+help-dialog-right = Next button; in this help, go to the text
 help-dialog-page-up = The first field or button; in a list or this help, one page up
 help-dialog-page-down = The last field or button; in a list or this help, one page down
 help-dialog-home = The first field or button; in a list or this help, the top

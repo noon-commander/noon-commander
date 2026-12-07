@@ -11,7 +11,7 @@ fn the_help_opens_on_about_and_then_where_it_was_left() {
     );
     // The section and how far down it was last until the help opens again, from anywhere.
     app.handle(action(Action::NextField));
-    for _ in 0..4 {
+    for _ in 0..3 {
         app.handle(action(Action::Down));
     }
     app.handle(action(Action::Confirm));
@@ -23,23 +23,13 @@ fn the_help_opens_on_about_and_then_where_it_was_left() {
     app.handle(action(Action::Cancel));
     app.handle(action(Action::Help));
     assert_eq!(screen_of(&mut app, 30), left);
-    // So does Keys folded; a click on it opens it again.
+    // A click on Keys goes back to the group chosen last.
     app.handle(action(Action::NextField));
-    app.handle(action(Action::Left));
-    app.handle(action(Action::Left));
-    app.handle(action(Action::Cancel));
-    app.handle(action(Action::Help));
-    let text = screen_of(&mut app, 30);
-    assert!(
-        !text.contains("Search and renaming") && text.contains("Keys ▸"),
-        "{text}"
-    );
-    let (x, y) = find(&mut app, " Keys ▸");
+    app.handle(action(Action::Home));
+    assert!(screen_of(&mut app, 30).contains(" Help · About "));
+    let (x, y) = find(&mut app, " Keys  ");
     press(&mut app, Press::Click, x, y);
-    assert!(screen_of(&mut app, 30).contains("Search and renaming"));
-    app.handle(action(Action::Cancel));
-    app.handle(action(Action::Help));
-    assert!(screen_of(&mut app, 30).contains("Search and renaming"));
+    assert!(screen_of(&mut app, 30).contains(" Help · Keys · Text fields "));
 }
 
 #[test]

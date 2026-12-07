@@ -732,6 +732,8 @@ fn the_keys_after_ctrl_s_switch_the_field_with_the_focus_and_nothing_elsewhere()
         (Mode::Normal, Context::DialogInput),
         (Mode::Insert, Context::FindInput),
         (Mode::Normal, Context::FindInput),
+        (Mode::Insert, Context::Completion),
+        (Mode::Insert, Context::CommandCompletion),
     ];
     let keys = [
         (&["ctrl-s", "ctrl-s"][..], Action::SearchMode),

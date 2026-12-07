@@ -1,10 +1,10 @@
 //! How every field that searches matches what is typed (ADR 0030, ADR 0044, ADR 0046,
-//! ADR 0047): quick search, the filters of the lists, the search of a tree, and the marking of
-//! `g +` and `g -`. Each is a [`Kind`], which says the ways it matches, in the order Ctrl+s
-//! Ctrl+s goes round them, the way it starts in for each of `ui.default_search_mode`, and the
-//! cases it can take; an [`Input`] is one of them while it is open, with its way and whether case
-//! counts. Glyphs at the end of the field say both, in every field. Each field keeps how it was
-//! last until Noon Commander quits ([`Memory`]).
+//! ADR 0047): quick search, the filters of the lists, the search of a tree, the marking of
+//! `g +` and `g -`, and the list of completions (ADR 0128). Each is a [`Kind`], which says the
+//! ways it matches, in the order Ctrl+s Ctrl+s goes round them, the way it starts in for each of
+//! `ui.default_search_mode`, and the cases it can take; an [`Input`] is one of them while it is
+//! open, with its way and whether case counts. Glyphs at the end of the field say both, in every
+//! field. Each field keeps how it was last until Noon Commander quits ([`Memory`]).
 
 use std::collections::HashMap;
 
@@ -175,6 +175,14 @@ impl Kind {
         target: Target::Names,
         cases: &CASES,
     };
+    /// The list of completions, under a path field or over the command line: plain text is the
+    /// start of a name there, as Tab completes in vim and bash, and fzf ranks the names.
+    pub(crate) const COMPLETION: Self = Self {
+        ways: &[Way::Plain, Way::Fzf],
+        instead: Way::Plain,
+        target: Target::Names,
+        cases: &CASES,
+    };
 
     /// The way it starts in when `way` is asked for.
     fn start(self, way: Way) -> Way {
@@ -336,11 +344,13 @@ pub(crate) enum Slot {
     Mark,
     /// The filter of the window of checksums.
     Checksums,
+    /// The list of completions, in every path field and on the command line.
+    Completion,
 }
 
 impl Slot {
     /// Every slot.
-    pub(crate) const ALL: [Self; 11] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::QuickSearch,
         Self::LocationMenu,
         Self::TabMenu,
@@ -352,6 +362,7 @@ impl Slot {
         Self::FindFiles,
         Self::Mark,
         Self::Checksums,
+        Self::Completion,
     ];
 
     /// The kind of its field.
@@ -368,6 +379,7 @@ impl Slot {
             Self::FindText => Kind::TREE,
             Self::FindFiles => Kind::FILES,
             Self::Mark => Kind::MARK,
+            Self::Completion => Kind::COMPLETION,
         }
     }
 }
@@ -684,7 +696,7 @@ impl Matcher {
 }
 
 /// `text` in NFC, and case folded if `fold`.
-fn form(text: &str, fold: bool) -> String {
+pub(crate) fn form(text: &str, fold: bool) -> String {
     if fold {
         noc_pattern::fold(text).into_owned()
     } else {
@@ -788,6 +800,12 @@ mod tests {
                 Kind::FILES_FD,
                 &[Glob],
                 [Glob, Glob, Glob],
+            ),
+            (
+                "the list of completions",
+                Kind::COMPLETION,
+                &[Plain, Fzf],
+                [Plain, Fzf, Plain],
             ),
         ];
         for (name, kind, ways, start) in kinds {

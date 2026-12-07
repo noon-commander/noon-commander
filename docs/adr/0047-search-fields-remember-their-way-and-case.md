@@ -1,6 +1,6 @@
 # 0047. Fields that search remember their way and case
 
-- Status: Accepted
+- Status: Accepted; amended by [ADR 0128](0128-the-list-of-completions-matches-as-a-field-that-searches.md), a slot for the list of completions
 - Date: 2026-10-25
 - Amends: [ADR 0030](0030-search-modes.md), [ADR 0044](0044-one-base-for-search-fields.md), [ADR 0046](0046-case-and-the-keys-of-search-fields.md)
 

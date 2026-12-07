@@ -1,4 +1,5 @@
 use super::*;
+use crate::tui::search::Case;
 
 #[test]
 fn ctrl_c_in_the_list_of_completions_closes_the_dialog_as_everywhere() {
@@ -168,6 +169,7 @@ fn enter_in_the_list_of_completions_keeps_the_match_and_the_next_confirms() {
 #[test]
 fn ctrl_d_lists_the_matches_and_typing_filters_them() {
     let mut app = loaded();
+    app.config.ui.default_search_mode = SearchMode::Plain;
     app.handle(action(Action::GoToDir));
     type_text(&mut app, "left/p");
     let (generation, dir, ..) = names_request(&keys(&mut app, &["ctrl-d"]));
@@ -418,21 +420,17 @@ fn typing_on_the_command_line_filters_the_list_in_its_word() {
     assert_eq!(line_text(&app), "cat bravo|", "the only one, kept");
     assert_eq!(app.context(), Context::CommandLine);
 
-    // Commands are listed by their prefix: a longer one filters them, a shorter one lists them
-    // again.
+    // Commands are listed whole, once: edits filter them either way.
     keys(&mut app, &["ctrl-u"]);
     type_text(&mut app, "gitk");
-    let (generation, _, prefix) = commands_request(&keys(&mut app, &["ctrl-d"]));
-    assert_eq!(prefix, "gitk");
-    app.names(generation, Ok(names_of(&[("gitk", false)])), &[]);
-    let (generation, _, prefix) = commands_request(&keys(&mut app, &["backspace"]));
-    assert_eq!(prefix, "git");
-    app.names(
-        generation,
-        Ok(names_of(&[("gitk", false), ("git", false)])),
-        &[],
-    );
+    let (generation, _) = commands_request(&keys(&mut app, &["ctrl-d"]));
+    let commands = names_of(&[("gitk", false), ("git", false), ("zsh", false)]);
+    app.names(generation, Ok(commands), &[]);
+    assert!(screen_of(&mut app, 20).contains("gitk"));
+    assert!(keys(&mut app, &["backspace"]).is_empty(), "no new listing");
     assert_eq!(line_text(&app), "git|");
+    let text = screen_of(&mut app, 20);
+    assert!(text.contains("gitk") && !text.contains("zsh"), "{text}");
     assert!(keys(&mut app, &["k"]).is_empty());
     keys(&mut app, &["tab"]);
     assert_eq!(line_text(&app), "gitk|", "the only one left");
@@ -447,6 +445,134 @@ fn typing_on_the_command_line_filters_the_list_in_its_word() {
     assert!(keys(&mut app, &["space"]).is_empty());
     assert!(app.completion.is_none());
     assert_eq!(line_text(&app), "cat bravo |");
+}
+
+#[test]
+fn ctrl_s_in_the_list_matches_what_was_typed_again_its_way_and_case_kept() {
+    let mut app = loaded();
+    app.config.ui.default_search_mode = SearchMode::Plain;
+    app.handle(action(Action::GoToDir));
+    type_text(&mut app, "left/p");
+    let (generation, ..) = names_request(&keys(&mut app, &["tab"]));
+    let entries = names_of(&[
+        ("plum", true),
+        ("pear", true),
+        ("apple", true),
+        ("Pie", true),
+    ]);
+    app.names(generation, Ok(entries.clone()), &[]);
+    assert_eq!(field(&app), "left/pear/|");
+    let text = screen_of(&mut app, 20);
+    assert!(
+        text.contains("Pie/") && !text.contains("apple/") && text.contains("Aa ="),
+        "by their start, with smart case: {text}"
+    );
+    // As fzf: what was typed goes back, none chosen, and the names listed match again.
+    assert!(
+        keys(&mut app, &["ctrl-s", "f"]).is_empty(),
+        "no new listing"
+    );
+    assert_eq!(field(&app), "left/p|");
+    assert_eq!(app.context(), Context::Completion);
+    let text = screen_of(&mut app, 20);
+    assert!(text.contains("apple/") && text.contains("Aa ~"), "{text}");
+    // With case, and the next way, round.
+    keys(&mut app, &["down", "ctrl-s", "m"]);
+    assert_eq!(field(&app), "left/p|");
+    let text = screen_of(&mut app, 20);
+    assert!(!text.contains("Pie/") && text.contains("AA ~"), "{text}");
+    keys(&mut app, &["ctrl-s", "ctrl-s"]);
+    let text = screen_of(&mut app, 20);
+    assert!(text.contains("AA =") && !text.contains("apple/"), "{text}");
+    // A way the list has not does nothing, nor types.
+    keys(&mut app, &["ctrl-s", "r"]);
+    assert_eq!(field(&app), "left/p|");
+    assert_eq!(app.context(), Context::Completion);
+    // The next list matches as this one did.
+    keys(&mut app, &["ctrl-s", "f", "ctrl-e"]);
+    assert_eq!(app.context(), Context::PathInput);
+    let (generation, ..) = names_request(&keys(&mut app, &["ctrl-d"]));
+    app.names(generation, Ok(entries), &[]);
+    let opens = app.search_opens(Slot::Completion);
+    assert_eq!((opens.way(), opens.case()), (Way::Fzf, Case::Match));
+    assert!(screen_of(&mut app, 20).contains("AA ~"));
+    // By their start again, with smart case; an edit filters them so.
+    keys(&mut app, &["ctrl-s", "p", "ctrl-s", "a"]);
+    assert!(screen_of(&mut app, 20).contains("Pie/"));
+    type_text(&mut app, "x");
+    assert!(app.completion.is_none(), "nothing starts with it");
+    assert_eq!(field(&app), "left/px|");
+    let opens = app.search_opens(Slot::Completion);
+    assert_eq!((opens.way(), opens.case()), (Way::Plain, Case::Smart));
+}
+
+#[test]
+fn on_the_command_line_fzf_matches_any_command_and_a_switch_to_none_closes_the_list() {
+    let mut app = loaded();
+    app.set_command_dirs(vec![PathBuf::from("/usr/bin")]);
+    app.handle(action(Action::Shell));
+    type_text(&mut app, "mt");
+    let (generation, _) = commands_request(&keys(&mut app, &["tab"]));
+    let commands = names_of(&[("mytool", false), ("mount", false), ("zsh", false)]);
+    app.names(generation, Ok(commands), &[]);
+    assert_eq!(app.context(), Context::CommandCompletion);
+    let text = screen_of(&mut app, 20);
+    assert!(
+        text.contains("mytool") && text.contains("mount") && !text.contains("zsh"),
+        "{text}"
+    );
+    assert!(keys(&mut app, &["ctrl-s", "p"]).is_empty());
+    assert!(app.completion.is_none(), "no command starts with it");
+    assert_eq!(line_text(&app), "mt|");
+    assert_eq!(app.context(), Context::CommandLine);
+    assert_eq!(
+        app.search_opens(Slot::Completion).way(),
+        Way::Plain,
+        "kept though the list closed"
+    );
+}
+
+#[test]
+fn a_switch_while_the_names_come_again_matches_them_once_they_come() {
+    let mut app = loaded();
+    app.config.ui.default_search_mode = SearchMode::Plain;
+    app.handle(action(Action::GoToDir));
+    type_text(&mut app, "left/p");
+    let (generation, ..) = names_request(&keys(&mut app, &["tab"]));
+    let entries = names_of(&[("plum", true), ("pear", true), ("apple", true)]);
+    app.names(generation, Ok(entries.clone()), &[]);
+    let (generation, ..) = names_request(&keys(&mut app, &["ctrl-d"]));
+    assert!(keys(&mut app, &["ctrl-s", "f"]).is_empty());
+    assert_eq!(field(&app), "left/p|");
+    assert_eq!(
+        app.context(),
+        Context::Completion,
+        "the list stays meanwhile"
+    );
+    app.names(generation, Ok(entries), &[]);
+    assert_eq!(field(&app), "left/p|", "none put in");
+    assert_eq!(app.context(), Context::Completion);
+    let text = screen_of(&mut app, 20);
+    assert!(text.contains("apple/") && text.contains("Aa ~"), "{text}");
+}
+
+#[test]
+fn a_click_on_a_glyph_of_the_list_switches_it_as_the_keys_after_ctrl_s() {
+    let mut app = loaded();
+    app.handle(action(Action::GoToDir));
+    let (generation, ..) = names_request(&keys(&mut app, &["tab"]));
+    let entries = names_of(&[("alpha", true), ("beta", true)]);
+    app.names(generation, Ok(entries), &[]);
+    assert_eq!(field(&app), "alpha/|");
+    let (x, y) = find(&mut app, "Aa ~");
+    press(&mut app, Press::Click, x + 3, y);
+    assert_eq!(field(&app), "|", "what was typed");
+    assert_eq!(app.context(), Context::Completion);
+    assert_eq!(find(&mut app, "Aa ="), (x, y));
+    press(&mut app, Press::DoubleClick, x + 3, y);
+    assert_eq!(find(&mut app, "Aa ="), (x, y), "no more than the click");
+    press(&mut app, Press::Click, x, y);
+    assert_eq!(find(&mut app, "aa ="), (x, y));
 }
 
 #[test]
@@ -531,17 +657,16 @@ fn line_text(app: &App) -> String {
     format!("{before}|{}", &line.text()[before.len()..])
 }
 
-/// The listing of commands that a Tab asks for: its generation, directories, and prefix.
-fn commands_request(effects: &[Effect]) -> (u64, Vec<PathBuf>, String) {
+/// The listing of commands that a Tab asks for: its generation and directories.
+fn commands_request(effects: &[Effect]) -> (u64, Vec<PathBuf>) {
     match effects {
         [
             Effect::ListCommands {
                 generation,
                 dirs,
-                prefix,
                 with_dirs: false,
             },
-        ] => (*generation, dirs.clone(), prefix.clone()),
+        ] => (*generation, dirs.clone()),
         other => panic!("expected a listing of commands, got {other:?}"),
     }
 }
@@ -553,8 +678,8 @@ fn tab_on_the_command_line_completes_a_command_then_files_escaped_for_the_shell(
     app.set_command_dirs(path.clone());
     app.handle(action(Action::Shell));
     type_text(&mut app, "my");
-    let (generation, dirs, prefix) = commands_request(&keys(&mut app, &["tab"]));
-    assert_eq!((dirs, prefix.as_str()), (path, "my"));
+    let (generation, dirs) = commands_request(&keys(&mut app, &["tab"]));
+    assert_eq!(dirs, path);
     let commands = names_of(&[("mytool", false), ("my tool", false)]);
     app.names(generation, Ok(commands), &[]);
     assert_eq!(line_text(&app), "my\\ tool|", "the first, escaped");
@@ -741,8 +866,7 @@ fn colon_completes_after_its_bang_and_a_host_completes_files_there() {
     assert!(keys(&mut app, &["tab"]).is_empty(), "no shell command");
     app.command_line.as_mut().unwrap().set_text("");
     type_text(&mut app, "!gi");
-    let (generation, _, prefix) = commands_request(&keys(&mut app, &["tab"]));
-    assert_eq!(prefix, "gi");
+    let (generation, _) = commands_request(&keys(&mut app, &["tab"]));
     app.names(generation, Ok(names_of(&[("git", false)])), &[]);
     assert_eq!(line_text(&app), "!git|");
 

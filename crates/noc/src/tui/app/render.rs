@@ -33,7 +33,7 @@ use crate::tui::zoom::{self, Grows, Stage};
 
 use super::{
     App, Completes, Host, Job, Message, Purpose, SHOWCMD_WIDTH, Side, Sight, Spots, Whole,
-    choices_for, fkey_label, waits_for,
+    fkey_label, waits_for,
 };
 
 impl App {
@@ -415,11 +415,13 @@ impl App {
                     open.dialog.render_spun(frame, panels, theme, spin);
                 },
             );
-            if let Some(choices) = choices_for(&mut self.completion, Completes::Field)
+            if let Some(completing) = &self.completion
+                && completing.target == Completes::Field
+                && let Some(choices) = &completing.choices
                 && let Some(field) = open.dialog.field_area()
             {
                 let colors = Colors::of(theme, open.dialog.tone());
-                choices.render(frame, (field, panels), colors, theme);
+                choices.render(frame, (field, panels), completing.input, colors, theme);
             }
         }
     }
@@ -435,13 +437,13 @@ impl App {
         };
         let Some(completing) = self
             .completion
-            .as_mut()
+            .as_ref()
             .filter(|completing| completing.target == Completes::CommandLine)
         else {
             return;
         };
         let column = command_line.column_of(prompt, line.width, completing.keep.chars().count());
-        let Some(choices) = &mut completing.choices else {
+        let Some(choices) = &completing.choices else {
             return;
         };
         // On the screen, with room for the frame and the blank on both sides.
@@ -461,6 +463,7 @@ impl App {
         choices.render(
             frame,
             (field, above),
+            completing.input,
             Colors::plain(&self.theme),
             &self.theme,
         );

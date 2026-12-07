@@ -654,8 +654,8 @@ fn commands_are_the_executable_files_of_path_each_once() {
     std::os::unix::fs::symlink("mytool", bin.join("mylink")).unwrap();
     std::os::unix::fs::symlink("mynotes", bin.join("mynotelink")).unwrap();
     std::os::unix::fs::symlink("gone", bin.join("mygone")).unwrap();
-    let names = |dirs: &[PathBuf], prefix: &str| -> Vec<String> {
-        commands_in(dirs, prefix, false)
+    let names = |dirs: &[PathBuf]| -> Vec<String> {
+        commands_in(dirs, false)
             .into_iter()
             .map(|entry| {
                 assert!(!entry.is_dir_like());
@@ -669,15 +669,15 @@ fn commands_are_the_executable_files_of_path_each_once() {
         tmp.path().join("missing"),
         more,
     ];
-    assert_eq!(names(&path, "my"), ["MyCase", "mylink", "mytool"]);
-    assert_eq!(names(&path, "MYT"), ["mytool"], "regardless of case");
+    assert_eq!(names(&path), ["MyCase", "mylink", "mytool", "other"]);
     assert_eq!(
-        names(std::slice::from_ref(&bin), ""),
+        names(std::slice::from_ref(&bin)),
         ["mylink", "mytool", "other"]
     );
     // A path to a program offers the directories too, as vim's `:!` does; a link is one, in
     // the mode of what it leads to, as the panels show it.
-    let with_dirs: Vec<_> = commands_in(&[bin], "my", true)
+    std::fs::remove_file(bin.join("other")).unwrap();
+    let with_dirs: Vec<_> = commands_in(&[bin], true)
         .into_iter()
         .map(|entry| {
             let name = String::from_utf8(entry.name).unwrap();

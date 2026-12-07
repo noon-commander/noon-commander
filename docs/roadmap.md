@@ -77,6 +77,7 @@
 - [x] Go to directory (`g d`), as mc's Quick cd, with `~`, `..`, `-`, `host:path`, and `:path` for the local side ([ADR 0065](adr/0065-a-colon-without-a-host-is-local.md))
 - [x] Tab completion of paths in Go to directory, F5, F6, and F7, with a list of choices
 - [x] The list of completions filtered as it is typed, Enter and Esc staying in the field; Shift+Tab completes from the last match, and Ctrl+d and Ctrl+Space list the matches ([ADR 0125](adr/0125-the-list-of-completions-filters-as-it-is-typed.md))
+- [x] The list of completions matches by the start of the names or as fzf does, with smart case, case ignored, or case, switched by Ctrl+s or a click on its glyphs ([ADR 0128](adr/0128-the-list-of-completions-matches-as-a-field-that-searches.md))
 - [x] Shift+F6 renames the entry under the cursor in its row, in Insert mode with the cursor before the last extension
 - [x] Shift+F5 (`y p`) copies the entry under the cursor, not the marked ones, in the dialog of F5 opening with its name, as mc does; a copy never goes over its source under a name in another case, where the file system ignores case
 - [x] Fuzzy search as fzf does it in quick search, the location menu, and the zoxide window ([ADR 0016](adr/0016-fuzzy-search.md))

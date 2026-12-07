@@ -450,7 +450,8 @@ pub enum Borders {
 /// `ui.default_search_mode`. Quick search and the filters of the lists (the location menu, the
 /// tab menu, the zoxide window, the workspaces, the command history, the list of the key hints)
 /// start in it; the search of a tree and the pattern of `g +` and `g -` too, which have no fzf
-/// mode and take it as a regular expression and a shell pattern.
+/// mode and take it as a regular expression and a shell pattern; and the list of completions,
+/// whose plain mode is the start of a name, and which takes a regular expression as it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SearchMode {

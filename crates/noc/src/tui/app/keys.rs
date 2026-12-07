@@ -149,9 +149,10 @@ impl App {
     }
 
     /// The kind of the field that has the keys, if it searches: quick search, the filter of a
-    /// list while it takes text, or such a field of a dialog.
+    /// list while it takes text, such a field of a dialog, or the list of completions.
     fn search_focused(&self) -> Option<search::Kind> {
         match self.context() {
+            Context::Completion | Context::CommandCompletion => Some(search::Kind::COMPLETION),
             Context::QuickSearch => self.panel(self.active).search_kind(),
             Context::KeyHints => self.key_hints.as_ref()?.search(),
             Context::LocationMenu => self.menu.as_ref()?.search(),

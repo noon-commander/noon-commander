@@ -98,6 +98,11 @@ impl PopUpList {
         self.drawn.borrow().frame.contains(at)
     }
 
+    /// Where the last render drew the list, its frame too; empty where it did not fit.
+    pub(crate) fn frame(&self) -> Rect {
+        self.drawn.borrow().frame
+    }
+
     /// The row the last render drew at `at`.
     pub(crate) fn row_at(&self, at: Position) -> Option<usize> {
         self.drawn.borrow().row_at(at)

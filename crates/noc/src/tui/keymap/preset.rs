@@ -576,11 +576,11 @@ pub(super) const PRESET: Preset = &[
         ]),
     ),
     // A field that searches, while it has the focus: quick search, the filter of a list while
-    // it takes the keys, and such a field of a dialog, as the text of the search of a tree; its
-    // keys come before those of where it is (ADR 0045). Ctrl+s starts them, and the key after it
-    // says what (ADR 0046): Ctrl+s again or `s` the next way to match, round, or a way by its
-    // letter, of those the field has; `c` the next of smart case, case ignored, and case, or one
-    // by its letter. vim binds no Ctrl+s.
+    // it takes the keys, such a field of a dialog, as the text of the search of a tree, and the
+    // list of completions while it shows (ADR 0128); its keys come before those of where it is
+    // (ADR 0045). Ctrl+s starts them, and the key after it says what (ADR 0046): Ctrl+s again or
+    // `s` the next way to match, round, or a way by its letter, of those the field has; `c` the
+    // next of smart case, case ignored, and case, or one by its letter. vim binds no Ctrl+s.
     (
         Mode::Normal,
         Context::SearchInput,

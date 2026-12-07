@@ -47,8 +47,9 @@ pub(crate) enum Context {
     /// of the windows that list items fall back to it. Keys never go to it alone.
     Input,
     /// Keys of a field that switches how it searches, while it has the focus: quick search, the
-    /// filter of a list while it takes text, and such a field of a dialog. It goes in front of
-    /// the chain of where the field is ([`Place`]). Keys never go to it alone.
+    /// filter of a list while it takes text, such a field of a dialog, and the list of
+    /// completions. It goes in front of the chain of where the field is ([`Place`]). Keys never
+    /// go to it alone.
     SearchInput,
     /// Quick search in the active panel; falls back to `Input`.
     QuickSearch,

@@ -673,7 +673,8 @@ impl App {
 
     /// Gives a press of the mouse to the list of completions for `target`, if it shows and the
     /// press is on it: the wheel moves in it as Ctrl+p and Ctrl+n do, a click puts a match in,
-    /// and a double click keeps it, as Ctrl+y. `None` for a press elsewhere.
+    /// and a double click keeps it, as Ctrl+y; a click on a glyph of how it matches does what
+    /// the keys after Ctrl+s do. `None` for a press elsewhere.
     fn pointer_choices(&mut self, target: Completes, pointer: Pointer) -> Option<Vec<Effect>> {
         let wheel = self.wheel_keys(pointer.press);
         let choices = choices_for(&mut self.completion, target)?;
@@ -682,6 +683,12 @@ impl App {
         }
         if let Some(keys) = wheel {
             return Some(self.wheel(keys));
+        }
+        if let Some(action) = choices.glyph_at(pointer.at) {
+            if pointer.press == Press::Click {
+                self.switch_completion(target, Resolved::Action(action));
+            }
+            return Some(Vec::new());
         }
         if let Some(event) = choices.pointer(pointer) {
             self.take_choices(event);

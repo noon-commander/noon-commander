@@ -255,13 +255,11 @@ pub(crate) enum Effect {
     /// pass what it finds to [`App::found`] as it comes, then how it ended to
     /// [`App::find_ended`]; `cancel` stops it.
     Find(FindRequest),
-    /// List the commands in `dirs`, the directories of `$PATH`, whose names start with
-    /// `prefix` regardless of case, for completion, and pass them to [`App::names`]; with
-    /// `with_dirs`, the directories in them too.
+    /// List the commands in `dirs`, the directories of `$PATH`, for completion, and pass them
+    /// to [`App::names`]; with `with_dirs`, the directories in them too.
     ListCommands {
         generation: u64,
         dirs: Vec<PathBuf>,
-        prefix: String,
         with_dirs: bool,
     },
     /// Use `config` for new connections and listings, write to the config file the settings
@@ -877,6 +875,8 @@ struct Completing {
     /// them without listing it again.
     names: Option<Vec<Candidate>>,
     choices: Option<Choices>,
+    /// How the list matches the part completed, which the keys after Ctrl+s in it switch.
+    input: Input,
 }
 
 /// The list of completions of `completion` for `target`, if it shows.

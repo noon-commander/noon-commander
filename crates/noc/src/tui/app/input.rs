@@ -106,6 +106,7 @@ impl App {
                     .iter()
                     .find(|open| matches!(open.purpose, Purpose::Pattern { .. }))
                     .and_then(|open| open.dialog.search(0)),
+                Slot::Completion => self.completion.as_ref().map(|completing| completing.input),
             };
             if let Some(input) = input {
                 self.searches.keep(slot, input);

@@ -15,6 +15,7 @@ use crate::tui::describe;
 use crate::tui::dialog::{Button, Dialog, DialogEvent, Problem};
 use crate::tui::keymap::{Action, Context, Resolved, Typed};
 use crate::tui::panel::{self, location_text};
+use crate::tui::search::{Slot, Switch};
 use crate::tui::transfer::{self};
 
 use super::{
@@ -27,6 +28,9 @@ impl App {
     /// field, Tab completes, Shift+Tab from the last match, Ctrl+d lists the matches, and the
     /// list of completions takes the keys while it shows; edits of the field filter it.
     pub(super) fn handle_dialog(&mut self, input: Resolved) -> Vec<Effect> {
+        if self.switch_completion(Completes::Field, input) {
+            return Vec::new();
+        }
         if let Some(effects) = self.change_dir(Completes::Field, input) {
             return effects;
         }
@@ -86,6 +90,35 @@ impl App {
             Resolved::Insert(_) | Resolved::Hotkey(_) => ChoicesEvent::Passed,
         };
         self.take_choices(event)
+    }
+
+    /// The keys after Ctrl+s in the list of completions for `target`, if it shows: they switch
+    /// how it matches, or its case, and it matches again what was typed, which goes back in the
+    /// field, with none chosen, as after Ctrl+d; nothing matching closes it. Whether the key was
+    /// one of them.
+    pub(super) fn switch_completion(&mut self, target: Completes, input: Resolved) -> bool {
+        let Resolved::Action(action) = input else {
+            return false;
+        };
+        let Some(switch) = Switch::of(action) else {
+            return false;
+        };
+        let Some(completing) = self
+            .completion
+            .as_mut()
+            .filter(|completing| completing.target == target && completing.choices.is_some())
+        else {
+            return false;
+        };
+        if completing.input.switch(switch) {
+            completing.pick = Pick::None;
+            let before = completing.before.clone();
+            // Kept now: a list that nothing matches closes, and keeps it no more.
+            self.searches.keep(Slot::Completion, completing.input);
+            self.put_before_cursor(target, &before);
+            self.offer();
+        }
+        true
     }
 
     /// Left and Right in the list of completions for `target`, as in vim's pop-up menu of the

@@ -54,6 +54,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Ctrl+d in the list of completions puts back what was typed and lists it again without the list blinking: it stays until the names come. Tab and Shift+Tab move the cursor of the open list of a combo box round, as in the list of completions ([ADR 0127](docs/adr/0127-tab-goes-round-a-combo-box-and-ctrl-d-lists-in-place.md)).
 - The title of the help (`g ?`, F1) names the section shown, `Help · About` or `Help · Keys · Panels`.
 - The groups under Keys in the sidebar of the help hang on lines from it, `├─ Panels`, the last on `└─`, as `tree` draws them, with icons or without; with icons they started left of the name of Keys.
+- The list of completions matches as a field that searches: by the start of the names, or as fzf does, best first, with smart case, case ignored, or case. The keys after Ctrl+s in it switch them, or a click on the glyphs at the right of its bottom line, and the list matches what was typed again; it opens in `ui.default_search_mode`, `fzf` by default, plain for `regex`, then as it was last. A capital typed now makes case count, as in every field. The commands of `$PATH` are listed whole, once per Tab ([ADR 0128](docs/adr/0128-the-list-of-completions-matches-as-a-field-that-searches.md)).
 
 ### Removed
 

@@ -539,9 +539,8 @@ impl Tasks {
                 Effect::ListCommands {
                     generation,
                     dirs,
-                    prefix,
                     with_dirs,
-                } => self.list_commands(generation, dirs, prefix, with_dirs),
+                } => self.list_commands(generation, dirs, with_dirs),
                 Effect::Detect(tool) => self.detect(tool),
                 Effect::Formats(setting) => self.formats(setting),
                 Effect::Log(config) => apply_log(config),
@@ -716,15 +715,13 @@ impl Tasks {
         });
     }
 
-    /// Lists the commands in `dirs` whose names start with `prefix` regardless of case, for
-    /// completion.
-    fn list_commands(&self, generation: u64, dirs: Vec<PathBuf>, prefix: String, with_dirs: bool) {
+    /// Lists the commands in `dirs`, for completion.
+    fn list_commands(&self, generation: u64, dirs: Vec<PathBuf>, with_dirs: bool) {
         let done = self.done.clone();
         tokio::spawn(async move {
-            let entries =
-                tokio::task::spawn_blocking(move || commands_in(&dirs, &prefix, with_dirs))
-                    .await
-                    .map_err(|error| error.to_string());
+            let entries = tokio::task::spawn_blocking(move || commands_in(&dirs, with_dirs))
+                .await
+                .map_err(|error| error.to_string());
             let _ = done.send(Done::Names {
                 generation,
                 entries,
@@ -1185,13 +1182,11 @@ async fn names_in(
     entries.map_err(|error| describe::vfs_error(&error))
 }
 
-/// The commands in `dirs` whose names start with `prefix` regardless of case: the regular files,
-/// and links to them, with an execute bit, each name once; `with_dirs`, the directories too, as
-/// vim's `:!` offers them for a path. Directories that are not absolute, or cannot be read,
-/// hold none. As entries whose kind and mode are those of what a link leads to, a link marked as
-/// one. Blocks.
-fn commands_in(dirs: &[PathBuf], prefix: &str, with_dirs: bool) -> Vec<DirEntry> {
-    let prefix = prefix.to_lowercase();
+/// The commands in `dirs`: the regular files, and links to them, with an execute bit, each name
+/// once; `with_dirs`, the directories too, as vim's `:!` offers them for a path. All of them, as
+/// fzf may match any. Directories that are not absolute, or cannot be read, hold none. As
+/// entries whose kind and mode are those of what a link leads to, a link marked as one. Blocks.
+fn commands_in(dirs: &[PathBuf], with_dirs: bool) -> Vec<DirEntry> {
     let mut names = BTreeMap::new();
     for dir in dirs.iter().filter(|dir| dir.is_absolute()) {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -1203,7 +1198,7 @@ fn commands_in(dirs: &[PathBuf], prefix: &str, with_dirs: bool) -> Vec<DirEntry>
             let Some(name) = name.to_str() else {
                 continue;
             };
-            if names.contains_key(name) || !name.to_lowercase().starts_with(&prefix) {
+            if names.contains_key(name) {
                 continue;
             }
             // Follows links, as the shell does.

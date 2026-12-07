@@ -8,6 +8,7 @@ use ratatui::style::Style;
 use crate::tui::cd;
 use crate::tui::complete::{self, Candidate, Choices, Kind, Offer, Outcome, Quote};
 use crate::tui::panel::{Destination, Panel};
+use crate::tui::search::Slot;
 
 use super::{App, Completes, Completing, Effect, FieldCompletion, FieldHosts, Host, Pick, Purpose};
 
@@ -137,6 +138,7 @@ impl App {
             cursor: None,
             names: None,
             choices: None,
+            input: self.search_opens(Slot::Completion),
         };
         let Some(generation) = self.begin(completing, old) else {
             return Vec::new();
@@ -205,9 +207,6 @@ impl App {
         let here = self.panel(self.active).location().clone();
         let commands = word.first && word.dir.is_empty() && matches!(here, Location::Local(_));
         let dir = cd::directory(&word.dir, &here, &self.home, None, |_| false);
-        // Commands are listed by their prefix: a shorter one lists them again.
-        let by_prefix = word.first && matches!(dir, Location::Local(_));
-        let old = old.filter(|old| !by_prefix || word.prefix.starts_with(&old.prefix));
         // `~` on a host is relative, where the panels' paths are absolute.
         let listed = self.absolute(dir.clone());
         let cursor = self
@@ -222,7 +221,7 @@ impl App {
             before,
             keep,
             word: start,
-            prefix: word.prefix.clone(),
+            prefix: word.prefix,
             offer: Offer::Any,
             quote: Quote::Shell,
             hosts: FieldHosts::None,
@@ -230,6 +229,7 @@ impl App {
             cursor,
             names: None,
             choices: None,
+            input: self.search_opens(Slot::Completion),
         };
         let Some(generation) = self.begin(completing, old) else {
             return Vec::new();
@@ -238,7 +238,6 @@ impl App {
             return vec![Effect::ListCommands {
                 generation,
                 dirs: self.command_dirs.clone(),
-                prefix: word.prefix,
                 with_dirs: false,
             }];
         }
@@ -249,7 +248,6 @@ impl App {
             return vec![Effect::ListCommands {
                 generation,
                 dirs: vec![path.clone()],
-                prefix: word.prefix,
                 with_dirs: true,
             }];
         }
@@ -310,10 +308,10 @@ impl App {
         }
     }
 
-    /// Matches the names listed against the part typed: one goes in the field; of several, the
-    /// one `pick` says goes in, and a list of them shows. With `Pick::None`, a list shows even
-    /// one, with none put in. With none, it closes.
-    fn offer(&mut self) {
+    /// Matches the names listed against the part typed, as the list matches now: one goes in the
+    /// field; of several, the one `pick` says goes in, and a list of them shows. With
+    /// `Pick::None`, a list shows even one, with none put in. With none, it closes.
+    pub(super) fn offer(&mut self) {
         let hidden = self.config.ui.show_hidden;
         let Some(completing) = &mut self.completion else {
             return;
@@ -323,7 +321,7 @@ impl App {
         };
         let (target, quote, pick) = (completing.target, completing.quote, completing.pick);
         let keep = completing.keep.clone();
-        let text = match complete::complete(&completing.prefix, names, hidden) {
+        let text = match complete::complete(&completing.prefix, names, hidden, completing.input) {
             Outcome::Nothing => {
                 completing.choices = None;
                 None

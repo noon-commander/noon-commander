@@ -56,6 +56,9 @@ impl App {
     /// the matches, and the list of completions takes the keys while it shows; edits of the
     /// line filter it.
     pub(super) fn handle_command_line(&mut self, input: Resolved) -> Vec<Effect> {
+        if self.switch_completion(Completes::CommandLine, input) {
+            return Vec::new();
+        }
         if let Some(effects) = self.change_dir(Completes::CommandLine, input) {
             return effects;
         }

@@ -5,20 +5,25 @@
 //! typed; Shift+Tab starts from the last, and edits of the field filter the list (ADR 0125). The
 //! fields of Go to directory, F5, F6, and F7 complete paths; the command line completes the word
 //! before the cursor, escaped for sh, as vim's `:!` does, and puts in the entry under the panel's
-//! cursor first where it is one of several (ADR 0124).
+//! cursor first where it is one of several (ADR 0124). The list matches names by their start, or
+//! as fzf ranks them, as the keys after Ctrl+s in it switch, and its case (ADR 0128).
+
+use std::cell::Cell;
+use std::cmp::Reverse;
 
 use noc_scroll::scrollbar::Bar;
 use noc_vfs::DirEntry;
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
-use ratatui::text::Span;
+use ratatui::text::{Line, Span};
 
 use super::cells::{self, Align};
 use super::decor::Decor;
 use super::keymap::Action;
 use super::mouse::{Pointer, Press};
 use super::pop_up_list::PopUpList;
+use super::search::{self, GlyphSpots, Input, Way};
 use super::theme::Theme;
 use super::window::Colors;
 
@@ -246,23 +251,46 @@ pub(crate) enum Outcome {
     List(Vec<Candidate>),
 }
 
-/// The candidates that complete `prefix`, in the order of the list. Names that start with a
-/// dot count where the panels show them, `hidden`, and else only if the prefix does, as in bash.
-pub(crate) fn complete(prefix: &str, candidates: &[Candidate], hidden: bool) -> Outcome {
-    // Case never counts, as vim's 'fileignorecase' has it on macOS, nor the Unicode form, which
-    // macOS keeps names in.
-    let folded = noc_pattern::fold(prefix);
-    let mut matches: Vec<Candidate> = candidates
+/// The candidates that complete `prefix`, in the order of the list, as `input` matches them: in
+/// its plain way those whose names start with it, by their names; as fzf, those it matches, best
+/// first, then by their names. Case counts as `input` says; the Unicode form, which macOS keeps
+/// names in, never does. Names that start with a dot count where the panels show them, `hidden`,
+/// and else only if the prefix does, as in bash.
+pub(crate) fn complete(
+    prefix: &str,
+    candidates: &[Candidate],
+    hidden: bool,
+    input: Input,
+) -> Outcome {
+    let shown = candidates
         .iter()
-        .filter(|candidate| hidden || !candidate.name.starts_with('.') || prefix.starts_with('.'))
-        .filter(|candidate| noc_pattern::fold(&candidate.name).starts_with(&*folded))
-        .cloned()
-        .collect();
+        .filter(|candidate| hidden || !candidate.name.starts_with('.') || prefix.starts_with('.'));
+    let mut scored: Vec<(Reverse<u32>, &Candidate)> = if input.way() == Way::Fzf {
+        // nucleo takes the first character of each grapheme, the base letter alone in NFD.
+        let mut matcher = input.matcher(&noc_pattern::nfc(prefix));
+        shown
+            .filter_map(|candidate| {
+                let score = matcher.score(&noc_pattern::nfc(&candidate.name))?;
+                Some((Reverse(score), candidate))
+            })
+            .collect()
+    } else {
+        let fold = !input.case().counts(prefix, false);
+        let typed = search::form(prefix, fold);
+        shown
+            .filter(|candidate| search::form(&candidate.name, fold).starts_with(&typed))
+            .map(|candidate| (Reverse(0), candidate))
+            .collect()
+    };
     // Folded once per name: an edit sorts them again with each key typed.
-    matches.sort_by_cached_key(|candidate| {
+    scored.sort_by_cached_key(|&(score, candidate)| {
         let folded = noc_pattern::fold(&candidate.name).into_owned();
-        (folded, candidate.name.clone(), candidate.kind as u8)
+        (score, folded, candidate.name.clone(), candidate.kind as u8)
     });
+    let mut matches: Vec<Candidate> = scored
+        .into_iter()
+        .map(|(_, candidate)| candidate.clone())
+        .collect();
     matches.dedup();
     match matches.len() {
         0 => Outcome::Nothing,
@@ -314,6 +342,8 @@ pub(crate) struct Choices {
     /// The row whose match is in the field; `None` while what was typed is.
     chosen: Option<usize>,
     rows: PopUpList,
+    /// Where the last render drew the glyphs of how it matches, for the mouse.
+    glyphs: Cell<Option<GlyphSpots>>,
 }
 
 /// What a key or a press did to the list.
@@ -336,6 +366,7 @@ impl Choices {
             items,
             quote,
             chosen,
+            glyphs: Cell::default(),
         }
     }
 
@@ -416,6 +447,12 @@ impl Choices {
         self.rows.contains(at)
     }
 
+    /// What a click at `at` on a glyph of how it matches stands for: the keys after Ctrl+s that
+    /// go to the next case, or the next way.
+    pub(crate) fn glyph_at(&self, at: Position) -> Option<Action> {
+        self.glyphs.get()?.action_at(at)
+    }
+
     /// Takes a press of the mouse on the list: a click puts the match of its row in, as a move
     /// does, and a double click also closes the list, as Ctrl+y.
     pub(crate) fn pointer(&mut self, pointer: Pointer) -> Option<ChoicesEvent> {
@@ -448,11 +485,13 @@ impl Choices {
     /// Draws the list in a frame around `field`'s columns, under it, or above it where there is
     /// more room there, within `area`, in the colors of text fields of `colors`, as the list of
     /// a combo box, each name in the color of its kind but under the cursor, whose colors
-    /// replace it, as in the panels.
+    /// replace it, as in the panels; and the glyphs of how `input` matches at the right end of
+    /// its bottom line, where they fit.
     pub(crate) fn render(
         &self,
         frame: &mut Frame<'_>,
         (field, area): (Rect, Rect),
+        input: Input,
         colors: Colors,
         theme: &Theme,
     ) {
@@ -495,6 +534,16 @@ impl Choices {
             (colors, theme),
             row,
         );
+        self.glyphs.set(None);
+        let outer = self.rows.frame();
+        let mark = input.mark(false, colors.input_style(), theme);
+        let width = u16::try_from(mark.width()).unwrap_or(u16::MAX);
+        // Inside the corners of the frame.
+        if outer.height > 0 && width.saturating_add(2) <= outer.width {
+            let at = Rect::new(outer.right() - 1 - width, outer.bottom() - 1, width, 1);
+            frame.render_widget(Line::from(mark.spans()), at);
+            self.glyphs.set(Some(mark.drawn_at(at.x, at.y)));
+        }
     }
 }
 
@@ -517,6 +566,7 @@ mod tests {
     use ratatui::style::Modifier;
 
     use super::*;
+    use crate::tui::search::Case;
     use crate::tui::theme::ColorDepth;
 
     fn dir(name: &str) -> Candidate {
@@ -693,58 +743,137 @@ mod tests {
         assert_eq!(dir("my dir").typed(Quote::Plain), "my dir/");
     }
 
+    /// The list's way `way`, with smart case.
+    fn input(way: Way) -> Input {
+        Input::new(search::Kind::COMPLETION, way)
+    }
+
+    /// What completes `prefix` by the start of the names, with smart case.
+    fn plain(prefix: &str, candidates: &[Candidate], hidden: bool) -> Outcome {
+        complete(prefix, candidates, hidden, input(Way::Plain))
+    }
+
+    /// What completes `prefix` as fzf matches, with smart case.
+    fn fzf(prefix: &str, candidates: &[Candidate], hidden: bool) -> Outcome {
+        complete(prefix, candidates, hidden, input(Way::Fzf))
+    }
+
     #[test]
     fn one_match_goes_in_with_its_mark() {
         assert_eq!(
-            complete("lo", &[dir("logs"), file("x")], false),
+            plain("lo", &[dir("logs"), file("x")], false),
             Outcome::One(dir("logs"))
         );
         assert_eq!(dir("logs").typed(Quote::Plain), "logs/");
         assert_eq!(host("web").typed(Quote::Plain), "web:");
         assert_eq!(file("notes.txt").typed(Quote::Plain), "notes.txt");
         assert_eq!(
-            complete("we", &[host("web"), dir("x")], false),
+            plain("we", &[host("web"), dir("x")], false),
             Outcome::One(host("web"))
         );
-        assert_eq!(complete("zz", &[dir("logs")], false), Outcome::Nothing);
+        assert_eq!(plain("zz", &[dir("logs")], false), Outcome::Nothing);
+        assert_eq!(
+            plain("og", &[dir("logs")], false),
+            Outcome::Nothing,
+            "the start"
+        );
     }
 
     #[test]
     fn several_go_in_a_list_in_its_order_with_no_common_part_first() {
         let candidates = vec![dir("project-b"), dir("project-a"), file("other")];
-        assert_eq!(
-            complete("pr", &candidates, false),
-            Outcome::List(vec![dir("project-a"), dir("project-b")])
-        );
-        assert_eq!(
-            complete("", &[dir("b"), dir("a"), dir("a")], false),
-            Outcome::List(vec![dir("a"), dir("b")]),
-            "each once"
-        );
+        for by in [plain, fzf] {
+            assert_eq!(
+                by("pr", &candidates, false),
+                Outcome::List(vec![dir("project-a"), dir("project-b")])
+            );
+            assert_eq!(
+                by("", &[dir("b"), dir("a"), dir("a")], false),
+                Outcome::List(vec![dir("a"), dir("b")]),
+                "each once"
+            );
+        }
     }
 
     #[test]
-    fn dot_names_show_as_the_panels_show_them_or_for_a_dot_and_case_never_counts() {
+    fn dot_names_show_as_the_panels_show_them_or_for_a_dot() {
         let candidates = vec![dir(".git"), dir("src"), dir("Docs")];
+        for by in [plain, fzf] {
+            assert_eq!(
+                by("", &candidates, false),
+                Outcome::List(vec![dir("Docs"), dir("src")])
+            );
+            assert_eq!(by(".", &candidates, false), Outcome::One(dir(".git")));
+            assert_eq!(
+                by("", &candidates, true),
+                Outcome::List(vec![dir(".git"), dir("Docs"), dir("src")]),
+                "as the panels show them"
+            );
+        }
+        assert_eq!(fzf("gt", &candidates, false), Outcome::Nothing);
+    }
+
+    #[test]
+    fn case_counts_as_the_list_says_smart_case_first_and_the_unicode_form_never() {
+        let candidates = [dir("Desktop"), dir("dev")];
         assert_eq!(
-            complete("", &candidates, false),
-            Outcome::List(vec![dir("Docs"), dir("src")])
+            plain("d", &candidates, false),
+            Outcome::List(vec![dir("Desktop"), dir("dev")])
         );
-        assert_eq!(complete(".", &candidates, false), Outcome::One(dir(".git")));
         assert_eq!(
-            complete("", &candidates, true),
-            Outcome::List(vec![dir(".git"), dir("Docs"), dir("src")]),
-            "as the panels show them"
+            plain("D", &candidates, false),
+            Outcome::One(dir("Desktop")),
+            "a capital counts"
         );
-        assert_eq!(complete("d", &candidates, false), Outcome::One(dir("Docs")));
+        let ignore = input(Way::Plain).with_case(Case::Ignore);
         assert_eq!(
-            complete("D", &[dir("Desktop"), dir("dev")], false),
-            Outcome::List(vec![dir("Desktop"), dir("dev")]),
-            "as vim's 'fileignorecase'"
+            complete("D", &candidates, false, ignore),
+            Outcome::List(vec![dir("Desktop"), dir("dev")])
+        );
+        let exact = input(Way::Plain).with_case(Case::Match);
+        assert_eq!(
+            complete("d", &candidates, false, exact),
+            Outcome::One(dir("dev"))
         );
         assert_eq!(
-            complete("d", &[dir("Dev"), dir("Desktop")], false),
-            Outcome::List(vec![dir("Desktop"), dir("Dev")])
+            fzf("D", &candidates, false),
+            Outcome::One(dir("Desktop")),
+            "fzf too"
+        );
+        // macOS keeps names decomposed.
+        let cafe = dir("cafe\u{301}");
+        let short = dir("\u{43c}\u{43e}\u{438}\u{306}");
+        for way in [Way::Plain, Way::Fzf] {
+            for case in [Case::Smart, Case::Match] {
+                let input = input(way).with_case(case);
+                let typed = complete("caf\u{e9}", std::slice::from_ref(&cafe), false, input);
+                assert_eq!(typed, Outcome::One(cafe.clone()), "{way:?} {case:?}");
+                let typed = complete(
+                    "\u{43c}\u{43e}\u{439}",
+                    std::slice::from_ref(&short),
+                    false,
+                    input,
+                );
+                assert_eq!(typed, Outcome::One(short.clone()), "{way:?} {case:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn fzf_puts_the_best_first_then_the_names_in_their_order() {
+        let candidates = vec![
+            file("heatmap.rs"),
+            file("my-app.rs"),
+            file("map.rs"),
+            file("other"),
+        ];
+        assert_eq!(
+            fzf("map", &candidates, false),
+            Outcome::List(vec![file("map.rs"), file("my-app.rs"), file("heatmap.rs")])
+        );
+        assert_eq!(
+            plain("map", &candidates, false),
+            Outcome::One(file("map.rs"))
         );
     }
 
@@ -937,18 +1066,51 @@ mod tests {
         assert_eq!(one.handle(Action::Complete), show(Some("x"), true));
     }
 
-    fn draw_themed(choices: &Choices, field: Rect, theme: &Theme) -> Terminal<TestBackend> {
+    fn draw_matching(
+        choices: &Choices,
+        field: Rect,
+        theme: &Theme,
+        input: Input,
+    ) -> Terminal<TestBackend> {
         let mut terminal = Terminal::new(TestBackend::new(20, 8)).unwrap();
         let colors = Colors::plain(theme);
         terminal
-            .draw(|frame| choices.render(frame, (field, frame.area()), colors, theme))
+            .draw(|frame| choices.render(frame, (field, frame.area()), input, colors, theme))
             .unwrap();
         terminal
+    }
+
+    fn draw_themed(choices: &Choices, field: Rect, theme: &Theme) -> Terminal<TestBackend> {
+        draw_matching(choices, field, theme, input(Way::Plain))
     }
 
     fn draw(choices: &mut Choices, field: Rect) -> String {
         let terminal = draw_themed(choices, field, &Theme::terminal());
         terminal.backend().to_string()
+    }
+
+    #[test]
+    fn the_glyphs_of_how_it_matches_end_its_bottom_line_and_a_click_on_one_switches_it() {
+        let choices = Choices::new(vec![dir("alpha"), dir("beta")], Quote::Plain, None);
+        let theme = Theme::terminal();
+        let field = Rect::new(2, 1, 10, 1);
+        let terminal = draw_matching(&choices, field, &theme, input(Way::Fzf));
+        let text = terminal.backend().to_string();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[5].contains("└──── Aa ~ ┘"), "{text}");
+        let buffer = terminal.backend().buffer();
+        let case = crate::tui::mouse::find(buffer, "Aa");
+        let way = crate::tui::mouse::find(buffer, "~");
+        assert_eq!(choices.glyph_at(case), Some(Action::CaseMode));
+        assert_eq!(choices.glyph_at(way), Some(Action::SearchMode));
+        assert_eq!(choices.glyph_at(Position::new(way.x + 2, way.y)), None);
+        let style = buffer[case].style();
+        let want = Style::reset().patch(Colors::plain(&theme).input_style());
+        assert_eq!((style.fg, style.bg), (want.fg, want.bg), "the frame's");
+        // Where they do not fit, the frame is left whole.
+        let narrow = draw_matching(&choices, Rect::new(2, 1, 4, 1), &theme, input(Way::Plain));
+        assert!(!narrow.backend().to_string().contains("Aa"));
+        assert_eq!(choices.glyph_at(case), None);
     }
 
     #[test]

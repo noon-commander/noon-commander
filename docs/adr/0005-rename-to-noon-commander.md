@@ -1,6 +1,6 @@
 # 0005. Rename to Noon Commander, a full file manager
 
-- Status: Accepted
+- Status: Accepted; amended by [ADR 0133](0133-one-description-of-the-app.md)
 - Date: 2026-10-02
 
 ## Context

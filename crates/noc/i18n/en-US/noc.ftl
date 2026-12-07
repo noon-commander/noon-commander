@@ -726,7 +726,7 @@ help-group-tips = T&ips
 # The About page: what the app is, what it was built from, what it runs on, and its files. Each
 # fact has a short name on the left.
 help-about-name = Noon Commander { $version }
-help-about-description = A two-panel terminal file manager in the style of Midnight Commander, for local files and SFTP alike, through the system's OpenSSH client.
+help-about-description = A two-panel terminal file manager for macOS and Linux, written in Rust, where SFTP hosts work just like the local disk.
 help-about-license = License
 help-about-source = Source
 help-about-build = Build

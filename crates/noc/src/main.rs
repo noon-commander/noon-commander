@@ -1,5 +1,6 @@
-//! Noon Commander (`noc`): a terminal file manager for macOS and Linux, focused on seamless local
-//! and SFTP file operations, built on the system OpenSSH client.
+//! Noon Commander (`noc`).
+//!
+#![doc = env!("CARGO_PKG_DESCRIPTION")]
 
 mod about;
 mod cli;

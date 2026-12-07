@@ -6,7 +6,7 @@
 pkgname=noon-commander
 pkgver=@VERSION@
 pkgrel=1
-pkgdesc='Terminal file manager focused on seamless local and SFTP file operations'
+pkgdesc='Two-panel terminal file manager where SFTP hosts work just like the local disk'
 arch=('x86_64' 'aarch64')
 url='https://github.com/@REPOSITORY@'
 license=('GPL-3.0-or-later')

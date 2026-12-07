@@ -1,7 +1,7 @@
 # Rendered by .github/workflows/release.yml into Formula/noon-commander.rb of the tap
 # (ADR 0014); edit this template, never the formula in the tap.
 class NoonCommander < Formula
-  desc "Terminal file manager focused on seamless local and SFTP file operations"
+  desc "Two-panel terminal file manager where SFTP hosts work just like the local disk"
   homepage "https://github.com/@REPOSITORY@"
   # Homebrew allows no `url` in `on_arm` or `on_intel` blocks.
   if Hardware::CPU.intel?

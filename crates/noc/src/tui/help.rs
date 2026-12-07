@@ -3059,6 +3059,36 @@ mod tests {
         insta::assert_snapshot!(draw(&mut help, 120, 40));
     }
 
+    /// ADR 0133.
+    #[test]
+    fn says_what_the_app_is_as_the_readme_and_the_packages_do() {
+        let description = fl!("help-about-description");
+        assert_eq!(description, env!("CARGO_PKG_DESCRIPTION"));
+        let unarticled = description.strip_prefix("A ").unwrap();
+        let short =
+            "Two-panel terminal file manager where SFTP hosts work just like the local disk";
+        // The packages leave out the middle, for the 80 characters of Homebrew.
+        assert_eq!(
+            format!("{}.", short.to_lowercase()),
+            unarticled
+                .replace(" for macOS and Linux, written in Rust,", "")
+                .to_lowercase()
+        );
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for (path, says) in [
+            ("README.md", description.as_str()),
+            ("packaging/tarball/README.md", &description),
+            ("docs/architecture.md", unarticled),
+            ("packaging/homebrew/noon-commander.rb.in", short),
+            ("packaging/aur/noon-commander/PKGBUILD.in", short),
+            ("packaging/aur/noon-commander-bin/PKGBUILD.in", short),
+            ("packaging/aur/noon-commander-git/PKGBUILD.in", short),
+        ] {
+            let text = std::fs::read_to_string(root.join(path)).unwrap();
+            assert!(text.contains(says), "{path} says it otherwise");
+        }
+    }
+
     #[test]
     fn draws_what_the_app_is_and_where_it_keeps_its_files() {
         let report = Report {

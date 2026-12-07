@@ -74,7 +74,7 @@ impl App {
         match result {
             Ok(sniffed) => self.edit_sniffed(dir, name, line, sniffed),
             Err(reason) => {
-                let reason = reason.text;
+                let reason = reason.one_line();
                 tracing::info!(%reason, "cannot tell whether a file to edit is binary");
                 self.edit_file(dir, &name, line)
             }

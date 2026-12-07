@@ -238,6 +238,13 @@ fn a_host_tells_how_it_is_and_why_it_failed() {
     assert_eq!(state.status, HostStatus::Stalled);
     let one_line = "ssh: connect to host web port 22: Connection refused";
     assert_eq!(state.reason.as_deref(), Some(one_line), "on one line");
+    let text = screen_of(&mut app, 16);
+    assert!(
+        shows_problem(&text, "Cannot connect to web", None, "port 22:")
+            && text.contains("║ Connection refused")
+            && !text.contains("22:?"),
+        "Connection has each line of it: {text}"
+    );
     app.connect("web");
     assert_eq!(
         app.host_state("web").reason,

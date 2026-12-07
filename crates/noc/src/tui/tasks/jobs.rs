@@ -233,7 +233,8 @@ pub(super) async fn rename_on<V: Vfs>(
         Err(RenameError::Exists(_)) => Err(taken(vfs, Some(from), to).await),
         Err(RenameError::LeftAside(error, name)) => {
             let reason = describe::vfs_reason(&error);
-            let name = String::from_utf8_lossy(&name);
+            // The reason keeps its line breaks when sanitized, so the name loses its own here.
+            let name = crate::tui::cells::sanitize(&name);
             let text = fl!("rename-left-aside", reason = reason.text, name = name);
             Err(Refused::Failed(describe::Reason { text, ..reason }))
         }

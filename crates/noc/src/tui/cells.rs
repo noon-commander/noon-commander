@@ -26,6 +26,13 @@ static UNITS: LazyLock<[String; 7]> = LazyLock::new(|| {
     ]
 });
 
+/// `text` made safe for the terminal as [`sanitize`] makes it, line by line, keeping its line
+/// breaks for [`wrap`]: the errors of a reason stand each on a line of its own.
+pub(crate) fn sanitize_lines(text: &str) -> String {
+    let lines: Vec<String> = text.lines().map(|line| sanitize(line.as_bytes())).collect();
+    lines.join("\n")
+}
+
 /// A size with its unit, in powers of 1024, with a decimal below 100 so that a slow transfer
 /// still shows change: `512B`, `1.5M`, `480K`. At most [`short_size_width`] cells.
 pub(crate) fn short_size(bytes: f64, formats: &Formats) -> String {

@@ -1,0 +1,14 @@
+---
+source: crates/noc/src/tui/dialog/tests/failures.rs
+expression: "draw(&dialog, 64, 10).backend()"
+---
+"                                                                "
+"  ╔═════════════════════════ Error ══════════════════════════╗  "
+"  ║ Cannot keep the command history                          ║  "
+"  ╟──────────────────────────────────────────────────────────╢  "
+"  ║ cannot read /home/user/.local/state/noc/history.toml     ║  "
+"  ║ Permission denied (errno 13)                             ║  "
+"  ╟──────────────────────────────────────────────────────────╢  "
+"  ║                   { Retry } [ Cancel ]                   ║  "
+"  ╚══════════════════════════════════════════════════════════╝  "
+"                                                                "

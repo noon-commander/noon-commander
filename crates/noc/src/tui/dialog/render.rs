@@ -231,7 +231,6 @@ impl Dialog {
                 | Text::Warning(_)
                 | Text::Faint(_)
                 | Text::Spans { .. }
-                | Text::Pair { .. }
                 | Text::Verdict { .. }
                 | Text::Gauge { .. } => 1,
             },
@@ -288,11 +287,6 @@ impl Dialog {
                 let align = cells::Align::Right;
                 spans.extend(cells::fit(right, width - room, align, (body, mark), marks));
                 vec![Line::from(spans)]
-            }
-            Text::Pair { label, value } => {
-                let value = Span::styled(format!(" {value}"), colors.body.bold());
-                let line = Line::from(vec![Span::styled(label.clone(), colors.body), value]);
-                vec![line]
             }
             Text::Wrap(text) => cells::wrap(text, width)
                 .into_iter()

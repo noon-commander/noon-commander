@@ -740,10 +740,9 @@ impl FindWindow {
     /// What shows in place of the rows: that nothing was found, or why.
     fn message(&self) -> Option<String> {
         match &self.state {
-            State::Failed(reason) => Some(fl!(
-                "find-failed",
-                reason = cells::sanitize(reason.as_bytes())
-            )),
+            State::Failed(reason) => {
+                Some(fl!("find-failed", reason = cells::sanitize_lines(reason)))
+            }
             // The skeleton stands in their place.
             State::Searching => None,
             _ if !self.rows.is_empty() => None,

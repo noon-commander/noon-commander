@@ -53,11 +53,10 @@ fn bang_runs_a_shell_command_in_the_panels_directory() {
             &text,
             "Cannot run /bin/nosh",
             None,
-            "No such file or directory"
+            "No such file or directory (errno 2)"
         ),
         "{text}"
     );
-    assert!(text.contains("Code: 2"), "{text}");
     // Retry runs the command again.
     app.handle(action(Action::Confirm));
     let again = app.take_run().map(|run| run.command);

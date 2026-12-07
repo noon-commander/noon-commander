@@ -263,16 +263,16 @@ fn a_failure_offers_only_the_buttons_and_choices_that_do_something() {
     let (text, decision) = ask((1, 3), true, busy, false);
     assert!(text.contains("{ Retry } [ Skip ] [ Abort ]"), "{text}");
     assert!(
-        text.contains("The rest: ") && text.contains("Code: 16"),
+        text.contains("The rest: ") && text.contains("Busy (errno 16)"),
         "{text}"
     );
     assert_eq!(decision, Ok(Resolution::once(Decision::Retry)));
     let (text, _) = ask((1, 3), true, busy, true);
     assert!(text.contains("Skip every failure"), "{text}");
     assert!(text.contains("Skip failures with the same code"), "{text}");
-    // Without a code, a dash, and no failures to skip by it.
+    // Without a code, the reason alone, and no failures to skip by it.
     let (text, _) = ask((1, 3), true, None, true);
-    assert!(text.contains("Code: —"), "{text}");
+    assert!(text.contains("Busy ") && !text.contains("(errno"), "{text}");
     assert!(text.contains("Skip every failure"), "{text}");
     assert!(!text.contains("the same code"), "{text}");
     // At the last entry, no failures come after it.

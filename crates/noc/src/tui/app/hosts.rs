@@ -781,7 +781,7 @@ impl App {
     /// `lost`, the connection was lost.
     fn ask_reconnect(&mut self, host: &str, reason: &str, lost: bool) {
         let shown = cells::sanitize(host.as_bytes());
-        let why = cells::sanitize(reason.as_bytes());
+        let why = cells::sanitize_lines(reason);
         let head = if lost {
             fl!("reconnect-lost", host = shown)
         } else {

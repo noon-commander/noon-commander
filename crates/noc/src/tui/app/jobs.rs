@@ -9,7 +9,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::i18n::fl;
 use crate::tui::cells::{self};
-use crate::tui::describe::Reason;
 use crate::tui::dialog::{Button, Dialog, Problem};
 use crate::tui::jobs::{JobsEvent, Row};
 use crate::tui::keymap::{Resolved, Typed};
@@ -377,11 +376,8 @@ impl App {
                     job.held = Some(reply);
                     return Vec::new();
                 }
-                let reason = Reason {
-                    text: cells::sanitize(reason.text.as_bytes()),
-                    ..reason
-                };
-                let problem = Problem::new(step_text(step), reason).at(location_text(&path));
+                let problem =
+                    Problem::new(step_text(step), reason.sanitized()).at(location_text(&path));
                 let (single, more) = (job.view.single(), job.view.more());
                 self.ask_failure(id, &problem, (retry, single, more), reply);
             }

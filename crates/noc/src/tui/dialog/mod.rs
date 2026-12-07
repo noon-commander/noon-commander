@@ -219,10 +219,9 @@ pub(crate) enum Text {
         right: String,
         faint: bool,
     },
-    /// Text that wraps at its blanks as the message does, such as why something failed.
+    /// Text that wraps at its blanks as the message does, and starts a line at each of its line
+    /// breaks, such as why something failed.
     Wrap(String),
-    /// A label and its value, in bold after it, such as the code of a failure.
-    Pair { label: String, value: String },
     /// Text without blanks, such as a checksum, in as few lines of equal length as it takes.
     Even(String),
     /// What the dialog comes to, after ✓ if `good` and ✗ if not, bold, in the color of titles
@@ -452,9 +451,9 @@ impl Dialog {
     }
 
     /// `problem` in the colors of errors, titled `title`: what could not be done, the path it
-    /// was done to on a line of its own, then, under a line across the frame, why, and the code
-    /// the system gave it, its number in bold, or a dash; with `buttons`, of which `default` has
-    /// the focus.
+    /// was done to on a line of its own, then, under a line across the frame, why, each error
+    /// of it on a line of its own, and after the last the code the system gave it in
+    /// parentheses, if it gave one; with `buttons`, of which `default` has the focus.
     pub(crate) fn failure_titled(
         title: &str,
         problem: &Problem,
@@ -465,15 +464,9 @@ impl Dialog {
         if let Some(path) = &problem.path {
             dialog = dialog.with_text(Text::Line(path.clone()));
         }
-        let (label, value) = match problem.reason.code {
-            Some(Code::Os(code)) => (fl!("dialog-code"), code.to_string()),
-            Some(Code::Sftp(code)) => (fl!("dialog-code-sftp"), code.to_string()),
-            None => (fl!("dialog-code"), fl!("dialog-code-none")),
-        };
         dialog
             .with_line()
-            .with_text(Text::Wrap(problem.reason.text.clone()))
-            .with_text(Text::Pair { label, value })
+            .with_text(Text::Wrap(problem.reason.with_code()))
     }
 
     /// `message`, a text field that opens with `text`, check boxes with their labels and

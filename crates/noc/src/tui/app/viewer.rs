@@ -494,7 +494,7 @@ impl App {
             }
             Err(reason) => {
                 viewing.viewer.follow(false);
-                let reason = reason.sanitized().text;
+                let reason = reason.sanitized().one_line();
                 self.message = Some(Message::Warning(fl!(
                     "viewer-follow-stopped",
                     path = path,
@@ -592,7 +592,7 @@ impl App {
         let entries = match result {
             Ok(entries) => entries,
             Err(reason) => {
-                let (path, reason) = (location_text(&dir), reason.sanitized().text);
+                let (path, reason) = (location_text(&dir), reason.sanitized().one_line());
                 self.message = Some(Message::Warning(fl!(
                     "viewer-list-error",
                     path = path,

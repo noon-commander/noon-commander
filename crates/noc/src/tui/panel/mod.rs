@@ -676,7 +676,7 @@ impl Panel {
                 };
                 let shown = shown.unwrap_or_else(|| location_text(&location));
                 // The reason may quote ssh, which may quote the server.
-                let reason = cells::sanitize(error.reason.as_bytes());
+                let reason = cells::sanitize_lines(&error.reason);
                 Some(Failure {
                     parent: Destination::parent_of(&location),
                     stranded,

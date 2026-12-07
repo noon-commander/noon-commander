@@ -12,7 +12,7 @@ use noc_vfs::{Code, VfsError};
 use crate::i18n::fl;
 
 /// Why something failed, in words, with the number the system or an SFTP server gave it, which
-/// its words then leave out.
+/// its words then leave out. An error and its sources stand each on a line of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Reason {
     pub(crate) text: String,
@@ -20,11 +20,40 @@ pub(crate) struct Reason {
 }
 
 impl Reason {
-    /// The same reason, its text safe for the terminal.
+    /// The same reason, its text safe for the terminal, its lines kept.
     pub(crate) fn sanitized(self) -> Self {
         Self {
-            text: super::cells::sanitize(self.text.as_bytes()),
+            text: super::cells::sanitize_lines(&self.text),
             ..self
+        }
+    }
+
+    /// Its text on one line, its lines joined by `: `, for a message or the log.
+    pub(crate) fn one_line(&self) -> String {
+        self.text.lines().collect::<Vec<_>>().join(": ")
+    }
+
+    /// Its text with its code after the last line in parentheses, if it has one: `Permission
+    /// denied (errno 13)`, `Permission denied (SFTP 3)`.
+    pub(crate) fn with_code(&self) -> String {
+        let reason = self.text.clone();
+        // The code is not a quantity, so it is not grouped, as a uid is not.
+        match self.code {
+            Some(Code::Os(code)) => {
+                fl!(
+                    "dialog-reason-errno",
+                    reason = reason,
+                    code = code.to_string()
+                )
+            }
+            Some(Code::Sftp(code)) => {
+                fl!(
+                    "dialog-reason-sftp",
+                    reason = reason,
+                    code = code.to_string()
+                )
+            }
+            None => reason,
         }
     }
 }
@@ -48,7 +77,7 @@ pub(crate) fn vfs_reason(error: &VfsError) -> Reason {
     }
 }
 
-/// An error and its sources, as [`chain`] joins them, with the code of the first that the
+/// An error and its sources, each on a line of its own, with the code of the first that the
 /// system gave one.
 pub(crate) fn reason(error: &(dyn Error + 'static)) -> Reason {
     let mut parts = Vec::new();
@@ -70,13 +99,13 @@ pub(crate) fn reason(error: &(dyn Error + 'static)) -> Reason {
         next = cause.source();
     }
     Reason {
-        text: parts.join(": "),
+        text: parts.join("\n"),
         code,
     }
 }
 
 /// What the system says of `error`, without the code it puts after it, which the dialog shows
-/// on a line of its own.
+/// after the reason.
 fn io_text(error: &io::Error) -> String {
     let text = error.to_string();
     error
@@ -97,8 +126,9 @@ pub(crate) fn vfs_error(error: &VfsError) -> String {
     }
 }
 
-/// Why a connection failed or ended; `None` if it was cancelled. ssh's own last words on
-/// stderr, such as `Permission denied (publickey).`, say it best.
+/// Why a connection failed or ended, on lines as [`reason`] puts them; `None` if it was
+/// cancelled. ssh's own last words on stderr, such as `Permission denied (publickey).`, say it
+/// best.
 pub(crate) fn ssh_error(error: &SshError) -> Option<String> {
     let text = match error {
         SshError::Cancelled => return None,
@@ -122,7 +152,7 @@ pub(crate) fn ssh_error(error: &SshError) -> Option<String> {
         SshError::NotOpenSsh { program, .. } => {
             fl!("error-not-openssh", program = program.display().to_string())
         }
-        other => chain(other),
+        other => reason(other).with_code(),
     };
     Some(text)
 }
@@ -299,6 +329,12 @@ mod tests {
             Some("Cannot run /no/ssh: entity not found")
         );
         assert_eq!(ssh_error(&SshError::Cancelled), None);
+        let io = SshError::Io(io::Error::from_raw_os_error(13));
+        assert_eq!(
+            ssh_error(&io).as_deref(),
+            Some("I/O error\nPermission denied (errno 13)"),
+            "each error on a line of its own, the code after the last"
+        );
     }
 
     #[test]
@@ -391,6 +427,28 @@ mod tests {
         let reason = super::reason(&wrapped);
         assert_eq!(reason.code, Some(Code::Os(13)));
         assert!(!reason.text.contains("os error"), "{}", reason.text);
+    }
+
+    #[test]
+    fn a_reason_has_each_error_on_a_line_of_its_own() {
+        let error = noc_config::ConfigError::Read {
+            path: PathBuf::from("/state/noc/history.toml"),
+            source: io::Error::from_raw_os_error(13),
+        };
+        let reason = reason(&error);
+        assert_eq!(
+            reason,
+            Reason {
+                text: "cannot read /state/noc/history.toml\nPermission denied".to_owned(),
+                code: Some(Code::Os(13)),
+            }
+        );
+        assert_eq!(
+            reason.one_line(),
+            "cannot read /state/noc/history.toml: Permission denied"
+        );
+        let unsafe_text = Reason::from("bad\u{1b}[2J\n  | line".to_owned()).sanitized();
+        assert_eq!(unsafe_text.text, "bad?[2J\n  | line", "its lines stay");
     }
 
     #[test]

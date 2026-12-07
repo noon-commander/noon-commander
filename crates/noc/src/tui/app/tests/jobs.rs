@@ -85,11 +85,10 @@ fn f8_asks_deletes_and_reads_the_directory_again() {
             &text,
             "Cannot delete",
             Some("/srv/left/b"),
-            "Permission denied"
+            "Permission denied (errno 13)"
         ),
         "{text}"
     );
-    assert!(text.contains("Code: 13"), "{text}");
     assert!(text.contains("The rest: "), "{text}");
     assert!(text.contains("{ Retry } [ Skip ] [ Abort ]"), "{text}");
     // Alt+t opens the list of the rest, where j goes down and Enter chooses.

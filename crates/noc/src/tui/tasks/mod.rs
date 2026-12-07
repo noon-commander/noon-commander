@@ -402,6 +402,7 @@ impl Tasks {
     pub(crate) async fn start(context: Arc<Context>, done: mpsc::UnboundedSender<Done>) -> Self {
         let askpass = prepare_ssh(&context, done.clone()).await;
         if let Err(reason) = &askpass {
+            let reason = reason.replace('\n', ": ");
             tracing::warn!(%reason, "cannot prepare for ssh connections");
         }
         let config_saves = save_configs(context.config_file.clone(), done.clone());

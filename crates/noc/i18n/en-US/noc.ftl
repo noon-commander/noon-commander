@@ -672,12 +672,11 @@ dialog-rename = &Rename…
 dialog-change = &Change…
 # Title of error dialogs.
 dialog-error = Error
-# Under why something failed: the number the system gave it, or the status of SFTP on a host,
-# in bold after the label; a dash where neither gave one, as for what Noon Commander found
-# itself.
-dialog-code = Code:
-dialog-code-sftp = SFTP code:
-dialog-code-none = —
+# Why something failed, its errors each on a line of their own, then after the last the number
+# the system gave it (errno), or the status of SFTP on a host. Where neither gave one, as for what
+# Noon Commander found itself, the reason stands alone.
+dialog-reason-errno = { $reason } (errno { $code })
+dialog-reason-sftp = { $reason } (SFTP { $code })
 # Fills a field of a form with what a panel shows, such as the directory open on a host.
 dialog-use-current = &Use current
 # Buttons of a list of files found, as in mc's results of Find File: go to the file in the
@@ -1412,7 +1411,7 @@ step-remove = Cannot delete
 
 ## The failures that come after one in a job, in the combo box The rest of its dialog, which
 ## comes only where entries come after it (src/tui/app). Prefix: failure-. Ask each time is
-## copy-exists-ask. The same code is the number under the reason.
+## copy-exists-ask. The same code is the number in parentheses after the reason.
 
 failure-skip-all = Skip every failure
 failure-skip-same = Skip failures with the same code
@@ -1455,9 +1454,12 @@ duplicate-not-utf8 = "{ $name }" cannot be edited: the name is not valid UTF-8; 
 # Over the path and why, each on a line of its own.
 rename-error = Cannot rename
 rename-dir-exists = A directory has that name
-# Why the rename failed, then the name of the file that had the new name: put aside to make
-# way, it could not go back, as when the connection is lost.
-rename-left-aside = { $reason }. The file that had the name is now "{ $name }"
+# The name of the file that had the new name: put aside to make way, it could not go back, as
+# when the connection is lost. Then, on lines of its own, why the rename failed, which its code
+# follows.
+rename-left-aside =
+    The file that had the name is now "{ $name }"
+    { $reason }
 # A name with a slash, or . or ..: renaming only gives a new name in the same directory.
 rename-invalid = "{ $name }" cannot be a name: renaming does not move
 rename-not-utf8 = "{ $name }" cannot be edited: the name is not valid UTF-8; F6 can rename it

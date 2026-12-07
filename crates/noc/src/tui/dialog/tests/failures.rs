@@ -34,6 +34,29 @@ fn a_failure_of_a_job_asks_about_the_rest_between_lines() {
 }
 
 #[test]
+fn each_error_of_a_reason_has_a_line_and_the_code_follows_the_last() {
+    let reason = Reason {
+        text: "cannot read /home/user/.local/state/noc/history.toml\nPermission denied".to_owned(),
+        code: Some(Code::Os(13)),
+    };
+    let problem = Problem::new("Cannot keep the command history".to_owned(), reason);
+    let dialog = Dialog::failure(&problem, vec![Button::Retry, Button::Cancel], 0);
+    insta::assert_snapshot!(draw(&dialog, 64, 10).backend());
+}
+
+#[test]
+fn a_status_of_sftp_follows_the_reason() {
+    let reason = Reason {
+        text: "Permission denied".to_owned(),
+        code: Some(Code::Sftp(3)),
+    };
+    let problem = Problem::new("Cannot delete".to_owned(), reason).at("web:/srv/a".to_owned());
+    let dialog = Dialog::failure(&problem, vec![Button::Retry, Button::Abort], 0);
+    let text = draw(&dialog, 40, 10).backend().to_string();
+    assert!(text.contains("Permission denied (SFTP 3)"), "{text}");
+}
+
+#[test]
 fn a_long_reason_wraps_under_the_line() {
     let reason = "ssh: connect to host db.example.com port 22: Operation timed out";
     let problem = Problem::new("Cannot connect to db".to_owned(), reason.to_owned());

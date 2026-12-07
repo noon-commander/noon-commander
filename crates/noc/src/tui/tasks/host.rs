@@ -240,13 +240,13 @@ pub(super) async fn prepare_ssh(
     tokio::task::spawn_blocking(move || paths.ensure_runtime_dir())
         .await
         .map_err(|error| error.to_string())?
-        .map_err(|error| describe::chain(&error))?;
+        .map_err(|error| describe::reason(&error).with_code())?;
     let runtime_dir = context.paths.runtime_dir.clone();
     let settings = context.settings();
     tokio::spawn(async move { cleanup_stale(&runtime_dir, &settings).await });
-    let program = std::env::current_exe().map_err(|error| describe::chain(&error))?;
+    let program = std::env::current_exe().map_err(|error| describe::reason(&error).with_code())?;
     let (server, mut events) = AskpassServer::bind(&context.paths.runtime_dir, program)
-        .map_err(|error| describe::chain(&error))?;
+        .map_err(|error| describe::reason(&error).with_code())?;
     tokio::spawn(async move {
         while let Some(event) = events.recv().await {
             let done_event = match event {
@@ -431,10 +431,10 @@ impl HostTask {
                 let stderr = process.stderr().text();
                 process.finish().await;
                 session.close().await;
-                Err(Some(
-                    describe::last_line(&stderr)
-                        .map_or_else(|| describe::vfs_error(&error), str::to_owned),
-                ))
+                Err(Some(describe::last_line(&stderr).map_or_else(
+                    || describe::vfs_reason(&error).with_code(),
+                    str::to_owned,
+                )))
             }
         }
     }

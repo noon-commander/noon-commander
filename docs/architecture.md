@@ -480,6 +480,8 @@ Noon Commander uses the XDG layout on every platform, including macOS, and respe
 | Cache (unused since [ADR 0079](adr/0079-ssh-g-results-are-not-cached.md)) | `~/.cache/noc/` |
 | Runtime (control sockets, askpass socket, F4 temp files) | `$XDG_RUNTIME_DIR/noc/` or `$TMPDIR/noc-$UID/`, mode 0700 |
 
+Root goes by its own directories ([ADR 0134](adr/0134-root-goes-by-its-own-directories.md)), as `sudo` may leave it the `HOME`, `XDG_*`, and `TMPDIR` of the user who ran it: while the effective uid is 0, each counts only where root owns the directory it names, or the nearest above it that exists, and the others count as unset, those it cannot read too. The home directory then comes from the user database (`nix`'s `User`), as ssh's does. `commands::paths` decides it at start and hands the result to `Paths::resolve`.
+
 A change of `config.toml`, `hosts.toml`, `workspaces.toml`, or `history.toml` reads the file again and writes it whole while it holds a lock on the file's directory (`File::lock`), not on the file, which the write replaces; so two Noon Commanders that change one at once each keep the other's change. A directory that cannot be locked, as on some network file systems, is written without one.
 
 Unknown keys are errors, so a typo does not silently fall back to a default. `noc config init` writes the commented defaults, and a commented `hosts.toml` unless one exists. The Configuration dialog writes only the keys it changed, through `toml_edit`, keeping comments and the other keys; the result is checked against the schema and replaces the file atomically

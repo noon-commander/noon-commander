@@ -1,6 +1,6 @@
 # 0098. Owners by name where known
 
-- Status: Accepted
+- Status: Accepted; amended by [ADR 0134](0134-root-goes-by-its-own-directories.md)
 - Date: 2026-11-22
 
 ## Context

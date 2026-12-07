@@ -648,10 +648,14 @@ impl Help {
         self.search.input
     }
 
-    /// Tells `about` on the About page, where it is, with what the search found there.
+    /// Tells `about` on the About page, where it is, with what the search found there; if the
+    /// search no longer keeps the section shown, the help goes to one it keeps.
     pub(crate) fn set_about(&mut self, about: &About) {
         self.about = about_entries(about);
         self.refilter();
+        if !self.keeps(self.shown()) {
+            self.show_marked();
+        }
     }
 
     /// Opens at `spot`, where it was when it closed last.
@@ -2005,7 +2009,7 @@ mod tests {
     use ratatui::layout::Position;
 
     use super::*;
-    use crate::about::{self, Detected, Keyboard, System};
+    use crate::about::{self, Detected, Keyboard, System, Tool};
     use crate::tui::ColorDepth;
 
     fn action(action: Action) -> Resolved {
@@ -2610,6 +2614,29 @@ mod tests {
             .filter(|&x| (buffer[(x, 0)].modifier).contains(ratatui::style::Modifier::UNDERLINED))
             .collect();
         assert_eq!(lit, [5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn about_that_stops_matching_leaves_the_cursor_on_a_section_that_does() {
+        let mut about = About::new(build());
+        about
+            .report
+            .set(Tool::Fd, Detected::Found("fd page".to_owned()));
+        let mut help = Help::new(&Keymap::default(), &about);
+        help.handle(action(Action::QuickSearch));
+        for c in "page".chars() {
+            help.handle(Resolved::Insert(c));
+        }
+        assert_eq!(help.row, Row::About);
+        // A section still kept stays, though the line marked is elsewhere.
+        help.choose(Row::Group(7));
+        help.set_about(&about);
+        assert_eq!(help.row, Row::Group(7));
+        help.choose(Row::About);
+        about.report.set(Tool::Fd, Detected::Missing);
+        help.set_about(&about);
+        assert_matches!(help.row, Row::Group(_));
+        assert!(help.sidebar_rows().contains(&help.row), "{:?}", help.row);
     }
 
     #[test]

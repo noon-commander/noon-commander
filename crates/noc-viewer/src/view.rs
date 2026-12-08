@@ -423,8 +423,8 @@ impl Viewer {
     /// Notes a part that was not known among the others, and holds its lines if they are
     /// wanted on screen: always those of a `jump`.
     fn add(&mut self, part: Part, jump: bool) {
-        let first = self.parts.is_empty();
-        if part.is_empty() && !(part.end && first) {
+        // Not even that of an empty file: once it grows, its first part would be another at 0.
+        if part.is_empty() {
             let next = part.want.new && !part.want.after_feed;
             if next && part.end && part.offset == self.parts.last_end() {
                 self.parts.ends();
@@ -2545,5 +2545,40 @@ mod tests {
             "no longer follows"
         );
         assert!(draw(&mut viewer, 20, 6).contains("1/3 (END)"));
+    }
+
+    #[test]
+    fn a_file_that_was_empty_is_read_back_to_its_start_once_it_grew() {
+        let mut viewer = Viewer::new("f".to_owned(), SMALL);
+        feed(&mut viewer, b"");
+        assert!(draw(&mut viewer, 20, 6).contains("0/0 (END)"));
+        viewer.follow(true);
+        let text = short_lines(1..=24);
+        let stamp = Stamp {
+            size: Some(text.len() as u64),
+            modified: None,
+        };
+        assert_eq!(viewer.check(stamp), Checked::Grew);
+        feed(&mut viewer, &text);
+        assert!(draw(&mut viewer, 20, 6).contains("l024"));
+        // The parts read again on the way up are as they were.
+        for _ in 0..8 {
+            viewer.handle(Command::Scroll(Motion::WindowUp));
+            for _ in 0..100 {
+                let Some(want) = viewer.want() else {
+                    break;
+                };
+                let part = crate::read::part_of(&text, want);
+                assert_eq!(viewer.take(part), Taken::Read, "{want:?}");
+            }
+            draw(&mut viewer, 20, 6);
+        }
+        viewer.handle(Command::Scroll(Motion::End));
+        feed(&mut viewer, &text);
+        draw(&mut viewer, 20, 6);
+        viewer.handle(Command::Scroll(Motion::Home));
+        feed(&mut viewer, &text);
+        let top = draw(&mut viewer, 20, 6);
+        assert!(top.contains("1/24") && top.contains("l001"), "{top}");
     }
 }

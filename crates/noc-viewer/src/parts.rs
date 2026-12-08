@@ -62,10 +62,6 @@ impl Parts {
         self.order.len() + self.apart.len()
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
     fn get(&self, index: usize) -> Option<&Known> {
         (index < self.len()).then(|| &self[index])
     }
@@ -217,7 +213,7 @@ impl Parts {
         index + self.apart.partition_point(before)
     }
 
-    /// The index of the known part at `offset`; the first, the empty one, where an empty file grew.
+    /// The index of the known part at `offset`.
     pub(crate) fn at(&self, offset: u64) -> Option<usize> {
         let index = self.partition(|part| part.offset < offset);
         self.get(index)
@@ -585,12 +581,5 @@ mod tests {
         let lines = [21, 22, 35, 36].map(|line| parts.part_of_line(line));
         assert_eq!(lines, [Some(2), Some(3), Some(4), None]);
         assert_eq!((parts.at(150), parts.part_of_byte(200)), (Some(2), Some(2)));
-
-        // An empty file that grew has two parts at its start: the empty one comes first.
-        let mut parts = Parts::default();
-        assert_eq!(parts.add(known(0, 0, 0), NEXT, true), Some(0));
-        parts.grew();
-        assert_eq!(parts.add(known(0, 10, 1), NEXT, false), Some(1));
-        assert_eq!((parts.at(0), parts.part_of_byte(0)), (Some(0), Some(1)));
     }
 }

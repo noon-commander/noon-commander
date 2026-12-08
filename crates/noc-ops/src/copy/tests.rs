@@ -1151,6 +1151,115 @@ async fn a_copy_that_removes_its_sources_places_a_directory_once_it_is_gone() {
 }
 
 #[tokio::test]
+async fn a_move_keeps_what_a_source_directory_swapped_for_a_link_leads_to() {
+    let root = tempfile::tempdir().unwrap();
+    let path = |name: &str| root.path().join(name);
+    for dir in ["src/dir/sub", "dst", "outside"] {
+        fs::create_dir_all(path(dir)).unwrap();
+    }
+    fs::write(path("src/dir/a"), "a").unwrap();
+    fs::write(path("src/dir/sub/b"), "b").unwrap();
+    fs::write(path("outside/b"), "outside").unwrap();
+    // Once `a` has moved, `sub` is a link to `outside`.
+    let from = testing::Racing::default();
+    let (sub, outside) = (path("src/dir/sub"), path("outside"));
+    *from.before_open_dir.lock().unwrap() = Some(Box::new(move || {
+        fs::remove_dir_all(&sub).unwrap();
+        symlink(outside, sub).unwrap();
+    }));
+    let options = CopyOptions {
+        remove_sources: true,
+        ..BOTH
+    };
+    let sources = vec![path("src/dir")];
+    let (outcome, seen) = run(
+        (&from, sources),
+        (&LocalFs, path("dst")),
+        options,
+        &[Decision::Skip],
+        false,
+    )
+    .await;
+    assert_eq!(seen.failed, [report(&path("src/dir/sub"))]);
+    assert_eq!(seen.steps, [Step::List]);
+    assert!(!outcome.aborted);
+    assert_eq!(fs::read_to_string(path("outside/b")).unwrap(), "outside");
+    assert!(!path("src/dir/a").exists());
+    assert_eq!(fs::read_to_string(path("dst/dir/a")).unwrap(), "a");
+}
+
+#[tokio::test]
+async fn a_move_keeps_a_source_its_path_no_longer_leads_to() {
+    let root = tempfile::tempdir().unwrap();
+    let path = |name: &str| root.path().join(name);
+    for dir in ["src/dir/sub", "dst", "outside"] {
+        fs::create_dir_all(path(dir)).unwrap();
+    }
+    for name in ["b1", "b2"] {
+        fs::write(path("src/dir/sub").join(name), name).unwrap();
+        fs::write(path("outside").join(name), "outside").unwrap();
+    }
+    // Once the first has moved, in `sub` open, `sub` goes aside and a link to `outside` takes
+    // its place: the copy reads the second from there.
+    let from = testing::Racing::default();
+    let (sub, aside, outside) = (path("src/dir/sub"), path("aside"), path("outside"));
+    *from.after_remove_in.lock().unwrap() = Some(Box::new(move || {
+        fs::rename(&sub, aside).unwrap();
+        symlink(outside, sub).unwrap();
+    }));
+    let options = CopyOptions {
+        remove_sources: true,
+        ..BOTH
+    };
+    let sources = vec![path("src/dir")];
+    let (outcome, seen) = run(
+        (&from, sources),
+        (&LocalFs, path("dst")),
+        options,
+        &[],
+        false,
+    )
+    .await;
+    assert!(!outcome.aborted && seen.failed.is_empty(), "{seen:?}");
+    // The second, which the copy did not read, stays aside, and so do `sub` and `dir`.
+    let left: Vec<_> = fs::read_dir(path("aside"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    let kept = fs::read_to_string(path("aside").join(&left[0])).unwrap();
+    assert_eq!(kept, left[0]);
+    for name in ["b1", "b2"] {
+        assert_eq!(
+            fs::read_to_string(path("outside").join(name)).unwrap(),
+            "outside"
+        );
+    }
+    assert!(path("src/dir").exists());
+}
+
+#[tokio::test]
+async fn a_move_from_a_host_removes_its_sources() {
+    let root = tempfile::tempdir().unwrap();
+    let src = sources(root.path());
+    let dst = root.path().join("dst");
+    fs::create_dir(&dst).unwrap();
+    let Some((_server, sftp)) = testing::sftp_server(root.path()).await else {
+        return;
+    };
+    let options = CopyOptions {
+        remove_sources: true,
+        ..BOTH
+    };
+    let from = (&sftp, vec![RemotePath::from("src/dir")]);
+    let (outcome, seen) = run(from, (&LocalFs, dst.clone()), options, &[], false).await;
+    assert!(!outcome.aborted && seen.failed.is_empty(), "{seen:?}");
+    check_dir(&dst.join("dir"));
+    assert!(!src.join("dir").exists());
+    sftp.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn moving_renames_within_a_file_system() {
     let root = tempfile::tempdir().unwrap();
     let src = sources(root.path());

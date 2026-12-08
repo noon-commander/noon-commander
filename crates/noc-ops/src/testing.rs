@@ -11,13 +11,25 @@ use noc_vfs::{
     DirEntry, LocalDir, LocalFs, LocalReader, LocalWriter, Metadata, SftpFs, Space, Vfs, VfsError,
 };
 
+/// What another program does once, as a job gets to some step.
+pub(crate) type Hook = Mutex<Option<Box<dyn FnOnce() + Send>>>;
+
 /// The local file system, where another file takes the name the first rename that replaces
-/// nothing goes to, just before it, and where the directory `swap` names goes just before the
-/// first directory is opened, and a symlink to where it says, if anywhere, takes its place.
-#[derive(Debug, Default)]
+/// nothing goes to, just before it; `before_open_dir` runs just before the first directory is
+/// opened, and `after_remove_in` just after the first entry is removed in one.
+#[derive(Default)]
 pub(crate) struct Racing {
     taken: AtomicBool,
-    pub(crate) swap: Mutex<Option<(PathBuf, Option<PathBuf>)>>,
+    pub(crate) before_open_dir: Hook,
+    pub(crate) after_remove_in: Hook,
+}
+
+/// Runs `hook`, if it has not run yet.
+fn run_once(hook: &Hook) {
+    let hook = hook.lock().unwrap().take();
+    if let Some(hook) = hook {
+        hook();
+    }
 }
 
 impl Vfs for Racing {
@@ -55,12 +67,7 @@ impl Vfs for Racing {
         parent: Option<&LocalDir>,
         path: &PathBuf,
     ) -> Result<LocalDir, VfsError> {
-        if let Some((dir, target)) = self.swap.lock().unwrap().take() {
-            std::fs::remove_dir_all(&dir).unwrap();
-            if let Some(target) = target {
-                std::os::unix::fs::symlink(target, dir).unwrap();
-            }
-        }
+        run_once(&self.before_open_dir);
         LocalFs.open_dir(parent, path).await
     }
     async fn remove_in(
@@ -69,7 +76,9 @@ impl Vfs for Racing {
         path: &PathBuf,
         is_dir: bool,
     ) -> Result<(), VfsError> {
-        LocalFs.remove_in(dir, path, is_dir).await
+        let removed = LocalFs.remove_in(dir, path, is_dir).await;
+        run_once(&self.after_remove_in);
+        removed
     }
     async fn rename(&self, from: &PathBuf, to: &PathBuf, replace: bool) -> Result<(), VfsError> {
         if !replace && !self.taken.swap(true, Ordering::Relaxed) {

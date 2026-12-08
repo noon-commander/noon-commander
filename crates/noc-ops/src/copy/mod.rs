@@ -9,6 +9,7 @@ use crate::free_name::{free_name, numbered};
 use crate::job::{
     Choice, Conflict, Decision, Event, Outcome, Progress, Reporter, Rest, Step, Tally, file_size,
 };
+use crate::open_dirs::{Held, OpenDirs};
 use crate::rename::{Aside, rename_aside};
 use crate::spelling::spelled_otherwise;
 
@@ -566,6 +567,8 @@ struct Job<'a, 'r, A: Vfs, B: Vfs, L> {
     /// What a rename that failed put aside and could not put back, and the name it goes back
     /// to once the failure is answered.
     aside: Option<(B::Path, B::Path)>,
+    /// The directories of the sources a move keeps open to remove in.
+    open: OpenDirs<A>,
 }
 
 impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
@@ -592,6 +595,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             granted: None,
             leftover: None,
             aside: None,
+            open: OpenDirs::new(),
         }
     }
 
@@ -693,7 +697,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                 let moved = self.bytes_done - before;
                 self.bytes_total -= size.saturating_sub(moved);
                 if self.options.remove_sources && !dir {
-                    if !self.remove_source(item).await? {
+                    if !self.remove_source(items, index).await? {
                         keep(&mut kept, items, index);
                     } else if item.parent.is_none() {
                         self.placed(&item.source, &target);
@@ -753,7 +757,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                 self.attributes(target, &item.metadata).await?;
             }
             if self.options.remove_sources && !kept[at] {
-                if !self.remove_source(item).await? {
+                if !self.remove_source(items, at).await? {
                     keep(kept, items, at);
                 } else if item.parent.is_none()
                     && let Some(target) = &targets[at]
@@ -766,14 +770,57 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         Ok(())
     }
 
-    /// Removes the source of `item`, which is copied; `false` if it stays.
-    async fn remove_source(&mut self, item: &Item<A::Path>) -> Result<bool, Aborted> {
-        let from = self.from.vfs;
+    /// Removes the source of `items[index]`, which is copied: one the job was given by its
+    /// path, anything else in its directory, which the job opens on the way (ADR 0136); `false`
+    /// if it stays.
+    async fn remove_source(
+        &mut self,
+        items: &[Item<A::Path>],
+        index: usize,
+    ) -> Result<bool, Aborted> {
+        let (from, item) = (self.from.vfs, &items[index]);
+        let dir = item.metadata.kind == FileKind::Dir;
+        let within = if let Some(parent) = item.parent {
+            let reached = self.open.reach(
+                from,
+                self.reporter,
+                self.from.report,
+                parent,
+                |at| items[at].parent,
+                |at| &items[at].source,
+            );
+            match reached.await {
+                None => return Err(Aborted),
+                Some(Held::Open(within)) => Some(within),
+                Some(Held::Gone) => return Ok(true),
+                Some(Held::Kept) => return Ok(false),
+            }
+        } else {
+            self.open.clear();
+            None
+        };
+        // The copy read it by its path, which may lead elsewhere than `within` by now, or to a
+        // file an editor saved anew: then what is there is not what was copied.
+        // shortcut: a path swapped away before the read and back before this look passes, and
+        // a host tells no inodes to look by; read sources in their open directories if it matters.
+        if !dir && item.metadata.inode.is_some() {
+            match from.symlink_metadata(&item.source).await {
+                Ok(now) if now.same_object(&item.metadata) => {}
+                Err(VfsError::NotFound(..)) => return Ok(true),
+                _ => {
+                    tracing::warn!(
+                        path = %item.source.display(),
+                        "keeping a source that is not what was counted there"
+                    );
+                    return Ok(false);
+                }
+            }
+        }
         loop {
-            let result = if item.metadata.kind == FileKind::Dir {
-                from.remove_dir(&item.source).await
-            } else {
-                from.remove_file(&item.source).await
+            let result = match within {
+                Some(within) => from.remove_in(within, &item.source, dir).await,
+                None if dir => from.remove_dir(&item.source).await,
+                None => from.remove_file(&item.source).await,
             };
             let error = match result {
                 Ok(()) | Err(VfsError::NotFound(..)) => return Ok(true),

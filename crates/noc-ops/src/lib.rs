@@ -8,6 +8,7 @@ mod copy;
 mod delete;
 mod free_name;
 mod job;
+mod open_dirs;
 mod rename;
 mod spelling;
 #[cfg(test)]

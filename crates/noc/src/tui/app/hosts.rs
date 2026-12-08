@@ -1017,7 +1017,10 @@ impl App {
         for (_, state) in self.hosts.drain() {
             state.stop();
         }
-        self.close_viewer();
+        // Only the viewer on screen reads; those under it wait for nothing.
+        if let Some(viewing) = self.viewing.take() {
+            viewing.cancel.cancel();
+        }
     }
 }
 

@@ -952,3 +952,150 @@ fn a_file_that_changed_between_parts_is_read_again() {
     let text = screen_of(&mut app, 16);
     assert!(text.contains("/srv/big changed"), "{text}");
 }
+
+/// Views the log over what is open, and reads it: one line.
+fn view_log_over(app: &mut App) {
+    app.about.files = Some(files(Ok(PathBuf::from(LOG))));
+    let Effect::Read(ReadRequest { id, location, .. }) = one(app.handle(action(Action::ViewLog)))
+    else {
+        panic!("expected a read of the log");
+    };
+    assert_eq!(location, local(LOG));
+    app.read(id, Ok(whole("the last line\n")));
+}
+
+#[test]
+fn a_viewer_opened_over_another_gives_it_back_as_it_was() {
+    let mut app = viewing(&["a1"], forty_lines());
+    keys(&mut app, &["j", "j"]);
+    view_log_over(&mut app);
+    assert!(screen_of(&mut app, 12).contains("the last line"));
+    // Ctrl+\ in the log views it anew in its place.
+    view_log_over(&mut app);
+    assert!(keys(&mut app, &["q"]).is_empty(), "all of it is held");
+    let text = screen_of(&mut app, 12);
+    assert!(
+        text.contains("line 3") && !text.contains("line 2 "),
+        "{text}"
+    );
+    assert_eq!(app.context(), Context::Viewer);
+    keys(&mut app, &["q"]);
+    assert_eq!(app.context(), Context::Panel);
+}
+
+#[test]
+fn bracket_f_in_a_viewer_over_another_keeps_it_under() {
+    let mut app = viewing(&["a1"], forty_lines());
+    view_log_over(&mut app);
+    let Effect::ListSiblings { id, .. } = one(keys(&mut app, &["]", "f"])) else {
+        panic!("expected a listing");
+    };
+    let logs = vec![
+        file("noc-20261105T120000Z-42.log", 1),
+        file("noc-20261106T090000Z-7.log", 1),
+    ];
+    let next = local("/home/me/.local/state/noc/logs/noc-20261106T090000Z-7.log");
+    let Effect::Read(ReadRequest { id, location, .. }) = one(app.siblings(id, Ok(logs))) else {
+        panic!("expected a read");
+    };
+    assert_eq!(location, next);
+    app.read(id, Ok(whole("another log\n")));
+    assert!(app.viewer_over(), "in front of what the log covered");
+    keys(&mut app, &["q"]);
+    assert!(screen_of(&mut app, 12).contains("line 1"));
+}
+
+#[test]
+fn what_a_covered_viewer_waited_for_is_asked_for_again_once_it_is_back() {
+    let text = format!("{}\n", forty_lines());
+    let mut app = with_files(&["a1"]);
+    app.handle(action(Action::Down));
+    let Effect::Read(ReadRequest { id, cancel, .. }) = one(app.handle(action(Action::View))) else {
+        panic!("expected a read");
+    };
+    view_log_over(&mut app);
+    assert!(cancel.is_cancelled(), "its read stops");
+    assert!(
+        app.read(id, Ok(whole(text.clone()))).is_empty(),
+        "and is no longer its own"
+    );
+    let Effect::Read(ReadRequest {
+        id: again,
+        location,
+        want,
+        ..
+    }) = one(keys(&mut app, &["q"]))
+    else {
+        panic!("expected a read");
+    };
+    assert_ne!(again, id);
+    assert_eq!((location, want.offset), (local("/srv/a1"), 0));
+    app.read(again, Ok(whole(text.clone())));
+    assert!(screen_of(&mut app, 12).contains("line 1"));
+
+    // So does the look at a file it follows.
+    let Effect::Poll(PollRequest { id, cancel, .. }) = one(keys(&mut app, &["shift-f"])) else {
+        panic!("expected a look at the file");
+    };
+    view_log_over(&mut app);
+    assert!(cancel.is_cancelled());
+    let stamp = Stamp {
+        size: Some(text.len() as u64),
+        modified: None,
+    };
+    assert!(app.polled(id, Ok(stamp)).is_empty());
+    let Effect::Poll(PollRequest { location, .. }) = one(keys(&mut app, &["q"])) else {
+        panic!("expected a look at the file");
+    };
+    assert_eq!(location, local("/srv/a1"));
+    assert!(screen_of(&mut app, 12).contains("(FOLLOW)"));
+}
+
+#[test]
+fn a_file_edited_under_another_viewer_is_read_again_once_it_is_back() {
+    let mut app = viewing(&["a1"], forty_lines());
+    view_log_over(&mut app);
+    assert!(
+        app.reread(&local("/srv/a1")).is_empty(),
+        "not while covered"
+    );
+    assert_eq!(read_of(keys(&mut app, &["q"])), (local("/srv/a1"), 0));
+}
+
+#[test]
+fn a_question_s_line_views_its_file_over_the_viewer_which_comes_back() {
+    let (mut app, _) = on_a_host();
+    let Effect::Read(ReadRequest { id, .. }) = one(app.handle(action(Action::View))) else {
+        panic!("expected a read");
+    };
+    app.read(id, Ok(whole(forty_lines())));
+    keys(&mut app, &["j", "j"]);
+    let (id, ..) = copy_job(keys(&mut app, &["e"]));
+    app.job_event(id, JobEvent::Finished { complete: true });
+    let copy = app.take_edit().unwrap();
+    let (job, ..) = copy_job(app.edited(Ok(Some(before_edit()))));
+    let _answer = back_over(&mut app, job, &copy, file("notes", 40).metadata);
+    let Effect::Read(ReadRequest { id, location, .. }) = one(app.handle(Resolved::Hotkey('h')))
+    else {
+        panic!("expected a read");
+    };
+    assert_eq!(location, remote("web", "/home/deploy/notes"));
+    app.read(id, Ok(whole("as the host has it\n")));
+    assert!(screen_of(&mut app, 12).contains("as the host has it"));
+    assert!(keys(&mut app, &["q"]).is_empty());
+    assert!(screen_of(&mut app, 24).contains("It changed while it was edited."));
+
+    // A job that ends takes its question from a viewer under another.
+    app.handle(Resolved::Hotkey('h'));
+    view_log_over(&mut app);
+    app.job_event(job, JobEvent::Finished { complete: false });
+    app.handle(action(Action::Cancel));
+    keys(&mut app, &["q"]);
+    keys(&mut app, &["q"]);
+    assert_eq!(app.context(), Context::Viewer);
+    let text = screen_of(&mut app, 12);
+    assert!(
+        text.contains("line 3") && !text.contains("line 2 ") && !text.contains("It changed"),
+        "{text}"
+    );
+}

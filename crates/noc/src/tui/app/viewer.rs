@@ -76,7 +76,8 @@ impl App {
 
     /// Views the file at `location`, in `dir`, from `line`, in place of the one the viewer
     /// shows, which is among the same `neighbours`: `] f` and `[ f`. Its lines wrap, or are cut,
-    /// as they were.
+    /// as they were; it is over the viewer that one was over, and in front of what the log
+    /// covered, if that was the log.
     fn view_beside(
         &mut self,
         location: Location,
@@ -84,15 +85,17 @@ impl App {
         line: Option<u64>,
         neighbours: Neighbours,
     ) -> Vec<Effect> {
-        let wraps = self
-            .viewing
-            .as_ref()
-            .is_none_or(|viewing| viewing.viewer.wraps());
+        let Some(old) = self.viewing.take() else {
+            return self.view_file(location, dir, line, neighbours);
+        };
+        old.cancel.cancel();
         let effects = self.view_file(location, dir, line, neighbours);
-        if let Some(viewing) = &mut self.viewing
-            && viewing.viewer.wraps() != wraps
-        {
-            viewing.viewer.handle(ViewerCommand::ToggleWrap);
+        if let Some(viewing) = &mut self.viewing {
+            if viewing.viewer.wraps() != old.viewer.wraps() {
+                viewing.viewer.handle(ViewerCommand::ToggleWrap);
+            }
+            viewing.under = old.under;
+            viewing.log = old.log;
         }
         effects
     }
@@ -133,7 +136,8 @@ impl App {
 
     /// Views the log of this run from its end, in front of the windows and the dialogs, which
     /// are there again once it closes; a dialog that comes in front of them later stands in
-    /// front of it. Without a log, says why there is none.
+    /// front of it. Over a viewer, which is there again too; in place of the log, if that is on
+    /// screen. Without a log, says why there is none.
     pub(super) fn view_log(&mut self) -> Vec<Effect> {
         let log = self.about.files.as_ref().map(|files| &files.log);
         let path = match log {
@@ -149,6 +153,10 @@ impl App {
         let sizes = self.viewer_sizes(Some(&location));
         let mut viewer = Viewer::new(location_text(&location), sizes);
         viewer.handle(ViewerCommand::Scroll(Motion::End));
+        let replaced = self.viewing.take_if(|viewing| viewing.log.is_some());
+        if let Some(old) = &replaced {
+            old.cancel.cancel();
+        }
         self.open_viewer(
             viewer,
             Source::File {
@@ -157,10 +165,12 @@ impl App {
             },
             Neighbours::Dir,
         );
-        // A question that the viewer it replaces held is among the dialogs again by now.
-        let under = self.dialogs.iter().map(|open| open.dialog.id()).collect();
+        let covered = self.dialogs.iter().map(|open| open.dialog.id()).collect();
         if let Some(viewing) = &mut self.viewing {
-            viewing.log = Some(under);
+            viewing.log = Some(covered);
+            if let Some(old) = replaced {
+                viewing.under = old.under;
+            }
         }
         // The windows it covers go at once, rather than shrink over it.
         self.frames.stage.settle();
@@ -229,10 +239,11 @@ impl App {
         }
     }
 
-    /// Shows `viewer` on `source`, among `neighbours`, in place of the viewer on screen, if
-    /// any; in front of the location menu if that is open, which is not drawn under a viewer.
+    /// Shows `viewer` on `source`, among `neighbours`, over the viewer on screen, if any, which
+    /// is there again once it closes; in front of the location menu if that is open, which is
+    /// not drawn under a viewer.
     fn open_viewer(&mut self, viewer: Viewer, source: Source, neighbours: Neighbours) {
-        self.close_viewer();
+        let under = self.viewing.take().map(|covered| self.cover(covered));
         self.last_job += 1;
         self.viewing = Some(Viewing {
             id: self.last_job,
@@ -248,7 +259,23 @@ impl App {
             neighbours,
             stepping: None,
             polling: false,
+            under,
         });
+    }
+
+    /// Readies `viewing`, which another viewer covers now, to wait under it: what it reads or
+    /// looks at stops, and what is on its way for it is no longer its own, by its new id. On
+    /// screen again, it asks for what it still wants.
+    fn cover(&mut self, mut viewing: Viewing) -> Box<Viewing> {
+        viewing.cancel.cancel();
+        viewing.cancel = CancellationToken::new();
+        self.last_job += 1;
+        viewing.id = self.last_job;
+        viewing.reading = None;
+        viewing.finished = None;
+        viewing.stepping = None;
+        viewing.polling = false;
+        Box::new(viewing)
     }
 
     /// Reads the part the viewer wants next, unless it reads one already; while it follows the
@@ -327,7 +354,7 @@ impl App {
                         Source::File { location, .. } => Some(location.clone()),
                         Source::Text { .. } => None,
                     };
-                    self.close_viewer();
+                    let effects = self.close_viewer();
                     let problem = Problem::new(fl!("viewer-error"), reason).at(path);
                     // Over the question, which is in sight under it, and whose line views the
                     // file again.
@@ -342,11 +369,11 @@ impl App {
                         }
                         (false, None) => self.show_problem(&problem),
                     }
-                } else {
-                    viewing.viewer.stop();
-                    let problem = Problem::new(fl!("viewer-read-error"), reason).at(path);
-                    self.show_problem_way(&problem, Way::Again(Again::ReadMore));
+                    return effects;
                 }
+                viewing.viewer.stop();
+                let problem = Problem::new(fl!("viewer-read-error"), reason).at(path);
+                self.show_problem_way(&problem, Way::Again(Again::ReadMore));
                 return Vec::new();
             }
         }
@@ -387,7 +414,7 @@ impl App {
             Action::Help => {
                 self.help = Some(self.help_screen());
             }
-            Action::Quit | Action::Cancel => self.close_viewer(),
+            Action::Quit | Action::Cancel => return self.close_viewer(),
             Action::Edit => return self.edit_viewed(),
             Action::SystemOpen => return self.open_viewed(),
             Action::Reload => return self.reload_viewed(),
@@ -451,13 +478,23 @@ impl App {
         self.read_more()
     }
 
-    /// Reads the file at `location` again in the viewer, if it shows it: the editor changed it.
+    /// Reads the file at `location` again in the viewers that show it: the editor changed it.
+    /// One under another viewer reads it once it is on screen again.
     pub(super) fn reread(&mut self, location: &Location) -> Vec<Effect> {
-        let shows = self.viewing.as_ref().is_some_and(|viewing| {
-            matches!(&viewing.source, Source::File { location: shown, .. } if shown == location)
-        });
-        if shows {
-            return self.reload_viewed();
+        let mut on_screen = false;
+        let mut next = self.viewing.as_mut();
+        let mut top = true;
+        while let Some(viewing) = next {
+            if matches!(&viewing.source, Source::File { location: shown, .. } if shown == location)
+            {
+                viewing.viewer.reload();
+                on_screen |= top;
+            }
+            top = false;
+            next = viewing.under.as_deref_mut();
+        }
+        if on_screen {
+            return self.read_more();
         }
         Vec::new()
     }
@@ -608,21 +645,25 @@ impl App {
         self.view_beside(child(&dir, &next), &dir, None, Neighbours::Dir)
     }
 
-    /// Closes the viewer; the window of checksums whose lines it showed, or the question whose
-    /// file it showed, goes back in front.
-    pub(super) fn close_viewer(&mut self) {
-        if let Some(viewing) = self.viewing.take() {
-            viewing.cancel.cancel();
-            if let Source::Text {
-                results: Some(results),
-                ..
-            } = viewing.source
-            {
-                self.results.push_front(*results);
-            }
-            if let Some(question) = viewing.question {
-                self.dialogs.push_front(*question);
-            }
+    /// Closes the viewer on screen; the window of checksums whose lines it showed, or the
+    /// question whose file it showed, goes back in front, and the viewer it was over is on
+    /// screen again, and reads what it wants.
+    pub(super) fn close_viewer(&mut self) -> Vec<Effect> {
+        let Some(viewing) = self.viewing.take() else {
+            return Vec::new();
+        };
+        viewing.cancel.cancel();
+        if let Source::Text {
+            results: Some(results),
+            ..
+        } = viewing.source
+        {
+            self.results.push_front(*results);
         }
+        if let Some(question) = viewing.question {
+            self.dialogs.push_front(*question);
+        }
+        self.viewing = viewing.under.map(|under| *under);
+        self.read_more()
     }
 }

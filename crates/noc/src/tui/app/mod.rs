@@ -1106,7 +1106,7 @@ enum Source {
     },
 }
 
-/// The viewer on screen, the part it reads, and what stops it loading.
+/// A viewer, on screen or under another, the part it reads, and what stops it loading.
 #[derive(Debug)]
 struct Viewing {
     id: u64,
@@ -1134,6 +1134,8 @@ struct Viewing {
     stepping: Option<Step>,
     /// It waits for [`Effect::Poll`] while it follows the file.
     polling: bool,
+    /// The viewer it opened over, which is on screen again once it closes (`App::cover`).
+    under: Option<Box<Viewing>>,
 }
 
 /// The files around the one the viewer shows, which `] f` and `[ f` go through.

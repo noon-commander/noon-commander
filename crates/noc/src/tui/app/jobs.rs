@@ -445,13 +445,16 @@ impl App {
         let index = self.jobs.iter().position(|job| job.id == id)?;
         let job = self.jobs.remove(index);
         self.dialogs.retain(|open| !open.asks_for(job.id));
-        if let Some(viewing) = &mut self.viewing
-            && viewing
+        let mut next = self.viewing.as_mut();
+        while let Some(viewing) = next {
+            if viewing
                 .question
                 .as_ref()
                 .is_some_and(|open| open.asks_for(job.id))
-        {
-            viewing.question = None;
+            {
+                viewing.question = None;
+            }
+            next = viewing.under.as_deref_mut();
         }
         Some(job)
     }

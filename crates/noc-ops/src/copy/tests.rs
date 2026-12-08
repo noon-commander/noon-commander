@@ -852,6 +852,49 @@ async fn a_file_does_not_replace_a_directory_or_go_through_a_link() {
 }
 
 #[tokio::test]
+async fn a_file_replaces_a_fifo_rather_than_wait_for_its_reader() {
+    for atomic in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let path = |name: &str| root.path().join(name);
+        fs::create_dir(path("dst")).unwrap();
+        fs::write(path("a"), "a").unwrap();
+        testing::mkfifo(&path("dst/a"));
+        let options = CopyOptions {
+            preserve: false,
+            atomic,
+            remove_sources: false,
+            overwrite: false,
+        };
+        let overwrite = [Conflict::once(Choice::Overwrite)];
+        let script = || Script {
+            conflicts: &overwrite,
+            ..Script::default()
+        };
+        let to = (&LocalFs, path("dst"));
+        let (outcome, seen) = run_script((&LocalFs, vec![path("a")]), to, options, script()).await;
+        assert_eq!(seen.failed, Vec::<String>::new(), "atomic: {atomic}");
+        assert_eq!(outcome.done, 1);
+        assert_eq!(fs::read_to_string(path("dst/a")).unwrap(), "a");
+        // On a host too, whose server would wait with it, serving nothing else.
+        fs::remove_file(path("dst/a")).unwrap();
+        testing::mkfifo(&path("dst/a"));
+        let Some((_server, sftp)) = testing::sftp_server(root.path()).await else {
+            continue;
+        };
+        let to = (&sftp, RemotePath::from("dst"));
+        let (outcome, seen) = run_script((&LocalFs, vec![path("a")]), to, options, script()).await;
+        assert_eq!(
+            seen.failed,
+            Vec::<String>::new(),
+            "atomic: {atomic}, on a host"
+        );
+        assert_eq!(outcome.done, 1);
+        assert_eq!(fs::read_to_string(path("dst/a")).unwrap(), "a");
+        sftp.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn a_cancelled_copy_leaves_no_part_of_a_file() {
     for atomic in [true, false] {
         let root = tempfile::tempdir().unwrap();

@@ -1290,8 +1290,11 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         self.read = reader.metadata().cloned();
         let replace = match plan {
             Plan::New | Plan::Skip => false,
-            // Written directly, a file would go through a symlink to whatever it points to.
-            Plan::Replace(FileKind::Symlink) if !self.options.atomic => {
+            // Written directly, a file would go through a symlink to whatever it points to, wait
+            // for a reader of a FIFO, or go into a device.
+            Plan::Replace(kind)
+                if !self.options.atomic && !matches!(kind, FileKind::File | FileKind::Unknown) =>
+            {
                 to.remove_file(&target)
                     .await
                     .map_err(|error| self.at_target(&target, Step::Remove, error))?;

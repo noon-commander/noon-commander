@@ -13,7 +13,7 @@ use crate::job::{
 };
 use crate::open_dirs::{Held, OpenDirs};
 use crate::rename::{Aside, rename_aside};
-use crate::spelling::spelled_otherwise;
+use crate::spelling::{alike_names, spelled_otherwise};
 
 /// How to copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -574,15 +574,6 @@ async fn spelled_within<V: Vfs>(
         }
     }
     Ok(Some(at[0].clone()))
-}
-
-/// Whether two names are one, or one spelled otherwise: in another case or Unicode form.
-fn alike_names(a: &[u8], b: &[u8]) -> bool {
-    a == b
-        || matches!(
-            (std::str::from_utf8(a), std::str::from_utf8(b)),
-            (Ok(a), Ok(b)) if noc_pattern::fold(a) == noc_pattern::fold(b)
-        )
 }
 
 /// For each of `items`, the index of the last entry within it, at any depth, or its own if it

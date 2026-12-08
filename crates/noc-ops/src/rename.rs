@@ -191,6 +191,7 @@ impl Drop for Midway {
 mod tests {
     use std::assert_matches;
     use std::fs;
+    use std::time::SystemTime;
 
     use noc_vfs::{LocalFs, RemotePath};
 
@@ -385,6 +386,16 @@ mod tests {
             let other = RemotePath::from("OTHER");
             let taken = rename(&sftp, &RemotePath::from("B"), &other, false).await;
             assert_matches!(taken, Err(RenameError::Exists(FileKind::File)));
+            // Nor is another file alike in all its metadata, as two empty ones of one moment.
+            let moment = fs::FileTimes::new().set_modified(SystemTime::UNIX_EPOCH);
+            for name in ["empty", "blank"] {
+                let file = fs::File::create(root.path().join(name)).unwrap();
+                file.set_times(moment).unwrap();
+            }
+            let (empty, blank) = (RemotePath::from("empty"), RemotePath::from("BLANK"));
+            let taken = rename(&sftp, &empty, &blank, false).await;
+            assert_matches!(taken, Err(RenameError::Exists(FileKind::File)));
+            assert_eq!(names(root.path()), ["B", "blank", "empty", "other"]);
         }
     }
 }

@@ -6,19 +6,43 @@ use noc_vfs::{Metadata, Vfs, VfsError, VfsPath as _};
 
 /// Whether `other`, whose metadata is `there`, leads to `entry`, whose metadata is `here`,
 /// under a name spelled otherwise: its directory does not list it byte for byte, and it is
-/// the same object, by device and inode, or, where the backend does not report them, as over
-/// SFTP, an entry of the same directory with the same metadata.
+/// the same object, by device and inode. Where the backend does not report them, as over SFTP,
+/// it is an entry of the same directory with the same metadata, whose name is one with
+/// `entry`'s spelled otherwise, and the directory lists one entry alone that has that name so.
+/// Metadata alone would take for it another file that agrees in all of it, as an empty one.
+// shortcut: a file system that folds names otherwise than `noc_pattern::fold`, as exFAT takes
+// `ı` for `i`, can fool this either way; ask the server how it compares names if that matters.
 pub(crate) async fn spelled_otherwise<V: Vfs>(
     vfs: &V,
     (entry, here): (&V::Path, &Metadata),
     (other, there): (&V::Path, &Metadata),
 ) -> Result<bool, VfsError> {
-    let alike = if here.inode.is_some() && there.inode.is_some() {
-        here.same_object(there)
-    } else {
-        other.parent() == entry.parent() && here.same_attributes(there)
+    if here.inode.is_some() && there.inode.is_some() {
+        return Ok(here.same_object(there) && !is_listed(vfs, other).await?);
+    }
+    let (Some(dir), Some(name), Some(own)) = (other.parent(), other.name(), entry.name()) else {
+        return Ok(false);
     };
-    Ok(alike && !is_listed(vfs, other).await?)
+    if entry.parent().as_ref() != Some(&dir)
+        || !alike_names(own, name)
+        || !here.same_attributes(there)
+    {
+        return Ok(false);
+    }
+    let entries = vfs.list_dir(&dir).await?;
+    let mut alike = entries
+        .iter()
+        .filter(|listed| alike_names(&listed.name, name));
+    Ok(alike.next().is_some_and(|only| only.name != name) && alike.next().is_none())
+}
+
+/// Whether two names are one, or one spelled otherwise: in another case or Unicode form.
+pub(crate) fn alike_names(a: &[u8], b: &[u8]) -> bool {
+    a == b
+        || matches!(
+            (std::str::from_utf8(a), std::str::from_utf8(b)),
+            (Ok(a), Ok(b)) if noc_pattern::fold(a) == noc_pattern::fold(b)
+        )
 }
 
 /// Whether the directory of `path` lists its name byte for byte, not only a name that the file
@@ -35,6 +59,7 @@ async fn is_listed<V: Vfs>(vfs: &V, path: &V::Path) -> Result<bool, VfsError> {
 mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::time::SystemTime;
 
     use noc_vfs::{LocalFs, RemotePath};
 
@@ -110,10 +135,47 @@ mod tests {
             !respelled(&sftp, &path("name"), &path("OTHER")).await,
             "not alike"
         );
+        // Alike in all their metadata, as two empty files of one moment: names tell them apart.
+        let moment = fs::FileTimes::new().set_modified(SystemTime::UNIX_EPOCH);
+        for name in ["empty", "blank"] {
+            let file = fs::File::create(root.path().join(name)).unwrap();
+            file.set_times(moment).unwrap();
+        }
+        assert!(respelled(&sftp, &path("empty"), &path("Empty")).await);
+        assert!(
+            !respelled(&sftp, &path("empty"), &path("BLANK")).await,
+            "another entry alike"
+        );
         assert!(
             !respelled(&sftp, &path("name"), &path("dir/../Name")).await,
             "not in the same directory, as far as the paths tell"
         );
+        sftp.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn over_sftp_a_name_that_two_entries_fold_to_is_neither() {
+        // As on a host that ignores case but not Unicode form, with both forms of a name there.
+        let root = tempfile::tempdir().unwrap();
+        if ignores_case(root.path()) {
+            return;
+        }
+        let Some((_server, sftp)) = testing::sftp_server(root.path()).await else {
+            return;
+        };
+        let moment = fs::FileTimes::new().set_modified(SystemTime::UNIX_EPOCH);
+        for name in ["name", "Name"] {
+            let file = fs::File::create(root.path().join(name)).unwrap();
+            file.set_times(moment).unwrap();
+        }
+        let (name, other) = (RemotePath::from("name"), RemotePath::from("NAME"));
+        let here = sftp.symlink_metadata(&name).await.unwrap();
+        let there = sftp
+            .symlink_metadata(&RemotePath::from("Name"))
+            .await
+            .unwrap();
+        let spelled = spelled_otherwise(&sftp, (&name, &here), (&other, &there)).await;
+        assert!(!spelled.unwrap(), "listed both: neither is `NAME`");
         sftp.close().await.unwrap();
     }
 }

@@ -631,8 +631,10 @@ impl Panel {
                 space,
                 owners,
             }) => {
-                // Reading the same directory again keeps the marks on names still there.
+                // Reading the same directory again keeps the rows on screen and the marks on
+                // names still there.
                 if location != self.location {
+                    self.window.reset();
                     self.shift = 0;
                     self.marked.clear();
                     self.renaming = None;
@@ -648,7 +650,6 @@ impl Panel {
                 self.disconnected = false;
                 self.listings += 1;
                 self.arrange();
-                self.window.reset();
                 self.cursor = self.row_of(&pending.focus);
                 self.restore_visual(visual);
                 self.keep_renaming();

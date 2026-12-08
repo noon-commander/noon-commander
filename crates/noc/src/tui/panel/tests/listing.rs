@@ -102,6 +102,33 @@ fn reload_keeps_the_cursor_on_its_entry() {
 }
 
 #[test]
+fn reload_keeps_the_rows_on_screen() {
+    let files = || (0..40).map(|n| entry(&format!("f{n:02}"), FileKind::File, 1));
+    let mut panel = loaded("/srv", files().collect());
+    panel.page = 20;
+    for _ in 0..16 {
+        panel.handle(Action::Down);
+        panel.scroll(20);
+    }
+    panel.handle(Action::Up);
+    panel.scroll(20);
+    let shown = (panel.cursor, panel.window.top());
+    assert_eq!(shown, (15, 2));
+    let request = panel.handle(Action::Reload).unwrap();
+    answer(&mut panel, &request, Listing::Dir(files().collect()));
+    panel.scroll(20);
+    assert_eq!((panel.cursor, panel.window.top()), shown);
+
+    // A shorter panel leaves the cursor inside the margin, which a reload does not fix either.
+    panel.scroll(14);
+    assert_eq!((panel.cursor, panel.window.top()), shown);
+    let request = panel.handle(Action::Reload).unwrap();
+    answer(&mut panel, &request, Listing::Dir(files().collect()));
+    panel.scroll(14);
+    assert_eq!((panel.cursor, panel.window.top()), shown);
+}
+
+#[test]
 fn drops_stale_replies() {
     let mut panel = loaded("/srv", listing());
     panel.handle(Action::Down);

@@ -345,13 +345,19 @@ impl App {
         .with_item(&fl!("copy-exists-existing"), &existing)
     }
 
-    /// The size and the time of a file, as the question about a taken name shows them. An
-    /// unknown time leaves its cells blank, so that the sizes line up.
+    /// The size and the time of a file, as the question about a taken name shows them: to the
+    /// second, so that files changed in one minute tell apart. What is unknown is dashes, a
+    /// time in the shape and the cells of one, so that the sizes line up.
     fn file_text(&self, size: Option<u64>, modified: Option<SystemTime>) -> String {
         let formats = noc_locale::current();
-        let mut time = cells::mtime(modified, &self.tz, &formats);
+        let unknown = fl!("copy-exists-unknown");
+        let size = size.map_or_else(
+            || unknown.clone(),
+            |bytes| fl!("copy-exists-size", bytes = bytes),
+        );
+        let mut time = cells::mtime_seconds(modified, &self.tz, &formats);
         if time.is_empty() {
-            time = " ".repeat(formats.time_width());
+            time = cells::unknown_time_seconds(&unknown, &formats);
         }
         fl!("copy-exists-file", size = size, time = time)
     }

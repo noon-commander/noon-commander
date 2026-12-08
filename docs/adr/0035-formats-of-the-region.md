@@ -1,6 +1,6 @@
 # 0035. Formats of the region
 
-- Status: Accepted; amended by [ADR 0069](0069-a-frame-for-time-alone.md)
+- Status: Accepted; amended by [ADR 0069](0069-a-frame-for-time-alone.md) and [ADR 0145](0145-the-question-about-a-taken-name-shows-seconds.md)
 - Date: 2026-10-17
 
 ## Context

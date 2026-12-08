@@ -136,11 +136,37 @@ impl PairColumns {
     }
 }
 
-/// A modification time in `tz`, its date and its time of day, as every time shows in the
-/// formats of the region; nothing when unknown. At most [`Formats::time_width`] cells.
+/// A modification time in `tz`, its date and its time of day, as times show in the formats of
+/// the region; nothing when unknown. At most [`Formats::time_width`] cells.
 pub(crate) fn mtime(time: Option<SystemTime>, tz: &TimeZone, formats: &Formats) -> String {
-    time.and_then(|time| Timestamp::try_from(time).ok())
-        .map_or_default(|stamp| formats.date_time(stamp.to_zoned_datetime(tz.clone()).datetime()))
+    civil(time, tz).map_or_default(|at| formats.date_time(at))
+}
+
+/// [`mtime`] with the second. At most [`Formats::time_seconds_width`] cells.
+pub(crate) fn mtime_seconds(time: Option<SystemTime>, tz: &TimeZone, formats: &Formats) -> String {
+    civil(time, tz).map_or_default(|at| formats.date_time_seconds(at))
+}
+
+/// A time that is not known, in the shape of those of [`mtime_seconds`], each cell of a digit
+/// or a letter `unknown`, in [`Formats::time_seconds_width`] cells: `---------- --:--:--`.
+pub(crate) fn unknown_time_seconds(unknown: &str, formats: &Formats) -> String {
+    let shape = formats.date_time_seconds(jiff::civil::date(2026, 12, 28).at(23, 59, 59, 0));
+    let mut time = String::new();
+    for c in shape.chars() {
+        if c.is_whitespace() || c.is_ascii_punctuation() {
+            time.push(c);
+        } else {
+            // Wide letters take a dash a cell, and marks that take none go.
+            time.push_str(&unknown.repeat(width(c.encode_utf8(&mut [0; 4]))));
+        }
+    }
+    let pad = formats.time_seconds_width().saturating_sub(width(&time));
+    time + &" ".repeat(pad)
+}
+
+fn civil(time: Option<SystemTime>, tz: &TimeZone) -> Option<jiff::civil::DateTime> {
+    let stamp = Timestamp::try_from(time?).ok()?;
+    Some(stamp.to_zoned_datetime(tz.clone()).datetime())
 }
 
 /// Fits `text` into exactly `width` cells: shorter text is padded; longer text loses its
@@ -471,5 +497,16 @@ mod tests {
         assert_eq!(mtime(None, &utc, &iso), "");
         let tokyo = TimeZone::get("Asia/Tokyo").unwrap();
         assert_eq!(mtime(at(1_700_000_000), &tokyo, &iso), "2023-11-15 07:13");
+        assert_eq!(
+            mtime_seconds(at(1_700_000_000), &tokyo, &iso),
+            "2023-11-15 07:13:20"
+        );
+        assert_eq!(mtime_seconds(None, &utc, &iso), "");
+        assert_eq!(unknown_time_seconds("-", &iso), "---------- --:--:--");
+        // Letters too, as of the half of the day, in as many cells as the widest time.
+        let twelve = Formats::detect("und-u-hc-h12");
+        let unknown = unknown_time_seconds("-", &twelve);
+        assert!(!unknown.chars().any(char::is_alphanumeric), "{unknown}");
+        assert_eq!(width(&unknown), twelve.time_seconds_width(), "{unknown}");
     }
 }

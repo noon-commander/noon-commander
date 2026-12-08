@@ -66,12 +66,14 @@ impl Numbers for System {
     }
 }
 
-/// Dates and times as the system writes them in its short style: the user's own patterns,
-/// with numeric fields padded for columns and the year of the date's in two digits.
+/// Dates and times as the system writes them in its short style, and times with the second in
+/// its medium one: the user's own patterns, with numeric fields padded for columns and the year
+/// of the date's in two digits.
 #[derive(Debug)]
 pub(crate) struct SystemDates {
     date: Retained<NSDateFormatter>,
     time: Retained<NSDateFormatter>,
+    time_seconds: Retained<NSDateFormatter>,
 }
 
 impl SystemDates {
@@ -85,9 +87,14 @@ impl SystemDates {
                 NSDateFormatterStyle::NoStyle,
                 NSDateFormatterStyle::ShortStyle,
             );
+            let time_seconds = pattern(
+                NSDateFormatterStyle::NoStyle,
+                NSDateFormatterStyle::MediumStyle,
+            );
             Self {
                 date: formatter(&column(&date)),
                 time: formatter(&column(&time)),
+                time_seconds: formatter(&column(&time_seconds)),
             }
         })
     }
@@ -134,8 +141,13 @@ impl Dates for SystemDates {
         format(&self.date, date.at(12, 0, 0, 0))
     }
 
-    fn time(&self, at: DateTime) -> String {
-        format(&self.time, at)
+    fn time(&self, at: DateTime, seconds: bool) -> String {
+        let formatter = if seconds {
+            &self.time_seconds
+        } else {
+            &self.time
+        };
+        format(formatter, at)
     }
 }
 
@@ -243,13 +255,16 @@ mod tests {
         assert!(numbers.integer(1_234_567, false).contains("1234567"));
         assert_ne!(numbers.decimal(1.46, (1, 1), false), "");
         let dates = SystemDates::new();
-        let at = jiff::civil::date(2025, 10, 17).at(14, 5, 0, 0);
+        let at = jiff::civil::date(2025, 10, 17).at(14, 5, 37, 0);
         let date = dates.date(at.date());
         assert!(
             date.contains("17") && date.contains("25") && !date.contains("2025"),
             "{date}"
         );
-        assert!(dates.time(at).contains("05"));
+        let time = dates.time(at, false);
+        assert!(time.contains("05") && !time.contains("37"), "{time}");
+        let time = dates.time(at, true);
+        assert!(time.contains("05") && time.contains("37"), "{time}");
         assert_ne!(identifier(), "");
     }
 }

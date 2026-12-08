@@ -327,7 +327,7 @@ fn command_spans(
 }
 
 /// When a command ran, `time` seconds after the Unix epoch, in the time zone and formats of
-/// `when`, as every time shows; nothing where it is not known.
+/// `when`, as times show; nothing where it is not known.
 fn ran_at(time: i64, (tz, formats): (&TimeZone, &Formats)) -> String {
     let time = u64::try_from(time)
         .ok()

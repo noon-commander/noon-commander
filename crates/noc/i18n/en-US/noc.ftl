@@ -1439,14 +1439,20 @@ failure-skip-same = Skip failures with the same code
 # Over the path of the file there.
 copy-exists-title = File exists
 # The file to copy and the file there, each on a line that views it: its name on the left, its
-# size and time on the right. The size is in bytes, written as the region writes numbers; the
-# time is a date and a time of the region.
+# size and time on the right. The size is copy-exists-size or copy-exists-unknown; the time is a
+# date and a time of the region, to the second.
 copy-exists-new = &New
 copy-exists-existing = E&xisting
-copy-exists-file = { $size ->
-        [one] { $size } byte
-       *[other] { $size } bytes
-    }  { $time }
+copy-exists-file = { $size }  { $time }
+# In bytes, written as the region writes numbers.
+copy-exists-size = { $bytes ->
+        [one] { $bytes } byte
+       *[other] { $bytes } bytes
+    }
+# One character, in place of a size that a file does not tell, as from a server that does not,
+# and of each digit and letter of a time it does not tell, in the shape of a time of the region,
+# as job-unknown: ---------- --:--:--. What a save of checksums writes has no time yet.
+copy-exists-unknown = -
 # A combo box of what to do about the taken names that come after this one: ask about each, do
 # what the button pressed now does, or replace each file there that is older, smaller, or larger
 # than the new one, or not of its size, and leave the others.

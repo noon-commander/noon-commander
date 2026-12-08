@@ -203,6 +203,16 @@ fn an_edited_copy_asks_before_it_goes_over_a_file_changed_meanwhile() {
         for line in lines {
             assert!(rows.any(|row| row.contains(line)), "{line}: {text}");
         }
+        // Times a second apart tell apart.
+        let host = if time { "19:26:41" } else { "19:26:40" };
+        let shows = |label: &str, time: &str| {
+            text.lines()
+                .any(|row| row.contains(label) && row.contains(time))
+        };
+        assert!(
+            shows("Edited", "19:26:40") && shows("On the host", host),
+            "{text}"
+        );
 
         // Cancel leaves the copy where the question said, with no other word of it.
         app.handle(action(Action::Confirm));
@@ -345,12 +355,28 @@ fn a_file_on_a_host_that_cannot_be_looked_at_is_not_copied() {
 
 #[test]
 fn a_host_that_tells_no_time_is_asked_about() {
-    let (mut app, copy, id) = sending_back();
-    let mut there = file("notes", 12).metadata;
-    there.modified = None;
-    let mut answer = back_over(&mut app, id, &copy, there);
-    assert!(answer.try_recv().is_err());
-    assert!(screen_of(&mut app, 24).contains("It changed while it was edited."));
+    for size in [true, false] {
+        let (mut app, copy, id) = sending_back();
+        let mut there = file("notes", 12).metadata;
+        there.modified = None;
+        if !size {
+            there.size = None;
+        }
+        let mut answer = back_over(&mut app, id, &copy, there);
+        assert!(answer.try_recv().is_err());
+        let text = screen_of(&mut app, 24);
+        assert!(text.contains("It changed while it was edited."), "{text}");
+        // Dashes in place of what is unknown, the time where the other time is.
+        let column = |label: &str, part: &str| {
+            let row = text.lines().find(|row| row.contains(label));
+            row.and_then(|row| row.find(part))
+        };
+        let there = if size { "12 bytes  -" } else { " -  -" };
+        let unknown = column("On the host", &format!("{there}--------- --:--:--"));
+        assert!(unknown.is_some(), "{text}");
+        let unknown = unknown.map(|at| at + there.len() - 1);
+        assert_eq!(unknown, column("Edited", "2023-11-14"), "{text}");
+    }
 }
 
 #[test]

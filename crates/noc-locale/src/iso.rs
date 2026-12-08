@@ -24,8 +24,13 @@ impl Dates for Iso {
         format!("{:04}-{:02}-{:02}", date.year(), date.month(), date.day())
     }
 
-    fn time(&self, at: DateTime) -> String {
-        format!("{:02}:{:02}", at.hour(), at.minute())
+    fn time(&self, at: DateTime, seconds: bool) -> String {
+        let time = format!("{:02}:{:02}", at.hour(), at.minute());
+        if seconds {
+            format!("{time}:{:02}", at.second())
+        } else {
+            time
+        }
     }
 }
 

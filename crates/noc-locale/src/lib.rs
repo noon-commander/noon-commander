@@ -60,8 +60,8 @@ trait Dates: fmt::Debug + Send + Sync {
     /// digits of the year.
     fn date(&self, date: Date) -> String;
 
-    /// The hour and the minute.
-    fn time(&self, at: DateTime) -> String;
+    /// The hour and the minute, and the second if `seconds`.
+    fn time(&self, at: DateTime, seconds: bool) -> String;
 }
 
 /// The formats of a region: how numbers, dates, and times are written, and how names are
@@ -76,6 +76,8 @@ pub struct Formats {
     names_from: Origin,
     /// The most cells of [`Self::date_time`].
     width: usize,
+    /// The most cells of [`Self::date_time_seconds`].
+    width_seconds: usize,
     memo: Memo,
 }
 
@@ -92,8 +94,9 @@ enum Key {
     /// The bits of the value, the digits of its fraction, and whether it is grouped.
     Decimal(u64, (usize, usize), bool),
     Date(Date),
-    Time(DateTime),
-    DateTime(DateTime),
+    /// The time, and whether its second is written.
+    Time(DateTime, bool),
+    DateTime(DateTime, bool),
 }
 
 /// Texts the memo keeps at most: it starts over once it has as many, which is a few screens
@@ -154,9 +157,11 @@ impl Formats {
             names,
             names_from,
             width: 0,
+            width_seconds: 0,
             memo: Memo::default(),
         };
-        formats.width = formats.measure();
+        formats.width = formats.measure(false);
+        formats.width_seconds = formats.measure(true);
         formats
     }
 
@@ -241,15 +246,28 @@ impl Formats {
             .text(Key::Date(date), || clean(self.dates.date(date)))
     }
 
-    /// The hour and the minute of `at`.
-    pub fn time(&self, at: DateTime) -> String {
-        self.memo.text(Key::Time(at), || clean(self.dates.time(at)))
+    /// The hour and the minute of `at`, and its second if `seconds`.
+    pub fn time(&self, at: DateTime, seconds: bool) -> String {
+        self.memo.text(Key::Time(at, seconds), || {
+            clean(self.dates.time(at, seconds))
+        })
     }
 
-    /// `at` as every time shows: [`Self::date`] and [`Self::time`].
+    /// `at` as times show but in the question about a taken name: [`Self::date`] and
+    /// [`Self::time`].
     pub fn date_time(&self, at: DateTime) -> String {
-        self.memo.text(Key::DateTime(at), || {
-            format!("{} {}", self.date(at.date()), self.time(at))
+        self.written(at, false)
+    }
+
+    /// [`Self::date_time`] with the second, where times that may be seconds apart are compared:
+    /// the files of the question about a taken name.
+    pub fn date_time_seconds(&self, at: DateTime) -> String {
+        self.written(at, true)
+    }
+
+    fn written(&self, at: DateTime, seconds: bool) -> String {
+        self.memo.text(Key::DateTime(at, seconds), || {
+            format!("{} {}", self.date(at.date()), self.time(at, seconds))
         })
     }
 
@@ -258,9 +276,14 @@ impl Formats {
         self.width
     }
 
-    /// The widest [`Self::date_time`], tried on days and hours whose digits and names of the
-    /// half of the day differ in length.
-    fn measure(&self) -> usize {
+    /// The most cells that [`Self::date_time_seconds`] takes.
+    pub fn time_seconds_width(&self) -> usize {
+        self.width_seconds
+    }
+
+    /// The widest date and time, with the second if `seconds`, tried on days and hours whose
+    /// digits and names of the half of the day differ in length.
+    fn measure(&self, seconds: bool) -> usize {
         let mut width = 0;
         for month in 1..=12 {
             for day in [1, 28] {
@@ -268,7 +291,7 @@ impl Formats {
                     continue;
                 };
                 for hour in [0, 9, 11, 12, 21, 23] {
-                    width = width.max(cells(&self.date_time(date.at(hour, 59, 0, 0))));
+                    width = width.max(cells(&self.written(date.at(hour, 59, 59, 0), seconds)));
                 }
             }
         }
@@ -344,10 +367,12 @@ mod tests {
         assert_eq!(iso.integer(1_234_567), "1234567");
         assert_eq!(iso.decimal(1.46, 1, true), "1.5");
         assert_eq!(iso.decimal(2.0, 1, false), "2.0");
-        let at = jiff::civil::date(2025, 3, 7).at(9, 5, 0, 0);
+        let at = jiff::civil::date(2025, 3, 7).at(9, 5, 7, 0);
         assert_eq!(iso.date(at.date()), "2025-03-07");
         assert_eq!(iso.date_time(at), "2025-03-07 09:05");
+        assert_eq!(iso.date_time_seconds(at), "2025-03-07 09:05:07");
         assert_eq!(iso.time_width(), 16);
+        assert_eq!(iso.time_seconds_width(), 19);
         assert_eq!(iso.numbers_from(), &Origin::Iso);
     }
 
@@ -407,9 +432,9 @@ mod tests {
             iso::Iso.date(date)
         }
 
-        fn time(&self, at: DateTime) -> String {
+        fn time(&self, at: DateTime, seconds: bool) -> String {
             self.wrote();
-            iso::Iso.time(at)
+            iso::Iso.time(at, seconds)
         }
     }
 

@@ -74,11 +74,12 @@ impl Numbers for IcuNumbers {
 
 /// Dates and times of a locale, in digits padded for columns: the short year, month, and day,
 /// whose year has two digits where the locale's short form has them, from about 1950 to 2049,
-/// and hour and minute in the locale's hour cycle.
+/// and hour and minute, with or without the second, in the locale's hour cycle.
 #[derive(Debug)]
 pub(crate) struct IcuDates {
     date: FixedCalendarDateTimeFormatter<Gregorian, YMD>,
     time: NoCalendarFormatter<T>,
+    time_seconds: NoCalendarFormatter<T>,
 }
 
 impl IcuDates {
@@ -93,6 +94,11 @@ impl IcuDates {
             time: NoCalendarFormatter::try_new(
                 preferences,
                 T::hm().with_alignment(Alignment::Column),
+            )
+            .ok()?,
+            time_seconds: NoCalendarFormatter::try_new(
+                preferences,
+                T::hms().with_alignment(Alignment::Column),
             )
             .ok()?,
         })
@@ -111,12 +117,18 @@ impl Dates for IcuDates {
         icu_date(date).map_or_else(String::new, |date| self.date.format(&date).to_string())
     }
 
-    fn time(&self, at: DateTime) -> String {
+    fn time(&self, at: DateTime, seconds: bool) -> String {
         let hour = u8::try_from(at.hour()).unwrap_or_default();
         let minute = u8::try_from(at.minute()).unwrap_or_default();
-        Time::try_new(hour, minute, 0, 0).map_or_else(
+        let second = u8::try_from(at.second()).unwrap_or_default();
+        let formatter = if seconds {
+            &self.time_seconds
+        } else {
+            &self.time
+        };
+        Time::try_new(hour, minute, second, 0).map_or_else(
             |_| String::new(),
-            |time| self.time.format(&time).to_string(),
+            |time| formatter.format(&time).to_string(),
         )
     }
 }
@@ -183,7 +195,7 @@ mod tests {
     fn root_dates_are_digits() {
         let dates = IcuDates::new(&Locale::UNKNOWN).unwrap();
         let at = jiff::civil::date(2025, 3, 7).at(9, 5, 0, 0);
-        for text in [dates.date(at.date()), dates.time(at)] {
+        for text in [dates.date(at.date()), dates.time(at, false)] {
             assert_ne!(text, "");
             assert!(!text.chars().any(char::is_alphabetic), "{text}");
         }
@@ -194,11 +206,13 @@ mod tests {
     fn dates_and_times_pad_numbers_for_columns() {
         let locale = Locale::try_from_str("und-u-hc-h12").unwrap();
         let dates = IcuDates::new(&locale).unwrap();
-        let at = jiff::civil::date(2026, 12, 4).at(1, 58, 0, 0);
+        let at = jiff::civil::date(2026, 12, 4).at(1, 58, 7, 0);
         let date = dates.date(at.date());
         assert!(date.contains("04"), "{date}");
-        let time = dates.time(at);
-        assert!(time.starts_with("01:58"), "{time}");
+        let time = dates.time(at, false);
+        assert!(time.starts_with("01:58") && !time.contains("07"), "{time}");
+        let time = dates.time(at, true);
+        assert!(time.starts_with("01:58:07"), "{time}");
     }
 
     #[test]

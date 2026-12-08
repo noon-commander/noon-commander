@@ -134,7 +134,7 @@ fn f5_copies_to_the_other_panel_and_asks_about_taken_names() {
     let text = screen_of(&mut app, 16);
     assert!(text.contains("/srv/right/left/a"), "{text}");
     assert!(text.contains("New "), "{text}");
-    assert!(text.contains("12345 bytes  2023-11-14 19:26"), "{text}");
+    assert!(text.contains("12345 bytes  2023-11-14 19:26:40"), "{text}");
     assert!(text.contains("Existing "), "{text}");
     assert!(text.contains("The rest: "), "{text}");
     assert!(text.contains("Ask each time"), "{text}");

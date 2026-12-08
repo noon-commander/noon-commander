@@ -916,10 +916,10 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             let (before, total) = (self.bytes_done, self.bytes_total);
             let placed = loop {
                 let attempt = match item.metadata.kind {
-                    FileKind::Dir => self.copy_dir(items, index, &target).await.map(|made_now| {
-                        made[index] = made_now;
-                        Some(target.clone())
-                    }),
+                    FileKind::Dir => {
+                        self.copy_dir(items, index, &target, (&mut made, &mut kept))
+                            .await
+                    }
                     FileKind::Symlink => self.copy_link(item, &target, within.as_ref()).await,
                     FileKind::File | FileKind::Unknown => {
                         self.copy_file(item, &target, within.as_ref()).await
@@ -1283,14 +1283,16 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
     }
 
     /// Makes the directory `target` for `items[index]`, or goes into one that is there, unless
-    /// that is a source or in one, the source itself by its inode too; `true` if it made it.
-    /// Where it is, from where the directory it is in is, the job keeps for what goes into it.
+    /// that is a source or in one, the source itself by its inode too; where it went, `made` if
+    /// it made it. Where it is, from where the directory it is in is, the job keeps for what goes
+    /// into it. A move keeps its source, as `kept`, where nothing tells that one there is not it.
     async fn copy_dir(
         &mut self,
         items: &[Item<A::Path>],
         index: usize,
         target: &B::Path,
-    ) -> Result<bool, Stop<L>> {
+        (made, kept): (&mut [bool], &mut [bool]),
+    ) -> Result<Option<B::Path>, Stop<L>> {
         let (to, item) = (self.to.vfs, &items[index]);
         let parent = match item.parent {
             Some(parent) => self.real_dirs[parent].as_ref(),
@@ -1304,7 +1306,8 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         let (name, code) = match to.create_dir(target).await {
             Ok(()) => {
                 self.real_dirs[index] = real;
-                return Ok(true);
+                made[index] = true;
+                return Ok(Some(target.clone()));
             }
             Err(VfsError::AlreadyExists(name, code)) => (name, code),
             Err(error) => return Err(self.at_target(target, Step::Create, error)),
@@ -1320,13 +1323,16 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                 Err(self.at_target(target, Step::Create, VfsError::SameFile(name)))
             }
             Ok((there, linked)) if there.kind == FileKind::Dir => {
-                if self.options.remove_sources && unsure(item, &there) {
-                    self.dir_not_itself(item, target).await?;
-                }
+                let unchecked = self.options.remove_sources
+                    && unsure(item, &there)
+                    && !self.dir_not_itself(item, target).await?;
                 self.not_a_source_dir(items, &there, target)?;
                 let (real, spelled) = (real.filter(|_| !linked), there.inode.is_none());
                 self.real_dirs[index] = self.outside_sources(target, real, spelled).await?;
-                Ok(false)
+                if unchecked {
+                    keep(kept, items, index);
+                }
+                Ok(Some(target.clone()))
             }
             _ => {
                 let error = VfsError::AlreadyExists(name, code);
@@ -1337,32 +1343,56 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
 
     /// Fails if `target`, a directory there that a move of the directory `item` goes into, is
     /// that source itself, where no inode tells, as through another alias of its host: an empty
-    /// directory made in the source under a temporary name shows there. Where none can be made,
-    /// nothing shows, and each file within is looked at as it is copied.
-    async fn dir_not_itself(&self, item: &Item<A::Path>, target: &B::Path) -> Result<(), Stop<L>> {
-        let from = self.from.vfs;
-        let probe = temporary_name(target.name().unwrap_or_default());
-        let made = item.source.join_name(&probe);
-        if from.create_dir(&made).await.is_err() {
-            return Ok(());
-        }
-        let seen = self
-            .to
-            .vfs
-            .symlink_metadata(&target.join_name(&probe))
-            .await;
-        if let Err(error) = from.remove_dir(&made).await {
-            let path = made.display();
+    /// directory made in the target under a temporary name shows in the source. The target
+    /// takes it, whose time a move changes, so that the source keeps its own where nothing
+    /// moves; the source only where the target refuses it, as another user's, since the move
+    /// may still remove what is in the source. Where neither takes it, as on a full disk or
+    /// between a folder that only hands out files and one that only takes them, nothing shows:
+    /// `false`, and each file within is looked at as it is copied.
+    async fn dir_not_itself(
+        &self,
+        item: &Item<A::Path>,
+        target: &B::Path,
+    ) -> Result<bool, Stop<L>> {
+        let (from, to) = (self.from.vfs, self.to.vfs);
+        let name = target.name().unwrap_or_default();
+        let probe = temporary_name(name);
+        let there = target.join_name(&probe);
+        let (seen, removed) = match to.create_dir(&there).await {
+            Ok(()) => {
+                let seen = shows(from.symlink_metadata(&item.source.join_name(&probe)).await);
+                let seen = seen.map_err(|error| self.at_source(&item.source, Step::Inspect, error));
+                let removed = to.remove_dir(&there).await;
+                (seen, removed.map_err(|error| (there.display(), error)))
+            }
+            Err(refused) => {
+                // A name refused may be there all the same, as an NFS server tells of a retry.
+                let probe = temporary_name(name);
+                let (here, there) = (item.source.join_name(&probe), target.join_name(&probe));
+                if let Err(error) = from.create_dir(&here).await {
+                    let path = target.display();
+                    tracing::warn!(
+                        path,
+                        ?refused,
+                        ?error,
+                        "cannot look whether a move goes into itself; its directories stay"
+                    );
+                    return Ok(false);
+                }
+                let seen = shows(to.symlink_metadata(&there).await);
+                let seen = seen.map_err(|error| self.at_target(target, Step::Inspect, error));
+                let removed = from.remove_dir(&here).await;
+                (seen, removed.map_err(|error| (here.display(), error)))
+            }
+        };
+        if let Err((path, error)) = removed {
             tracing::warn!(path, ?error, "cannot remove a directory made to look");
         }
-        match seen {
-            Err(VfsError::NotFound(..)) => Ok(()),
-            Ok(_) => {
-                let error = VfsError::SameFile(target.display());
-                Err(self.at_target(target, Step::Create, error))
-            }
-            Err(error) => Err(self.at_target(target, Step::Inspect, error)),
+        if !seen? {
+            return Ok(true);
         }
+        let error = VfsError::SameFile(target.display());
+        Err(self.at_target(target, Step::Create, error))
     }
 
     /// Where `target`, a directory there, is: at `real` if the job tells, else where its path
@@ -2119,6 +2149,15 @@ fn open<D>(within: Option<&Held<D>>) -> Option<&D> {
 /// Whether no inode rules out that `there`, what a copy of `item` replaces, is its source.
 fn unsure<P>(item: &Item<P>, there: &Metadata) -> bool {
     item.metadata.inode.is_none() || there.inode.is_none()
+}
+
+/// Whether `seen`, a look at a name, found something there.
+fn shows(seen: Result<Metadata, VfsError>) -> Result<bool, VfsError> {
+    match seen {
+        Ok(_) => Ok(true),
+        Err(VfsError::NotFound(..)) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// Whether `a` and `b` may be one file, as their sizes and their times tell, to the second, as

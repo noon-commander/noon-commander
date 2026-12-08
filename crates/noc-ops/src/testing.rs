@@ -296,6 +296,16 @@ pub(crate) async fn sftp_server(dir: &Path) -> Option<(tokio::process::Child, Sf
     Some(connect(command).await)
 }
 
+/// The same, but a server that refuses the `requests` it is given, as `mkdir,rmdir`.
+pub(crate) async fn sftp_server_refusing(
+    dir: &Path,
+    requests: &str,
+) -> Option<(tokio::process::Child, SftpFs)> {
+    let mut command = tokio::process::Command::new(program()?);
+    command.arg("-e").arg("-P").arg(requests).arg("-d").arg(dir);
+    Some(connect(command).await)
+}
+
 /// The same, but a server that refuses to write files beyond `blocks` of what the shell's
 /// `ulimit -f` counts in: 1 KiB, or 512 bytes in some shells.
 pub(crate) async fn sftp_server_with_file_limit(

@@ -1507,11 +1507,13 @@ async fn moving_asks_about_taken_names_and_merges_directories() {
 
 /// The local file system, where every rename crosses file systems, and what is written
 /// arrives late, as on a host; or, with a `stall`, as on a host that stops answering. If
-/// `literal`, it resolves no symlinks, as Go's pkg/sftp, or as no path shows a bind mount.
+/// `literal`, it resolves no symlinks, as Go's pkg/sftp, or as no path shows a bind mount. If
+/// `refuse_dirs`, it makes no new directory, as in one that another user owns.
 #[derive(Default)]
 struct OtherDevice {
     stall: Option<Stall>,
     literal: bool,
+    refuse_dirs: bool,
 }
 
 /// Where a host stops answering, and the job it cancels as it does.
@@ -1630,6 +1632,10 @@ impl Vfs for OtherDevice {
         LocalFs.canonicalize(path).await
     }
     async fn create_dir(&self, path: &PathBuf) -> Result<(), VfsError> {
+        // A name that is taken tells so before the directory refuses it.
+        if self.refuse_dirs && LocalFs.symlink_metadata(path).await.is_err() {
+            return Err(VfsError::Io(io::ErrorKind::PermissionDenied.into()));
+        }
         LocalFs.create_dir(path).await
     }
     async fn remove_file(&self, path: &PathBuf) -> Result<(), VfsError> {
@@ -2995,6 +3001,17 @@ async fn a_copy_or_a_move_to_its_own_path_reached_another_way_fails() {
     assert_eq!(seen.failed, ["src/dir"], "hosts: {seen:?}");
     let (_, seen) = run_script(dir(), (&LocalFs, src.clone()), options, skip()).await;
     assert_eq!(seen.failed, [report(&src.join("dir"))], "down: {seen:?}");
+    let up = (&LocalFs, vec![src.join("dir")]);
+    let (_, seen) = run_script(up, (&one, path("src")), options, skip()).await;
+    assert_eq!(seen.failed, ["src/dir"], "up: {seen:?}");
+    // Where the target refuses to make it, as another user's, the source does, since the move
+    // would remove what is in it.
+    let refusing = OtherDevice {
+        refuse_dirs: true,
+        ..OtherDevice::default()
+    };
+    let (_, seen) = run_script(dir(), (&refusing, src.clone()), options, skip()).await;
+    assert_eq!(seen.failed, [report(&src.join("dir"))], "refused: {seen:?}");
     assert!(src.join("dir/empty").is_dir());
     assert_eq!(fs::read(src.join("dir/sub/b")).unwrap(), vec![7; 100_000]);
     assert_eq!(leftovers(&src), Vec::<PathBuf>::new());
@@ -3003,9 +3020,64 @@ async fn a_copy_or_a_move_to_its_own_path_reached_another_way_fails() {
 }
 
 #[tokio::test]
+async fn a_move_where_neither_side_makes_a_directory_keeps_its_directories() {
+    // As from a folder that only hands out files into one that only takes them: nothing shows
+    // whether the target is the source.
+    let root = tempfile::tempdir().unwrap();
+    let src = sources(root.path());
+    fs::create_dir(src.join("dir/empty")).unwrap();
+    let Some((_mkdirless, mkdirless)) = testing::sftp_server_refusing(root.path(), "mkdir").await
+    else {
+        return;
+    };
+    let path = RemotePath::from;
+    let options = CopyOptions {
+        remove_sources: true,
+        ..PLAIN
+    };
+    let refusing = OtherDevice {
+        refuse_dirs: true,
+        ..OtherDevice::default()
+    };
+    // Into itself, each file fails as it is copied.
+    let script = Script {
+        failures: &[Decision::Skip; 4],
+        conflicts: &[all(Choice::Overwrite)],
+        ..Script::default()
+    };
+    let neither = (&mkdirless, vec![path("src/dir")]);
+    let (_, seen) = run_script(neither, (&refusing, src.clone()), options, script).await;
+    assert_eq!(seen.failed.len(), 4, "neither: {seen:?}");
+    assert!(
+        seen.reasons
+            .iter()
+            .all(|reason| reason.starts_with("same file")),
+        "{seen:?}"
+    );
+    assert!(src.join("dir/empty").is_dir());
+    assert_eq!(fs::read(src.join("dir/sub/b")).unwrap(), vec![7; 100_000]);
+    assert_eq!(leftovers(&src), Vec::<PathBuf>::new());
+    // Into another directory, the files move all the same, and the directories stay.
+    let dst = root.path().join("dst");
+    fs::create_dir_all(dst.join("dir/sub")).unwrap();
+    fs::create_dir(dst.join("dir/empty")).unwrap();
+    let away = (&mkdirless, vec![path("src/dir")]);
+    let (_, seen) = run(away, (&refusing, dst.clone()), options, &[], false).await;
+    assert!(
+        seen.failed.is_empty() && seen.placed.is_empty(),
+        "away: {seen:?}"
+    );
+    assert_eq!(fs::read(dst.join("dir/sub/b")).unwrap(), vec![7; 100_000]);
+    assert_eq!(fs::read_to_string(dst.join("dir/a")).unwrap(), "0123456789");
+    assert_eq!(names(&src.join("dir")), ["empty", "sub"]);
+    assert_eq!(names(&src.join("dir/sub")), Vec::<String>::new());
+    mkdirless.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_move_with_a_host_merges_into_a_directory_there() {
-    // The directory that the move makes in the source, to look for it there, shows nowhere else
-    // and goes.
+    // The directory that the move makes in the target, to look for it in the source, shows
+    // nowhere else and goes.
     let root = tempfile::tempdir().unwrap();
     let src = sources(root.path());
     let dst = root.path().join("dst");
@@ -3028,6 +3100,43 @@ async fn a_move_with_a_host_merges_into_a_directory_there() {
     assert!(!outcome.aborted && seen.failed.is_empty(), "up: {seen:?}");
     assert_eq!(fs::read(src.join("dir/sub/b")).unwrap(), vec![7; 100_000]);
     assert!(!dst.join("dir").exists());
+    assert_eq!(leftovers(root.path()), Vec::<PathBuf>::new());
+    sftp.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_move_with_a_host_that_moves_nothing_keeps_the_times_of_its_source() {
+    // The directory made to look whether the target is the source goes in the target.
+    let root = tempfile::tempdir().unwrap();
+    let src = sources(root.path());
+    let dst = root.path().join("dst");
+    fs::create_dir(&dst).unwrap();
+    let copy = (&LocalFs, vec![src.join("dir")]);
+    let (_, seen) = run(copy, (&LocalFs, dst.clone()), BOTH, &[], false).await;
+    assert!(seen.failed.is_empty(), "{seen:?}");
+    let Some((_server, sftp)) = testing::sftp_server(root.path()).await else {
+        return;
+    };
+    let options = CopyOptions {
+        remove_sources: true,
+        ..BOTH
+    };
+    let conflicts = [all(Choice::Skip)];
+    let skip = || Script {
+        conflicts: &conflicts,
+        ..Script::default()
+    };
+    let down = (&sftp, vec![RemotePath::from("src/dir")]);
+    let (_, seen) = run_script(down, (&LocalFs, dst.clone()), options, skip()).await;
+    assert!(seen.failed.is_empty(), "down: {seen:?}");
+    check_dir(&src.join("dir"));
+    // The look of the move down changed the times there.
+    set_modified(&dst.join("dir/sub"), at(4_000));
+    set_modified(&dst.join("dir"), at(5_000));
+    let up = (&LocalFs, vec![dst.join("dir")]);
+    let (_, seen) = run_script(up, (&sftp, RemotePath::from("src")), options, skip()).await;
+    assert!(seen.failed.is_empty(), "up: {seen:?}");
+    check_dir(&dst.join("dir"));
     assert_eq!(leftovers(root.path()), Vec::<PathBuf>::new());
     sftp.close().await.unwrap();
 }

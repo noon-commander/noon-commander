@@ -23,7 +23,8 @@ pub struct CopyOptions {
     /// Give copies the modification times and permission bits of their sources.
     pub preserve: bool,
     /// Write each file under a temporary name next to its target, then rename it to the
-    /// target, so that the target never holds part of a file.
+    /// target, so that the target never holds part of a file. Off, a file that replaces
+    /// something where neither side tells inodes still goes so.
     pub atomic: bool,
     /// Remove each source once all of it is copied, which moves it.
     pub remove_sources: bool,
@@ -499,8 +500,8 @@ enum Stop<L> {
 enum Plan {
     /// It is free.
     New,
-    /// Replace what is there: something of this kind.
-    Replace(FileKind),
+    /// Replace what is there, as it was found.
+    Replace(Metadata),
     /// Leave what is there, and the source with it.
     Skip,
 }
@@ -1264,7 +1265,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                 return Err(self.at_target(target, Step::Create, error));
             }
             if self.granted.as_ref() == Some(&*target) {
-                return Ok(Plan::Replace(existing.kind));
+                return Ok(Plan::Replace(existing));
             }
             let next = match self.policy.clone() {
                 Some(policy) => self.by_policy(policy, item, target, &existing).await?,
@@ -1319,7 +1320,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         };
         self.policy = Policy::of(&this, rest, renamed.as_ref());
         match (this, renamed) {
-            (Choice::Overwrite, _) => Ok(Next::Plan(Plan::Replace(existing.kind))),
+            (Choice::Overwrite, _) => Ok(Next::Plan(Plan::Replace(existing.clone()))),
             (Choice::Skip, _) => Ok(Next::Plan(Plan::Skip)),
             (Choice::Rename(_), Some(path)) => Ok(Next::To(path)),
             (Choice::Rename(_) | Choice::Abort, _) => Err(Stop::Aborted),
@@ -1368,7 +1369,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             ),
         };
         Ok(Next::Plan(if replace {
-            Plan::Replace(existing.kind)
+            Plan::Replace(existing.clone())
         } else {
             Plan::Skip
         }))
@@ -1440,9 +1441,9 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         result
     }
 
-    /// Copies a file to `target`, through a temporary name if the copy is atomic; where it
-    /// went, or `None` if the name is taken and stays. What it wrote goes again if it does not
-    /// finish.
+    /// Copies a file to `target`, through a temporary name if the copy is atomic, or if it
+    /// replaces something where neither side tells inodes; where it went, or `None` if the name
+    /// is taken and stays. What it wrote goes again if it does not finish.
     async fn copy_file(
         &mut self,
         item: &Item<A::Path>,
@@ -1472,12 +1473,20 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             self.named(&item.source, reader.metadata()).await?;
         }
         self.read = reader.metadata().cloned();
-        let replace = match plan {
+        // Without inodes, what is there may be the source under another name, as a hard link,
+        // which writing it directly would empty before it is read.
+        // shortcut: a host whose files the local file system reaches too (this machine, a shared
+        // NFS home, an sshfs mount) is not told from another, so a copy between them still
+        // writes directly; force this where either side tells no inodes if that matters.
+        let atomic = self.options.atomic
+            || matches!(&plan, Plan::Replace(there)
+                if there.inode.is_none() && item.metadata.inode.is_none());
+        let replace = match &plan {
             Plan::New | Plan::Skip => false,
             // Written directly, a file would go through a symlink to whatever it points to, wait
             // for a reader of a FIFO, or go into a device.
-            Plan::Replace(kind)
-                if !self.options.atomic && !matches!(kind, FileKind::File | FileKind::Unknown) =>
+            Plan::Replace(there)
+                if !atomic && !matches!(there.kind, FileKind::File | FileKind::Unknown) =>
             {
                 to.remove_file(&target)
                     .await
@@ -1486,12 +1495,10 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             }
             Plan::Replace(_) => true,
         };
-        let (writer, written) = self.create(&target, replace).await?;
+        let (writer, written) = self.create(&target, replace, atomic).await?;
         let result = self.transfer(item, &mut reader, writer, &target).await;
         let result = match result {
-            Ok(()) if self.options.atomic => {
-                self.rename_over(item, &written, target, replace).await
-            }
+            Ok(()) if atomic => self.rename_over(item, &written, target, replace).await,
             other => other.map(|()| Some(target)),
         };
         if !matches!(result, Ok(Some(_))) && to.remove_file(&written).await.is_err() {
@@ -1575,15 +1582,16 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         }
     }
 
-    /// Opens the file to write for `target`: a temporary name next to it if the copy is atomic,
-    /// or the target itself, emptied if `replace`.
+    /// Opens the file to write for `target`: a temporary name next to it if `atomic`, or the
+    /// target itself, emptied if `replace`.
     async fn create(
         &self,
         target: &B::Path,
         replace: bool,
+        atomic: bool,
     ) -> Result<(B::Writer, B::Path), Stop<L>> {
         let to = self.to.vfs;
-        if !self.options.atomic {
+        if !atomic {
             return match to.create_file(target, replace).await {
                 Ok(writer) => Ok((writer, target.clone())),
                 Err(error) => Err(self.at_target(target, Step::Create, error)),

@@ -2760,3 +2760,51 @@ async fn on_a_host_a_copy_does_not_go_over_its_source_spelled_otherwise() {
     assert_eq!(names(&src), ["File", "dir"]);
     sftp.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn on_a_host_a_copy_written_directly_over_its_source_keeps_it() {
+    // A host tells no inodes, so nothing shows that the target is the source; written straight
+    // into it, the copy would empty both before reading a byte.
+    let root = tempfile::tempdir().unwrap();
+    let src = sources(root.path());
+    fs::hard_link(src.join("file"), src.join("hard")).unwrap();
+    let (Some((_one, one)), Some((_other, other))) = (
+        testing::sftp_server(root.path()).await,
+        testing::sftp_server(root.path()).await,
+    ) else {
+        return;
+    };
+    let path = RemotePath::from;
+    let overwrite = [Conflict::once(Choice::Overwrite)];
+    let script = || Script {
+        conflicts: &overwrite,
+        ..Script::default()
+    };
+    let file = || vec![path("src/file")];
+    let check = |(outcome, seen): (Outcome, Seen), case: &str| {
+        assert!(
+            seen.failed.is_empty() && seen.exists.len() == 1,
+            "{case}: {seen:?}"
+        );
+        assert_eq!(outcome.done, 1, "{case}");
+        for name in ["file", "hard"] {
+            let kept = fs::read_to_string(src.join(name)).unwrap();
+            assert_eq!(kept, "f", "{case}: {name}");
+        }
+        assert_eq!(names(&src), ["dir", "file", "hard"], "{case}");
+    };
+    let copied = run_within(&one, file(), path("src/hard"), PLAIN, script()).await;
+    check(copied, "a hard link");
+    let to = (&other, path("src/file"));
+    let copied = run_script((&one, file()), to, PLAIN, script()).await;
+    check(copied, "itself through another alias");
+    // An upload, whose source tells its inode, still writes directly: through a hard link here.
+    fs::hard_link(src.join("file"), src.join("linked")).unwrap();
+    let to = (&one, path("src/linked"));
+    let (outcome, _) = run_script((&LocalFs, vec![src.join("dir/a")]), to, PLAIN, script()).await;
+    assert_eq!(outcome.done, 1);
+    let through = fs::read_to_string(src.join("file")).unwrap();
+    assert_eq!(through, "0123456789", "written directly");
+    one.close().await.unwrap();
+    other.close().await.unwrap();
+}

@@ -110,7 +110,9 @@ spinners = true
 [transfer]
 # Write each copy, and each file saved, under a hidden temporary name next to its target and
 # rename it when it is complete, so that the target never holds part of a file. When off, they
-# are written to their targets directly; a copy that does not finish is still removed.
+# are written to their targets directly; a copy that does not finish is still removed. A copy
+# from a host that replaces a file on a host goes through a temporary name all the same, as
+# nothing there shows whether that file is its source under another name.
 atomic_upload = true
 
 # How many jobs (copying, moving, deleting) run at once; later ones wait their turn. Editing

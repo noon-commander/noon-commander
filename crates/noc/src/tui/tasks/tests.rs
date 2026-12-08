@@ -814,6 +814,45 @@ async fn quitting_waits_for_a_file_being_saved_then_saves_those_that_waited_in_t
 }
 
 #[tokio::test]
+async fn quitting_waits_for_the_renames_under_way() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let (context, _runtime) = context_under(&root);
+    let (done, mut reports) = mpsc::unbounded_channel();
+    let mut tasks = Tasks::start(context, done).await;
+    for name in ["a", "b", "c"] {
+        std::fs::write(root.join(name), name).unwrap();
+    }
+    let at = |name: &str| Location::Local(root.join(name));
+    let rename = |from: &str, to: &str| Effect::Rename {
+        panel: PanelId {
+            side: crate::tui::app::Side::Left,
+            tab: 1,
+        },
+        from: at(from),
+        to: at(to),
+        replace: false,
+        host: None,
+    };
+    tasks.run(vec![rename("a", "d"), rename("b", "c")]);
+    tasks.finish_jobs(Vec::new()).await;
+    assert_eq!(std::fs::read(root.join("d")).unwrap(), b"a");
+    let taken = std::iter::from_fn(|| reports.try_recv().ok())
+        .filter(|report| matches!(report, Done::Renamed { result: Err(_), .. }))
+        .map(unsaved)
+        .collect::<Vec<_>>();
+    let path = root.join("b");
+    assert_eq!(
+        taken,
+        [Some(format!(
+            "Cannot rename\n  {}\n  \"c\" already exists",
+            path.display()
+        ))],
+        "asked about by no one"
+    );
+}
+
+#[tokio::test]
 async fn quitting_saves_what_waited_for_a_file_while_a_save_to_another_hangs() {
     let tmp = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(tmp.path()).unwrap();
@@ -921,6 +960,27 @@ fn quitting_tells_of_a_change_not_saved_but_not_of_a_read_or_the_recent_places()
         result: Err(reason()),
     };
     assert!(unsaved(history).is_some());
+    let left_aside = Done::Renamed {
+        panel: PanelId {
+            side: crate::tui::app::Side::Left,
+            tab: 1,
+        },
+        from: Location::Local(PathBuf::from("/srv/new")),
+        to: Location::Local(PathBuf::from("/srv/old")),
+        result: Err(Refused::Failed(
+            "The file that had the name is now \"old.noc-1-1\"\nConnection lost"
+                .to_owned()
+                .into(),
+        )),
+    };
+    assert_eq!(
+        unsaved(left_aside).as_deref(),
+        Some(
+            "Cannot rename\n  /srv/new\n  The file that had the name is now \"old.noc-1-1\"\n  \
+             Connection lost"
+        ),
+        "with where the file replaced went"
+    );
     let file = Done::Written {
         location: Location::Remote {
             host: "web".to_owned(),

@@ -2094,7 +2094,7 @@ fn remote_names(path: &RemotePath) -> Vec<Vec<u8>> {
 }
 
 /// The last component of a local or remote path.
-fn file_name(location: &Location) -> Option<Vec<u8>> {
+pub(crate) fn file_name(location: &Location) -> Option<Vec<u8>> {
     match location {
         Location::Local(path) => path.file_name().map(|name| name.as_bytes().to_vec()),
         Location::Remote { path, .. } => path.file_name().map(<[u8]>::to_vec),

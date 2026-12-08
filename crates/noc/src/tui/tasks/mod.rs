@@ -30,8 +30,9 @@ use tracing::Instrument as _;
 
 use super::app::{
     CopyRequest, Effect, FindRequest, HistoryChange, PollRequest, ReadRequest, RecentChange,
-    Sniffed, WorkspaceChange,
+    Sniffed, WorkspaceChange, file_name,
 };
+use super::cells;
 use super::describe::{self, Reason};
 use super::dialog::Ask;
 use super::find::{FindQuery, FindSummary, Finding};
@@ -63,8 +64,8 @@ use saving::{
 };
 use searching::{Batches, FIND_REPORTS, Named, Searched};
 
-/// How long quitting waits for the jobs to clean up and the files to be saved, and then for the
-/// connections to shut down and the changes of the state files to be made.
+/// How long quitting waits for the jobs to clean up, the files to be saved, and the renames to
+/// end, and then for the connections to shut down and the changes of the state files to be made.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a wait of quitting goes before it says what it waits for, so that one that ends at
 /// once says nothing.
@@ -373,6 +374,8 @@ pub(crate) struct Tasks {
     /// The end of the last write to each file, which the saves that wait for it start after
     /// while quitting.
     ends: HashMap<Location, oneshot::Receiver<()>>,
+    /// The renames of [`Effect::Rename`], which quitting waits for.
+    renames: JoinSet<()>,
     /// The names of what failed writes of files left beside them, as they could not remove it,
     /// for the next write there to remove.
     unsaved: Arc<Mutex<HashMap<Location, Vec<Vec<u8>>>>>,
@@ -440,6 +443,7 @@ impl Tasks {
             jobs: JoinSet::new(),
             files: JoinSet::new(),
             ends: HashMap::new(),
+            renames: JoinSet::new(),
             unsaved: Arc::default(),
             config_saves,
             host_saves,
@@ -635,7 +639,7 @@ impl Tasks {
     /// Renames `from` to `to` in a task of its own, through the session of `host` if they are
     /// remote.
     fn rename(
-        &self,
+        &mut self,
         panel: PanelId,
         from: Location,
         to: Location,
@@ -643,7 +647,8 @@ impl Tasks {
         host: Option<HostHandle>,
     ) {
         let done = self.done.clone();
-        tokio::spawn(async move {
+        while self.renames.try_join_next().is_some() {}
+        self.renames.spawn(async move {
             let result = rename(&from, &to, replace, host).await;
             let _ = done.send(Done::Renamed {
                 panel,
@@ -1160,14 +1165,17 @@ impl Tasks {
     /// its unfinished file, through a session that is still there. In the same while, it waits
     /// for the files being written, and writes `queued`, the [`Effect::WriteFile`]s that wait,
     /// a list for each file: each list once the write to its file has ended, one after
-    /// another; those it did not start in time it names.
+    /// another; those it did not start in time it names. The renames under way it waits for
+    /// too.
     pub(crate) async fn finish_jobs(&mut self, mut queued: Vec<VecDeque<Effect>>) {
         let deadline = tokio::time::Instant::now() + SHUTDOWN_TIMEOUT;
-        let (jobs, files) = (&mut self.jobs, &mut self.files);
+        let (jobs, files, renaming) = (&mut self.jobs, &mut self.files, &mut self.renames);
         let (done, unsaved) = (&self.done, &*self.unsaved);
         let mut ends = std::mem::take(&mut self.ends);
         let stopped = async { while jobs.join_next().await.is_some() {} };
         let stopped = waiting(stopped, || say(&fl!("quit-waiting-jobs")));
+        let renamed = async { while renaming.join_next().await.is_some() {} };
+        let renamed = waiting(renamed, || say(&fl!("quit-waiting-renames")));
         let in_turn = queued.iter_mut().map(|queue| {
             let end = match queue.front() {
                 Some(Effect::WriteFile { location, .. }) => ends.remove(location),
@@ -1194,13 +1202,18 @@ impl Tasks {
             tokio::join!(under_way, join_all(in_turn));
         };
         let written = waiting(written, || say(&fl!("quit-waiting-files")));
-        let (stopped, written) = tokio::join!(
+        let (stopped, renamed, written) = tokio::join!(
             tokio::time::timeout_at(deadline, stopped),
+            tokio::time::timeout_at(deadline, renamed),
             tokio::time::timeout_at(deadline, written),
         );
         if stopped.is_err() {
             tracing::warn!("some jobs did not stop in time");
             say(&fl!("quit-late-jobs"));
+        }
+        if renamed.is_err() {
+            tracing::warn!("some renames did not end in time");
+            say(&fl!("quit-late-renames"));
         }
         if written.is_err() {
             tracing::warn!("some files were not written in time");
@@ -1216,8 +1229,8 @@ impl Tasks {
 
     /// Waits a while for the host tasks, which the app has told to stop, to shut down, and for
     /// the changes of the state files sent so far to be made; then says which of those changes,
-    /// and of the files written before, failed, from the reports in `done` that the app did not
-    /// take.
+    /// and of the files written and renamed before, failed, from the reports in `done` that the
+    /// app did not take.
     pub(crate) async fn shutdown(self, done: &mut mpsc::UnboundedReceiver<Done>) {
         let Self {
             mut hosts,
@@ -1286,22 +1299,39 @@ async fn save_file(
     let _ = done.send(Done::Written { location, result });
 }
 
-/// What a report says could not be saved, as lines for stderr: the head of the dialog the app
-/// would show, the path of a file under it, then why, a line each, indented, as the dialog has
-/// them. A name taken, which no one can be asked about now, is a failure. Reading a file, and
-/// the places used last, which only go to the log, are not saves to tell of.
+/// What a report says could not be saved or renamed, as lines for stderr: the head of the
+/// dialog the app would show, the path of a file under it, then why, a line each, indented, as
+/// the dialog has them. A name taken, which no one can be asked about now, is a failure, `taken`.
+/// Reading a file, and the places used last, which only go to the log, are not saves to tell
+/// of.
 fn unsaved(report: Done) -> Option<String> {
+    let on = |head: String, location: &Location, refused: Refused, taken: String| {
+        let reason = match refused {
+            Refused::Failed(reason) => reason,
+            Refused::Taken(_) => taken.into(),
+        };
+        (head + "\n  " + &location_text(location), reason)
+    };
     let (head, reason) = match report {
         Done::Written {
             location,
             result: Err(refused),
+        } => on(
+            fl!("save-error"),
+            &location,
+            refused,
+            fl!("error-already-exists"),
+        ),
+        Done::Renamed {
+            from,
+            to,
+            result: Err(refused),
+            ..
         } => {
-            let reason = match refused {
-                Refused::Failed(reason) => reason,
-                Refused::Taken(_) => fl!("error-already-exists").into(),
-            };
-            let head = fl!("save-error") + "\n  " + &location_text(&location);
-            (head, reason)
+            // The path under the head is that of the entry renamed, as in the dialog.
+            let name = cells::sanitize(&file_name(&to).unwrap_or_default());
+            let taken = fl!("rename-taken", name = name);
+            on(fl!("rename-error"), &from, refused, taken)
         }
         Done::ConfigSaved {
             result: Err(reason),

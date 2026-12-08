@@ -1329,16 +1329,18 @@ quit-jobs = { $count ->
        *[other] { $count } jobs are still running. Quit and stop them?
     }
 # What quitting still waits for, each on a line of stderr once its wait takes a second, after
-# the terminal is the shell's again (src/tui/tasks): the jobs told to stop, which clean up, and
-# the files that Save… writes, then the connections, and the changes of config.toml,
-# hosts.toml, workspaces.toml, history.toml, and recent.toml.
+# the terminal is the shell's again (src/tui/tasks): the jobs told to stop, which clean up, the
+# files that Save… writes, and the renames of Shift+F6, then the connections, and the changes
+# of config.toml, hosts.toml, workspaces.toml, history.toml, and recent.toml.
 quit-waiting-jobs = Waiting for the jobs to stop…
 quit-waiting-files = Waiting for the files to be saved…
+quit-waiting-renames = Waiting for the renames to end…
 quit-waiting-connections = Waiting for the connections to close…
 quit-waiting-saves = Waiting for the changes to be saved…
 # A wait of quitting that ran out after five seconds, on a line of stderr after its Waiting line.
 quit-late-jobs = The jobs did not stop in time and may have left unfinished files
 quit-late-files = Some files were not saved in time and may be left unfinished
+quit-late-renames = Some renames did not end in time and may have left a file under another name
 quit-late-connections = The connections did not close in time
 quit-late-saves = Some changes were not saved in time and may be lost
 
@@ -1477,6 +1479,9 @@ rename-dir-exists = A directory has that name
 rename-left-aside =
     The file that had the name is now "{ $name }"
     { $reason }
+# The new name of a rename that quitting waited for, which a file has: with no one to ask what
+# to do, it is a failure, under rename-error and the path of the entry renamed.
+rename-taken = "{ $name }" already exists
 # A name with a slash, or . or ..: renaming only gives a new name in the same directory.
 rename-invalid = "{ $name }" cannot be a name: renaming does not move
 rename-not-utf8 = "{ $name }" cannot be edited: the name is not valid UTF-8; F6 can rename it

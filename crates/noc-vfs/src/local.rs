@@ -218,33 +218,11 @@ impl Vfs for LocalFs {
     }
 
     async fn open_file_in(&self, dir: &LocalDir, path: &PathBuf) -> Result<LocalReader, VfsError> {
-        let (dir, target) = (Arc::clone(&dir.0), path.clone());
-        let opened = tokio::task::spawn_blocking(move || {
-            // Not to wait for a writer, should a FIFO have taken the name.
-            // shortcut: a file under a lease (NFS, SMB oplocks) fails with EAGAIN rather than wait
-            // for it, which the failure frees; try the same open again after a while, if needed.
-            let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-            let fd = match rustix::fs::openat(&dir, name_of(&target)?, flags, Mode::empty()) {
-                // A symlink, which O_NOFOLLOW refuses, or a socket or a device that opens not.
-                Err(Errno::LOOP | Errno::NXIO | Errno::OPNOTSUPP) => return Ok(None),
-                fd => fd?,
-            };
-            let file = fs::File::from(fd);
-            let metadata = file.metadata()?;
-            Ok::<_, io::Error>(metadata.is_file().then_some((file, metadata)))
-        })
-        .await
-        .map_err(VfsError::task_failed)?
-        .map_err(|err| VfsError::local(err, path))?;
-        let Some((file, metadata)) = opened else {
-            return Err(VfsError::Changed(path.display().to_string()));
-        };
-        Ok(LocalReader {
-            file: tokio::fs::File::from_std(file),
-            path: path.clone(),
-            left: u64::MAX,
-            metadata: convert(&metadata),
-        })
+        open_regular(Some(Arc::clone(&dir.0)), path).await
+    }
+
+    async fn open_regular_file(&self, path: &PathBuf) -> Result<LocalReader, VfsError> {
+        open_regular(None, path).await
     }
 
     async fn read_link_in(&self, dir: &LocalDir, path: &PathBuf) -> Result<Vec<u8>, VfsError> {
@@ -370,6 +348,46 @@ impl Vfs for LocalFs {
             written: 0,
         })
     }
+}
+
+/// Opens the regular file that `path` names for reading: in `dir`, the directory it is in,
+/// without following a symlink there, or else by its path; [`VfsError::Changed`] if it is no
+/// regular file.
+async fn open_regular(dir: Option<Arc<OwnedFd>>, path: &Path) -> Result<LocalReader, VfsError> {
+    let target = path.to_path_buf();
+    let opened = tokio::task::spawn_blocking(move || {
+        // Not to wait for a writer, should a FIFO have taken the name.
+        // shortcut: a file under a lease (NFS, SMB oplocks) fails with EAGAIN rather than wait
+        // for it, which the failure frees; try the same open again after a while, if needed.
+        let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let fd = match &dir {
+            Some(dir) => {
+                let flags = flags | OFlags::NOFOLLOW;
+                rustix::fs::openat(dir, name_of(&target)?, flags, Mode::empty())
+            }
+            None => rustix::fs::openat(CWD, os_path(&target), flags, Mode::empty()),
+        };
+        let fd = match fd {
+            // A symlink O_NOFOLLOW refuses, or a loop of them; a socket or a device that opens not.
+            Err(Errno::LOOP | Errno::NXIO | Errno::OPNOTSUPP) => return Ok(None),
+            fd => fd?,
+        };
+        let file = fs::File::from(fd);
+        let metadata = file.metadata()?;
+        Ok::<_, io::Error>(metadata.is_file().then_some((file, metadata)))
+    })
+    .await
+    .map_err(VfsError::task_failed)?
+    .map_err(|err| VfsError::local(err, path))?;
+    let Some((file, metadata)) = opened else {
+        return Err(VfsError::Changed(path.display().to_string()));
+    };
+    Ok(LocalReader {
+        file: tokio::fs::File::from_std(file),
+        path: path.to_path_buf(),
+        left: u64::MAX,
+        metadata: convert(&metadata),
+    })
 }
 
 /// Renames `from` to `to` unless something has that name, in one step where the file system
@@ -642,6 +660,24 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn opens_only_regular_files_by_path_following_links() {
+        let root = fixture::special_files();
+        let path = |name: &str| root.path().join(name);
+        fs::create_dir(path("sub")).unwrap();
+        fs::write(path("file"), "file").unwrap();
+        std::os::unix::fs::symlink("file", path("link")).unwrap();
+        // `null` is a link to /dev/null; the FIFO opens without waiting for a writer.
+        for name in ["null", "socket", "sub", "fifo"] {
+            let err = LocalFs.open_regular_file(&path(name)).await.unwrap_err();
+            assert_matches!(err, VfsError::Changed(..), "{name}");
+        }
+        let mut reader = LocalFs.open_regular_file(&path("link")).await.unwrap();
+        assert_eq!(reader.read().await.unwrap().as_deref(), Some(&b"file"[..]));
+        let missing = LocalFs.open_regular_file(&path("missing")).await;
+        assert_matches!(missing, Err(VfsError::NotFound(..)));
     }
 
     #[tokio::test]

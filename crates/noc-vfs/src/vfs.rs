@@ -155,6 +155,14 @@ pub trait Vfs: Send + Sync {
         path: &Self::Path,
     ) -> impl Future<Output = Result<Self::Reader, VfsError>> + Send;
 
+    /// Opens the file at `path` for reading, following symlinks, as a job that found a regular
+    /// file there does: [`VfsError::Changed`] if it is no regular file now, and a FIFO there
+    /// opens without waiting for a writer. Over SFTP it is opened as [`Vfs::open_file`] does.
+    fn open_regular_file(
+        &self,
+        path: &Self::Path,
+    ) -> impl Future<Output = Result<Self::Reader, VfsError>> + Send;
+
     /// Gives `dir`, the directory opened at `path`, the permission bits (the lower twelve of
     /// `permissions`) and the modification time, where given, as
     /// [`FileWriter::set_attributes`](crate::FileWriter::set_attributes) does a file: locally

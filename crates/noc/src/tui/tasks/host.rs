@@ -218,6 +218,10 @@ impl Vfs for Rejoin {
         self.fs().await?.open_file_in(dir, path).await
     }
 
+    async fn open_regular_file(&self, path: &RemotePath) -> Result<SftpReader, VfsError> {
+        self.fs().await?.open_regular_file(path).await
+    }
+
     async fn set_dir_attributes(
         &self,
         dir: &RemotePath,

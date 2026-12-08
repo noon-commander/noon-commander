@@ -901,11 +901,7 @@ async fn unreadable_and_special_files_fail_alone() {
         // Root reads it anyway.
         return;
     }
-    let status = std::process::Command::new("mkfifo")
-        .arg(src.join("fifo"))
-        .status()
-        .unwrap();
-    assert!(status.success());
+    testing::mkfifo(&src.join("fifo"));
     fs::write(src.join("ok"), "ok").unwrap();
     let dst = root.path().join("dst");
     let answers = [Decision::Skip, Decision::Skip];
@@ -1248,26 +1244,33 @@ async fn a_move_reads_and_removes_in_the_directory_it_opened_whatever_takes_its_
 }
 
 #[tokio::test]
-async fn a_copy_takes_no_file_a_symlink_took_the_place_of() {
-    let root = tempfile::tempdir().unwrap();
-    let path = |name: &str| root.path().join(name);
-    fs::create_dir(path("dst")).unwrap();
-    fs::write(path("file"), "file").unwrap();
-    fs::write(path("secret"), "secret").unwrap();
-    // As it is about to be read, `file` is a link to `secret`.
-    let from = testing::Racing::default();
-    let (file, secret) = (path("file"), path("secret"));
-    *from.before_open_file.lock().unwrap() = Some(Box::new(move || {
-        fs::remove_file(&file).unwrap();
-        symlink(secret, file).unwrap();
-    }));
-    let sources = vec![path("file")];
-    let to = (&LocalFs, path("dst"));
-    let (outcome, seen) = run((&from, sources), to, BOTH, &[Decision::Skip], false).await;
-    assert!(!outcome.aborted);
-    assert_eq!(seen.failed, [report(&path("file"))]);
-    assert_eq!(seen.steps, [Step::Read]);
-    assert!(!path("dst/file").exists());
+async fn a_copy_takes_no_file_a_symlink_or_a_fifo_took_the_place_of() {
+    for fifo in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let path = |name: &str| root.path().join(name);
+        fs::create_dir(path("dst")).unwrap();
+        fs::write(path("file"), "file").unwrap();
+        fs::write(path("secret"), "secret").unwrap();
+        // As it is about to be read, `file` is a link to `secret`, or a FIFO, whose open would
+        // wait for a writer.
+        let from = testing::Racing::default();
+        let (file, secret) = (path("file"), path("secret"));
+        *from.before_open_file.lock().unwrap() = Some(Box::new(move || {
+            fs::remove_file(&file).unwrap();
+            if fifo {
+                testing::mkfifo(&file);
+            } else {
+                symlink(secret, file).unwrap();
+            }
+        }));
+        let sources = vec![path("file")];
+        let to = (&LocalFs, path("dst"));
+        let (outcome, seen) = run((&from, sources), to, BOTH, &[Decision::Skip], false).await;
+        assert!(!outcome.aborted);
+        assert_eq!(seen.failed, [report(&path("file"))], "{fifo}");
+        assert_eq!(seen.steps, [Step::Read]);
+        assert!(!path("dst/file").exists());
+    }
 }
 
 #[tokio::test]
@@ -1602,6 +1605,13 @@ impl Vfs for OtherDevice {
             stall: self.stall.clone(),
         })
     }
+    async fn open_regular_file(&self, path: &PathBuf) -> Result<Self::Reader, VfsError> {
+        Ok(Remote {
+            reader: LocalFs.open_regular_file(path).await?,
+            read: false,
+            stall: self.stall.clone(),
+        })
+    }
     async fn set_dir_attributes(
         &self,
         dir: &LocalDir,
@@ -1763,6 +1773,9 @@ impl Vfs for Lost {
     }
     async fn open_file_in(&self, dir: &LocalDir, path: &PathBuf) -> Result<Self::Reader, VfsError> {
         LocalFs.open_file_in(dir, path).await
+    }
+    async fn open_regular_file(&self, path: &PathBuf) -> Result<Self::Reader, VfsError> {
+        LocalFs.open_regular_file(path).await
     }
     async fn set_dir_attributes(
         &self,

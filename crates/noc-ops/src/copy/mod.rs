@@ -1279,7 +1279,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             return Ok(None);
         }
         let opened = match within {
-            None => from.open_file(&item.source).await,
+            None => from.open_regular_file(&item.source).await,
             Some(Held::Open(dir)) => from.open_file_in(dir, &item.source).await,
             Some(Held::Gone | Held::Kept) => Err(VfsError::NotFound(item.source.display(), None)),
         };

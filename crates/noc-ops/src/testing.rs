@@ -88,6 +88,10 @@ impl Vfs for Racing {
         run_once(&self.after_open_file_in);
         opened
     }
+    async fn open_regular_file(&self, path: &PathBuf) -> Result<LocalReader, VfsError> {
+        run_once(&self.before_open_file);
+        LocalFs.open_regular_file(path).await
+    }
     async fn set_dir_attributes(
         &self,
         dir: &LocalDir,
@@ -127,7 +131,6 @@ impl Vfs for Racing {
         offset: u64,
         length: u64,
     ) -> Result<LocalReader, VfsError> {
-        run_once(&self.before_open_file);
         LocalFs.open_file_range(path, offset, length).await
     }
     async fn create_file(&self, path: &PathBuf, replace: bool) -> Result<LocalWriter, VfsError> {
@@ -203,6 +206,9 @@ impl Vfs for NoReplace {
     async fn open_file_in(&self, dir: &LocalDir, path: &PathBuf) -> Result<LocalReader, VfsError> {
         LocalFs.open_file_in(dir, path).await
     }
+    async fn open_regular_file(&self, path: &PathBuf) -> Result<LocalReader, VfsError> {
+        LocalFs.open_regular_file(path).await
+    }
     async fn set_dir_attributes(
         &self,
         dir: &LocalDir,
@@ -260,6 +266,15 @@ impl Vfs for NoReplace {
     async fn create_file(&self, path: &PathBuf, replace: bool) -> Result<LocalWriter, VfsError> {
         LocalFs.create_file(path, replace).await
     }
+}
+
+/// Makes a FIFO at `path`.
+pub(crate) fn mkfifo(path: &Path) {
+    let status = std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(status.success(), "mkfifo: {status}");
 }
 
 /// A local `sftp-server` that starts in `dir`, if there is one, and a session with it. The

@@ -223,7 +223,9 @@ impl<'r, L> Checksum<'r, L> {
 
     /// Hashes `files`, in the order they were found, reporting as it starts each and after each
     /// chunk. When reading one fails it asks the reporter what to do; a retry hashes the file
-    /// from its start, with no report before it opens it again, as a copy does.
+    /// from its start, with no report before it opens it again, as a copy does. One that is no
+    /// regular file by then fails with [`VfsError::Changed`], a FIFO without waiting for a
+    /// writer, except over SFTP.
     pub async fn hash<V: Vfs>(&mut self, side: &Endpoint<'_, V, L>, files: Files<V::Path>) {
         if !self.outcome.aborted && self.hash_files(side, files).await.is_err() {
             self.outcome.aborted = true;
@@ -411,7 +413,8 @@ impl<'r, L> Checksum<'r, L> {
         file: &File<V::Path>,
     ) -> Result<(u64, Vec<u8>), Stop> {
         let path = &file.path;
-        let mut reader = side.vfs.open_file(path).await.map_err(Stop::Failed)?;
+        let opened = side.vfs.open_regular_file(path).await;
+        let mut reader = opened.map_err(Stop::Failed)?;
         let mut running = Running::Ready(Box::new(Hasher::new(self.algorithm)));
         let mut batch = Vec::new();
         let mut bytes = 0;
@@ -500,7 +503,6 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::{PermissionsExt as _, symlink};
     use std::path::{Path, PathBuf};
-    use std::process::Command;
 
     use noc_vfs::{LocalFs, RemotePath};
     use tokio::sync::mpsc;
@@ -620,11 +622,7 @@ mod tests {
         symlink("a/x", dir.join("link-file")).unwrap();
         symlink("a", dir.join("link-dir")).unwrap();
         symlink("missing", dir.join("dangling")).unwrap();
-        let status = Command::new("mkfifo")
-            .arg(dir.join("fifo"))
-            .status()
-            .unwrap();
-        assert!(status.success());
+        testing::mkfifo(&dir.join("fifo"));
         fs::write(root.join("file"), "abc").unwrap();
         dir
     }
@@ -1024,6 +1022,42 @@ mod tests {
         // As `z` starts, then once it is read.
         let end = &bytes[bytes.len() - 2..];
         assert_eq!(end, [(600_005, 600_008), (600_008, 600_008)]);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_is_no_regular_file_by_its_turn_is_a_failure() {
+        // After the scan, a FIFO, whose open would wait for a writer, and a link to a device
+        // that never ends take the names of two files.
+        let root = tempfile::tempdir().unwrap();
+        let paths = ["fifo", "zero", "z"].map(|name| root.path().join(name));
+        for path in &paths {
+            fs::write(path, "file").unwrap();
+        }
+        let (events, incoming) = mpsc::unbounded_channel();
+        let mut reporter = Reporter::new(events, CancellationToken::new());
+        let job = async {
+            let side = Endpoint {
+                vfs: &LocalFs,
+                report: &report::<PathBuf>,
+            };
+            let mut job = Checksum::new(Algorithm::Sha256, &mut reporter);
+            let files = job.scan(&side, paths.to_vec()).await;
+            fs::remove_file(&paths[0]).unwrap();
+            testing::mkfifo(&paths[0]);
+            fs::remove_file(&paths[1]).unwrap();
+            symlink("/dev/zero", &paths[1]).unwrap();
+            job.hash(&side, files).await;
+            let result = job.finish();
+            drop(reporter);
+            result
+        };
+        let answers = [Decision::Skip, Decision::Skip];
+        let ((outcome, sums), seen) = tokio::join!(job, listen(incoming, &answers));
+        assert_eq!(seen.failed, [report(&paths[0]), report(&paths[1])]);
+        assert_eq!(seen.steps, [Step::Read, Step::Read]);
+        assert_eq!((outcome.done, outcome.skipped), (1, 2));
+        let hashed: Vec<bool> = sums.iter().map(|sum| sum.digest.is_some()).collect();
+        assert_eq!(hashed, [false, false, true]);
     }
 
     #[tokio::test]

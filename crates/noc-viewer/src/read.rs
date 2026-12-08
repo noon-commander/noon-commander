@@ -330,6 +330,9 @@ mod tests {
         ) -> Result<LocalReader, VfsError> {
             LocalFs.open_file_in(dir, path).await
         }
+        async fn open_regular_file(&self, path: &PathBuf) -> Result<LocalReader, VfsError> {
+            LocalFs.open_regular_file(path).await
+        }
         async fn set_dir_attributes(
             &self,
             dir: &LocalDir,

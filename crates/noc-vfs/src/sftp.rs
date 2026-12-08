@@ -475,6 +475,12 @@ impl Vfs for SftpFs {
         self.open_file(path).await
     }
 
+    async fn open_regular_file(&self, path: &RemotePath) -> Result<SftpReader, VfsError> {
+        // shortcut: OpenSSH's server opens a FIFO that took the name with a blocking open(2), and
+        // serves nothing else until a writer comes; look at the name first if that matters.
+        self.open_file(path).await
+    }
+
     async fn set_dir_attributes(
         &self,
         _dir: &RemotePath,

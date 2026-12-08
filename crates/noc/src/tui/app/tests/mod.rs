@@ -559,6 +559,46 @@ const TEXT: Sniffed = Sniffed {
     size: Some(12),
 };
 
+/// How the file that F4 edits was before the editor changed it: as `file("notes", 12)` is.
+fn before_edit() -> Stamp {
+    let metadata = file("notes", 12).metadata;
+    Stamp {
+        size: metadata.size,
+        modified: metadata.modified,
+    }
+}
+
+/// The job `id` finds the file on the host that the edited `copy` goes back over as `there`
+/// says, and asks about it. The answer comes on what it returns.
+fn back_over(app: &mut App, id: u64, copy: &Path, there: Metadata) -> oneshot::Receiver<Conflict> {
+    back_to(app, id, copy, "/home/deploy/notes", there)
+}
+
+/// As [`back_over`], where the copy goes to `path` on the host.
+fn back_to(
+    app: &mut App,
+    id: u64,
+    copy: &Path,
+    path: &str,
+    there: Metadata,
+) -> oneshot::Receiver<Conflict> {
+    let (reply, answer) = oneshot::channel();
+    let taken = TakenName {
+        source: Location::Local(copy.to_path_buf()),
+        target: remote("web", path),
+        source_metadata: file("notes", 20).metadata,
+        target_metadata: there,
+        free: b"notes_2".to_vec(),
+        reply,
+    };
+    let event = JobEvent::Exists {
+        at: Instant::now(),
+        taken: Box::new(taken),
+    };
+    app.job_event(id, event);
+    answer
+}
+
 /// Presses F4 and answers the look at the file it is to edit: [`TEXT`]. What F4 does then.
 fn f4(app: &mut App) -> Vec<Effect> {
     let effects = app.handle(action(Action::Edit));

@@ -627,7 +627,7 @@ fn e_and_f4_in_the_viewer_edit_its_file_at_the_line_on_top_which_it_reads_again(
     );
     assert_eq!(app.context(), Context::Viewer, "it stays");
     // A file the editor changed is read again, from its start up to the line on top.
-    let effects = app.edited(Ok(true));
+    let effects = app.edited(Ok(Some(before_edit())));
     let reads: Vec<u64> = effects
         .iter()
         .filter_map(|effect| match effect {
@@ -649,7 +649,7 @@ fn e_and_f4_in_the_viewer_edit_its_file_at_the_line_on_top_which_it_reads_again(
     // One it did not change is not.
     keys(&mut app, &["f4"]);
     assert!(app.take_edit().is_some());
-    let effects = app.edited(Ok(false));
+    let effects = app.edited(Ok(None));
     assert!(
         !effects
             .iter()
@@ -739,13 +739,40 @@ fn a_remote_file_edited_from_the_viewer_is_read_again_once_it_went_back() {
     let (id, ..) = copy_job(keys(&mut app, &["e"]));
     app.job_event(id, JobEvent::Finished { complete: true });
     app.take_edit().unwrap();
-    let (id, ..) = copy_job(app.edited(Ok(true)));
+    let (id, ..) = copy_job(app.edited(Ok(Some(before_edit()))));
     let effects = app.job_event(id, JobEvent::Finished { complete: true });
     let read = effects.iter().any(|effect| {
         matches!(effect, Effect::Read(ReadRequest { location, want, .. })
             if *location == remote("web", "/home/deploy/notes") && want.offset == 0)
     });
     assert!(read, "{effects:?}");
+}
+
+#[test]
+fn a_remote_file_kept_by_cancel_is_read_again_as_the_host_has_it() {
+    let (mut app, _) = on_a_host();
+    let Effect::Read(ReadRequest { id, .. }) = one(app.handle(action(Action::View))) else {
+        panic!("expected a read");
+    };
+    app.read(id, Ok(whole(forty_lines())));
+    let (id, ..) = copy_job(keys(&mut app, &["e"]));
+    app.job_event(id, JobEvent::Finished { complete: true });
+    let copy = app.take_edit().unwrap();
+    let (id, ..) = copy_job(app.edited(Ok(Some(before_edit()))));
+    let _answer = back_over(&mut app, id, &copy, file("notes", 40).metadata);
+    let effects = app.handle(action(Action::Confirm));
+    let read = effects.iter().any(|effect| {
+        matches!(effect, Effect::Read(ReadRequest { location, want, .. })
+            if *location == remote("web", "/home/deploy/notes") && want.offset == 0)
+    });
+    assert!(read, "{effects:?}");
+    assert_eq!(
+        app.context(),
+        Context::Dialog,
+        "the job's window, until it ends"
+    );
+    app.job_event(id, JobEvent::Finished { complete: false });
+    assert_eq!(app.context(), Context::Viewer);
 }
 
 #[test]

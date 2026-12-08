@@ -1,6 +1,7 @@
 //! Copying and moving, and the questions they ask.
 
 use std::os::unix::ffi::OsStrExt as _;
+use std::path::Path;
 use std::time::SystemTime;
 
 use noc_ops::{Choice, Conflict, CopyOptions, Resolution, Rest};
@@ -10,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::i18n::fl;
 use crate::tui::cells::{self};
-use crate::tui::dialog::{Button, Dialog, DialogEvent, Problem};
+use crate::tui::dialog::{Button, Dialog, DialogEvent, Problem, Text};
 use crate::tui::label::{self};
 use crate::tui::panel::{self, child, location_text, stem_chars};
 use crate::tui::tabs::PanelId;
@@ -19,8 +20,8 @@ use crate::tui::transfer::{self, Sources};
 use crate::tui::window::Tone;
 
 use super::{
-    Again, Answer, App, Change, CopyRequest, Effect, Job, JobKind, Open, Purpose, Way, file_name,
-    files_and_dirs, within,
+    Again, Answer, App, Change, CopyRequest, Effect, Job, JobKind, Open, Purpose, Then, Way,
+    file_name, files_and_dirs, within,
 };
 
 impl App {
@@ -258,6 +259,41 @@ impl App {
         });
     }
 
+    /// Asks what to do about `asked`, the file on a host that `copy`, the edited copy of it, is
+    /// to replace in the job `id`, as that file changed while it was edited: Overwrite, Rename…
+    /// to put the copy beside it, or Cancel, the default, which leaves the copy where it is, as
+    /// the question says. Its lines view the copy and the file there.
+    pub(super) fn ask_changed(&mut self, id: u64, asked: TakenName, copy: &Path) {
+        let source = &asked.source_metadata;
+        let edited = self.file_text(source.size, source.modified);
+        let there = &asked.target_metadata;
+        let there = self.file_text(there.size, there.modified);
+        let message = [location_text(&asked.target), fl!("edit-changed")].join("\n");
+        let buttons = vec![Button::Overwrite, Button::Rename, Button::Cancel];
+        let copy = cells::sanitize(copy.as_os_str().as_bytes());
+        let dialog = Dialog::question(&fl!("edit-ask-title"), &message, buttons, 2, Tone::Warning)
+            .with_line()
+            .with_item(&fl!("edit-changed-edited"), &edited)
+            .with_item(&fl!("edit-changed-host"), &there)
+            .with_line()
+            .with_text(Text::Line(fl!("edit-changed-kept")))
+            .with_text(Text::Wrap(copy))
+            .with_focus_on_default();
+        let answer = Answer::Job {
+            job: id,
+            source: asked.source,
+            reply: asked.reply,
+        };
+        self.dialogs.push_back(Open {
+            dialog,
+            purpose: Purpose::Conflict {
+                answer,
+                target: asked.target,
+                free: asked.free,
+            },
+        });
+    }
+
     /// Asks what to do about `taken`, the file at `target`, where a rename or a save, as
     /// `answer` says, was to put a file of `new`, its size and time: the question of a job about
     /// a taken name, for one file, with Overwrite, Rename…, and Cancel, the default.
@@ -370,7 +406,9 @@ impl App {
 
     /// Does what the question about the taken name `target`, `dialog`, was for, once `event`
     /// closed it: a job hears the answer; a rename or a save goes over the file there after
-    /// Overwrite, and does nothing after Cancel.
+    /// Overwrite, and does nothing after Cancel. An edited copy that does not go over the file
+    /// it came from stays where the question said, and the viewer on that file reads what is
+    /// there now.
     pub(super) fn conflict_answered(
         &mut self,
         answer: Answer,
@@ -382,7 +420,22 @@ impl App {
         match answer {
             Answer::Job { job, reply, .. } => {
                 self.answered(job);
-                let _ = reply.send(conflict_of(event, dialog));
+                let conflict = conflict_of(event, dialog);
+                let abort = conflict.this == Choice::Abort;
+                let _ = reply.send(conflict);
+                let kept = self
+                    .jobs
+                    .iter_mut()
+                    .find(|found| found.id == job)
+                    .and_then(|found| {
+                        found.then.take_if(|then| {
+                            abort
+                                && matches!(then, Then::Discard { remote, .. } if *remote == target)
+                        })
+                    });
+                if let Some(Then::Discard { remote, .. }) = kept {
+                    return self.reread(&remote);
+                }
             }
             Answer::Rename { panel, from } if overwrite => {
                 return self.rename_entry(panel, from, target, true);

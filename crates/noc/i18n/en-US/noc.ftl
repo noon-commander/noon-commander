@@ -1570,6 +1570,15 @@ edit-ask-large = "{ $name }" is { $size }: an editor may take long to open it. E
 edit-ask-binary-large = "{ $name }" looks like a binary file, and is { $size }: an editor may damage it as it saves it. Edit it anyway?
 # On a line of its own under the question, for a file on a host, which is copied here first.
 edit-ask-remote = It is copied from { $host } first.
+# Asked, under edit-ask-title, before the edited copy of a file on a host goes over that file,
+# which changed on the host while it was edited: under the path of the file there. Then, each on
+# a line that views its file, the edited copy and the file there, with their sizes and times as
+# copy-exists-file writes them; then where the copy stays, the path on the next line. Buttons:
+# Overwrite, Rename… (puts the copy beside it), and Cancel, the default.
+edit-changed = It changed while it was edited.
+edit-changed-edited = &Edited
+edit-changed-host = On the &host
+edit-changed-kept = Cancel keeps the changes in
 
 ## Opening externally, g x (src/tui). Prefix: open-. The program the desktop has for the file:
 ## open on macOS, xdg-open on Linux.

@@ -509,7 +509,7 @@ impl App {
                 self.change(change);
                 Vec::new()
             }
-            (Way::Again(Again::Edit(editing)), _) => self.finish_edit(editing, false),
+            (Way::Again(Again::Edit(editing)), _) => self.finish_edit(editing, None),
             _ => Vec::new(),
         }
     }
@@ -560,7 +560,12 @@ impl App {
                 self.editing = Some(editing);
                 Vec::new()
             }
-            Again::SendBack { copy, remote, dir } => self.send_back(copy, remote, dir),
+            Again::SendBack {
+                copy,
+                remote,
+                dir,
+                was,
+            } => self.send_back(copy, remote, dir, was),
             Again::Run(run) => {
                 self.handover = Some(Handover::Run(run));
                 Vec::new()

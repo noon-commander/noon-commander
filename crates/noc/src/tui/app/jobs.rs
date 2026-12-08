@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use noc_ops::{Decision, Resolution, Step};
+use noc_ops::{Choice, Conflict, Decision, Resolution, Step};
 use noc_vfs::{FileKind, Location};
 use tokio_util::sync::CancellationToken;
 
@@ -17,6 +17,7 @@ use crate::tui::progress::Found;
 use crate::tui::tasks::{HostHandle, HostLink, JobEvent, Relink};
 use crate::tui::window::Tone;
 
+use super::editing::as_it_came;
 use super::{
     Again, App, Effect, Handover, Host, Job, JobKind, Open, Purpose, Shown, Sight, Then, Way,
     below, files_and_dirs, within,
@@ -357,10 +358,24 @@ impl App {
                         .working(location_text(&current), target, counts, at);
                 }
             }
-            JobEvent::Exists { at, taken } => {
-                job.view.ask(at);
-                self.ask_conflict(id, *taken);
-            }
+            JobEvent::Exists { at, taken } => match &job.then {
+                // The edited copy goes over the file it came from, unless that changed meanwhile;
+                // another name, as one Rename… gave it, is asked about as any.
+                Some(Then::Discard { was, remote, .. })
+                    if taken.target == *remote && as_it_came(*was, &taken.target_metadata) =>
+                {
+                    let _ = taken.reply.send(Conflict::once(Choice::Overwrite));
+                }
+                Some(Then::Discard { copy, remote, .. }) if taken.target == *remote => {
+                    let copy = copy.clone();
+                    job.view.ask(at);
+                    self.ask_changed(id, *taken, &copy);
+                }
+                _ => {
+                    job.view.ask(at);
+                    self.ask_conflict(id, *taken);
+                }
+            },
             JobEvent::Placed { source, target } => {
                 if let Some((_, placed)) = job.followed.iter_mut().find(|(at, _)| *at == source) {
                     *placed = Some(target);
@@ -535,9 +550,17 @@ impl App {
                 effects.extend(self.reread(&remote));
                 effects
             }
-            (Then::Discard { copy, remote, dir }, false) => {
+            (
+                Then::Discard {
+                    copy,
+                    remote,
+                    dir,
+                    was,
+                },
+                false,
+            ) => {
                 let why = fl!("edit-kept-stopped");
-                self.keep_edit(copy, remote, dir, &why);
+                self.keep_edit(copy, remote, dir, was, &why);
                 Vec::new()
             }
         }

@@ -2,9 +2,11 @@
 
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use noc_ops::CopyOptions;
-use noc_vfs::Location;
+use noc_vfs::{Location, Metadata};
+use noc_viewer::Stamp;
 use tokio_util::sync::CancellationToken;
 
 use crate::i18n::fl;
@@ -217,9 +219,9 @@ impl App {
         self.show_problem(&Problem::new(fl!("open-error"), reason).at(path));
     }
 
-    /// Takes the end of the editor: whether the file changed, or why it could not run. A
-    /// changed copy of a remote file goes back.
-    pub(crate) fn edited(&mut self, result: Result<bool, Reason>) -> Vec<Effect> {
+    /// Takes the end of the editor: how the file was before, if it changed, or why the editor
+    /// could not run. A changed copy of a remote file goes back.
+    pub(crate) fn edited(&mut self, result: Result<Option<Stamp>, Reason>) -> Vec<Effect> {
         let Some(editing) = self.editing.take() else {
             return Vec::new();
         };
@@ -238,32 +240,34 @@ impl App {
     }
 
     /// Ends the edit of `editing`: panels on a local file's directory read it again, and so
-    /// does the viewer on the file if it `changed`; the copy of a remote file goes back if it
-    /// `changed`, and goes away if not.
-    pub(super) fn finish_edit(&mut self, editing: Editing, changed: bool) -> Vec<Effect> {
+    /// does the viewer on the file if it `changed`, which says how it was before; the copy of a
+    /// remote file goes back if it changed, and goes away if not.
+    pub(super) fn finish_edit(&mut self, editing: Editing, changed: Option<Stamp>) -> Vec<Effect> {
         let Some(remote) = editing.remote else {
             let mut effects = self.reload(&editing.dir);
-            if changed {
+            if changed.is_some() {
                 effects.extend(self.reread(&Location::Local(editing.file)));
             }
             return effects;
         };
-        if !changed {
+        let Some(was) = changed else {
             return vec![Effect::Discard(editing.file)];
-        }
-        self.send_back(editing.file, remote, editing.dir)
+        };
+        self.send_back(editing.file, remote, editing.dir, was)
     }
 
     /// Copies `copy`, the edited copy of `remote`, back over it, and removes it then; panels on
-    /// `dir` read it again.
+    /// `dir` read it again. A `remote` that is no longer as the copy `was` before the editor
+    /// is asked about first ([`App::ask_changed`]).
     pub(super) fn send_back(
         &mut self,
         copy: PathBuf,
         remote: Location,
         dir: Location,
+        was: Stamp,
     ) -> Vec<Effect> {
         let Ok(Some(handle)) = self.link_for(&remote) else {
-            self.keep_edit(copy, remote, dir, &fl!("error-connection-closed"));
+            self.keep_edit(copy, remote, dir, was, &fl!("error-connection-closed"));
             return Vec::new();
         };
         self.last_job += 1;
@@ -273,6 +277,7 @@ impl App {
             copy: copy.clone(),
             remote: remote.clone(),
             dir: dir.clone(),
+            was,
         };
         let kind = JobKind::Transfer {
             kind: transfer::Kind::Copy,
@@ -291,7 +296,7 @@ impl App {
                 preserve: true,
                 atomic: self.copy_choices.atomic,
                 remove_sources: false,
-                overwrite: true,
+                overwrite: false,
             },
             make_dir: None,
             cancel,
@@ -299,15 +304,39 @@ impl App {
         })]
     }
 
-    /// Says that `copy`, the edited copy of `remote`, could not go back, `why`, and where it
-    /// stays; Retry sends it again.
-    pub(super) fn keep_edit(&mut self, copy: PathBuf, remote: Location, dir: Location, why: &str) {
+    /// Says that `copy`, the edited copy of `remote`, which `was` so before the editor, could
+    /// not go back, `why`, and where it stays; Retry sends it again.
+    pub(super) fn keep_edit(
+        &mut self,
+        copy: PathBuf,
+        remote: Location,
+        dir: Location,
+        was: Stamp,
+        why: &str,
+    ) {
         let shown = cells::sanitize(copy.as_os_str().as_bytes());
         let reason = [why.to_owned(), fl!("edit-kept-copy", copy = shown)].join("\n");
         let problem = Problem::new(fl!("edit-kept"), reason).at(location_text(&remote));
-        let again = Again::SendBack { copy, remote, dir };
+        let again = Again::SendBack {
+            copy,
+            remote,
+            dir,
+            was,
+        };
         self.show_problem_way(&problem, Way::Again(again));
     }
+}
+
+/// Whether `there`, the file on a host that the edited copy is to replace, is as the copy `was`
+/// before the editor, as it came: of its size and time, to the second, as SFTP keeps it. What a
+/// side does not tell is not as it was.
+pub(super) fn as_it_came(was: Stamp, there: &Metadata) -> bool {
+    let seconds = |time: Option<SystemTime>| {
+        let since = time.and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok());
+        since.map(|since| since.as_secs())
+    };
+    let known = was.size.is_some() && was.modified.is_some();
+    known && was.size == there.size && seconds(was.modified) == seconds(there.modified)
 }
 
 /// Where F4 copies the file `name` of `host` for job `id`: `edit-PID-N-host/name` in

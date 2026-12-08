@@ -1,6 +1,6 @@
 # 0060. The question about a taken name
 
-- Status: Accepted; amended by [ADR 0063](0063-errors-in-parts-and-the-order-of-buttons.md)
+- Status: Accepted; amended by [ADR 0063](0063-errors-in-parts-and-the-order-of-buttons.md) and [ADR 0142](0142-an-edited-copy-asks-before-it-replaces-a-file-changed-meanwhile.md)
 - Date: 2026-10-31
 
 ## Context

@@ -12,7 +12,7 @@ use noc_config::{
 };
 use noc_ops::{Algorithm, Conflict, CopyOptions, Resolution, Sum};
 use noc_vfs::{DirEntry, Location, RemotePath, Volume};
-use noc_viewer::{Command as ViewerCommand, Styles as ViewerStyles, Viewer, Want};
+use noc_viewer::{Command as ViewerCommand, Stamp, Styles as ViewerStyles, Viewer, Want};
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
 use tokio::sync::{oneshot, watch};
@@ -698,11 +698,13 @@ enum Again {
     ReadMore,
     /// F4 runs the editor again; Cancel ends the edit as if the file did not change.
     Edit(Editing),
-    /// The edited `copy` of `remote` goes back; `dir` is read again then.
+    /// The edited `copy` of `remote`, which was `was` before the editor, goes back; `dir` is
+    /// read again then.
     SendBack {
         copy: PathBuf,
         remote: Location,
         dir: Location,
+        was: Stamp,
     },
     /// `!` or `:` runs the command again.
     Run(Run),
@@ -905,11 +907,13 @@ enum Then {
     /// The copy for the editor is there: open it.
     Edit,
     /// The edited `copy` went back to `remote`, whose directory `dir` panels read again: remove
-    /// it.
+    /// it. It replaces `remote` without asking only while that is as the copy was before the
+    /// editor, `was`.
     Discard {
         copy: PathBuf,
         remote: Location,
         dir: Location,
+        was: Stamp,
     },
 }
 

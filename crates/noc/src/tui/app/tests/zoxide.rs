@@ -24,7 +24,7 @@ fn work_in_a_directory_counts_in_zoxide_once_a_visit() {
     app.handle(action(Action::Quit));
     let effects = f4(&mut app);
     assert_eq!(zoxide_adds(&effects), [] as [PathBuf; 0], "once a visit");
-    app.edited(Ok(false));
+    app.edited(Ok(None));
     // Reading the directory again is the same visit.
     let effects = app.handle(action(Action::Reload));
     answer(

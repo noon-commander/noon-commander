@@ -30,8 +30,7 @@ pub struct CopyOptions {
     pub atomic: bool,
     /// Remove each source once all of it is copied, which moves it.
     pub remove_sources: bool,
-    /// Replace what has a target's name without asking, as when a file goes back where it came
-    /// from.
+    /// Replace what has a target's name without asking.
     pub overwrite: bool,
 }
 

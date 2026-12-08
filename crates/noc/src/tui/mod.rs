@@ -70,6 +70,7 @@ use jiff::tz::TimeZone;
 use noc_locale::Formats;
 use noc_tools::ToolError;
 use noc_tools::editor::Editor;
+use noc_viewer::Stamp;
 use ratatui::Terminal;
 use ratatui::backend::{Backend as _, ClearType, CrosstermBackend};
 use ratatui::widgets::Clear;
@@ -611,13 +612,17 @@ fn start_app(
 
 /// Runs the editor on `file`, at `line` if there is one, with the terminal handed over, as a
 /// job that asks what next when Ctrl+z stops it, as a command of the command line does; and
-/// tells whether the file changed (its size or time), or why the editor could not run.
+/// tells how the file was before, if it changed (its size or time), or why the editor could
+/// not run.
 async fn edit(
     file: &Path,
     line: Option<u64>,
     (keymap, told): (&Keymap, &mut Told),
-) -> Result<bool, Reason> {
-    let stamp = |metadata: std::fs::Metadata| (metadata.len(), metadata.modified().ok());
+) -> Result<Option<Stamp>, Reason> {
+    let stamp = |metadata: std::fs::Metadata| Stamp {
+        size: Some(metadata.len()),
+        modified: metadata.modified().ok(),
+    };
     let before = tokio::fs::metadata(file)
         .await
         .map(stamp)
@@ -630,7 +635,7 @@ async fn edit(
         .await
         .map(stamp)
         .map_err(|error| describe::reason(&error))?;
-    Ok(before != after)
+    Ok((before != after).then_some(before))
 }
 
 /// Hands the terminal to the program of `handover`, takes it back, runs what the app does

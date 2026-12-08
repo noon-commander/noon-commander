@@ -1166,8 +1166,8 @@ impl Tasks {
     /// for the files being written, and writes `queued`, the [`Effect::WriteFile`]s that wait,
     /// a list for each file: each list once the write to its file has ended, one after
     /// another; those it did not start in time it names. The renames under way it waits for
-    /// too.
-    pub(crate) async fn finish_jobs(&mut self, mut queued: Vec<VecDeque<Effect>>) {
+    /// too. Returns whether all of it ended in time.
+    pub(crate) async fn finish_jobs(&mut self, mut queued: Vec<VecDeque<Effect>>) -> bool {
         let deadline = tokio::time::Instant::now() + SHUTDOWN_TIMEOUT;
         let (jobs, files, renaming) = (&mut self.jobs, &mut self.files, &mut self.renames);
         let (done, unsaved) = (&self.done, &*self.unsaved);
@@ -1207,6 +1207,7 @@ impl Tasks {
             tokio::time::timeout_at(deadline, renamed),
             tokio::time::timeout_at(deadline, written),
         );
+        let in_time = stopped.is_ok() && renamed.is_ok() && written.is_ok();
         if stopped.is_err() {
             tracing::warn!("some jobs did not stop in time");
             say(&fl!("quit-late-jobs"));
@@ -1225,13 +1226,15 @@ impl Tasks {
                 }
             }
         }
+        in_time
     }
 
     /// Waits a while for the host tasks, which the app has told to stop, to shut down, and for
     /// the changes of the state files sent so far to be made; then says which of those changes,
     /// and of the files written and renamed before, failed, from the reports in `done` that the
-    /// app did not take.
-    pub(crate) async fn shutdown(self, done: &mut mpsc::UnboundedReceiver<Done>) {
+    /// app did not take. Returns whether all of it was done: in time, and with no failure to
+    /// tell.
+    pub(crate) async fn shutdown(self, done: &mut mpsc::UnboundedReceiver<Done>) -> bool {
         let Self {
             mut hosts,
             config_saves,
@@ -1259,6 +1262,7 @@ impl Tasks {
             tokio::time::timeout_at(deadline, connections),
             tokio::time::timeout_at(deadline, saves),
         );
+        let mut done_all = connections.is_ok() && saves.is_ok();
         if connections.is_err() {
             tracing::warn!("some connections did not shut down in time");
             say(&fl!("quit-late-connections"));
@@ -1274,8 +1278,10 @@ impl Tasks {
             };
             if let Some(line) = unsaved(report) {
                 say(&line);
+                done_all = false;
             }
         }
+        done_all
     }
 }
 

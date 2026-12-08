@@ -55,6 +55,7 @@ mod zoom;
 use std::io::{self, IsTerminal as _};
 use std::path::{Path, PathBuf};
 use std::pin::{Pin, pin};
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -376,13 +377,14 @@ pub(crate) fn check_terminal() -> Result<()> {
 /// process gets SIGTERM, SIGHUP, or SIGINT; `log` is the file of the log, or why there is none,
 /// which it says first. In debug builds, `debug` holds back the results of background work,
 /// slows down windows, has them show their sizes, and puts a made-up host name and space of file
-/// systems in place of the real ones.
+/// systems in place of the real ones. The exit code is a failure where quitting said that
+/// something was not done.
 pub(crate) async fn run(
     context: Context,
     start: PathBuf,
     log: &Result<PathBuf, Failure>,
     #[cfg(debug_assertions)] debug: DebugOptions,
-) -> Result<()> {
+) -> Result<ExitCode> {
     // Raw mode turns Ctrl+c into a key, but these can still come from elsewhere, such as `kill`
     // or a closed terminal window; quitting through them restores the terminal.
     let mut told = Told::listen();
@@ -397,8 +399,8 @@ pub(crate) async fn run(
     // behind, and `main` does not wait for it.
     let modes = tokio::select! {
         modes = Modes::start(&restore) => modes?,
-        _ = told.came() => return Ok(()),
-        _ = interrupt.recv() => return Ok(()),
+        _ = told.came() => return Ok(ExitCode::SUCCESS),
+        _ = interrupt.recv() => return Ok(ExitCode::SUCCESS),
     };
     let mut asked = Asked {
         modes,
@@ -491,27 +493,33 @@ pub(crate) async fn run(
         }
         news |= !for_time;
     };
-    shut_down((terminal, restore, &mut asked), &mut app, tasks, &mut done).await;
-    result
+    let code = shut_down((terminal, restore, &mut asked), &mut app, tasks, &mut done).await;
+    result.map(|()| code)
 }
 
 /// Gives the terminal back first, so a slow shutdown does not look like a hang; then stops the
 /// jobs, which clean up, saves the files, those that wait for another too, and lets the renames
 /// end, before the connections go. The reports in `done` that the app did not take tell what
-/// could not be saved or renamed.
+/// could not be saved or renamed. The exit code is a failure if any of that was said, or that a
+/// wait ran out.
 async fn shut_down(
     (terminal, restore, asked): (Tty, Restore, &mut Asked),
     app: &mut App,
     mut tasks: Tasks,
     done: &mut mpsc::UnboundedReceiver<Done>,
-) {
+) -> ExitCode {
     let _ = asked.title.show(None);
     give_back(terminal);
     drop(restore);
     app.stop_jobs();
-    tasks.finish_jobs(app.waiting_saves()).await;
+    let in_time = tasks.finish_jobs(app.waiting_saves()).await;
     app.disconnect_all();
-    tasks.shutdown(done).await;
+    let done_all = tasks.shutdown(done).await;
+    if in_time && done_all {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }
 
 /// Puts the terminal in raw mode on the alternate screen, as `ratatui::try_init` does, for a

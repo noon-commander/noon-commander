@@ -739,7 +739,7 @@ async fn quitting_waits_for_every_change_of_a_state_file_sent() {
         Effect::Recent(RecentChange::Save(recent.clone())),
     ]);
     let started = tokio::time::Instant::now();
-    tasks.shutdown(&mut reports).await;
+    assert!(tasks.shutdown(&mut reports).await, "all of it done");
     assert!(
         reports.is_empty(),
         "the reports there after the waits are read"
@@ -773,9 +773,10 @@ async fn quitting_waits_for_a_file_being_saved_then_saves_those_that_waited_in_t
         host: None,
     };
     tasks.run(vec![save(b"1", false)]);
-    tasks
+    let in_time = tasks
         .finish_jobs(vec![VecDeque::from([save(b"2", true), save(b"3", false)])])
         .await;
+    assert!(in_time);
     assert_eq!(std::fs::read(root.join("SUMS")).unwrap(), b"2");
     let names: Vec<_> = (std::fs::read_dir(&root).unwrap())
         .map(|entry| entry.unwrap().file_name())
@@ -835,7 +836,7 @@ async fn quitting_waits_for_the_renames_under_way() {
         host: None,
     };
     tasks.run(vec![rename("a", "d"), rename("b", "c")]);
-    tasks.finish_jobs(Vec::new()).await;
+    assert!(tasks.finish_jobs(Vec::new()).await);
     assert_eq!(std::fs::read(root.join("d")).unwrap(), b"a");
     let taken = std::iter::from_fn(|| reports.try_recv().ok())
         .filter(|report| matches!(report, Done::Renamed { result: Err(_), .. }))
@@ -894,8 +895,9 @@ async fn quitting_saves_what_waited_for_a_file_while_a_save_to_another_hangs() {
         tokio::join!(finish, release)
     })
     .await;
-    assert!(
-        ended.is_ok(),
+    assert_matches!(
+        ended,
+        Ok((true, ())),
         "the save that waited held up by another file"
     );
     assert_eq!(std::fs::read(root.join("SUMS")).unwrap(), b"2");
@@ -909,6 +911,42 @@ async fn quitting_saves_what_waited_for_a_file_while_a_save_to_another_hangs() {
         }) if location == there,
         "the host gone"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn quitting_fails_where_a_wait_ran_out_or_a_save_failed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let (context, _runtime) = context_under(&root);
+    let (done, mut reports) = mpsc::unbounded_channel();
+    let mut tasks = Tasks::start(context, done.clone()).await;
+    // A host that never shares its session.
+    let (host, _requests) = HostHandle::channel();
+    let there = Location::Remote {
+        host: "web".to_owned(),
+        path: RemotePath::from("/srv/SUMS"),
+    };
+    let save = |bytes: &[u8]| Effect::WriteFile {
+        location: there.clone(),
+        bytes: bytes.to_vec(),
+        replace: true,
+        atomic: true,
+        host: Some(host.clone()),
+    };
+    tasks.run(vec![save(b"1")]);
+    let in_time = tasks.finish_jobs(vec![VecDeque::from([save(b"2")])]).await;
+    assert!(!in_time, "the save hangs");
+    let failed = Done::Written {
+        location: there.clone(),
+        result: Err(Refused::Failed("Disk full".to_owned().into())),
+    };
+    done.send(failed).unwrap();
+    let started = tokio::time::Instant::now();
+    assert!(
+        !tasks.shutdown(&mut reports).await,
+        "told of a save that failed"
+    );
+    assert!(started.elapsed() < SHUTDOWN_TIMEOUT, "not a wait run out");
 }
 
 #[tokio::test]

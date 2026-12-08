@@ -49,8 +49,7 @@ pub(crate) async fn run(cli: Cli) -> Result<ExitCode> {
             .await;
             // Ending the log waits for the last lines to reach the file.
             let _ = tokio::task::spawn_blocking(move || drop(log)).await;
-            ran?;
-            Ok(ExitCode::SUCCESS)
+            ran
         }
         Some(Command::Config(ConfigCommand::Init { force })) => config::init(&config_path, force),
         Some(Command::Config(ConfigCommand::Paths)) => Ok(config::paths(&paths, &config_path)),

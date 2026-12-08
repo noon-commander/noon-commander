@@ -6,7 +6,7 @@ use std::os::unix::ffi::{OsStrExt as _, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rustix::fs::{AtFlags, CWD, Mode, OFlags, RenameFlags};
 use rustix::io::Errno;
@@ -25,8 +25,8 @@ const CHUNK: usize = 256 * 1024;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LocalFs;
 
-/// A local directory open to remove what is in it, which stays the one opened whatever takes
-/// its path.
+/// A local directory open to read, remove, and set attributes in, which stays the one opened
+/// whatever takes its path.
 #[derive(Debug, Clone)]
 pub struct LocalDir(Arc<OwnedFd>);
 
@@ -37,7 +37,8 @@ pub struct LocalReader {
     path: PathBuf,
     /// Bytes of its range still to give.
     left: u64,
-    inode: (u64, u64),
+    /// What it was as it opened.
+    metadata: Metadata,
 }
 
 impl FileReader for LocalReader {
@@ -60,8 +61,8 @@ impl FileReader for LocalReader {
         Ok(Some(buffer))
     }
 
-    fn inode(&self) -> Option<(u64, u64)> {
-        Some(self.inode)
+    fn metadata(&self) -> Option<&Metadata> {
+        Some(&self.metadata)
     }
 }
 
@@ -87,8 +88,13 @@ impl FileWriter for LocalWriter {
         self.written
     }
 
-    fn settle(&mut self) -> impl Future<Output = Result<bool, VfsError>> + Send {
-        std::future::ready(Ok(false))
+    async fn settle(&mut self) -> Result<bool, VfsError> {
+        // The last write lands only now, and a full disk says so here, as writing.
+        self.file
+            .flush()
+            .await
+            .map_err(|err| VfsError::local(err, &self.path))?;
+        Ok(false)
     }
 
     async fn set_attributes(
@@ -215,29 +221,41 @@ impl Vfs for LocalFs {
         let (dir, target) = (Arc::clone(&dir.0), path.clone());
         let opened = tokio::task::spawn_blocking(move || {
             // Not to wait for a writer, should a FIFO have taken the name.
+            // shortcut: a file under a lease (NFS, SMB oplocks) fails with EAGAIN rather than wait
+            // for it, which the failure frees; try the same open again after a while, if needed.
             let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-            let file = fs::File::from(rustix::fs::openat(
-                &dir,
-                name_of(&target)?,
-                flags,
-                Mode::empty(),
-            )?);
+            let fd = match rustix::fs::openat(&dir, name_of(&target)?, flags, Mode::empty()) {
+                // A symlink, which O_NOFOLLOW refuses, or a socket or a device that opens not.
+                Err(Errno::LOOP | Errno::NXIO | Errno::OPNOTSUPP) => return Ok(None),
+                fd => fd?,
+            };
+            let file = fs::File::from(fd);
             let metadata = file.metadata()?;
-            Ok::<_, io::Error>((file, metadata))
+            Ok::<_, io::Error>(metadata.is_file().then_some((file, metadata)))
         })
         .await
         .map_err(VfsError::task_failed)?
         .map_err(|err| VfsError::local(err, path))?;
-        let (file, metadata) = opened;
-        if !metadata.is_file() {
+        let Some((file, metadata)) = opened else {
             return Err(VfsError::Changed(path.display().to_string()));
-        }
+        };
         Ok(LocalReader {
             file: tokio::fs::File::from_std(file),
             path: path.clone(),
             left: u64::MAX,
-            inode: (metadata.dev(), metadata.ino()),
+            metadata: convert(&metadata),
         })
+    }
+
+    async fn read_link_in(&self, dir: &LocalDir, path: &PathBuf) -> Result<Vec<u8>, VfsError> {
+        let (dir, target) = (Arc::clone(&dir.0), path.clone());
+        tokio::task::spawn_blocking(move || {
+            rustix::fs::readlinkat(&dir, name_of(&target)?, Vec::new())
+        })
+        .await
+        .map_err(VfsError::task_failed)?
+        .map(std::ffi::CString::into_bytes)
+        .map_err(|err| VfsError::local(err.into(), path))
     }
 
     async fn set_dir_attributes(
@@ -256,18 +274,18 @@ impl Vfs for LocalFs {
         .map_err(|err| VfsError::local(err, path))
     }
 
-    async fn inode_in(
+    async fn symlink_metadata_in(
         &self,
         dir: &LocalDir,
         path: &PathBuf,
-    ) -> Result<Option<(u64, u64)>, VfsError> {
+    ) -> Result<Metadata, VfsError> {
         let (dir, target) = (Arc::clone(&dir.0), path.clone());
         tokio::task::spawn_blocking(move || {
             rustix::fs::statat(&dir, name_of(&target)?, AtFlags::SYMLINK_NOFOLLOW)
         })
         .await
         .map_err(VfsError::task_failed)?
-        .map(|stat| Some(identity(&stat)))
+        .map(|stat| convert_stat(&stat))
         .map_err(|err| VfsError::local(err.into(), path))
     }
 
@@ -304,13 +322,6 @@ impl Vfs for LocalFs {
             .map_err(|err| VfsError::local(err, path))
     }
 
-    async fn set_permissions(&self, path: &PathBuf, mode: u32) -> Result<(), VfsError> {
-        let permissions = fs::Permissions::from_mode(mode & 0o7777);
-        tokio::fs::set_permissions(os_path(path), permissions)
-            .await
-            .map_err(|err| VfsError::local(err, path))
-    }
-
     async fn open_file_range(
         &self,
         path: &PathBuf,
@@ -321,12 +332,12 @@ impl Vfs for LocalFs {
         let opened = tokio::task::spawn_blocking(move || {
             let file = fs::File::open(target)?;
             let metadata = file.metadata()?;
-            Ok::<_, io::Error>((file, (metadata.dev(), metadata.ino())))
+            Ok::<_, io::Error>((file, convert(&metadata)))
         })
         .await
         .map_err(VfsError::task_failed)?
         .map_err(|err| VfsError::local(err, path))?;
-        let (file, inode) = opened;
+        let (file, metadata) = opened;
         let mut file = tokio::fs::File::from_std(file);
         if offset > 0 {
             file.seek(io::SeekFrom::Start(offset))
@@ -337,7 +348,7 @@ impl Vfs for LocalFs {
             file,
             path: path.clone(),
             left: length,
-            inode,
+            metadata,
         })
     }
 
@@ -358,20 +369,6 @@ impl Vfs for LocalFs {
             path: path.clone(),
             written: 0,
         })
-    }
-
-    async fn set_modified(&self, path: &PathBuf, time: SystemTime) -> Result<(), VfsError> {
-        let target = path.clone();
-        tokio::task::spawn_blocking(move || {
-            let times = fs::FileTimes::new()
-                .set_accessed(SystemTime::now())
-                .set_modified(time);
-            // By path: opening a FIFO to set its times would wait for a writer.
-            fs::set_times(os_path(&target), times)
-        })
-        .await
-        .map_err(VfsError::task_failed)?
-        .map_err(|err| VfsError::local(err, path))
     }
 }
 
@@ -410,16 +407,58 @@ fn set_attributes(
     Ok(())
 }
 
-/// The device and inode numbers of `stat`, as [`MetadataExt`] gives them.
-#[cfg(target_os = "macos")]
-fn identity(stat: &rustix::fs::Stat) -> (u64, u64) {
-    (i64::from(stat.st_dev).cast_unsigned(), stat.st_ino)
+/// Metadata of what `stat` tells, as [`convert`] has it of what std tells.
+fn convert_stat(stat: &rustix::fs::Stat) -> Metadata {
+    let (dev, mode, nanos) = raw_stat(stat);
+    let kind = match rustix::fs::FileType::from_raw_mode(stat.st_mode) {
+        rustix::fs::FileType::RegularFile => FileKind::File,
+        rustix::fs::FileType::Directory => FileKind::Dir,
+        rustix::fs::FileType::Symlink => FileKind::Symlink,
+        rustix::fs::FileType::Fifo => FileKind::Fifo,
+        rustix::fs::FileType::Socket => FileKind::Socket,
+        rustix::fs::FileType::CharacterDevice => FileKind::CharDevice,
+        rustix::fs::FileType::BlockDevice => FileKind::BlockDevice,
+        rustix::fs::FileType::Unknown => FileKind::Unknown,
+    };
+    Metadata {
+        kind,
+        size: Some(stat.st_size.cast_unsigned()),
+        permissions: Some(mode & 0o7777),
+        modified: time_of(stat.st_mtime, nanos),
+        uid: Some(stat.st_uid),
+        gid: Some(stat.st_gid),
+        inode: Some((dev, stat.st_ino)),
+    }
 }
 
-/// The device and inode numbers of `stat`, as [`MetadataExt`] gives them.
+/// The device number, the mode, and the nanoseconds of the modification time of `stat`, as
+/// std reads them.
+#[cfg(target_os = "macos")]
+fn raw_stat(stat: &rustix::fs::Stat) -> (u64, u32, i64) {
+    let dev = i64::from(stat.st_dev).cast_unsigned();
+    (dev, u32::from(stat.st_mode), stat.st_mtime_nsec)
+}
+
+/// The device number, the mode, and the nanoseconds of the modification time of `stat`, as
+/// std reads them.
 #[cfg(target_os = "linux")]
-fn identity(stat: &rustix::fs::Stat) -> (u64, u64) {
-    (stat.st_dev, stat.st_ino)
+fn raw_stat(stat: &rustix::fs::Stat) -> (u64, u32, i64) {
+    (stat.st_dev, stat.st_mode, stat.st_mtime_nsec.cast_signed())
+}
+
+/// The time `secs` and `nanos` after 1970, as std makes it of a `stat`; `None` where std has
+/// none either.
+fn time_of(secs: i64, nanos: i64) -> Option<SystemTime> {
+    let nanos = u64::try_from(nanos)
+        .ok()
+        .filter(|&nanos| nanos < 1_000_000_000)?;
+    let whole = Duration::from_secs(secs.unsigned_abs());
+    let start = if secs < 0 {
+        UNIX_EPOCH.checked_sub(whole)
+    } else {
+        UNIX_EPOCH.checked_add(whole)
+    };
+    start?.checked_add(Duration::from_nanos(nanos))
 }
 
 /// The name of the entry at `path` in the directory it is in.
@@ -590,19 +629,19 @@ mod tests {
             .unwrap();
         // `null` is a link to /dev/null, and a socket does not open; the FIFO opens without
         // waiting for a writer.
-        for name in ["null", "socket"] {
-            let err = LocalFs.open_file_in(&dir, &path(name)).await.unwrap_err();
-            assert_matches!(err, VfsError::Io(..), "{name}");
-        }
-        for name in ["sub", "fifo"] {
+        for name in ["null", "socket", "sub", "fifo"] {
             let err = LocalFs.open_file_in(&dir, &path(name)).await.unwrap_err();
             assert_matches!(err, VfsError::Changed(..), "{name}");
+            let there = LocalFs
+                .symlink_metadata_in(&dir, &path(name))
+                .await
+                .unwrap();
+            assert_eq!(
+                there,
+                convert(&fs::symlink_metadata(path(name)).unwrap()),
+                "{name}"
+            );
         }
-        let err = LocalFs.inode_in(&dir, &path("missing")).await.unwrap_err();
-        assert_matches!(err, VfsError::NotFound(..));
-        let link = fs::symlink_metadata(path("null")).unwrap();
-        let inode = LocalFs.inode_in(&dir, &path("null")).await.unwrap();
-        assert_eq!(inode, Some((link.dev(), link.ino())), "the link's own");
     }
 
     #[tokio::test]
@@ -730,12 +769,14 @@ mod tests {
         fixture::check_attributes(&LocalFs, dir.path(), |name| dir.path().join(name)).await;
 
         // The nanoseconds, and times before 1970.
-        let file = dir.path().join("file");
+        let file = dir.path().join("times");
         for time in [
             UNIX_EPOCH + std::time::Duration::new(1_600_000_000, 123_456_789),
             UNIX_EPOCH - std::time::Duration::from_millis(1_500),
         ] {
-            LocalFs.set_modified(&file, time).await.unwrap();
+            let mut writer = LocalFs.create_file(&file, true).await.unwrap();
+            writer.set_attributes(None, Some(time)).await.unwrap();
+            writer.finish().await.unwrap();
             assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), time);
         }
     }

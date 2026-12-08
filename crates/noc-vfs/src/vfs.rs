@@ -81,8 +81,9 @@ pub trait Vfs: Send + Sync {
     type Path: VfsPath;
     type Reader: FileReader;
     type Writer: FileWriter;
-    /// A directory open to remove what is in it: [`LocalDir`](crate::LocalDir), the directory
-    /// itself whatever takes its path later; over SFTP, which has no such handle, its path.
+    /// A directory open to read, remove, and set attributes in: [`LocalDir`](crate::LocalDir),
+    /// the directory itself whatever takes its path later; over SFTP, which has no such handle,
+    /// its path.
     type Dir: Clone + fmt::Debug + Send + Sync;
 
     /// Lists a directory without `.` and `..`, in no particular order.
@@ -127,9 +128,9 @@ pub trait Vfs: Send + Sync {
     /// Removes an empty directory.
     fn remove_dir(&self, path: &Self::Path) -> impl Future<Output = Result<(), VfsError>> + Send;
 
-    /// Opens the directory at `path` to remove what is in it, without following a symlink
-    /// there: the entry `path` names in `parent`, if given, which is the directory `path` is
-    /// in. Over SFTP the directory is looked at now, and what has its path later is used.
+    /// Opens the directory at `path`, without following a symlink there: the entry `path`
+    /// names in `parent`, if given, which is the directory `path` is in. Over SFTP the
+    /// directory is looked at now, and what has its path later is used.
     fn open_dir(
         &self,
         parent: Option<&Self::Dir>,
@@ -166,14 +167,21 @@ pub trait Vfs: Send + Sync {
         modified: Option<SystemTime>,
     ) -> impl Future<Output = Result<(), VfsError>> + Send;
 
-    /// The device and inode numbers of the entry `path` names in `dir`, the directory it is
-    /// in, without following a symlink, as [`Metadata::inode`] has them; `None` over SFTP,
-    /// which does not report them, without asking.
-    fn inode_in(
+    /// What the symlink that `path` names in `dir`, the directory it is in, points to, as
+    /// [`Vfs::read_link`] tells it. Over SFTP it is read by its path.
+    fn read_link_in(
         &self,
         dir: &Self::Dir,
         path: &Self::Path,
-    ) -> impl Future<Output = Result<Option<(u64, u64)>, VfsError>> + Send;
+    ) -> impl Future<Output = Result<Vec<u8>, VfsError>> + Send;
+
+    /// Metadata of the entry `path` names in `dir`, the directory it is in, without following
+    /// a symlink, as [`Vfs::symlink_metadata`] tells it. Over SFTP it is asked by its path.
+    fn symlink_metadata_in(
+        &self,
+        dir: &Self::Dir,
+        path: &Self::Path,
+    ) -> impl Future<Output = Result<Metadata, VfsError>> + Send;
 
     /// Renames `from` to `to` within this file system. If `replace`, an existing file at `to`
     /// is replaced where the backend can do that in one step: always locally, and over SFTP
@@ -201,13 +209,6 @@ pub trait Vfs: Send + Sync {
         &self,
         target: &[u8],
         path: &Self::Path,
-    ) -> impl Future<Output = Result<(), VfsError>> + Send;
-
-    /// Sets the permission bits (the lower twelve of `mode`) of `path`, following symlinks.
-    fn set_permissions(
-        &self,
-        path: &Self::Path,
-        mode: u32,
     ) -> impl Future<Output = Result<(), VfsError>> + Send;
 
     /// Opens the file at `path` for reading, following symlinks.
@@ -246,12 +247,4 @@ pub trait Vfs: Send + Sync {
         path: &Self::Path,
         replace: bool,
     ) -> impl Future<Output = Result<Self::Writer, VfsError>> + Send;
-
-    /// Sets the modification time of `path`, following symlinks; the access time becomes the
-    /// current time. SFTP keeps whole seconds from 1970 to 2106.
-    fn set_modified(
-        &self,
-        path: &Self::Path,
-        time: SystemTime,
-    ) -> impl Future<Output = Result<(), VfsError>> + Send;
 }

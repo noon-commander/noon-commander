@@ -569,9 +569,9 @@ struct Job<'a, 'r, A: Vfs, B: Vfs, L> {
     aside: Option<(B::Path, B::Path)>,
     /// The directories within the sources, open to read and remove in.
     open: OpenDirs<A>,
-    /// The device and inode numbers of the file read last, which a move removes only while its
-    /// name still leads to it.
-    read: Option<(u64, u64)>,
+    /// What the file read last was as it opened, which a move removes only while its name
+    /// still leads to it so.
+    read: Option<Metadata>,
 }
 
 impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
@@ -649,9 +649,9 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             };
             let size = file_size(&item.metadata);
             let dir = item.metadata.kind == FileKind::Dir;
-            // A file within a source is read in its directory, held open (ADR 0136).
+            // An entry within a source is read in its directory, held open (ADR 0136).
             let within = match (&target, item.parent) {
-                (Some(_), Some(parent)) if !dir && !item.skip => {
+                (Some(_), Some(parent)) if !item.skip => {
                     Some(self.source_dir(items, parent).await?)
                 }
                 _ => None,
@@ -675,7 +675,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                         made[index] = made_now;
                         Some(target.clone())
                     }),
-                    FileKind::Symlink => self.copy_link(item, &target).await,
+                    FileKind::Symlink => self.copy_link(item, &target, within.as_ref()).await,
                     FileKind::File | FileKind::Unknown => {
                         self.copy_file(item, &target, within.as_ref()).await
                     }
@@ -804,9 +804,9 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
 
     /// Removes the source of `items[index]`, which is copied: one the job was given by its
     /// path, anything else in its directory, which the job holds open (ADR 0136); `false` if it
-    /// stays. A file goes only while its name leads to the file the copy read, and a symlink to
-    /// the one counted: else it is not what was copied, as a file an editor saved anew, which
-    /// is a failure.
+    /// stays. A file goes only while its name leads to the file the copy read, as it was then,
+    /// and a symlink to the one counted: else it is not what was copied, as a file an editor
+    /// saved anew or wrote to since, which is a failure.
     async fn remove_source(
         &mut self,
         items: &[Item<A::Path>],
@@ -817,7 +817,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         let copied = match item.metadata.kind {
             FileKind::Dir => None,
             FileKind::File | FileKind::Unknown => self.read.take(),
-            _ => item.metadata.inode,
+            _ => Some(item.metadata.clone()).filter(|counted| counted.inode.is_some()),
         };
         let within = if let Some(parent) = item.parent {
             match self.source_dir(items, parent).await? {
@@ -830,7 +830,8 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             None
         };
         loop {
-            let result = match leads_to(from, within.as_ref(), &item.source, copied).await {
+            let result = match leads_to(from, within.as_ref(), &item.source, copied.as_ref()).await
+            {
                 Ok(true) => match &within {
                     Some(within) => from.remove_in(within, &item.source, dir).await,
                     None if dir => from.remove_dir(&item.source).await,
@@ -1196,19 +1197,20 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         &mut self,
         item: &Item<A::Path>,
         target: &B::Path,
+        within: Option<&Held<A::Dir>>,
     ) -> Result<Option<B::Path>, Stop<L>> {
-        let to = self.to.vfs;
+        let (from, to) = (self.from.vfs, self.to.vfs);
         let mut target = target.clone();
         let plan = self.plan(item, &mut target).await?;
         if matches!(plan, Plan::Skip) {
             return Ok(None);
         }
-        let link = self
-            .from
-            .vfs
-            .read_link(&item.source)
-            .await
-            .map_err(|error| self.at_source(&item.source, Step::Read, error))?;
+        let read = match within {
+            None => from.read_link(&item.source).await,
+            Some(Held::Open(dir)) => from.read_link_in(dir, &item.source).await,
+            Some(Held::Gone | Held::Kept) => Err(VfsError::NotFound(item.source.display(), None)),
+        };
+        let link = read.map_err(|error| self.at_source(&item.source, Step::Read, error))?;
         match plan {
             Plan::Replace(_) if self.options.atomic => {
                 return self.link_over(item, &link, target).await;
@@ -1282,7 +1284,10 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             Some(Held::Gone | Held::Kept) => Err(VfsError::NotFound(item.source.display(), None)),
         };
         let mut reader = opened.map_err(|error| self.at_source(&item.source, Step::Read, error))?;
-        self.read = reader.inode();
+        if within.is_none() {
+            self.named(&item.source, reader.metadata()).await?;
+        }
+        self.read = reader.metadata().cloned();
         let replace = match plan {
             Plan::New | Plan::Skip => false,
             // Written directly, a file would go through a symlink to whatever it points to.
@@ -1307,6 +1312,21 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             self.leftover = Some(written);
         }
         result
+    }
+
+    /// Fails if `source`, a file the user named and the copy opened by its path, which follows a
+    /// symlink, is now another object than the one `opened` there, as when a symlink took its
+    /// name; where the backend tells inodes.
+    async fn named(&self, source: &A::Path, opened: Option<&Metadata>) -> Result<(), Stop<L>> {
+        let Some(opened) = opened.filter(|opened| opened.inode.is_some()) else {
+            return Ok(());
+        };
+        let there = self.from.vfs.symlink_metadata(source).await;
+        let there = there.map_err(|error| self.at_source(source, Step::Read, error))?;
+        if there.same_object(opened) {
+            return Ok(());
+        }
+        Err(self.at_source(source, Step::Read, VfsError::Changed(source.display())))
     }
 
     /// Gives the copy of `item` written at `written` its name `target`, replacing what is
@@ -1515,23 +1535,25 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
 }
 
 /// Whether `path`, in `within` if given, else from where it is named, still leads to the object
-/// of the device and inode numbers `copied`; `true` where they are not known.
-// shortcut: the name can still change between this look and the removal, a step apart; remove
-// by handle where a file system has that.
+/// `copied`, as it was then: by device and inode, kind, size, mode, time, and owner; `true` where
+/// that is not known.
+// shortcut: the name can still change between this look and the removal, a step apart, and a
+// write in place of the same size within the tick of the clock that stamped the last one shows
+// no change; remove by handle, and compare the change time too, if that matters.
 async fn leads_to<V: Vfs>(
     vfs: &V,
     within: Option<&V::Dir>,
     path: &V::Path,
-    copied: Option<(u64, u64)>,
+    copied: Option<&Metadata>,
 ) -> Result<bool, VfsError> {
     let Some(copied) = copied else {
         return Ok(true);
     };
     let now = match within {
-        Some(within) => vfs.inode_in(within, path).await?,
-        None => vfs.symlink_metadata(path).await?.inode,
+        Some(within) => vfs.symlink_metadata_in(within, path).await?,
+        None => vfs.symlink_metadata(path).await?,
     };
-    Ok(now == Some(copied))
+    Ok(now.same_object(copied) && now.same_attributes(copied))
 }
 
 /// A hidden name for writing a copy of `name` before it gets its real one.

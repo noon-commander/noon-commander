@@ -8,18 +8,16 @@ use futures_util::StreamExt as _;
 use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesOrdered;
 
-use crate::VfsError;
+use crate::{Metadata, VfsError};
 
 /// A file open for reading, from its start.
 pub trait FileReader: Send + fmt::Debug {
     /// The next part of the file, in order; `None` at its end.
     fn read(&mut self) -> impl Future<Output = Result<Option<Vec<u8>>, VfsError>> + Send;
 
-    /// The device and inode numbers of the file it reads, as [`Metadata::inode`] has them;
-    /// `None` over SFTP, which does not report them.
-    ///
-    /// [`Metadata::inode`]: crate::Metadata::inode
-    fn inode(&self) -> Option<(u64, u64)>;
+    /// Metadata of the file it reads, as it was when it opened; `None` over SFTP, which would
+    /// take a request more.
+    fn metadata(&self) -> Option<&Metadata>;
 }
 
 /// A file open for writing, from its start.

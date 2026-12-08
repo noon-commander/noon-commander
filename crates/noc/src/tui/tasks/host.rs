@@ -230,12 +230,16 @@ impl Vfs for Rejoin {
             .await
     }
 
-    async fn inode_in(
+    async fn read_link_in(&self, dir: &RemotePath, path: &RemotePath) -> Result<Vec<u8>, VfsError> {
+        self.fs().await?.read_link_in(dir, path).await
+    }
+
+    async fn symlink_metadata_in(
         &self,
         dir: &RemotePath,
         path: &RemotePath,
-    ) -> Result<Option<(u64, u64)>, VfsError> {
-        self.fs().await?.inode_in(dir, path).await
+    ) -> Result<Metadata, VfsError> {
+        self.fs().await?.symlink_metadata_in(dir, path).await
     }
 
     async fn rename(
@@ -255,10 +259,6 @@ impl Vfs for Rejoin {
         self.fs().await?.create_symlink(target, path).await
     }
 
-    async fn set_permissions(&self, path: &RemotePath, mode: u32) -> Result<(), VfsError> {
-        self.fs().await?.set_permissions(path, mode).await
-    }
-
     async fn open_file_range(
         &self,
         path: &RemotePath,
@@ -270,10 +270,6 @@ impl Vfs for Rejoin {
 
     async fn create_file(&self, path: &RemotePath, replace: bool) -> Result<SftpWriter, VfsError> {
         self.fs().await?.create_file(path, replace).await
-    }
-
-    async fn set_modified(&self, path: &RemotePath, time: SystemTime) -> Result<(), VfsError> {
-        self.fs().await?.set_modified(path, time).await
     }
 }
 

@@ -47,7 +47,7 @@ impl FileReader for SftpReader {
         self.pipeline.read().await
     }
 
-    fn inode(&self) -> Option<(u64, u64)> {
+    fn metadata(&self) -> Option<&Metadata> {
         None
     }
 }
@@ -495,12 +495,20 @@ impl Vfs for SftpFs {
             .map_err(|err| VfsError::remote(err, path))
     }
 
-    fn inode_in(
+    async fn read_link_in(
         &self,
         _dir: &RemotePath,
-        _path: &RemotePath,
-    ) -> impl Future<Output = Result<Option<(u64, u64)>, VfsError>> + Send {
-        std::future::ready(Ok(None))
+        path: &RemotePath,
+    ) -> Result<Vec<u8>, VfsError> {
+        self.read_link(path).await
+    }
+
+    async fn symlink_metadata_in(
+        &self,
+        _dir: &RemotePath,
+        path: &RemotePath,
+    ) -> Result<Metadata, VfsError> {
+        self.symlink_metadata(path).await
     }
 
     async fn rename(
@@ -548,13 +556,6 @@ impl Vfs for SftpFs {
             Ok(()) => Ok(()),
             Err(err) => Err(self.naming_error(err, path).await),
         }
-    }
-
-    async fn set_permissions(&self, path: &RemotePath, mode: u32) -> Result<(), VfsError> {
-        let mut fs = self.sftp.fs();
-        fs.set_permissions(wire_path(path), permission_bits(mode))
-            .await
-            .map_err(|err| VfsError::remote(err, path))
     }
 
     async fn open_file_range(
@@ -608,16 +609,6 @@ impl Vfs for SftpFs {
             in_flight: 0,
             written: 0,
         })
-    }
-
-    async fn set_modified(&self, path: &RemotePath, time: SystemTime) -> Result<(), VfsError> {
-        let times = MetaDataBuilder::new()
-            .time(stamp(SystemTime::now())?, stamp(time)?)
-            .create();
-        let mut fs = self.sftp.fs();
-        fs.set_metadata(wire_path(path), times)
-            .await
-            .map_err(|err| VfsError::remote(err, path))
     }
 }
 
@@ -1154,12 +1145,13 @@ mod tests {
         fixture::check_attributes(&server.fs, dir.path(), |name: &str| RemotePath::from(name))
             .await;
         let before_1970 = SystemTime::UNIX_EPOCH - Duration::from_secs(1);
-        let err = server
-            .fs
-            .set_modified(&"file".into(), before_1970)
+        let mut writer = server.fs.create_file(&"old".into(), false).await.unwrap();
+        let err = writer
+            .set_attributes(None, Some(before_1970))
             .await
             .unwrap_err();
         assert_matches!(&err, VfsError::Io(e) if e.kind() == io::ErrorKind::InvalidInput);
+        writer.finish().await.unwrap();
         server.stop().await;
     }
 
@@ -1383,7 +1375,7 @@ mod tests {
             assert_send(fs.list_dir(&RemotePath::root()));
             assert_send(fs.create_dir(&RemotePath::root()));
             assert_send(fs.rename(&RemotePath::root(), &RemotePath::root(), false));
-            assert_send(fs.set_modified(&RemotePath::root(), SystemTime::now()));
+            assert_send(fs.open_dir(None, &RemotePath::root()));
             assert_send(fs.close());
         }
         let _ = check;

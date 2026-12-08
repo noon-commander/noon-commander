@@ -341,12 +341,15 @@ mod tests {
                 .set_dir_attributes(dir, path, permissions, modified)
                 .await
         }
-        async fn inode_in(
+        async fn read_link_in(&self, dir: &LocalDir, path: &PathBuf) -> Result<Vec<u8>, VfsError> {
+            LocalFs.read_link_in(dir, path).await
+        }
+        async fn symlink_metadata_in(
             &self,
             dir: &LocalDir,
             path: &PathBuf,
-        ) -> Result<Option<(u64, u64)>, VfsError> {
-            LocalFs.inode_in(dir, path).await
+        ) -> Result<Metadata, VfsError> {
+            LocalFs.symlink_metadata_in(dir, path).await
         }
         async fn rename(
             &self,
@@ -361,12 +364,6 @@ mod tests {
         }
         async fn create_symlink(&self, target: &[u8], path: &PathBuf) -> Result<(), VfsError> {
             LocalFs.create_symlink(target, path).await
-        }
-        async fn set_permissions(&self, path: &PathBuf, mode: u32) -> Result<(), VfsError> {
-            LocalFs.set_permissions(path, mode).await
-        }
-        async fn set_modified(&self, path: &PathBuf, time: SystemTime) -> Result<(), VfsError> {
-            LocalFs.set_modified(path, time).await
         }
         async fn open_file_range(
             &self,

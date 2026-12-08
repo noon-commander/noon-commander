@@ -1,5 +1,5 @@
-//! The directories a job keeps open to remove what is in them, so that a directory swapped for
-//! a symlink meanwhile keeps what that leads to (ADR 0136).
+//! The directories a job keeps open to read and remove what is in them, so that a directory
+//! swapped for a symlink meanwhile keeps what that leads to (ADR 0136).
 
 use noc_vfs::{Vfs, VfsError};
 
@@ -15,7 +15,8 @@ pub(crate) enum Held<D> {
     Kept,
 }
 
-/// The directories open from a target down, by the indexes of their entries in a job's list.
+/// The directories open from a target down, to read and remove in, by the indexes of their
+/// entries in a job's list.
 /// Its entries come a directory at a time, and all within a directory together, so each is
 /// opened once, in the one above, and closed once the job is past it.
 pub(crate) struct OpenDirs<V: Vfs>(Vec<(usize, Held<V::Dir>)>);

@@ -190,14 +190,23 @@ pub(crate) async fn check_open_dirs<V: Vfs>(vfs: &V, root: &Path, path: impl Fn(
 
     let mut reader = vfs.open_file_in(&dir, &path("dir/file")).await.unwrap();
     assert_eq!(reader.read().await.unwrap(), Some(b"x".to_vec()));
-    let inode = vfs.inode_in(&dir, &path("dir/file")).await.unwrap();
-    let file = fs::symlink_metadata(on_disk("dir/file")).unwrap();
-    assert!(
-        inode.is_none_or(|inode| inode == (file.dev(), file.ino())),
-        "{inode:?}"
-    );
-    assert_eq!(reader.inode(), inode, "both tell it, or neither");
+    for name in ["dir/file", "dir/link", "dir/sub"] {
+        let there = vfs.symlink_metadata_in(&dir, &path(name)).await.unwrap();
+        assert_eq!(
+            there,
+            vfs.symlink_metadata(&path(name)).await.unwrap(),
+            "{name}"
+        );
+    }
+    let file = vfs.symlink_metadata(&path("dir/file")).await.unwrap();
+    if let Some(read) = reader.metadata() {
+        assert_eq!(*read, file, "what it opened");
+    }
     drop(reader);
+    let err = vfs.symlink_metadata_in(&dir, &path("dir/missing")).await;
+    assert_matches!(err, Err(VfsError::NotFound(..)));
+    let link = vfs.read_link_in(&dir, &path("dir/link")).await.unwrap();
+    assert_eq!(link, b"sub");
 
     let err = vfs.remove_in(&dir, &path("dir/sub"), false).await;
     assert!(err.is_err(), "a directory is no file");
@@ -213,55 +222,45 @@ pub(crate) async fn check_open_dirs<V: Vfs>(vfs: &V, root: &Path, path: impl Fn(
 }
 
 /// Sets permissions and modification times through `vfs` in `root`, an empty local directory
-/// that `path` names entries of for `vfs`, and checks them on disk.
+/// that `path` names entries of for `vfs`, through a file being written and a directory open,
+/// and checks them on disk.
 pub(crate) async fn check_attributes<V: Vfs>(vfs: &V, root: &Path, path: impl Fn(&str) -> V::Path) {
     let on_disk = |name: &str| root.join(name);
-    fs::write(on_disk("file"), "x").unwrap();
-    fs::create_dir(on_disk("dir")).unwrap();
-    symlink("file", on_disk("link")).unwrap();
     let mode = |name: &str| fs::metadata(on_disk(name)).unwrap().mode() & 0o7777;
-
-    vfs.set_permissions(&path("file"), 0o100_604).await.unwrap();
-    assert_eq!(mode("file"), 0o604, "only the permission bits");
-    vfs.set_permissions(&path("link"), 0o640).await.unwrap();
-    assert_eq!(mode("file"), 0o640, "through the link");
-    vfs.set_permissions(&path("dir"), 0o700).await.unwrap();
-    assert_eq!(mode("dir"), 0o700);
-
     let modified = |name: &str| fs::metadata(on_disk(name)).unwrap().modified().unwrap();
+    let accessed = |name: &str| fs::metadata(on_disk(name)).unwrap().accessed().unwrap();
     let time = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
     let before = SystemTime::now() - Duration::from_secs(1);
-    for name in ["file", "dir"] {
-        vfs.set_modified(&path(name), time).await.unwrap();
-        assert_eq!(modified(name), time, "{name}");
-        let accessed = fs::metadata(on_disk(name)).unwrap().accessed().unwrap();
-        assert!(accessed >= before, "{name}: accessed now");
-    }
 
-    let err = vfs
-        .set_permissions(&path("missing"), 0o600)
-        .await
-        .unwrap_err();
-    assert_matches!(err, VfsError::NotFound(..));
-    let err = vfs.set_modified(&path("missing"), time).await.unwrap_err();
-    assert_matches!(err, VfsError::NotFound(..));
-
-    // Through what is open: a file being written, and a directory.
-    let later = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-    let mut writer = vfs.create_file(&path("written"), false).await.unwrap();
+    let mut writer = vfs.create_file(&path("file"), false).await.unwrap();
     writer.write(b"data".to_vec()).await.unwrap();
     writer
-        .set_attributes(Some(0o604), Some(later))
+        .set_attributes(Some(0o100_604), Some(time))
         .await
         .unwrap();
     writer.finish().await.unwrap();
-    assert_eq!((mode("written"), modified("written")), (0o604, later));
-    assert_eq!(fs::read_to_string(on_disk("written")).unwrap(), "data");
+    assert_eq!(mode("file"), 0o604, "only the permission bits");
+    assert_eq!(modified("file"), time, "the time stays as it closes");
+    assert!(accessed("file") >= before, "accessed now");
+    assert_eq!(fs::read_to_string(on_disk("file")).unwrap(), "data");
+
+    fs::create_dir(on_disk("dir")).unwrap();
     let dir = vfs.open_dir(None, &path("dir")).await.unwrap();
-    vfs.set_dir_attributes(&dir, &path("dir"), Some(0o750), Some(later))
+    vfs.set_dir_attributes(&dir, &path("dir"), Some(0o750), Some(time))
         .await
         .unwrap();
-    assert_eq!((mode("dir"), modified("dir")), (0o750, later));
+    assert_eq!((mode("dir"), modified("dir")), (0o750, time));
+    assert!(accessed("dir") >= before, "accessed now");
+
+    // Either alone leaves the other.
+    let later = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    vfs.set_dir_attributes(&dir, &path("dir"), None, Some(later))
+        .await
+        .unwrap();
+    vfs.set_dir_attributes(&dir, &path("dir"), Some(0o700), None)
+        .await
+        .unwrap();
+    assert_eq!((mode("dir"), modified("dir")), (0o700, later));
 }
 
 /// Makes and reads symlinks through `vfs` in `root`, an empty local directory that `path`

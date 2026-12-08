@@ -15,15 +15,16 @@ use noc_vfs::{
 pub(crate) type Hook = Mutex<Option<Box<dyn FnOnce() + Send>>>;
 
 /// The local file system, where another file takes the name the first rename that replaces
-/// nothing goes to, just before it; `before_open_dir` runs just before the first directory is
-/// opened, `after_open_file_in` just after the first file is opened in one, and
-/// `after_remove_in` just after the first entry is removed in one.
+/// nothing goes to, just before it; and where each hook runs once, the first time: just before a
+/// directory is opened, just after, just before a file is opened by its path, and just after one
+/// is opened in a directory.
 #[derive(Default)]
 pub(crate) struct Racing {
     taken: AtomicBool,
     pub(crate) before_open_dir: Hook,
+    pub(crate) after_open_dir: Hook,
+    pub(crate) before_open_file: Hook,
     pub(crate) after_open_file_in: Hook,
-    pub(crate) after_remove_in: Hook,
 }
 
 /// Runs `hook`, if it has not run yet.
@@ -70,7 +71,9 @@ impl Vfs for Racing {
         path: &PathBuf,
     ) -> Result<LocalDir, VfsError> {
         run_once(&self.before_open_dir);
-        LocalFs.open_dir(parent, path).await
+        let opened = LocalFs.open_dir(parent, path).await;
+        run_once(&self.after_open_dir);
+        opened
     }
     async fn remove_in(
         &self,
@@ -78,9 +81,7 @@ impl Vfs for Racing {
         path: &PathBuf,
         is_dir: bool,
     ) -> Result<(), VfsError> {
-        let removed = LocalFs.remove_in(dir, path, is_dir).await;
-        run_once(&self.after_remove_in);
-        removed
+        LocalFs.remove_in(dir, path, is_dir).await
     }
     async fn open_file_in(&self, dir: &LocalDir, path: &PathBuf) -> Result<LocalReader, VfsError> {
         let opened = LocalFs.open_file_in(dir, path).await;
@@ -98,12 +99,15 @@ impl Vfs for Racing {
             .set_dir_attributes(dir, path, permissions, modified)
             .await
     }
-    async fn inode_in(
+    async fn read_link_in(&self, dir: &LocalDir, path: &PathBuf) -> Result<Vec<u8>, VfsError> {
+        LocalFs.read_link_in(dir, path).await
+    }
+    async fn symlink_metadata_in(
         &self,
         dir: &LocalDir,
         path: &PathBuf,
-    ) -> Result<Option<(u64, u64)>, VfsError> {
-        LocalFs.inode_in(dir, path).await
+    ) -> Result<Metadata, VfsError> {
+        LocalFs.symlink_metadata_in(dir, path).await
     }
     async fn rename(&self, from: &PathBuf, to: &PathBuf, replace: bool) -> Result<(), VfsError> {
         if !replace && !self.taken.swap(true, Ordering::Relaxed) {
@@ -117,18 +121,13 @@ impl Vfs for Racing {
     async fn create_symlink(&self, target: &[u8], path: &PathBuf) -> Result<(), VfsError> {
         LocalFs.create_symlink(target, path).await
     }
-    async fn set_permissions(&self, path: &PathBuf, mode: u32) -> Result<(), VfsError> {
-        LocalFs.set_permissions(path, mode).await
-    }
-    async fn set_modified(&self, path: &PathBuf, time: SystemTime) -> Result<(), VfsError> {
-        LocalFs.set_modified(path, time).await
-    }
     async fn open_file_range(
         &self,
         path: &PathBuf,
         offset: u64,
         length: u64,
     ) -> Result<LocalReader, VfsError> {
+        run_once(&self.before_open_file);
         LocalFs.open_file_range(path, offset, length).await
     }
     async fn create_file(&self, path: &PathBuf, replace: bool) -> Result<LocalWriter, VfsError> {
@@ -215,12 +214,15 @@ impl Vfs for NoReplace {
             .set_dir_attributes(dir, path, permissions, modified)
             .await
     }
-    async fn inode_in(
+    async fn read_link_in(&self, dir: &LocalDir, path: &PathBuf) -> Result<Vec<u8>, VfsError> {
+        LocalFs.read_link_in(dir, path).await
+    }
+    async fn symlink_metadata_in(
         &self,
         dir: &LocalDir,
         path: &PathBuf,
-    ) -> Result<Option<(u64, u64)>, VfsError> {
-        LocalFs.inode_in(dir, path).await
+    ) -> Result<Metadata, VfsError> {
+        LocalFs.symlink_metadata_in(dir, path).await
     }
     async fn rename(&self, from: &PathBuf, to: &PathBuf, _replace: bool) -> Result<(), VfsError> {
         if std::fs::symlink_metadata(to).is_ok() {
@@ -246,12 +248,6 @@ impl Vfs for NoReplace {
     }
     async fn create_symlink(&self, target: &[u8], path: &PathBuf) -> Result<(), VfsError> {
         LocalFs.create_symlink(target, path).await
-    }
-    async fn set_permissions(&self, path: &PathBuf, mode: u32) -> Result<(), VfsError> {
-        LocalFs.set_permissions(path, mode).await
-    }
-    async fn set_modified(&self, path: &PathBuf, time: SystemTime) -> Result<(), VfsError> {
-        LocalFs.set_modified(path, time).await
     }
     async fn open_file_range(
         &self,

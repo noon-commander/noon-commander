@@ -118,7 +118,7 @@ Two-panel, Midnight Commander-style terminal file manager for macOS and Linux. A
 - The sole shell is the command line's `shell.run` (`$SHELL -i -c`), whose command is the user's (ADR 0019, ADR 0054).
 - Not killed on drop: the opener of `g x` (`open`, `xdg-open`), detached, output to `/dev/null`, given an absolute path without `--`, which `xdg-open` refuses (ADR 0026); a command of the command line or the editor still running when a SIGHUP or SIGTERM ends Noon Commander (ADR 0054).
 - Clipboard: write through OSC 52 only, never read it, never call `pbcopy`/`xclip` (ADR 0008).
-- Never forward anything (ADR 0062): sessions always get `policy::SESSION_OPTIONS`, SFTP channels `policy::SFTP_CHANNEL_OPTIONS`. Forced options live in `policy.rs`; change them only with an ADR.
+- Never forward anything (ADR 0062): every ssh that may connect to a host gets `policy::SESSION_OPTIONS`, over a master too, which ssh may bypass; SFTP channels also `policy::SFTP_CHANNEL_OPTIONS`. Forced options live in `policy.rs`; change them only with an ADR.
 - User-supplied ssh arguments must pass the validator (ADR 0004); unknown flags and forwarding arguments are errors.
 - Never pass `StrictHostKeyChecking=no`. Never write to `~/.ssh/`.
 - Command-line order: program → forced options → `-F` and `ssh.args` → role options → `--` → destination → remote command (if any).

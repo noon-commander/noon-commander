@@ -150,6 +150,7 @@ fn forced_options(role: Role<'_>) -> Vec<(&'static str, &'static str)> {
             policy::SFTP_CHANNEL_OPTIONS,
             policy::PROCESS_OPTIONS,
             policy::MUX_CHANNEL_OPTIONS,
+            policy::SESSION_OPTIONS,
         ],
         Role::DirectSftp => &[
             policy::SFTP_CHANNEL_OPTIONS,
@@ -435,7 +436,7 @@ mod tests {
     }
 
     #[test]
-    fn mux_channel_uses_sftp_options() {
+    fn mux_channel_uses_sftp_options_and_never_forwards_on_fallback() {
         let path = Path::new("/run/1/abcd");
         let argv = strings(&arguments(
             &settings(),
@@ -445,6 +446,11 @@ mod tests {
         let mut expected = options(policy::SFTP_CHANNEL_OPTIONS);
         expected.extend(options(policy::PROCESS_OPTIONS));
         expected.extend(options(policy::MUX_CHANNEL_OPTIONS));
+        // What SESSION_OPTIONS adds for the direct connection ssh makes once the master is gone.
+        expected.extend(options(&[
+            ("Tunnel", "no"),
+            ("GSSAPIDelegateCredentials", "no"),
+        ]));
         expected.extend(tail(&[
             "-S",
             "/run/1/abcd",

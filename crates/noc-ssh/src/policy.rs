@@ -24,7 +24,8 @@ pub const PROCESS_OPTIONS: &[(&str, &str)] =
 
 /// Options forced on SFTP channels and programs without a terminal multiplexed over a master,
 /// in addition to [`SFTP_CHANNEL_OPTIONS`] or [`EXEC_OPTIONS`]. If the master is gone, ssh
-/// silently falls back to a direct connection; that fallback must never prompt.
+/// silently falls back to a direct connection; that fallback must never prompt, and
+/// [`SESSION_OPTIONS`] keep it from forwarding.
 pub const MUX_CHANNEL_OPTIONS: &[(&str, &str)] = &[("BatchMode", "yes")];
 
 /// Options forced on the master connection, in addition to
@@ -59,8 +60,9 @@ pub const EXEC_OPTIONS: &[(&str, &str)] = &[
     ("ControlMaster", "no"),
 ];
 
-/// Options that turn off all forwarding, forced on the master connection, the console,
-/// commands of the command line, and programs run without a terminal.
+/// Options that turn off all forwarding, forced on every ssh process that may connect to a host:
+/// the master, SFTP channels, commands of the command line, and programs run without a terminal,
+/// also over a master, which ssh may bypass for a direct connection.
 pub const SESSION_OPTIONS: &[(&str, &str)] = &[
     ("ClearAllForwardings", "yes"),
     ("ForwardAgent", "no"),

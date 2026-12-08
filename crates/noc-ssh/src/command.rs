@@ -140,28 +140,15 @@ pub(crate) fn arguments(settings: &SshSettings, target: &Target, role: Role<'_>)
 
 fn forced_options(role: Role<'_>) -> Vec<(&'static str, &'static str)> {
     let groups: &[&[(&'static str, &'static str)]] = match role {
-        Role::Resolve => &[],
-        Role::Master { .. } => &[
-            policy::MASTER_OPTIONS,
-            policy::PROCESS_OPTIONS,
-            policy::SESSION_OPTIONS,
-        ],
+        Role::Resolve => return Vec::new(),
+        Role::Master { .. } => &[policy::MASTER_OPTIONS, policy::PROCESS_OPTIONS],
         Role::MuxSftp { .. } => &[
             policy::SFTP_CHANNEL_OPTIONS,
             policy::PROCESS_OPTIONS,
             policy::MUX_CHANNEL_OPTIONS,
-            policy::SESSION_OPTIONS,
         ],
-        Role::DirectSftp => &[
-            policy::SFTP_CHANNEL_OPTIONS,
-            policy::PROCESS_OPTIONS,
-            policy::SESSION_OPTIONS,
-        ],
-        Role::Command { .. } => &[
-            policy::COMMAND_OPTIONS,
-            policy::PROCESS_OPTIONS,
-            policy::SESSION_OPTIONS,
-        ],
+        Role::DirectSftp => &[policy::SFTP_CHANNEL_OPTIONS, policy::PROCESS_OPTIONS],
+        Role::Command { .. } => &[policy::COMMAND_OPTIONS, policy::PROCESS_OPTIONS],
         Role::Exec {
             control_path: Some(_),
             ..
@@ -169,18 +156,20 @@ fn forced_options(role: Role<'_>) -> Vec<(&'static str, &'static str)> {
             policy::EXEC_OPTIONS,
             policy::PROCESS_OPTIONS,
             policy::MUX_CHANNEL_OPTIONS,
-            policy::SESSION_OPTIONS,
         ],
         Role::Exec {
             control_path: None, ..
-        } => &[
-            policy::EXEC_OPTIONS,
-            policy::PROCESS_OPTIONS,
-            policy::SESSION_OPTIONS,
-        ],
+        } => &[policy::EXEC_OPTIONS, policy::PROCESS_OPTIONS],
     };
     let mut options: Vec<(&'static str, &'static str)> = Vec::new();
-    for &(key, value) in groups.iter().copied().flatten() {
+    // Every role that may connect to a host, over a master too, which ssh may bypass, never
+    // forwards (ADR 0062).
+    for &(key, value) in groups
+        .iter()
+        .copied()
+        .flatten()
+        .chain(policy::SESSION_OPTIONS)
+    {
         // ssh keeps the first value of an option, so a repeated key would be dead weight.
         if !options
             .iter()

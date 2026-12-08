@@ -2,6 +2,7 @@
 
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
 
 use noc_vfs::{FileKind, FileReader as _, FileWriter as _, Metadata, Vfs, VfsError, VfsPath};
 
@@ -23,8 +24,8 @@ pub struct CopyOptions {
     /// Give copies the modification times and permission bits of their sources.
     pub preserve: bool,
     /// Write each file under a temporary name next to its target, then rename it to the
-    /// target, so that the target never holds part of a file. Off, a file that replaces
-    /// something where neither side tells inodes still goes so.
+    /// target, so that the target never holds part of a file. Off, a file that replaces one
+    /// that may be its source still goes so.
     pub atomic: bool,
     /// Remove each source once all of it is copied, which moves it.
     pub remove_sources: bool,
@@ -1201,6 +1202,9 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                 Err(self.at_target(target, Step::Create, VfsError::SameFile(name)))
             }
             Ok((there, linked)) if there.kind == FileKind::Dir => {
+                if self.options.remove_sources && unsure(item, &there) {
+                    self.dir_not_itself(item, target).await?;
+                }
                 self.real_dirs[index] = self
                     .outside_sources(target, real.filter(|_| !linked))
                     .await?;
@@ -1210,6 +1214,36 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                 let error = VfsError::AlreadyExists(name, code);
                 Err(self.at_target(target, Step::Create, error))
             }
+        }
+    }
+
+    /// Fails if `target`, a directory there that a move of the directory `item` goes into, is
+    /// that source itself, where no inode tells, as through another alias of its host: an empty
+    /// directory made in the source under a temporary name shows there. Where none can be made,
+    /// nothing shows, and each file within is looked at as it is copied.
+    async fn dir_not_itself(&self, item: &Item<A::Path>, target: &B::Path) -> Result<(), Stop<L>> {
+        let from = self.from.vfs;
+        let probe = temporary_name(target.name().unwrap_or_default());
+        let made = item.source.join_name(&probe);
+        if from.create_dir(&made).await.is_err() {
+            return Ok(());
+        }
+        let seen = self
+            .to
+            .vfs
+            .symlink_metadata(&target.join_name(&probe))
+            .await;
+        if let Err(error) = from.remove_dir(&made).await {
+            let path = made.display();
+            tracing::warn!(path, ?error, "cannot remove a directory made to look");
+        }
+        match seen {
+            Err(VfsError::NotFound(..)) => Ok(()),
+            Ok(_) => {
+                let error = VfsError::SameFile(target.display());
+                Err(self.at_target(target, Step::Create, error))
+            }
+            Err(error) => Err(self.at_target(target, Step::Inspect, error)),
         }
     }
 
@@ -1396,9 +1430,15 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             Some(Held::Gone | Held::Kept) => Err(VfsError::NotFound(item.source.display(), None)),
         };
         let link = read.map_err(|error| self.at_source(&item.source, Step::Read, error))?;
-        match plan {
-            Plan::Replace(_) if self.options.atomic => {
-                return self.link_over(item, &link, target).await;
+        // A move removes its source once the link is made: made under a temporary name first, it
+        // shows whether the target is that source, where no inode tells.
+        match &plan {
+            Plan::Replace(there)
+                if self.options.atomic || self.options.remove_sources && unsure(item, there) =>
+            {
+                return self
+                    .link_over((item, open(within)), there, &link, target)
+                    .await;
             }
             Plan::Replace(_) => to
                 .remove_file(&target)
@@ -1413,10 +1453,12 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
     }
 
     /// Makes a symlink to `link` under a temporary name beside `target`, and renames it over
-    /// what is there, as [`Self::rename_over`] does a file; where it went, or `None` if skipped.
+    /// `there`, what is there, as [`Self::rename_over`] does a file, unless that is the source;
+    /// where it went, or `None` if skipped.
     async fn link_over(
         &mut self,
-        item: &Item<A::Path>,
+        (item, within): (&Item<A::Path>, Option<&A::Dir>),
+        there: &Metadata,
         link: &[u8],
         target: B::Path,
     ) -> Result<Option<B::Path>, Stop<L>> {
@@ -1433,7 +1475,13 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                 Err(error) => return Err(self.at_target(&target, Step::Create, error)),
             }
         };
-        let result = self.rename_over(item, &temporary, target, true).await;
+        let result = match self
+            .not_itself((item, within), there, &temporary, &target)
+            .await
+        {
+            Ok(()) => self.rename_over(item, &temporary, target, true).await,
+            Err(stop) => Err(stop),
+        };
         if !matches!(result, Ok(Some(_))) {
             // A link left over holds no data, and an error here would hide the first.
             let _ = to.remove_file(&temporary).await;
@@ -1442,8 +1490,8 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
     }
 
     /// Copies a file to `target`, through a temporary name if the copy is atomic, or if it
-    /// replaces something where neither side tells inodes; where it went, or `None` if the name
-    /// is taken and stays. What it wrote goes again if it does not finish.
+    /// replaces a file that may be its source; where it went, or `None` if the name is taken
+    /// and stays. What it wrote goes again if it does not finish.
     async fn copy_file(
         &mut self,
         item: &Item<A::Path>,
@@ -1473,14 +1521,12 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             self.named(&item.source, reader.metadata()).await?;
         }
         self.read = reader.metadata().cloned();
-        // Without inodes, what is there may be the source under another name, as a hard link,
-        // which writing it directly would empty before it is read.
-        // shortcut: a host whose files the local file system reaches too (this machine, a shared
-        // NFS home, an sshfs mount) is not told from another, so a copy between them still
-        // writes directly; force this where either side tells no inodes if that matters.
+        let within = open(within);
         let atomic = self.options.atomic
-            || matches!(&plan, Plan::Replace(there)
-                if there.inode.is_none() && item.metadata.inode.is_none());
+            || match &plan {
+                Plan::Replace(there) => self.may_be_source((item, within), there, &target).await?,
+                Plan::New | Plan::Skip => false,
+            };
         let replace = match &plan {
             Plan::New | Plan::Skip => false,
             // Written directly, a file would go through a symlink to whatever it points to, wait
@@ -1495,8 +1541,19 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             }
             Plan::Replace(_) => true,
         };
-        let (writer, written) = self.create(&target, replace, atomic).await?;
-        let result = self.transfer(item, &mut reader, writer, &target).await;
+        let (mut writer, written) = self.create(&target, replace, atomic).await?;
+        let ready = match &plan {
+            Plan::Replace(there) if atomic => {
+                let item = (item, within);
+                self.ready(item, there, (&mut writer, &written), &target)
+                    .await
+            }
+            _ => Ok(()),
+        };
+        let result = match ready {
+            Ok(()) => self.transfer(item, &mut reader, writer, &target).await,
+            Err(stop) => Err(stop),
+        };
         let result = match result {
             Ok(()) if atomic => self.rename_over(item, &written, target, replace).await,
             other => other.map(|()| Some(target)),
@@ -1506,6 +1563,119 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             self.leftover = Some(written);
         }
         result
+    }
+
+    /// Whether `there`, what a copy of `item` replaces at `target`, may be its source, which
+    /// writing into it would empty before it is read: a file that no inode tells apart from it.
+    /// Between hosts it always may be, as a hard link of the source, or the file itself through
+    /// another alias of its host; between a host and the local file system, which may reach the
+    /// host's files, as on this machine or through NFS or sshfs, where the two agree in size and
+    /// time now.
+    // shortcut: a file written to between the two looks, or whose attributes NFS or sshfs keep
+    // from before, shows another size or time and is written into; go through a temporary name
+    // wherever a side tells no inodes if that matters.
+    async fn may_be_source(
+        &self,
+        (item, within): (&Item<A::Path>, Option<&A::Dir>),
+        there: &Metadata,
+        target: &B::Path,
+    ) -> Result<bool, Stop<L>> {
+        if !unsure(item, there) || !matches!(there.kind, FileKind::File | FileKind::Unknown) {
+            return Ok(false);
+        }
+        if there.inode.is_none() && item.metadata.inode.is_none() {
+            return Ok(true);
+        }
+        let here = match &self.read {
+            Some(read) => read.clone(),
+            None => look(self.from.vfs, within, &item.source)
+                .await
+                .map_err(|error| self.at_source(&item.source, Step::Inspect, error))?,
+        };
+        match self.to.vfs.symlink_metadata(target).await {
+            Ok(there) => Ok(alike(&here, &there)),
+            Err(VfsError::NotFound(..)) => Ok(false),
+            Err(error) => Err(self.at_target(target, Step::Inspect, error)),
+        }
+    }
+
+    /// Readies `writer`, which writes a copy of `item` at `written`, a temporary name beside
+    /// `target`, to take the place of `there`: a failure if that is the source itself, and with
+    /// the permission bits of a file it replaces, but setuid, setgid, and sticky, before any byte
+    /// goes in, unless the copy preserves those of its source. A server that refuses to set them
+    /// leaves the default ones, as copies had before, which the log tells.
+    async fn ready(
+        &self,
+        item: (&Item<A::Path>, Option<&A::Dir>),
+        there: &Metadata,
+        (writer, written): (&mut B::Writer, &B::Path),
+        target: &B::Path,
+    ) -> Result<(), Stop<L>> {
+        self.not_itself(item, there, written, target).await?;
+        let kept = there
+            .permissions
+            .filter(|_| there.kind == FileKind::File && !self.options.preserve);
+        let Some(mode) = kept else {
+            return Ok(());
+        };
+        let set = self
+            .reporter
+            .unless_cancelled(writer.set_attributes(Some(mode & 0o777), None))
+            .await
+            .ok_or(Stop::Aborted)?;
+        if let Err(error) = set {
+            let path = target.display();
+            tracing::warn!(
+                path,
+                ?error,
+                "cannot give a copy the mode of the file it replaces"
+            );
+        }
+        Ok(())
+    }
+
+    /// Fails if `there`, at `target`, which a copy of `item` is to replace by `temporary`, made
+    /// beside it, is the source itself, where no inode tells: `temporary` shows in the source's
+    /// directory, and the name of the target there leads to the source, as through another
+    /// alias of its host, or from the local file system that reaches the host's files. A hard
+    /// link of the source is not the source, and the copy replaces it.
+    async fn not_itself(
+        &self,
+        (item, within): (&Item<A::Path>, Option<&A::Dir>),
+        there: &Metadata,
+        temporary: &B::Path,
+        target: &B::Path,
+    ) -> Result<(), Stop<L>> {
+        let from = self.from.vfs;
+        let (Some(dir), Some(probe), Some(name)) =
+            (item.source.parent(), temporary.name(), target.name())
+        else {
+            return Ok(());
+        };
+        if !unsure(item, there) {
+            return Ok(());
+        }
+        let inspect = |error: VfsError| self.at_source(&item.source, Step::Inspect, error);
+        match look(from, within, &dir.join_name(probe)).await {
+            Ok(_) => {}
+            Err(VfsError::NotFound(..)) => return Ok(()),
+            Err(error) => return Err(inspect(error)),
+        }
+        // The target is in the source's directory.
+        let itself = if item.source.name() == Some(name) {
+            true
+        } else {
+            let other = dir.join_name(name);
+            let here = look(from, within, &item.source).await.map_err(inspect)?;
+            let there = look(from, within, &other).await.map_err(inspect)?;
+            let respelled = spelled_otherwise(from, (&item.source, &here), (&other, &there));
+            respelled.await.map_err(inspect)?
+        };
+        if !itself {
+            return Ok(());
+        }
+        let error = VfsError::SameFile(target.display());
+        Err(self.at_target(target, Step::Create, error))
     }
 
     /// Fails if `source`, a file the user named and the copy opened by its path, which follows a
@@ -1744,11 +1914,45 @@ async fn leads_to<V: Vfs>(
     let Some(copied) = copied else {
         return Ok(true);
     };
-    let now = match within {
-        Some(within) => vfs.symlink_metadata_in(within, path).await?,
-        None => vfs.symlink_metadata(path).await?,
-    };
+    let now = look(vfs, within, path).await?;
     Ok(now.same_object(copied) && now.same_attributes(copied))
+}
+
+/// The metadata of `path`, in `within` if given, else from where it is named, without following
+/// a symlink.
+async fn look<V: Vfs>(
+    vfs: &V,
+    within: Option<&V::Dir>,
+    path: &V::Path,
+) -> Result<Metadata, VfsError> {
+    match within {
+        Some(within) => vfs.symlink_metadata_in(within, path).await,
+        None => vfs.symlink_metadata(path).await,
+    }
+}
+
+/// The directory that a job holds open, if it does.
+fn open<D>(within: Option<&Held<D>>) -> Option<&D> {
+    match within {
+        Some(Held::Open(dir)) => Some(dir),
+        _ => None,
+    }
+}
+
+/// Whether no inode rules out that `there`, what a copy of `item` replaces, is its source.
+fn unsure<P>(item: &Item<P>, there: &Metadata) -> bool {
+    item.metadata.inode.is_none() || there.inode.is_none()
+}
+
+/// Whether `a` and `b` may be one file, as their sizes and their times tell, to the second, as
+/// SFTP keeps them; what is not known may be.
+fn alike(a: &Metadata, b: &Metadata) -> bool {
+    let seconds = |time: Option<SystemTime>| {
+        let since = time.and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok());
+        since.map(|since| since.as_secs())
+    };
+    let agree = |a: Option<u64>, b: Option<u64>| a.zip(b).is_none_or(|(a, b)| a == b);
+    agree(a.size, b.size) && agree(seconds(a.modified), seconds(b.modified))
 }
 
 /// A hidden name for writing a copy of `name` before it gets its real one.

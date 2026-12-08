@@ -2762,16 +2762,13 @@ async fn on_a_host_a_copy_does_not_go_over_its_source_spelled_otherwise() {
 }
 
 #[tokio::test]
-async fn on_a_host_a_copy_written_directly_over_its_source_keeps_it() {
+async fn on_a_host_a_copy_written_directly_over_a_hard_link_of_its_source_keeps_it() {
     // A host tells no inodes, so nothing shows that the target is the source; written straight
     // into it, the copy would empty both before reading a byte.
     let root = tempfile::tempdir().unwrap();
     let src = sources(root.path());
     fs::hard_link(src.join("file"), src.join("hard")).unwrap();
-    let (Some((_one, one)), Some((_other, other))) = (
-        testing::sftp_server(root.path()).await,
-        testing::sftp_server(root.path()).await,
-    ) else {
+    let Some((_server, sftp)) = testing::sftp_server(root.path()).await else {
         return;
     };
     let path = RemotePath::from;
@@ -2780,7 +2777,6 @@ async fn on_a_host_a_copy_written_directly_over_its_source_keeps_it() {
         conflicts: &overwrite,
         ..Script::default()
     };
-    let file = || vec![path("src/file")];
     let check = |(outcome, seen): (Outcome, Seen), case: &str| {
         assert!(
             seen.failed.is_empty() && seen.exists.len() == 1,
@@ -2793,18 +2789,163 @@ async fn on_a_host_a_copy_written_directly_over_its_source_keeps_it() {
         }
         assert_eq!(names(&src), ["dir", "file", "hard"], "{case}");
     };
-    let copied = run_within(&one, file(), path("src/hard"), PLAIN, script()).await;
-    check(copied, "a hard link");
-    let to = (&other, path("src/file"));
-    let copied = run_script((&one, file()), to, PLAIN, script()).await;
-    check(copied, "itself through another alias");
-    // An upload, whose source tells its inode, still writes directly: through a hard link here.
+    let one = vec![path("src/file")];
+    let copied = run_within(&sftp, one, path("src/hard"), PLAIN, script()).await;
+    check(copied, "on a host");
+    // From this machine to itself as a host, which its size and time tell may be the source.
+    fs::remove_file(src.join("hard")).unwrap();
+    fs::hard_link(src.join("file"), src.join("hard")).unwrap();
+    let to = (&sftp, path("src/hard"));
+    let copied = run_script((&LocalFs, vec![src.join("file")]), to, PLAIN, script()).await;
+    check(copied, "from the local file system");
+    // An upload of another file still writes directly: through a hard link here.
     fs::hard_link(src.join("file"), src.join("linked")).unwrap();
-    let to = (&one, path("src/linked"));
+    let to = (&sftp, path("src/linked"));
     let (outcome, _) = run_script((&LocalFs, vec![src.join("dir/a")]), to, PLAIN, script()).await;
     assert_eq!(outcome.done, 1);
     let through = fs::read_to_string(src.join("file")).unwrap();
     assert_eq!(through, "0123456789", "written directly");
+    sftp.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_copy_or_a_move_to_its_own_path_reached_another_way_fails() {
+    // Through another alias of its host, or between this machine and itself as a host: no
+    // inode tells, but the temporary file shows beside the source.
+    async fn check<A: Vfs, B: Vfs>(
+        (from, source): (&A, A::Path),
+        (to, target): (&B, B::Path),
+        options: CopyOptions,
+        case: &str,
+    ) {
+        let script = Script {
+            failures: &[Decision::Skip],
+            conflicts: &[Conflict::once(Choice::Overwrite)],
+            ..Script::default()
+        };
+        let reported = report(&target);
+        let (outcome, seen) = run_script((from, vec![source]), (to, target), options, script).await;
+        assert_eq!(seen.failed, [reported], "{case}: {seen:?}");
+        assert_eq!(seen.steps, [Step::Create], "{case}");
+        assert_eq!((outcome.done, outcome.skipped), (0, 1), "{case}");
+    }
+    let root = tempfile::tempdir().unwrap();
+    let src = sources(root.path());
+    let (Some((_one, one)), Some((_other, other))) = (
+        testing::sftp_server(root.path()).await,
+        testing::sftp_server(root.path()).await,
+    ) else {
+        return;
+    };
+    let path = RemotePath::from;
+    for options in [PLAIN, BOTH] {
+        for remove_sources in [false, true] {
+            let options = CopyOptions {
+                remove_sources,
+                ..options
+            };
+            let file = || (&one, path("src/file"));
+            check(file(), (&other, path("src/file")), options, "hosts").await;
+            check(file(), (&LocalFs, src.join("file")), options, "down").await;
+            let up = (&LocalFs, src.join("file"));
+            check(up, (&one, path("src/file")), options, "up").await;
+            let case = format!("{options:?}");
+            assert_eq!(fs::read_to_string(src.join("file")).unwrap(), "f", "{case}");
+            assert_eq!(leftovers(&src), Vec::<PathBuf>::new(), "{case}");
+        }
+    }
+    // A move from a host would make a link where it is, then remove it.
+    let options = CopyOptions {
+        remove_sources: true,
+        ..PLAIN
+    };
+    let link = || (&one, path("src/dir/link"));
+    check(link(), (&other, path("src/dir/link")), options, "hosts").await;
+    check(link(), (&LocalFs, src.join("dir/link")), options, "down").await;
+    let up = (&LocalFs, src.join("dir/link"));
+    check(up, (&one, path("src/dir/link")), options, "up").await;
+    assert_eq!(fs::read_link(src.join("dir/link")).unwrap(), Path::new("a"));
+    // A directory a move would go into is its source: it fails once, and all in it stays, an
+    // empty directory too, which the move would remove.
+    fs::create_dir(src.join("dir/empty")).unwrap();
+    let skip = || Script {
+        failures: &[Decision::Skip],
+        ..Script::default()
+    };
+    let dir = || (&one, vec![path("src/dir")]);
+    let (_, seen) = run_script(dir(), (&other, path("src")), options, skip()).await;
+    assert_eq!(seen.failed, ["src/dir"], "hosts: {seen:?}");
+    let (_, seen) = run_script(dir(), (&LocalFs, src.clone()), options, skip()).await;
+    assert_eq!(seen.failed, [report(&src.join("dir"))], "down: {seen:?}");
+    assert!(src.join("dir/empty").is_dir());
+    assert_eq!(fs::read(src.join("dir/sub/b")).unwrap(), vec![7; 100_000]);
+    assert_eq!(leftovers(&src), Vec::<PathBuf>::new());
     one.close().await.unwrap();
     other.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_move_with_a_host_merges_into_a_directory_there() {
+    // The directory that the move makes in the source, to look for it there, shows nowhere else
+    // and goes.
+    let root = tempfile::tempdir().unwrap();
+    let src = sources(root.path());
+    let dst = root.path().join("dst");
+    fs::create_dir_all(dst.join("dir/sub")).unwrap();
+    let Some((_server, sftp)) = testing::sftp_server(root.path()).await else {
+        return;
+    };
+    let options = CopyOptions {
+        remove_sources: true,
+        ..BOTH
+    };
+    let down = (&sftp, vec![RemotePath::from("src/dir")]);
+    let (outcome, seen) = run(down, (&LocalFs, dst.clone()), options, &[], false).await;
+    assert!(!outcome.aborted && seen.failed.is_empty(), "down: {seen:?}");
+    assert_eq!(fs::read(dst.join("dir/sub/b")).unwrap(), vec![7; 100_000]);
+    assert!(!src.join("dir").exists());
+    fs::create_dir_all(src.join("dir/sub")).unwrap();
+    let up = (&LocalFs, vec![dst.join("dir")]);
+    let (outcome, seen) = run(up, (&sftp, RemotePath::from("src")), options, &[], false).await;
+    assert!(!outcome.aborted && seen.failed.is_empty(), "up: {seen:?}");
+    assert_eq!(fs::read(src.join("dir/sub/b")).unwrap(), vec![7; 100_000]);
+    assert!(!dst.join("dir").exists());
+    assert_eq!(leftovers(root.path()), Vec::<PathBuf>::new());
+    sftp.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_file_replaced_without_its_attributes_keeps_the_permission_bits_there() {
+    let root = tempfile::tempdir().unwrap();
+    let (src, dst) = both_sides(root.path(), &[("a", "new", "old")]);
+    let mode_of = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode));
+    mode_of(&src.join("a"), 0o644).unwrap();
+    let overwrite = [Conflict::once(Choice::Overwrite)];
+    let script = || Script {
+        conflicts: &overwrite,
+        ..Script::default()
+    };
+    let options = CopyOptions {
+        preserve: false,
+        ..BOTH
+    };
+    mode_of(&dst.join("a"), 0o4600).unwrap();
+    let from = (&LocalFs, vec![src.join("a")]);
+    let (outcome, _) = run_script(from, (&LocalFs, dst.join("a")), options, script()).await;
+    assert_eq!(outcome.done, 1);
+    assert_eq!(fs::read_to_string(dst.join("a")).unwrap(), "new");
+    assert_eq!(mode(&dst.join("a")), 0o600, "but setuid");
+    // Between hosts, through a temporary name with atomic copies off too.
+    let Some((_server, sftp)) = testing::sftp_server(root.path()).await else {
+        return;
+    };
+    fs::write(dst.join("a"), "old").unwrap();
+    mode_of(&dst.join("a"), 0o640).unwrap();
+    let from = (&sftp, vec![RemotePath::from("src/a")]);
+    let to = (&sftp, RemotePath::from("dst/a"));
+    let (outcome, _) = run_script(from, to, PLAIN, script()).await;
+    assert_eq!(outcome.done, 1);
+    assert_eq!(fs::read_to_string(dst.join("a")).unwrap(), "new");
+    assert_eq!(mode(&dst.join("a")), 0o640);
+    sftp.close().await.unwrap();
 }

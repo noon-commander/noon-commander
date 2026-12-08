@@ -1372,7 +1372,8 @@ async fn entries_in(dir: Location, host: Option<HostHandle>) -> Result<Vec<DirEn
 }
 
 /// What the first bytes and the size of the file at `location` tell, read through `host` if it
-/// is remote: no byte past those that tell whether it is binary.
+/// is remote: no byte past those that tell whether it is binary, and none of a FIFO, a socket,
+/// or a device, which tells nothing.
 async fn sniff(location: Location, host: Option<HostHandle>) -> Result<Sniffed, Reason> {
     let result = match (location, share(host).await) {
         (Location::Local(path), _) => sniff_in(&LocalFs, &path).await,
@@ -1384,8 +1385,17 @@ async fn sniff(location: Location, host: Option<HostHandle>) -> Result<Sniffed, 
 
 async fn sniff_in<V: Vfs>(vfs: &V, path: &V::Path) -> Result<Sniffed, VfsError> {
     let length = u64::try_from(noc_text::BINARY_START).unwrap_or(u64::MAX);
-    let (metadata, mut reader) =
-        tokio::try_join!(vfs.metadata(path), vfs.open_file_range(path, 0, length))?;
+    // One after the other, though on a host each takes a round trip: opening a FIFO waits for a
+    // writer, here or on the host, whose server serves nothing else meanwhile, and reading a
+    // device may wait too.
+    let metadata = vfs.metadata(path).await?;
+    if !matches!(metadata.kind, FileKind::File | FileKind::Unknown) {
+        return Ok(Sniffed {
+            binary: false,
+            size: None,
+        });
+    }
+    let mut reader = vfs.open_file_range(path, 0, length).await?;
     let mut start = Vec::new();
     while start.len() < noc_text::BINARY_START {
         let Some(chunk) = reader.read().await? else {

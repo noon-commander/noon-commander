@@ -263,6 +263,37 @@ async fn answer_of<T>(request: tokio::task::JoinHandle<T>) -> T {
 }
 
 #[tokio::test]
+async fn f4_reads_the_start_of_regular_files_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("text"), "text").unwrap();
+    std::fs::write(root.join("binary"), b"a\0b").unwrap();
+    // Opened, here or on a host, it would wait for a writer.
+    let status = std::process::Command::new("mkfifo")
+        .arg(root.join("fifo"))
+        .status()
+        .unwrap();
+    assert!(status.success(), "mkfifo: {status}");
+    let sniffed = |binary, size| Sniffed { binary, size };
+    let expected = [
+        ("text", sniffed(false, Some(4))),
+        ("binary", sniffed(true, Some(3))),
+        ("fifo", sniffed(false, None)),
+    ];
+    for (name, expected) in expected {
+        let local = sniff_in(&LocalFs, &root.join(name)).await.unwrap();
+        assert_eq!(local, expected, "{name}");
+    }
+    let Some((_child, fs)) = local_sftp(root).await else {
+        return;
+    };
+    for (name, expected) in expected {
+        let remote = sniff_in(&fs, &RemotePath::from(name)).await.unwrap();
+        assert_eq!(remote, expected, "{name}");
+    }
+}
+
+#[tokio::test]
 async fn a_host_whose_sftp_server_says_nothing_is_asked_about_at_each_timeout() {
     let Some(mut host) = Stoppable::connect().await else {
         return;

@@ -1,7 +1,7 @@
 //! Background work for the app: listings, new directories, jobs, and one task per connected
 //! host that owns its ssh session and SFTP channel.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io::{self, Write as _};
 use std::ops::ControlFlow;
 use std::os::unix::fs::PermissionsExt as _;
@@ -10,7 +10,7 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use futures_util::future::{BoxFuture, FutureExt as _};
+use futures_util::future::{BoxFuture, FutureExt as _, join_all};
 use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use noc_config::{Config, HistoryEntry, HostConfig, Hosts, Recent, Run, Workspaces};
 use noc_locale::Formats;
@@ -370,6 +370,9 @@ pub(crate) struct Tasks {
     jobs: JoinSet<()>,
     /// The writes of [`Effect::WriteFile`], which quitting waits for.
     files: JoinSet<()>,
+    /// The end of the last write to each file, which the saves that wait for it start after
+    /// while quitting.
+    ends: HashMap<Location, oneshot::Receiver<()>>,
     /// The names of what failed writes of files left beside them, as they could not remove it,
     /// for the next write there to remove.
     unsaved: Arc<Mutex<HashMap<Location, Vec<Vec<u8>>>>>,
@@ -436,6 +439,7 @@ impl Tasks {
             hosts: JoinSet::new(),
             jobs: JoinSet::new(),
             files: JoinSet::new(),
+            ends: HashMap::new(),
             unsaved: Arc::default(),
             config_saves,
             host_saves,
@@ -1137,8 +1141,13 @@ impl Tasks {
         let done = self.done.clone();
         let unsaved = Arc::clone(&self.unsaved);
         while self.files.try_join_next().is_some() {}
+        self.ends
+            .retain(|_, end| matches!(end.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
+        let (ended, end) = oneshot::channel();
+        self.ends.insert(location.clone(), end);
         self.files.spawn(async move {
             save_file(location, bytes, flags, host, &unsaved, &done).await;
+            let _ = ended.send(());
         });
     }
 
@@ -1149,29 +1158,40 @@ impl Tasks {
 
     /// Waits a while for the jobs, which the app has told to stop, to clean up: a copy removes
     /// its unfinished file, through a session that is still there. In the same while, it waits
-    /// for the files being written, and then writes `queued`, the [`Effect::WriteFile`]s that
-    /// waited for them, one after another; those it did not start in time it names.
-    pub(crate) async fn finish_jobs(&mut self, queued: Vec<Effect>) {
+    /// for the files being written, and writes `queued`, the [`Effect::WriteFile`]s that wait,
+    /// a list for each file: each list once the write to its file has ended, one after
+    /// another; those it did not start in time it names.
+    pub(crate) async fn finish_jobs(&mut self, mut queued: Vec<VecDeque<Effect>>) {
         let deadline = tokio::time::Instant::now() + SHUTDOWN_TIMEOUT;
         let (jobs, files) = (&mut self.jobs, &mut self.files);
         let (done, unsaved) = (&self.done, &*self.unsaved);
-        let mut queued = queued.into_iter();
+        let mut ends = std::mem::take(&mut self.ends);
         let stopped = async { while jobs.join_next().await.is_some() {} };
         let stopped = waiting(stopped, || say(&fl!("quit-waiting-jobs")));
-        let written = async {
-            while files.join_next().await.is_some() {}
-            for effect in queued.by_ref() {
-                if let Effect::WriteFile {
+        let in_turn = queued.iter_mut().map(|queue| {
+            let end = match queue.front() {
+                Some(Effect::WriteFile { location, .. }) => ends.remove(location),
+                _ => None,
+            };
+            async move {
+                if let Some(end) = end {
+                    let _ = end.await;
+                }
+                while let Some(Effect::WriteFile {
                     location,
                     bytes,
                     replace,
                     atomic,
                     host,
-                } = effect
+                }) = queue.pop_front()
                 {
                     save_file(location, bytes, (replace, atomic), host, unsaved, done).await;
                 }
             }
+        });
+        let written = async {
+            let under_way = async { while files.join_next().await.is_some() {} };
+            tokio::join!(under_way, join_all(in_turn));
         };
         let written = waiting(written, || say(&fl!("quit-waiting-files")));
         let (stopped, written) = tokio::join!(
@@ -1186,7 +1206,7 @@ impl Tasks {
             tracing::warn!("some files were not written in time");
             say(&fl!("quit-late-files"));
             // Those never started; the line above covers one cut short.
-            for effect in queued {
+            for effect in queued.into_iter().flatten() {
                 if let Effect::WriteFile { location, .. } = effect {
                     say(&(fl!("save-error") + "\n  " + &location_text(&location)));
                 }

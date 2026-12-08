@@ -313,29 +313,34 @@ fn quitting_takes_the_saves_that_wait_for_the_one_under_way_in_their_order() {
     for (location, bytes, replace) in saves {
         app.write_file(location.clone(), bytes.to_vec(), replace);
     }
-    let mut waiting: Vec<_> = (app.waiting_saves().into_iter())
-        .map(|effect| match effect {
-            Effect::WriteFile {
-                location,
-                bytes,
-                replace,
-                atomic,
-                host,
-            } => {
-                assert!(atomic, "as transfer.atomic_upload is by default");
-                (location, bytes, replace, host.is_some())
-            }
-            other => panic!("expected a write, got {other:?}"),
+    let mut waiting: Vec<Vec<_>> = (app.waiting_saves().into_iter())
+        .map(|file| {
+            (file.into_iter())
+                .map(|effect| match effect {
+                    Effect::WriteFile {
+                        location,
+                        bytes,
+                        replace,
+                        atomic,
+                        host,
+                    } => {
+                        assert!(atomic, "as transfer.atomic_upload is by default");
+                        (location, bytes, replace, host.is_some())
+                    }
+                    other => panic!("expected a write, got {other:?}"),
+                })
+                .collect()
         })
         .collect();
-    // Stable, so the order of each file stays.
-    waiting.sort_by_key(|(location, ..)| *location == there);
+    waiting.sort_by_key(|file| file[0].0 == there);
     assert_eq!(
         waiting,
         [
-            (here.clone(), b"3".to_vec(), true, false),
-            (here, b"5".to_vec(), false, false),
-            (there, b"4".to_vec(), false, true),
+            vec![
+                (here.clone(), b"3".to_vec(), true, false),
+                (here, b"5".to_vec(), false, false),
+            ],
+            vec![(there, b"4".to_vec(), false, true)],
         ]
     );
     assert!(app.saving.is_empty());

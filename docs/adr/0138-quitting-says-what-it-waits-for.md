@@ -9,7 +9,7 @@ Quitting gives the terminal back first, so that a slow shutdown does not look li
 
 ## Decision
 
-- **Quitting waits for the files being saved too**, in the same five seconds as for the jobs and together with them, before the connections close. Then it makes the saves to the same file that waited for one, in their order, as the app would have, but asks nothing: a name taken by then, as by the save before, is a failure, `Already exists`.
+- **Quitting waits for the files being saved too**, in the same five seconds as for the jobs and together with them, before the connections close. Then it makes the saves to the same file that waited for one, in their order, as the app would have, each file's once the save under way to it has ended, apart from the others, but asks nothing: a name taken by then, as by the save before, is a failure, `Already exists`.
 - **A wait of quitting that takes more than a second says what it waits for**, a line on stderr each, as the terminal is the shell's again by then: `Waiting for the jobs to stop…`, `Waiting for the files to be saved…`, `Waiting for the connections to close…`, `Waiting for the changes to be saved…`. The jobs and the files share their five seconds and are waited for together, and so do the connections and the changes, so either line of each pair or both may come.
 - **A wait that ends within the second says nothing**, as quitting otherwise says nothing: most end at once, and a line each time would only fill the shell's scrollback.
 - **A wait that runs out says so, and what it may leave**: `The jobs did not stop in time and may have left unfinished files`, `Some files were not saved in time and may be left unfinished`, `The connections did not close in time`, `Some changes were not saved in time and may be lost`. The saves of files that waited and never started are named after it, each as a failure, `Cannot save the file` over its path.
@@ -23,7 +23,7 @@ Quitting gives the terminal back first, so that a slow shutdown does not look li
 - A slow quit, as with a host that does not answer or a slow network disk, tells why the prompt has not come back, and what it could not do is on the terminal, not only in the log.
 - A change that failed before the event loop ended had its dialog; one sent and failed after it, or failed while its dialog had not shown yet, is told on the terminal.
 - A save that waited for another to its file is made while quitting without its question: one after Overwrite goes over the file, and one whose name is taken is told, not asked about.
-- The saves that waited start once every save under way has ended, not only the one to their file: a save to a host that says nothing holds them all until the five seconds run out, and they are named as not saved.
+- A save to a host that says nothing holds only the saves that wait for its file, as while Noon Commander runs; once the five seconds run out, they are named as not saved.
 - In debug builds, `--slow-spinners`, `--slow-connections`, and `--space` pass the reports through tasks of their own, so a failure may come too late to be told.
 - The reports held while another program has the terminal, as the editor or a command of the command line, are not told if a signal ends Noon Commander then: they go with the wait for that program.
 - The lines stay in the shell's scrollback after Noon Commander has ended.

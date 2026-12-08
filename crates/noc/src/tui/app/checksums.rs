@@ -412,26 +412,30 @@ impl App {
         effects
     }
 
-    /// The saves that wait for the one under way to their file, in their order, for quitting
-    /// to write once it has ended, as [`App::written`] would start them but with no question
-    /// after them; one on a host that is not connected fails as on a closed connection.
-    pub(crate) fn waiting_saves(&mut self) -> Vec<Effect> {
+    /// The saves that wait for the one under way to their file, a list for each file in their
+    /// order, for quitting to write once it has ended, as [`App::written`] would start them
+    /// but with no question after them; one on a host that is not connected fails as on a
+    /// closed connection.
+    pub(crate) fn waiting_saves(&mut self) -> Vec<VecDeque<Effect>> {
         let atomic = self.copy_choices.atomic;
-        let mut effects = Vec::new();
+        let mut files = Vec::new();
         for (location, queue) in std::mem::take(&mut self.saving) {
             let host = self.handle_for(&location).unwrap_or_default();
             // The first is under way.
-            for (bytes, replace) in queue.into_iter().skip(1) {
-                effects.push(Effect::WriteFile {
+            let waiting: VecDeque<_> = (queue.into_iter().skip(1))
+                .map(|(bytes, replace)| Effect::WriteFile {
                     location: location.clone(),
                     bytes,
                     replace,
                     atomic,
                     host: host.clone(),
-                });
+                })
+                .collect();
+            if !waiting.is_empty() {
+                files.push(waiting);
             }
         }
-        effects
+        files
     }
 
     /// What the write of `bytes` to `location` ending with `result` does, as

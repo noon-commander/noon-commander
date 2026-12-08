@@ -774,7 +774,7 @@ async fn quitting_waits_for_a_file_being_saved_then_saves_those_that_waited_in_t
     };
     tasks.run(vec![save(b"1", false)]);
     tasks
-        .finish_jobs(vec![save(b"2", true), save(b"3", false)])
+        .finish_jobs(vec![VecDeque::from([save(b"2", true), save(b"3", false)])])
         .await;
     assert_eq!(std::fs::read(root.join("SUMS")).unwrap(), b"2");
     let names: Vec<_> = (std::fs::read_dir(&root).unwrap())
@@ -810,6 +810,65 @@ async fn quitting_waits_for_a_file_being_saved_then_saves_those_that_waited_in_t
             path.display()
         )),
         "asked about by no one"
+    );
+}
+
+#[tokio::test]
+async fn quitting_saves_what_waited_for_a_file_while_a_save_to_another_hangs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let (context, _runtime) = context_under(&root);
+    let (done, mut reports) = mpsc::unbounded_channel();
+    let mut tasks = Tasks::start(context, done).await;
+    // A host that never shares its session, until it goes.
+    let (host, requests) = HostHandle::channel();
+    let here = Location::Local(root.join("SUMS"));
+    let there = Location::Remote {
+        host: "web".to_owned(),
+        path: RemotePath::from("/srv/SUMS"),
+    };
+    let save = |location: &Location, bytes: &[u8], host| Effect::WriteFile {
+        location: location.clone(),
+        bytes: bytes.to_vec(),
+        replace: true,
+        atomic: true,
+        host,
+    };
+    tasks.run(vec![
+        save(&there, b"x", Some(host)),
+        save(&here, b"1", None),
+    ]);
+    let finish = tasks.finish_jobs(vec![VecDeque::from([save(&here, b"2", None)])]);
+    let release = async {
+        let mut made = 0;
+        while made < 2 {
+            if let Some(Done::Written { location, result }) = reports.recv().await {
+                assert_eq!(location, here, "while the one to web hangs");
+                assert_matches!(result, Ok(()));
+                made += 1;
+            }
+        }
+        drop(requests);
+    };
+    // Short of the wait of quitting, which a save that waited for all others would run out.
+    let ended = tokio::time::timeout(Duration::from_secs(4), async {
+        tokio::join!(finish, release)
+    })
+    .await;
+    assert!(
+        ended.is_ok(),
+        "the save that waited held up by another file"
+    );
+    assert_eq!(std::fs::read(root.join("SUMS")).unwrap(), b"2");
+    let last = std::iter::from_fn(|| reports.try_recv().ok())
+        .find(|report| matches!(report, Done::Written { .. }));
+    assert_matches!(
+        last,
+        Some(Done::Written {
+            location,
+            result: Err(Refused::Failed(_)),
+        }) if location == there,
+        "the host gone"
     );
 }
 

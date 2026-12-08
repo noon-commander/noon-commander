@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use noc_vars::Template;
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt as _, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -99,22 +99,30 @@ impl StderrTail {
             async move {
                 let mut reader = BufReader::new(pipe);
                 let mut line = Vec::new();
+                // The line read last went past what is kept of it: the rest of it is left out.
+                let mut cut = false;
                 loop {
+                    // At most what is kept of a line, so that one without an end takes no more.
+                    let mut kept = (&mut reader).take(STDERR_LINE_MAX as u64);
                     tokio::select! {
                         biased;
                         Some(done) = asked.recv() => {
                             let ended = forget_written(&mut reader, &mut line, process);
+                            cut = false;
                             lines.clear();
                             let _ = done.send(());
                             if ended {
                                 break;
                             }
                         }
-                        read = reader.read_until(b'\n', &mut line) => match read {
+                        read = kept.read_until(b'\n', &mut line) => match read {
                             Ok(0) | Err(_) => break,
                             Ok(_) => {
-                                log_line(process, &line);
-                                lines.push(&line);
+                                if !cut {
+                                    log_line(process, &line);
+                                    lines.push(&line);
+                                }
+                                cut = line.last() != Some(&b'\n');
                                 line.clear();
                             }
                         },
@@ -655,6 +663,35 @@ mod tests {
         task.await.unwrap();
         assert!(child.wait().await.unwrap().success());
         assert_eq!(tail.text(), "closed by remote host");
+    }
+
+    #[tokio::test]
+    async fn stderr_tail_keeps_a_line_without_an_end_only_to_its_limit() {
+        let mut child = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "head -c 3000 /dev/zero | tr '\\0' x >&2; read line; echo >&2; \
+                 echo 'closed by remote host' >&2",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (tail, task) = StderrTail::read(child.stderr.take().unwrap(), "test");
+        // Kept before its end comes, which a reader that held all of it would wait for.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while tail.text().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let first = "x".repeat(STDERR_LINE_MAX);
+        assert_eq!(tail.text(), first);
+        drop(child.stdin.take());
+        task.await.unwrap();
+        assert!(child.wait().await.unwrap().success());
+        assert_eq!(tail.text(), format!("{first}\nclosed by remote host"));
     }
 
     #[test]

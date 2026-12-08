@@ -1923,6 +1923,39 @@ async fn a_link_a_direct_copy_would_replace_stays_if_the_source_cannot_be_read()
 }
 
 #[tokio::test]
+async fn a_link_a_link_would_replace_stays_if_the_source_cannot_be_read() {
+    for atomic in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let path = |name: &str| root.path().join(name);
+        fs::create_dir_all(path("src/sub")).unwrap();
+        fs::create_dir_all(path("dst/sub")).unwrap();
+        symlink("new", path("src/sub/link")).unwrap();
+        symlink("old", path("dst/sub/link")).unwrap();
+        // Counted, then gone once its directory is open, as on a lost connection.
+        let from = testing::Racing::default();
+        let link = path("src/sub/link");
+        *from.after_open_dir.lock().unwrap() = Some(Box::new(move || {
+            fs::remove_file(link).unwrap();
+        }));
+        let script = Script {
+            failures: &[Decision::Skip],
+            conflicts: &[Conflict::once(Choice::Overwrite)],
+            ..Script::default()
+        };
+        let options = CopyOptions { atomic, ..BOTH };
+        let sources = vec![path("src/sub")];
+        let to = (&LocalFs, path("dst"));
+        let (_, seen) = run_script((&from, sources), to, options, script).await;
+        let case = format!("atomic: {atomic}");
+        assert_eq!(seen.exists.len(), 1, "{case}");
+        assert_eq!(seen.steps, [Step::Read], "{case}");
+        let there = fs::read_link(path("dst/sub/link")).unwrap();
+        assert_eq!(there, Path::new("old"), "{case}");
+        assert_eq!(leftovers(&path("dst")), Vec::<PathBuf>::new(), "{case}");
+    }
+}
+
+#[tokio::test]
 async fn a_retry_after_a_lost_connection_replaces_what_the_failed_copy_left() {
     for atomic in [false, true] {
         let root = tempfile::tempdir().unwrap();

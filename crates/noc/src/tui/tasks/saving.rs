@@ -1,13 +1,16 @@
-//! Writing the state files: config, workspaces, history, recent.
+//! Writing the state files: config, hosts, workspaces, history, recent.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use noc_config::{
-    Config, History, Recent, Workspaces, add_command, remove_command, remove_workspace,
-    rename_workspace, save_config, save_workspace,
+    Config, ConfigError, History, HostConfig, Recent, Workspaces, add_command, remove_command,
+    remove_workspace, rename_workspace, save_config, save_host, save_workspace,
 };
 use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 
+use crate::context::Context;
 use crate::tui::app::{HistoryChange, RecentChange, WorkspaceChange};
 use crate::tui::describe;
 
@@ -36,6 +39,43 @@ pub(super) fn save_configs(
         }
     });
     sender
+}
+
+/// Starts the task that writes the settings of hosts to the hosts file of `context`, one after
+/// another, reads them all again after each, and reports each; returns where to send them, and
+/// the task, which ends once the sender is gone and every change sent is written.
+pub(super) fn save_hosts(
+    context: Arc<Context>,
+    done: mpsc::UnboundedSender<Done>,
+) -> (
+    mpsc::UnboundedSender<(String, Option<HostConfig>)>,
+    JoinHandle<()>,
+) {
+    let (sender, mut changes) = mpsc::unbounded_channel::<(String, Option<HostConfig>)>();
+    let task = tokio::spawn(async move {
+        while let Some((name, host)) = changes.recv().await {
+            let context = Arc::clone(&context);
+            let (saving, config) = (name.clone(), host.clone());
+            let saved = tokio::task::spawn_blocking(move || {
+                save_host(&context.hosts_file, &saving, config.as_ref())?;
+                context.reload_hosts()?;
+                Ok::<_, ConfigError>(context.hosts())
+            })
+            .await;
+            let result = match saved {
+                Ok(result) => result.map_err(|error| describe::reason(&error)),
+                Err(error) => Err(error.to_string().into()),
+            };
+            // While quitting no one reads the report, so a failure goes to the log too.
+            if let Err(reason) = &result {
+                let reason = reason.one_line();
+                tracing::warn!(host = %name, %reason, "cannot save the settings of a host");
+            }
+            // The rest is written even with no one left to report to.
+            let _ = done.send(Done::HostSaved { name, host, result });
+        }
+    });
+    (sender, task)
 }
 
 /// Starts the task that reads and changes `workspaces.toml` at `path`, in the order the

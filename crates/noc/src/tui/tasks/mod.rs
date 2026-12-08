@@ -10,9 +10,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::future::{BoxFuture, FutureExt as _};
 use futures_util::stream::{FuturesUnordered, StreamExt as _};
-use noc_config::{
-    Config, ConfigError, HistoryEntry, HostConfig, Hosts, Recent, Run, Workspaces, save_host,
-};
+use noc_config::{Config, HistoryEntry, HostConfig, Hosts, Recent, Run, Workspaces};
 use noc_locale::Formats;
 use noc_ops::{Algorithm, Conflict, Outcome, Resolution, Step, Sum};
 use noc_ssh::askpass::AskpassServer;
@@ -24,7 +22,7 @@ use noc_vfs::{
 };
 use noc_viewer::{Part, Progress, Stamp, Want, read_part};
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::task::{AbortHandle, JoinSet};
+use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument as _;
 
@@ -59,10 +57,12 @@ use host::{HostTask, Rejoin, prepare_ssh, resolve_address, share};
 use jobs::{Controls, CopyJob, rename, run_checksum, run_delete, write_file};
 use saving::{
     change_history, change_recent, change_workspaces, discard, make_private_dir, save_configs,
+    save_hosts,
 };
 use searching::{Batches, FIND_REPORTS, Named, Searched};
 
-/// How long quitting waits for connections to shut down.
+/// How long quitting waits for the jobs to clean up, and then for the connections to shut down
+/// and the settings of hosts to be saved.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the cursor of the location menu rests on a host before `ssh -G` runs for it, so
 /// that moving over hosts runs it for none of them.
@@ -369,6 +369,11 @@ pub(crate) struct Tasks {
     /// Changes to the config file, which one task writes in turn, so that a change never
     /// overtakes the one before it.
     config_saves: mpsc::UnboundedSender<(Config, Config)>,
+    /// Changes to the settings of hosts, which `host_saving` writes in turn, so that a change
+    /// never overtakes the one before it.
+    host_saves: mpsc::UnboundedSender<(String, Option<HostConfig>)>,
+    /// The task that writes `host_saves`, which quitting waits for.
+    host_saving: JoinHandle<()>,
     /// Reads and changes of `workspaces.toml`, which one task makes in turn.
     workspace_changes: mpsc::UnboundedSender<WorkspaceChange>,
     /// Reads and changes of `history.toml`, which one task makes in turn.
@@ -409,6 +414,7 @@ impl Tasks {
             tracing::warn!(%reason, "cannot prepare for ssh connections");
         }
         let config_saves = save_configs(context.config_file.clone(), done.clone());
+        let (host_saves, host_saving) = save_hosts(Arc::clone(&context), done.clone());
         let workspace_changes = change_workspaces(context.paths.workspaces_file(), done.clone());
         let history_changes = change_history(context.paths.history_file(), done.clone());
         let recent_changes = change_recent(context.paths.recent_file(), done.clone());
@@ -421,6 +427,8 @@ impl Tasks {
             jobs: JoinSet::new(),
             unsaved: Arc::default(),
             config_saves,
+            host_saves,
+            host_saving,
             workspace_changes,
             history_changes,
             recent_changes,
@@ -531,7 +539,9 @@ impl Tasks {
                     connection,
                     stop,
                 } => self.connect(host, connection, stop),
-                Effect::SaveHost { name, host } => self.save_host(name, host),
+                Effect::SaveHost { name, host } => {
+                    let _ = self.host_saves.send((name, host));
+                }
                 Effect::ZoxideAdd(dir) => {
                     let _ = self.zoxide_adds.send(dir);
                 }
@@ -859,26 +869,6 @@ impl Tasks {
         });
     }
 
-    /// Writes the settings of the host `name` to `hosts.toml` and reads them all again.
-    fn save_host(&self, name: String, host: Option<HostConfig>) {
-        let context = Arc::clone(&self.context);
-        let done = self.done.clone();
-        tokio::spawn(async move {
-            let (saving, config) = (name.clone(), host.clone());
-            let saved = tokio::task::spawn_blocking(move || {
-                save_host(&context.hosts_file, &saving, config.as_ref())?;
-                context.reload_hosts()?;
-                Ok::<_, ConfigError>(context.hosts())
-            })
-            .await;
-            let result = match saved {
-                Ok(result) => result.map_err(|error| describe::reason(&error)),
-                Err(error) => Err(error.to_string().into()),
-            };
-            let _ = done.send(Done::HostSaved { name, host, result });
-        });
-    }
-
     /// Reads the volumes and the hosts for the location menu, then sends the answers of the
     /// volumes that did not answer in time, as they come. A newer listing stops waiting for
     /// them: it waits for those still to come itself.
@@ -1161,11 +1151,27 @@ impl Tasks {
         }
     }
 
-    /// Waits a while for the host tasks, which the app has told to stop, to shut down.
-    pub(crate) async fn shutdown(mut self) {
-        let all = async { while self.hosts.join_next().await.is_some() {} };
-        if tokio::time::timeout(SHUTDOWN_TIMEOUT, all).await.is_err() {
+    /// Waits a while for the host tasks, which the app has told to stop, to shut down, and for
+    /// the settings of hosts sent so far to be saved.
+    pub(crate) async fn shutdown(self) {
+        let Self {
+            mut hosts,
+            host_saves,
+            host_saving,
+            ..
+        } = self;
+        drop(host_saves);
+        let deadline = tokio::time::Instant::now() + SHUTDOWN_TIMEOUT;
+        let connections = async { while hosts.join_next().await.is_some() {} };
+        let (connections, saves) = tokio::join!(
+            tokio::time::timeout_at(deadline, connections),
+            tokio::time::timeout_at(deadline, host_saving),
+        );
+        if connections.is_err() {
             tracing::warn!("some connections did not shut down in time");
+        }
+        if saves.is_err() {
+            tracing::warn!("the settings of hosts were not saved in time");
         }
     }
 }

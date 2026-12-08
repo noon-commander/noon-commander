@@ -625,6 +625,60 @@ async fn ssh_g_reports_the_address_of_a_host_or_why_it_has_none() {
     assert_eq!(host, "db");
 }
 
+#[tokio::test]
+async fn host_saves_are_written_in_the_order_sent_and_all_before_their_task_ends() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = Paths::resolve(tmp.path(), 501, &|_| None);
+    let file = tmp.path().join("config.toml");
+    let context = Arc::new(Context::new(
+        paths,
+        Config::default(),
+        file,
+        Hosts::default(),
+    ));
+    let (done, mut reports) = mpsc::unbounded_channel();
+    let (saves, saving) = save_hosts(Arc::clone(&context), done);
+    let dir = |n: usize| format!("/srv/{n}");
+    for n in 0..20 {
+        let host = SftpHost {
+            start_dir: Some(dir(n)),
+            ..SftpHost::default()
+        };
+        saves
+            .send(("web".to_owned(), Some(HostConfig::Sftp(host))))
+            .unwrap();
+    }
+    drop(saves);
+    saving.await.unwrap();
+    let start_dir = |hosts: &Hosts| {
+        hosts
+            .get("web")
+            .and_then(HostConfig::start_dir)
+            .map(str::to_owned)
+    };
+    for n in 0..20 {
+        let Some(Done::HostSaved { host, result, .. }) = reports.recv().await else {
+            panic!("expected a report");
+        };
+        assert_eq!(
+            host.as_ref().and_then(HostConfig::start_dir),
+            Some(dir(n).as_str())
+        );
+        assert_eq!(
+            start_dir(&result.unwrap()),
+            Some(dir(n)),
+            "read again after its own write"
+        );
+    }
+    assert_eq!(start_dir(&context.hosts()), Some(dir(19)));
+    let written = Hosts::load(&context.hosts_file).unwrap();
+    assert_eq!(
+        start_dir(&written),
+        Some(dir(19)),
+        "the last one sent stays"
+    );
+}
+
 #[cfg(debug_assertions)]
 #[tokio::test]
 async fn slow_volumes_hold_back_every_answer_as_if_none_came_in_time() {

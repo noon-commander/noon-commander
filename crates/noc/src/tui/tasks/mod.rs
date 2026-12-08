@@ -22,7 +22,7 @@ use noc_vfs::{
 };
 use noc_viewer::{Part, Progress, Stamp, Want, read_part};
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::task::{AbortHandle, JoinHandle, JoinSet};
+use tokio::task::{AbortHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument as _;
 
@@ -62,7 +62,7 @@ use saving::{
 use searching::{Batches, FIND_REPORTS, Named, Searched};
 
 /// How long quitting waits for the jobs to clean up, and then for the connections to shut down
-/// and the settings of hosts to be saved.
+/// and the changes of the state files to be made.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the cursor of the location menu rests on a host before `ssh -G` runs for it, so
 /// that moving over hosts runs it for none of them.
@@ -369,17 +369,17 @@ pub(crate) struct Tasks {
     /// Changes to the config file, which one task writes in turn, so that a change never
     /// overtakes the one before it.
     config_saves: mpsc::UnboundedSender<(Config, Config)>,
-    /// Changes to the settings of hosts, which `host_saving` writes in turn, so that a change
-    /// never overtakes the one before it.
+    /// Changes to the settings of hosts, which one task writes in turn, so that a change never
+    /// overtakes the one before it.
     host_saves: mpsc::UnboundedSender<(String, Option<HostConfig>)>,
-    /// The task that writes `host_saves`, which quitting waits for.
-    host_saving: JoinHandle<()>,
     /// Reads and changes of `workspaces.toml`, which one task makes in turn.
     workspace_changes: mpsc::UnboundedSender<WorkspaceChange>,
     /// Reads and changes of `history.toml`, which one task makes in turn.
     history_changes: mpsc::UnboundedSender<HistoryChange>,
     /// Reads and writes of `recent.toml`, which one task makes in turn.
     recent_changes: mpsc::UnboundedSender<RecentChange>,
+    /// The tasks of the state files above, which quitting waits for.
+    saving: JoinSet<()>,
     /// Directories for zoxide, which one task adds in turn.
     zoxide_adds: mpsc::UnboundedSender<PathBuf>,
     /// The zoxide query in flight; a newer one replaces it.
@@ -413,11 +413,14 @@ impl Tasks {
             let reason = reason.replace('\n', ": ");
             tracing::warn!(%reason, "cannot prepare for ssh connections");
         }
-        let config_saves = save_configs(context.config_file.clone(), done.clone());
-        let (host_saves, host_saving) = save_hosts(Arc::clone(&context), done.clone());
-        let workspace_changes = change_workspaces(context.paths.workspaces_file(), done.clone());
-        let history_changes = change_history(context.paths.history_file(), done.clone());
-        let recent_changes = change_recent(context.paths.recent_file(), done.clone());
+        let mut saving = JoinSet::new();
+        let config_saves = save_configs(context.config_file.clone(), done.clone(), &mut saving);
+        let host_saves = save_hosts(Arc::clone(&context), done.clone(), &mut saving);
+        let workspaces = context.paths.workspaces_file();
+        let workspace_changes = change_workspaces(workspaces, done.clone(), &mut saving);
+        let history_changes =
+            change_history(context.paths.history_file(), done.clone(), &mut saving);
+        let recent_changes = change_recent(context.paths.recent_file(), done.clone(), &mut saving);
         let zoxide_adds = add_to_zoxide(Arc::clone(&context));
         Self {
             context,
@@ -428,10 +431,10 @@ impl Tasks {
             unsaved: Arc::default(),
             config_saves,
             host_saves,
-            host_saving,
             workspace_changes,
             history_changes,
             recent_changes,
+            saving,
             zoxide_adds,
             zoxide_query: None,
             work_dirs: change_work_dirs(),
@@ -1152,26 +1155,38 @@ impl Tasks {
     }
 
     /// Waits a while for the host tasks, which the app has told to stop, to shut down, and for
-    /// the settings of hosts sent so far to be saved.
+    /// the changes of the state files sent so far to be made.
     pub(crate) async fn shutdown(self) {
         let Self {
             mut hosts,
+            config_saves,
             host_saves,
-            host_saving,
+            workspace_changes,
+            history_changes,
+            recent_changes,
+            mut saving,
             ..
         } = self;
-        drop(host_saves);
+        // Each task of a state file ends once it has made the changes sent before its sender went.
+        drop((
+            config_saves,
+            host_saves,
+            workspace_changes,
+            history_changes,
+            recent_changes,
+        ));
         let deadline = tokio::time::Instant::now() + SHUTDOWN_TIMEOUT;
         let connections = async { while hosts.join_next().await.is_some() {} };
+        let saves = async { while saving.join_next().await.is_some() {} };
         let (connections, saves) = tokio::join!(
             tokio::time::timeout_at(deadline, connections),
-            tokio::time::timeout_at(deadline, host_saving),
+            tokio::time::timeout_at(deadline, saves),
         );
         if connections.is_err() {
             tracing::warn!("some connections did not shut down in time");
         }
         if saves.is_err() {
-            tracing::warn!("the settings of hosts were not saved in time");
+            tracing::warn!("some changes of the state files were not made in time");
         }
     }
 }

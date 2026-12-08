@@ -1,4 +1,7 @@
 //! Writing the state files: config, hosts, workspaces, history, recent.
+//!
+//! One task for each file makes its changes in turn, in `saving`, which quitting waits for once
+//! the senders are gone. While quitting no one reads the reports, so failures go to the log too.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -8,7 +11,7 @@ use noc_config::{
     remove_workspace, rename_workspace, save_config, save_host, save_workspace,
 };
 use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
+use tokio::task::JoinSet;
 
 use crate::context::Context;
 use crate::tui::app::{HistoryChange, RecentChange, WorkspaceChange};
@@ -16,14 +19,15 @@ use crate::tui::describe;
 
 use super::Done;
 
-/// Starts the task that writes changes to the config file at `path`, one after another, and
-/// reports each; returns where to send them.
+/// Starts the task, in `saving`, that writes changes to the config file at `path`, one after
+/// another, and reports each; returns where to send them.
 pub(super) fn save_configs(
     path: PathBuf,
     done: mpsc::UnboundedSender<Done>,
+    saving: &mut JoinSet<()>,
 ) -> mpsc::UnboundedSender<(Config, Config)> {
     let (sender, mut changes) = mpsc::unbounded_channel::<(Config, Config)>();
-    tokio::spawn(async move {
+    saving.spawn(async move {
         while let Some((old, new)) = changes.recv().await {
             let path = path.clone();
             let (old, new) = (Box::new(old), Box::new(new));
@@ -33,6 +37,10 @@ pub(super) fn save_configs(
                 Ok(result) => result.map_err(|error| describe::reason(&error)),
                 Err(error) => Err(error.to_string().into()),
             };
+            if let Err(reason) = &result {
+                let reason = reason.one_line();
+                tracing::warn!(%reason, "cannot save the settings");
+            }
             if done.send(Done::ConfigSaved { old, new, result }).is_err() {
                 break;
             }
@@ -41,18 +49,16 @@ pub(super) fn save_configs(
     sender
 }
 
-/// Starts the task that writes the settings of hosts to the hosts file of `context`, one after
-/// another, reads them all again after each, and reports each; returns where to send them, and
-/// the task, which ends once the sender is gone and every change sent is written.
+/// Starts the task, in `saving`, that writes the settings of hosts to the hosts file of
+/// `context`, one after another, reads them all again after each, and reports each; returns
+/// where to send them.
 pub(super) fn save_hosts(
     context: Arc<Context>,
     done: mpsc::UnboundedSender<Done>,
-) -> (
-    mpsc::UnboundedSender<(String, Option<HostConfig>)>,
-    JoinHandle<()>,
-) {
+    saving: &mut JoinSet<()>,
+) -> mpsc::UnboundedSender<(String, Option<HostConfig>)> {
     let (sender, mut changes) = mpsc::unbounded_channel::<(String, Option<HostConfig>)>();
-    let task = tokio::spawn(async move {
+    saving.spawn(async move {
         while let Some((name, host)) = changes.recv().await {
             let context = Arc::clone(&context);
             let (saving, config) = (name.clone(), host.clone());
@@ -66,26 +72,27 @@ pub(super) fn save_hosts(
                 Ok(result) => result.map_err(|error| describe::reason(&error)),
                 Err(error) => Err(error.to_string().into()),
             };
-            // While quitting no one reads the report, so a failure goes to the log too.
             if let Err(reason) = &result {
                 let reason = reason.one_line();
                 tracing::warn!(host = %name, %reason, "cannot save the settings of a host");
             }
-            // The rest is written even with no one left to report to.
-            let _ = done.send(Done::HostSaved { name, host, result });
+            if done.send(Done::HostSaved { name, host, result }).is_err() {
+                break;
+            }
         }
     });
-    (sender, task)
+    sender
 }
 
-/// Starts the task that reads and changes `workspaces.toml` at `path`, in the order the
-/// changes come, and reports each to `done`.
+/// Starts the task, in `saving`, that reads and changes `workspaces.toml` at `path`, in the
+/// order the changes come, and reports each to `done`.
 pub(super) fn change_workspaces(
     path: PathBuf,
     done: mpsc::UnboundedSender<Done>,
+    saving: &mut JoinSet<()>,
 ) -> mpsc::UnboundedSender<WorkspaceChange> {
     let (sender, mut receiver) = mpsc::unbounded_channel::<WorkspaceChange>();
-    tokio::spawn(async move {
+    saving.spawn(async move {
         while let Some(change) = receiver.recv().await {
             let path = path.clone();
             let asked = change.clone();
@@ -100,6 +107,10 @@ pub(super) fn change_workspaces(
                 Ok(result) => result.map_err(|error| describe::reason(&error)),
                 Err(error) => Err(error.to_string().into()),
             };
+            if let Err(reason) = &result {
+                let reason = reason.one_line();
+                tracing::warn!(%reason, "cannot read or change the workspaces");
+            }
             if done.send(Done::Workspaces { change, result }).is_err() {
                 break;
             }
@@ -108,14 +119,15 @@ pub(super) fn change_workspaces(
     sender
 }
 
-/// Starts the task that reads and changes `history.toml` at `path`, in the order the changes
-/// come, and reports each to `done`.
+/// Starts the task, in `saving`, that reads and changes `history.toml` at `path`, in the order
+/// the changes come, and reports each to `done`.
 pub(super) fn change_history(
     path: PathBuf,
     done: mpsc::UnboundedSender<Done>,
+    saving: &mut JoinSet<()>,
 ) -> mpsc::UnboundedSender<HistoryChange> {
     let (sender, mut receiver) = mpsc::unbounded_channel::<HistoryChange>();
-    tokio::spawn(async move {
+    saving.spawn(async move {
         while let Some(change) = receiver.recv().await {
             let path = path.clone();
             let asked = change.clone();
@@ -133,6 +145,10 @@ pub(super) fn change_history(
                     .map_err(|error| describe::reason(&error)),
                 Err(error) => Err(error.to_string().into()),
             };
+            if let Err(reason) = &result {
+                let reason = reason.one_line();
+                tracing::warn!(%reason, "cannot read or change the command history");
+            }
             if done.send(Done::History { change, result }).is_err() {
                 break;
             }
@@ -141,14 +157,15 @@ pub(super) fn change_history(
     sender
 }
 
-/// Starts the task that reads and writes `recent.toml` at `path`, in the order the changes
-/// come, and reports what it read to `done`; a failed write only goes to the log.
+/// Starts the task, in `saving`, that reads and writes `recent.toml` at `path`, in the order
+/// the changes come, and reports what it read to `done`; a failed write only goes to the log.
 pub(super) fn change_recent(
     path: PathBuf,
     done: mpsc::UnboundedSender<Done>,
+    saving: &mut JoinSet<()>,
 ) -> mpsc::UnboundedSender<RecentChange> {
     let (sender, mut receiver) = mpsc::unbounded_channel::<RecentChange>();
-    tokio::spawn(async move {
+    saving.spawn(async move {
         while let Some(change) = receiver.recv().await {
             let path = path.clone();
             let result = tokio::task::spawn_blocking(move || match change {

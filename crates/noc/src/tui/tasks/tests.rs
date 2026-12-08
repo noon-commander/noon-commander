@@ -637,7 +637,8 @@ async fn host_saves_are_written_in_the_order_sent_and_all_before_their_task_ends
         Hosts::default(),
     ));
     let (done, mut reports) = mpsc::unbounded_channel();
-    let (saves, saving) = save_hosts(Arc::clone(&context), done);
+    let mut saving = JoinSet::new();
+    let saves = save_hosts(Arc::clone(&context), done, &mut saving);
     let dir = |n: usize| format!("/srv/{n}");
     for n in 0..20 {
         let host = SftpHost {
@@ -649,7 +650,7 @@ async fn host_saves_are_written_in_the_order_sent_and_all_before_their_task_ends
             .unwrap();
     }
     drop(saves);
-    saving.await.unwrap();
+    saving.join_next().await.unwrap().unwrap();
     let start_dir = |hosts: &Hosts| {
         hosts
             .get("web")
@@ -677,6 +678,73 @@ async fn host_saves_are_written_in_the_order_sent_and_all_before_their_task_ends
         Some(dir(19)),
         "the last one sent stays"
     );
+}
+
+#[tokio::test]
+async fn quitting_waits_for_every_change_of_a_state_file_sent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    // Short, so the socket of the askpass bridge fits in `sun_path`.
+    let runtime = tempfile::Builder::new()
+        .prefix("st")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let env =
+        |name: &str| (name == "XDG_RUNTIME_DIR").then(|| runtime.path().as_os_str().to_owned());
+    let paths = Paths::resolve(&root, rustix::process::getuid().as_raw(), &env);
+    let config_file = root.join("config.toml");
+    let context = Context::new(paths, Config::default(), config_file, Hosts::default());
+    let context = Arc::new(context);
+    let (done, _reports) = mpsc::unbounded_channel();
+    let mut tasks = Tasks::start(Arc::clone(&context), done).await;
+    let mut config = Config::default();
+    config.ui.show_hidden = !config.ui.show_hidden;
+    let tab = noc_config::SavedTab {
+        place: noc_config::Place::Local("~".to_owned()),
+        sort: noc_config::SortBy::default(),
+        descending: false,
+        cursor: None,
+        current: false,
+    };
+    let workspace = noc_config::Workspace {
+        name: "work".to_owned(),
+        active: noc_config::PanelSide::default(),
+        left: vec![tab.clone()],
+        right: vec![tab],
+    };
+    let entry = HistoryEntry {
+        command: "make".to_owned(),
+        host: None,
+        dir: "/src".to_owned(),
+        time: 0,
+    };
+    let recent = Recent {
+        hosts: vec!["web".to_owned()],
+        volumes: Vec::new(),
+    };
+    tasks.run(vec![
+        Effect::SaveConfig {
+            old: Box::default(),
+            new: Box::new(config.clone()),
+            config: Box::new(config),
+        },
+        Effect::Workspaces(WorkspaceChange::Save(workspace)),
+        Effect::History(HistoryChange::Add { entry, size: 10 }),
+        Effect::Recent(RecentChange::Save(recent.clone())),
+    ]);
+    let started = tokio::time::Instant::now();
+    tasks.shutdown().await;
+    assert!(
+        started.elapsed() < SHUTDOWN_TIMEOUT,
+        "a queue kept its sender"
+    );
+    let config = std::fs::read_to_string(&context.config_file).unwrap();
+    assert!(config.contains("show_hidden"), "{config}");
+    let workspaces = Workspaces::load(&context.paths.workspaces_file()).unwrap();
+    assert_eq!(workspaces.workspaces[0].name, "work");
+    let history = noc_config::History::load(&context.paths.history_file()).unwrap();
+    assert_eq!(history.commands[0].command, "make");
+    assert_eq!(Recent::load(&context.paths.recent_file()).unwrap(), recent);
 }
 
 #[cfg(debug_assertions)]

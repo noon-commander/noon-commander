@@ -695,7 +695,7 @@ async fn quitting_waits_for_every_change_of_a_state_file_sent() {
     let config_file = root.join("config.toml");
     let context = Context::new(paths, Config::default(), config_file, Hosts::default());
     let context = Arc::new(context);
-    let (done, _reports) = mpsc::unbounded_channel();
+    let (done, mut reports) = mpsc::unbounded_channel();
     let mut tasks = Tasks::start(Arc::clone(&context), done).await;
     let mut config = Config::default();
     config.ui.show_hidden = !config.ui.show_hidden;
@@ -733,7 +733,11 @@ async fn quitting_waits_for_every_change_of_a_state_file_sent() {
         Effect::Recent(RecentChange::Save(recent.clone())),
     ]);
     let started = tokio::time::Instant::now();
-    tasks.shutdown().await;
+    tasks.shutdown(&mut reports).await;
+    assert!(
+        reports.is_empty(),
+        "the reports there after the waits are read"
+    );
     assert!(
         started.elapsed() < SHUTDOWN_TIMEOUT,
         "a queue kept its sender"
@@ -767,6 +771,52 @@ async fn a_wait_of_quitting_says_what_it_waits_for_once_it_takes_a_while() {
     assert!(waited.is_ok(), "the line lets the wait end");
     assert!(said.get(), "a slow one says so while it still waits");
     assert!(ended.get(), "and waits to its end");
+}
+
+#[test]
+fn quitting_tells_of_a_change_not_saved_but_not_of_a_read_or_the_recent_places() {
+    let reason = || Reason {
+        text: "cannot write /c/hosts.toml\nPermission\u{1b}[2J denied".to_owned(),
+        code: Some(noc_vfs::Code::Os(13)),
+    };
+    let failed = Done::HostSaved {
+        name: "web".to_owned(),
+        host: None,
+        result: Err(reason()),
+    };
+    assert_eq!(
+        unsaved(failed).as_deref(),
+        Some(
+            "Cannot save the host settings\n  cannot write /c/hosts.toml\n  Permission?[2J denied \
+             (errno 13)"
+        ),
+        "as the dialog has it, safe for the terminal"
+    );
+    let history = Done::History {
+        change: HistoryChange::Remove {
+            host: None,
+            command: "make".to_owned(),
+        },
+        result: Err(reason()),
+    };
+    assert!(unsaved(history).is_some());
+    let read = Done::Workspaces {
+        change: WorkspaceChange::Load,
+        result: Err(reason()),
+    };
+    assert_eq!(unsaved(read), None);
+    let read = Done::History {
+        change: HistoryChange::Load,
+        result: Err(reason()),
+    };
+    assert_eq!(unsaved(read), None);
+    assert_eq!(unsaved(Done::Recent(Err("full".to_owned()))), None);
+    let saved = Done::ConfigSaved {
+        old: Box::default(),
+        new: Box::default(),
+        result: Ok(()),
+    };
+    assert_eq!(unsaved(saved), None);
 }
 
 #[cfg(debug_assertions)]

@@ -1,7 +1,8 @@
 //! Writing the state files: config, hosts, workspaces, history, recent.
 //!
 //! One task for each file makes its changes in turn, in `saving`, which quitting waits for once
-//! the senders are gone. While quitting no one reads the reports, so failures go to the log too.
+//! the senders are gone. While quitting, the reports are read only once the waits are over, so
+//! failures go to the log too.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

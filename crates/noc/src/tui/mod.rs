@@ -491,16 +491,18 @@ pub(crate) async fn run(
         }
         news |= !for_time;
     };
-    shut_down((terminal, restore, &mut asked), &mut app, tasks).await;
+    shut_down((terminal, restore, &mut asked), &mut app, tasks, &mut done).await;
     result
 }
 
 /// Gives the terminal back first, so a slow shutdown does not look like a hang; then stops the
-/// jobs, which clean up before the connections go.
+/// jobs, which clean up before the connections go. The reports in `done` that the app did not
+/// take tell what could not be saved.
 async fn shut_down(
     (terminal, restore, asked): (Tty, Restore, &mut Asked),
     app: &mut App,
     mut tasks: Tasks,
+    done: &mut mpsc::UnboundedReceiver<Done>,
 ) {
     let _ = asked.title.show(None);
     give_back(terminal);
@@ -508,7 +510,7 @@ async fn shut_down(
     app.stop_jobs();
     tasks.finish_jobs().await;
     app.disconnect_all();
-    tasks.shutdown().await;
+    tasks.shutdown(done).await;
 }
 
 /// Puts the terminal in raw mode on the alternate screen, as `ratatui::try_init` does, for a

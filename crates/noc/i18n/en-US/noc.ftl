@@ -1335,6 +1335,10 @@ quit-jobs = { $count ->
 quit-waiting-jobs = Waiting for the jobs to stop…
 quit-waiting-connections = Waiting for the connections to close…
 quit-waiting-saves = Waiting for the changes to be saved…
+# A wait of quitting that ran out after five seconds, on a line of stderr after its Waiting line.
+quit-late-jobs = The jobs did not stop in time and may have left unfinished files
+quit-late-connections = The connections did not close in time
+quit-late-saves = Some changes were not saved in time and may be lost
 
 ## The marked entries that F8, F5, F6, and f # take (src/tui/app). Prefix: marked-.
 

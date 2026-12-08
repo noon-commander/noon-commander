@@ -1157,12 +1157,14 @@ impl Tasks {
         let all = waiting(all, || say(&fl!("quit-waiting-jobs")));
         if tokio::time::timeout(SHUTDOWN_TIMEOUT, all).await.is_err() {
             tracing::warn!("some jobs did not stop in time");
+            say(&fl!("quit-late-jobs"));
         }
     }
 
     /// Waits a while for the host tasks, which the app has told to stop, to shut down, and for
-    /// the changes of the state files sent so far to be made.
-    pub(crate) async fn shutdown(self) {
+    /// the changes of the state files sent so far to be made; then says which of those changes
+    /// failed, from the reports in `done` that the app did not take.
+    pub(crate) async fn shutdown(self, done: &mut mpsc::UnboundedReceiver<Done>) {
         let Self {
             mut hosts,
             config_saves,
@@ -1192,11 +1194,49 @@ impl Tasks {
         );
         if connections.is_err() {
             tracing::warn!("some connections did not shut down in time");
+            say(&fl!("quit-late-connections"));
         }
         if saves.is_err() {
             tracing::warn!("some changes of the state files were not made in time");
+            say(&fl!("quit-late-saves"));
+        }
+        // Only those there now: what else still sends could keep the loop going.
+        for _ in 0..done.len() {
+            let Ok(report) = done.try_recv() else {
+                break;
+            };
+            if let Some(line) = unsaved(report) {
+                say(&line);
+            }
         }
     }
+}
+
+/// What a report says could not be saved, as lines for stderr: the head of the dialog the app
+/// would show, then why, a line each, indented, as the dialog has them. Reading a file, and the
+/// places used last, which only go to the log, are not saves to tell of.
+fn unsaved(report: Done) -> Option<String> {
+    let (head, reason) = match report {
+        Done::ConfigSaved {
+            result: Err(reason),
+            ..
+        } => (fl!("config-save-error"), reason),
+        Done::HostSaved {
+            result: Err(reason),
+            ..
+        } => (fl!("host-save-error"), reason),
+        Done::Workspaces {
+            change,
+            result: Err(reason),
+        } if change != WorkspaceChange::Load => (fl!("workspaces-save-error"), reason),
+        Done::History {
+            change,
+            result: Err(reason),
+        } if change != HistoryChange::Load => (fl!("history-error"), reason),
+        _ => return None,
+    };
+    let reason = reason.sanitized().with_code();
+    Some(reason.lines().fold(head, |text, line| text + "\n  " + line))
 }
 
 /// Waits for `wait`, and calls `say` once it has taken [`SAY_WAITING`].

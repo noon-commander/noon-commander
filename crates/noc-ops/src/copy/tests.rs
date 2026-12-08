@@ -35,6 +35,8 @@ struct Seen {
     failed: Vec<String>,
     /// The step of each failure.
     steps: Vec<Step>,
+    /// The error of each failure.
+    reasons: Vec<String>,
     /// `bytes_copied` as each failure came.
     copied_at_failures: Vec<u64>,
     bytes: Vec<(u64, u64)>,
@@ -186,10 +188,14 @@ async fn listen(
                 }
             }
             Event::Failed {
-                path, step, reply, ..
+                path,
+                step,
+                error,
+                reply,
             } => {
                 seen.failed.push(path);
                 seen.steps.push(step);
+                seen.reasons.push(error.to_string());
                 seen.copied_at_failures.push(seen.copied);
                 let answer = *failures.next().expect("an answer for each failure");
                 let _ = reply.send(Resolution::once(answer));
@@ -2388,6 +2394,214 @@ async fn on_a_host_a_directory_replaces_a_symlink_it_was_asked_to() {
     );
     assert!(!root.path().join("dst/d").is_symlink());
     assert!(!root.path().join("src/d").exists());
+    sftp.close().await.unwrap();
+}
+
+/// `a` holding `x` and `sub/y`, `b` holding `z`, and `link`, a symlink to `a`.
+fn a_and_link() -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    let path = |name| root.path().join(name);
+    fs::create_dir_all(path("a/sub")).unwrap();
+    fs::write(path("a/x"), "x").unwrap();
+    fs::write(path("a/sub/y"), "y").unwrap();
+    fs::create_dir(path("b")).unwrap();
+    fs::write(path("b/z"), "z").unwrap();
+    symlink("a", path("link")).unwrap();
+    root
+}
+
+/// Whether `a` in `root` holds what [`a_and_link`] put there, and nothing else.
+fn a_as_it_was(root: &Path) -> bool {
+    names(&root.join("a")) == ["sub", "x"]
+        && names(&root.join("a/sub")) == ["y"]
+        && fs::read_to_string(root.join("a/x")).is_ok_and(|x| x == "x")
+}
+
+#[tokio::test]
+async fn a_directory_does_not_go_into_itself_through_a_symlink_to_it() {
+    // A move whose rename fails as crossing file systems, as on a host whose server says only
+    // that it failed, copied into the source and removed it as it went; a copy nested itself.
+    /// Also into its own directory spelled otherwise if `spelled`, where the file system ignores
+    /// case: macOS resolves that, an OpenSSH server does not.
+    async fn check<V: Vfs>(vfs: &V, path: impl Fn(&str) -> V::Path, root: &Path, spelled: bool) {
+        let reason = format!("into itself: {}", report(&path("a")));
+        let mut targets = vec!["link", "link/sub", "link/new"];
+        if spelled && ignores_case(root) {
+            targets.push("A/sub");
+        }
+        for target in targets {
+            let script = skipping(&[Decision::Skip]);
+            let (outcome, seen) = run_move(vfs, vec![path("a")], path(target), script).await;
+            assert_eq!(seen.reasons, [reason.as_str()], "{target}: {seen:?}");
+            assert_eq!(seen.steps, [Step::Create], "{target}");
+            assert_eq!((outcome.done, outcome.skipped), (0, 1), "{target}");
+            assert!(a_as_it_was(root), "{target}");
+        }
+        let script = skipping(&[Decision::Skip]);
+        let one = vec![path("a")];
+        let (outcome, seen) = run_within(vfs, one, path("link"), PLAIN, script).await;
+        assert_eq!(seen.reasons, [reason], "a copy: {seen:?}");
+        assert_eq!((outcome.done, outcome.skipped), (0, 1));
+        assert!(a_as_it_was(root), "a copy");
+    }
+
+    let root = a_and_link();
+    let path = |name: &str| root.path().join(name);
+    check(&LocalFs, path, root.path(), true).await;
+    check(&OtherDevice::default(), path, root.path(), true).await;
+    let Some((_server, sftp)) = testing::sftp_server(root.path()).await else {
+        return;
+    };
+    check(
+        &sftp,
+        |name: &str| RemotePath::from(name),
+        root.path(),
+        false,
+    )
+    .await;
+    sftp.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_symlink_moves_into_what_it_leads_to_and_so_do_other_sources() {
+    let root = a_and_link();
+    let path = |name: &str| root.path().join(name);
+    let one = vec![path("link")];
+    let (outcome, seen) = run_move(&LocalFs, one, path("a"), Script::default()).await;
+    assert!(seen.failed.is_empty(), "{seen:?}");
+    assert_eq!(outcome.done, 1);
+    assert!(path("a/link").is_symlink());
+    assert!(fs::symlink_metadata(path("link")).is_err());
+
+    let root = a_and_link();
+    let path = |name: &str| root.path().join(name);
+    let script = skipping(&[Decision::Skip]);
+    let both = vec![path("a"), path("b")];
+    let (outcome, seen) = run_move(&LocalFs, both, path("link"), script).await;
+    assert_eq!(seen.failed, [report(&path("link/a"))], "{seen:?}");
+    assert_eq!((outcome.done, outcome.skipped), (1, 1));
+    assert_eq!(fs::read_to_string(path("a/b/z")).unwrap(), "z");
+    assert!(!path("b").exists());
+}
+
+#[tokio::test]
+async fn on_a_host_a_directory_does_not_copy_over_itself_through_a_symlink() {
+    // Into `via`, whose `d` is `src/d`, and into `dst`, whose `d` leads to it: each file was a
+    // taken name, which Overwrite emptied with `transfer.atomic_upload` off.
+    let root = source_and_links();
+    let Some((_server, sftp)) = testing::sftp_server(root.path()).await else {
+        return;
+    };
+    for target in ["via", "dst"] {
+        let script = skipping(&[Decision::Skip]);
+        let one = vec![RemotePath::from("src/d")];
+        let (outcome, seen) = run_within(&sftp, one, RemotePath::from(target), PLAIN, script).await;
+        let reason = format!("same file: {target}/d");
+        assert_eq!(seen.reasons, [reason], "{target}: {seen:?}");
+        assert!(seen.exists.is_empty(), "{target}: {seen:?}");
+        assert_eq!(outcome.done, 0, "{target}");
+    }
+    assert_eq!(names(&root.path().join("src/d")), ["a"]);
+    assert_eq!(
+        fs::read_to_string(root.path().join("src/d/a")).unwrap(),
+        "a"
+    );
+    sftp.close().await.unwrap();
+}
+
+/// `src/d` holding `a` and `sub/b`, `dst/d`, a symlink to `src/d/sub`, and `deep/d/sub`, one
+/// to `src/d`.
+fn links_into_the_source() -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    let path = |name| root.path().join(name);
+    for dir in ["src/d/sub", "dst", "deep/d"] {
+        fs::create_dir_all(path(dir)).unwrap();
+    }
+    fs::write(path("src/d/a"), "a").unwrap();
+    fs::write(path("src/d/sub/b"), "b").unwrap();
+    symlink("../src/d/sub", path("dst/d")).unwrap();
+    symlink("../../src/d", path("deep/d/sub")).unwrap();
+    root
+}
+
+#[tokio::test]
+async fn a_directory_does_not_go_into_itself_through_a_symlink_where_it_goes() {
+    // The copy went into its own source, which then held what it did, and more.
+    async fn check<V: Vfs>(vfs: &V, path: impl Fn(&str) -> V::Path, root: &Path) {
+        let copy = async |target: &str| {
+            let script = skipping(&[Decision::Skip]);
+            run_within(vfs, vec![path("src/d")], path(target), PLAIN, script).await
+        };
+        let (_, seen) = copy("dst").await;
+        let reason = format!("into itself: {}", report(&path("src/d")));
+        assert_eq!(seen.reasons, [reason], "{seen:?}");
+        assert_eq!(seen.failed, [report(&path("dst/d"))]);
+        // Deeper, once it has gone into a directory there.
+        let (_, seen) = copy("deep").await;
+        let reason = format!("same file: {}", report(&path("deep/d/sub")));
+        assert_eq!(seen.reasons, [reason], "{seen:?}");
+        assert_eq!(fs::read_to_string(root.join("deep/d/a")).unwrap(), "a");
+        assert_eq!(names(&root.join("src/d")), ["a", "sub"]);
+        assert_eq!(names(&root.join("src/d/sub")), ["b"]);
+    }
+
+    let root = links_into_the_source();
+    let path = |name: &str| root.path().join(name);
+    check(&LocalFs, path, root.path()).await;
+    // A move merges into what the symlink leads to, which it copies to.
+    let script = skipping(&[Decision::Skip]);
+    let (_, seen) = run_move(&LocalFs, vec![path("src/d")], path("dst"), script).await;
+    assert_eq!(seen.failed, [report(&path("dst/d"))], "{seen:?}");
+    assert_eq!(names(&path("src/d")), ["a", "sub"]);
+    assert_eq!(names(&path("src/d/sub")), ["b"]);
+
+    let root = links_into_the_source();
+    let Some((_server, sftp)) = testing::sftp_server(root.path()).await else {
+        return;
+    };
+    check(&sftp, |name: &str| RemotePath::from(name), root.path()).await;
+    sftp.close().await.unwrap();
+}
+
+/// `src/d` holding `z/g` and `l/d/z/g`, and `dst/d/l`, a symlink to `src`.
+fn a_link_above_the_source() -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    let path = |name| root.path().join(name);
+    for dir in ["src/d/z", "src/d/l/d/z", "dst/d"] {
+        fs::create_dir_all(path(dir)).unwrap();
+    }
+    fs::write(path("src/d/z/g"), "g").unwrap();
+    fs::write(path("src/d/l/d/z/g"), "mirror").unwrap();
+    symlink("../../src", path("dst/d/l")).unwrap();
+    root
+}
+
+#[tokio::test]
+async fn a_directory_does_not_go_into_itself_below_a_symlink_above_it() {
+    // `dst/d/l` leads to `src`, so `dst/d/l/d`, no symlink, is `src/d`: Overwrite of the taken
+    // `dst/d/l/d/z/g` replaced `src/d/z/g` before it was copied.
+    async fn check<V: Vfs>(vfs: &V, path: impl Fn(&str) -> V::Path, root: &Path) {
+        let script = skipping(&[Decision::Skip]);
+        let one = vec![path("src/d")];
+        let (_, seen) = run_within(vfs, one, path("dst"), PLAIN, script).await;
+        let reason = format!("same file: {}", report(&path("dst/d/l/d")));
+        assert_eq!(seen.reasons, [reason], "{seen:?}");
+        assert!(seen.exists.is_empty(), "{seen:?}");
+        assert_eq!(fs::read_to_string(root.join("src/d/z/g")).unwrap(), "g");
+        assert_eq!(fs::read_to_string(root.join("dst/d/z/g")).unwrap(), "g");
+        let mirror = fs::read_to_string(root.join("src/d/l/d/z/g")).unwrap();
+        assert_eq!(mirror, "mirror");
+        assert_eq!(names(&root.join("src")), ["d"]);
+    }
+
+    let root = a_link_above_the_source();
+    let path = |name: &str| root.path().join(name);
+    check(&LocalFs, path, root.path()).await;
+    let root = a_link_above_the_source();
+    let Some((_server, sftp)) = testing::sftp_server(root.path()).await else {
+        return;
+    };
+    check(&sftp, |name: &str| RemotePath::from(name), root.path()).await;
     sftp.close().await.unwrap();
 }
 

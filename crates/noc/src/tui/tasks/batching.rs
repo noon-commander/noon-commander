@@ -182,7 +182,7 @@ pub(super) async fn forward<P>(
                 at,
                 path: location(path),
                 step,
-                retry: !matches!(error, VfsError::SameFile(_)),
+                retry: !matches!(error, VfsError::SameFile(_) | VfsError::IntoItself(_)),
                 reason: describe::vfs_reason(&error),
                 reply,
             },

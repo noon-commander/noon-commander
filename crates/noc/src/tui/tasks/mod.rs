@@ -285,7 +285,7 @@ pub(crate) enum JobEvent {
         reports: Vec<(Instant, Counts)>,
     },
     /// `step` failed at `path`, for `reason`; the job waits for `reply`. Retry would fail
-    /// again unless `retry`, as when the target is the source itself.
+    /// again unless `retry`, as when the target is the source itself, or in it.
     Failed {
         at: Instant,
         path: Location,

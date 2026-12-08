@@ -91,6 +91,7 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
             self.outcome.skipped = count as u64;
             return Ok(());
         };
+        let sources = self.outside(sources, &destination).await?;
         let mut left = Vec::new();
         for source in sources {
             if self.reporter.cancelled().await {
@@ -159,7 +160,108 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
             }
         }
         let count = sources.len();
-        self.run(sources, target, count).await
+        let Some(destination) = self.destination(target, count).await? else {
+            self.outcome.skipped = count as u64;
+            return Ok(());
+        };
+        let sources = self.outside(sources, &destination).await?;
+        let items = self.scan(sources).await?;
+        self.copy_items(&items, &destination).await
+    }
+
+    /// The sources that may go to `destination`: one that the target is, or is in, as where
+    /// their paths lead tells, fails, and a skip leaves it. The job keeps where the others are,
+    /// and the target, as [`Job::copy_dir`] asks; a skip of the target leaves all.
+    // shortcut: where realpath resolves no symlinks, as Go's pkg/sftp, or keeps a case that the
+    // file system ignores, as Linux and OpenSSH's sftp-server do, nothing shows so; compare
+    // listings if that matters.
+    async fn outside(
+        &mut self,
+        sources: Vec<V::Path>,
+        destination: &Destination<V::Path>,
+    ) -> Result<Vec<V::Path>, Aborted> {
+        let (Destination::Into(dir) | Destination::As { dir, .. }) = destination;
+        let there = loop {
+            let error = match self.to.vfs.canonicalize(dir).await {
+                Ok(there) => break there,
+                // Nowhere to go, as the copy finds.
+                Err(VfsError::NotFound(..)) => return Ok(sources),
+                Err(error) => error,
+            };
+            let path = (self.to.report)(dir);
+            match self.reporter.ask(path, Step::Inspect, error).await {
+                Decision::Retry => {}
+                Decision::Skip => {
+                    self.outcome.skipped += sources.len() as u64;
+                    return Ok(Vec::new());
+                }
+                Decision::Abort => return Err(Aborted),
+            }
+        };
+        // Where the directories of the sources lead, once asked: often the target's, as for a
+        // rename in place.
+        let mut known = vec![(dir.clone(), there.clone())];
+        let mut kept = Vec::with_capacity(sources.len());
+        for source in sources {
+            loop {
+                match self
+                    .real_source(&source, destination, &there, &mut known)
+                    .await
+                {
+                    Ok(real) => {
+                        if let Some(real) = real {
+                            self.real_sources.push((source.clone(), real));
+                        }
+                        kept.push(source);
+                        break;
+                    }
+                    Err(Stop::Aborted) => return Err(Aborted),
+                    Err(Stop::Failed(path, step, error)) => {
+                        match self.reporter.ask(path, step, error).await {
+                            Decision::Retry => {}
+                            Decision::Skip => {
+                                self.outcome.skipped += 1;
+                                break;
+                            }
+                            Decision::Abort => return Err(Aborted),
+                        }
+                    }
+                }
+            }
+        }
+        self.real_target = Some((dir.clone(), there));
+        Ok(kept)
+    }
+
+    /// Where `source`, which goes to `destination`, whose directory is at `there`, is, with
+    /// the symlinks on the way resolved; `None` if nothing is there to tell. A failure if the
+    /// target is the source itself or in it, as where their paths lead tells.
+    async fn real_source(
+        &self,
+        source: &V::Path,
+        destination: &Destination<V::Path>,
+        there: &V::Path,
+        known: &mut Vec<(V::Path, V::Path)>,
+    ) -> Result<Option<V::Path>, Stop<L>> {
+        let (Some(parent), Some(name)) = (source.parent(), source.name()) else {
+            return Ok(None);
+        };
+        let here = real(self.from.vfs, &parent, known).await;
+        let here = here.map_err(|error| self.at_source(source, Step::Inspect, error))?;
+        let Some(here) = here else {
+            return Ok(None);
+        };
+        // A source that is a symlink goes itself, not what it leads to.
+        let here = here.join_name(name);
+        let target = destination.path(name);
+        let error = if there.join_name(target.name().unwrap_or_default()) == here {
+            VfsError::SameFile(target.display())
+        } else if within(&here, there) {
+            VfsError::IntoItself(source.display())
+        } else {
+            return Ok(Some(here));
+        };
+        Err(self.at_target(&target, Step::Create, error))
     }
 
     /// Whether `target`, where the only source goes, is `source` under its name spelled
@@ -269,25 +371,9 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
                     let error = VfsError::SameFile(target.display());
                     return Err(self.at_target(&target, Step::Create, error));
                 }
-                // Merged where it goes, which a question may have renamed; unless that is the
-                // source, through a symlinked directory on the way, which a host that tells no
-                // inodes shows only by where its path leads.
-                // shortcut: a server whose realpath resolves no symlinks, as Go's pkg/sftp, or
-                // that ignores case shows nothing so, and the source goes over itself; compare
-                // listings if such servers matter.
+                // Merged where it goes, which a question may have renamed; the copy fails where
+                // that is a source or in one, through a symlinked directory on the way too.
                 Ok(_) if into_dir => {
-                    if item.metadata.inode.is_none() {
-                        let here = vfs.canonicalize(source).await;
-                        let here =
-                            here.map_err(|error| self.at_source(source, Step::Inspect, error))?;
-                        let there = vfs.canonicalize(&target).await;
-                        let there =
-                            there.map_err(|error| self.at_target(&target, Step::Inspect, error))?;
-                        if here == there {
-                            let error = VfsError::SameFile(target.display());
-                            return Err(self.at_target(&target, Step::Create, error));
-                        }
-                    }
                     let answered = Answered {
                         target,
                         replace: false,
@@ -351,6 +437,31 @@ impl<Q: VfsPath> Destination<Q> {
             Self::As { dir, name } => dir.join_name(name),
         }
     }
+}
+
+/// Where `path` leads on `vfs`, symlinks resolved, as `known` says if it has it, or else as
+/// `known` then keeps; `None` if nothing is there.
+async fn real<V: Vfs>(
+    vfs: &V,
+    path: &V::Path,
+    known: &mut Vec<(V::Path, V::Path)>,
+) -> Result<Option<V::Path>, VfsError> {
+    if let Some((_, real)) = known.iter().find(|(at, _)| at == path) {
+        return Ok(Some(real.clone()));
+    }
+    match vfs.canonicalize(path).await {
+        Ok(real) => {
+            known.push((path.clone(), real.clone()));
+            Ok(Some(real))
+        }
+        Err(VfsError::NotFound(..)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether `inner` is `outer` or in it, by their components.
+fn within<P: VfsPath>(outer: &P, inner: &P) -> bool {
+    std::iter::successors(Some(inner.clone()), VfsPath::parent).any(|path| path == *outer)
 }
 
 /// For each of `items`, the index of the last entry within it, at any depth, or its own if it
@@ -463,7 +574,9 @@ pub async fn copy<A: Vfs, B: Vfs, L>(
 /// Copies `sources` to `target` within one file system, as [`copy`] does. A copy never goes
 /// over its source: one source to its own name spelled otherwise, which a file system that
 /// ignores case or Unicode normalization takes for its name, is a failure, as is a target
-/// that is a source by device and inode.
+/// that is a source by device and inode, or by where its path leads. A target in a source, or a
+/// symlink in the target that leads to a source or into one, fails too: a copy never goes into
+/// itself.
 pub async fn copy_within<V: Vfs, L>(
     side: Endpoint<'_, V, L>,
     sources: Vec<V::Path>,
@@ -489,8 +602,8 @@ pub async fn copy_within<V: Vfs, L>(
 /// otherwise apply. One source to its own name spelled otherwise, which a file system that
 /// ignores case or Unicode normalization takes for its name, takes that spelling. A directory
 /// goes into a symlink to a directory where inodes tell it is not the source, and on a host
-/// replaces it, as asked; one that would go into itself fails, and so does one that is to
-/// replace something across file systems, which no copy can.
+/// replaces it, as asked; one that would go into itself, through a symlink too, fails, and so
+/// does one that is to replace something across file systems, which no copy can.
 pub async fn move_within<V: Vfs, L>(
     side: Endpoint<'_, V, L>,
     sources: Vec<V::Path>,
@@ -558,6 +671,14 @@ struct Job<'a, 'r, A: Vfs, B: Vfs, L> {
     policy: Option<Policy<B::Path>>,
     /// Sources a move could not rename, with what the question about their taken names said.
     answered: Vec<(A::Path, Answered<B::Path>)>,
+    /// The sources the job was given on the target's file system, each with where it is, the
+    /// symlinks on the way resolved, which no directory of the target may lead to or into.
+    real_sources: Vec<(A::Path, B::Path)>,
+    /// The directory the sources go into, as given, and where it is, so resolved, there.
+    real_target: Option<(B::Path, B::Path)>,
+    /// For each entry being copied, where the directory it put things in is, so resolved, as
+    /// far as the job tells.
+    real_dirs: Vec<Option<B::Path>>,
     /// The target that the entry being copied may replace without asking, as answered.
     granted: Option<B::Path>,
     /// What a copy of a file that failed left behind, as it could not remove it either, as on
@@ -595,6 +716,9 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             bytes_copied: 0,
             policy: options.overwrite.then_some(Policy::OverwriteAll),
             answered: Vec::new(),
+            real_sources: Vec::new(),
+            real_target: None,
+            real_dirs: Vec::new(),
             granted: None,
             leftover: None,
             aside: None,
@@ -633,6 +757,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         let mut kept = vec![false; items.len()];
         // Directories this copy made, rather than went into.
         let mut made = vec![false; items.len()];
+        self.real_dirs = vec![None; items.len()];
         for (index, item) in items.iter().enumerate() {
             if self.reporter.cancelled().await {
                 return Err(Aborted);
@@ -671,7 +796,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             let (before, total) = (self.bytes_done, self.bytes_total);
             let placed = loop {
                 let attempt = match item.metadata.kind {
-                    FileKind::Dir => self.copy_dir(item, &target).await.map(|made_now| {
+                    FileKind::Dir => self.copy_dir(items, index, &target).await.map(|made_now| {
                         made[index] = made_now;
                         Some(target.clone())
                     }),
@@ -1037,27 +1162,86 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         Stop::Failed((self.to.report)(path), step, error)
     }
 
-    /// Makes the directory `target` for `item`, or goes into one that is there, unless that is
-    /// the source itself; `true` if it made it.
-    async fn copy_dir(&self, item: &Item<A::Path>, target: &B::Path) -> Result<bool, Stop<L>> {
-        let to = self.to.vfs;
-        match to.create_dir(target).await {
-            Ok(()) => Ok(true),
-            Err(VfsError::AlreadyExists(name, code)) => match to.metadata(target).await {
-                // shortcut: on a host, which tells no inodes, a symlink within the target that
-                // leads back into the source goes into it, and a copy goes over itself; compare
-                // where the paths lead, as a move's rename does, if that matters.
-                Ok(metadata) if metadata.same_object(&item.metadata) => {
-                    Err(self.at_target(target, Step::Create, VfsError::SameFile(name)))
-                }
-                Ok(metadata) if metadata.kind == FileKind::Dir => Ok(false),
-                _ => {
-                    let error = VfsError::AlreadyExists(name, code);
-                    Err(self.at_target(target, Step::Create, error))
-                }
-            },
-            Err(error) => Err(self.at_target(target, Step::Create, error)),
+    /// Makes the directory `target` for `items[index]`, or goes into one that is there, unless
+    /// that is a source or in one, the source itself by its inode too; `true` if it made it.
+    /// Where it is, from where the directory it is in is, the job keeps for what goes into it.
+    async fn copy_dir(
+        &mut self,
+        items: &[Item<A::Path>],
+        index: usize,
+        target: &B::Path,
+    ) -> Result<bool, Stop<L>> {
+        let (to, item) = (self.to.vfs, &items[index]);
+        let parent = match item.parent {
+            Some(parent) => self.real_dirs[parent].as_ref(),
+            None => self
+                .real_target
+                .as_ref()
+                .filter(|(dir, _)| target.parent().as_ref() == Some(dir))
+                .map(|(_, real)| real),
+        };
+        let real = parent.map(|parent| parent.join_name(target.name().unwrap_or_default()));
+        let (name, code) = match to.create_dir(target).await {
+            Ok(()) => {
+                self.real_dirs[index] = real;
+                return Ok(true);
+            }
+            Err(VfsError::AlreadyExists(name, code)) => (name, code),
+            Err(error) => return Err(self.at_target(target, Step::Create, error)),
+        };
+        let there = match to.symlink_metadata(target).await {
+            Ok(link) if link.kind == FileKind::Symlink => {
+                to.metadata(target).await.map(|there| (there, true))
+            }
+            there => there.map(|there| (there, false)),
+        };
+        match there {
+            Ok((there, _)) if there.same_object(&item.metadata) => {
+                Err(self.at_target(target, Step::Create, VfsError::SameFile(name)))
+            }
+            Ok((there, linked)) if there.kind == FileKind::Dir => {
+                self.real_dirs[index] = self
+                    .outside_sources(target, real.filter(|_| !linked))
+                    .await?;
+                Ok(false)
+            }
+            _ => {
+                let error = VfsError::AlreadyExists(name, code);
+                Err(self.at_target(target, Step::Create, error))
+            }
         }
+    }
+
+    /// Where `target`, a directory there, is: at `real` if the job tells, else where its path
+    /// leads, as a symlink's does; a failure if that is a source or in one. `None` where no
+    /// source is on the target's file system.
+    async fn outside_sources(
+        &self,
+        target: &B::Path,
+        real: Option<B::Path>,
+    ) -> Result<Option<B::Path>, Stop<L>> {
+        if self.real_sources.is_empty() {
+            return Ok(None);
+        }
+        let there = if let Some(real) = real {
+            real
+        } else {
+            let there = self.to.vfs.canonicalize(target).await;
+            there.map_err(|error| self.at_target(target, Step::Inspect, error))?
+        };
+        let found = self
+            .real_sources
+            .iter()
+            .find(|(_, real)| within(real, &there));
+        let Some((source, real)) = found else {
+            return Ok(Some(there));
+        };
+        let error = if *real == there {
+            VfsError::SameFile(target.display())
+        } else {
+            VfsError::IntoItself(source.display())
+        };
+        Err(self.at_target(target, Step::Create, error))
     }
 
     /// What to do about the name `target` of a copy of `item`: free, or taken by something

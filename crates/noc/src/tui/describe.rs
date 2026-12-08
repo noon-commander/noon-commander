@@ -121,6 +121,10 @@ pub(crate) fn vfs_error(error: &VfsError) -> String {
         VfsError::PermissionDenied(..) => fl!("error-permission-denied"),
         VfsError::AlreadyExists(..) => fl!("error-already-exists"),
         VfsError::SameFile(_) => fl!("error-same-file"),
+        VfsError::IntoItself(path) => {
+            let path = super::cells::sanitize(path.as_bytes());
+            fl!("transfer-into-itself", path = path)
+        }
         VfsError::Changed(_) => fl!("error-changed"),
         VfsError::Io(error) => error.to_string(),
         VfsError::Sftp(error) => chain(error),
@@ -292,6 +296,11 @@ mod tests {
         assert_eq!(
             vfs_error(&VfsError::SameFile("/x".to_owned())),
             "It is the source itself"
+        );
+        assert_eq!(
+            vfs_error(&VfsError::IntoItself("/a\nb".to_owned())),
+            "It is in /a?b",
+            "a name keeps to its line"
         );
         assert_eq!(
             vfs_error(&VfsError::Changed("/x".to_owned())),

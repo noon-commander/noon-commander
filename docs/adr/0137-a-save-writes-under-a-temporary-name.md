@@ -26,4 +26,5 @@ The app kept the bytes of a save by its path alone. Two saves to one file, as Sa
 - A file saved over is a new file: its owner is the user who saved it, and its hard links and ACLs stay with the old one. Writing it needs the right to write in its directory, not only in the file.
 - A save over a file makes the new one with the default mode and narrows it to the old one's before any byte goes in; another user may open it in between.
 - What a save left on a host stays, hidden, if no save to that path comes again in that run, as when its question was answered with Cancel or Rename….
+- Quitting waits for a save under way, then makes those that wait for it, asking nothing: a name taken by then is told on the terminal ([ADR 0138](0138-quitting-says-what-it-waits-for.md)).
 - A save whose write hangs, as on a host that says nothing, holds the saves to that file behind it, with no window to tell. Connection asks about the host after `ssh.sftp_timeout_secs` ([ADR 0099](0099-connection-asks-about-a-host-that-says-nothing.md)), and Reconnect or Cancel ends the write. A window of its own, with Cancel, is on the roadmap.

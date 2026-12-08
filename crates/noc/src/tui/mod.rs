@@ -496,8 +496,8 @@ pub(crate) async fn run(
 }
 
 /// Gives the terminal back first, so a slow shutdown does not look like a hang; then stops the
-/// jobs, which clean up before the connections go. The reports in `done` that the app did not
-/// take tell what could not be saved.
+/// jobs, which clean up, and saves the files, those that wait for another too, before the
+/// connections go. The reports in `done` that the app did not take tell what could not be saved.
 async fn shut_down(
     (terminal, restore, asked): (Tty, Restore, &mut Asked),
     app: &mut App,
@@ -508,7 +508,7 @@ async fn shut_down(
     give_back(terminal);
     drop(restore);
     app.stop_jobs();
-    tasks.finish_jobs().await;
+    tasks.finish_jobs(app.waiting_saves()).await;
     app.disconnect_all();
     tasks.shutdown(done).await;
 }

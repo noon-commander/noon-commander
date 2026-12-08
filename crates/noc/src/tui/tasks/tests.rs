@@ -680,10 +680,9 @@ async fn host_saves_are_written_in_the_order_sent_and_all_before_their_task_ends
     );
 }
 
-#[tokio::test]
-async fn quitting_waits_for_every_change_of_a_state_file_sent() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(tmp.path()).unwrap();
+/// A context whose files are under `root`, and the temporary runtime directory it has, for the
+/// askpass bridge.
+fn context_under(root: &Path) -> (Arc<Context>, tempfile::TempDir) {
     // Short, so the socket of the askpass bridge fits in `sun_path`.
     let runtime = tempfile::Builder::new()
         .prefix("st")
@@ -691,10 +690,17 @@ async fn quitting_waits_for_every_change_of_a_state_file_sent() {
         .unwrap();
     let env =
         |name: &str| (name == "XDG_RUNTIME_DIR").then(|| runtime.path().as_os_str().to_owned());
-    let paths = Paths::resolve(&root, rustix::process::getuid().as_raw(), &env);
+    let paths = Paths::resolve(root, rustix::process::getuid().as_raw(), &env);
     let config_file = root.join("config.toml");
     let context = Context::new(paths, Config::default(), config_file, Hosts::default());
-    let context = Arc::new(context);
+    (Arc::new(context), runtime)
+}
+
+#[tokio::test]
+async fn quitting_waits_for_every_change_of_a_state_file_sent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let (context, _runtime) = context_under(&root);
     let (done, mut reports) = mpsc::unbounded_channel();
     let mut tasks = Tasks::start(Arc::clone(&context), done).await;
     let mut config = Config::default();
@@ -752,6 +758,62 @@ async fn quitting_waits_for_every_change_of_a_state_file_sent() {
 }
 
 #[tokio::test]
+async fn quitting_waits_for_a_file_being_saved_then_saves_those_that_waited_in_turn() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let (context, _runtime) = context_under(&root);
+    let (done, mut reports) = mpsc::unbounded_channel();
+    let mut tasks = Tasks::start(context, done).await;
+    let location = Location::Local(root.join("SUMS"));
+    let save = |bytes: &[u8], replace| Effect::WriteFile {
+        location: location.clone(),
+        bytes: bytes.to_vec(),
+        replace,
+        atomic: true,
+        host: None,
+    };
+    tasks.run(vec![save(b"1", false)]);
+    tasks
+        .finish_jobs(vec![save(b"2", true), save(b"3", false)])
+        .await;
+    assert_eq!(std::fs::read(root.join("SUMS")).unwrap(), b"2");
+    let names: Vec<_> = (std::fs::read_dir(&root).unwrap())
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert!(
+        !names
+            .iter()
+            .any(|name| name.to_string_lossy().starts_with(".SUMS")),
+        "no unfinished file: {names:?}"
+    );
+    let written: Vec<_> = std::iter::from_fn(|| reports.try_recv().ok())
+        .filter(|report| matches!(report, Done::Written { .. }))
+        .collect();
+    assert_matches!(
+        &written[..],
+        [
+            Done::Written { result: Ok(()), .. },
+            Done::Written { result: Ok(()), .. },
+            Done::Written {
+                result: Err(Refused::Taken(_)),
+                ..
+            },
+        ],
+        "in turn, the last on the name the one before took"
+    );
+    let taken = written.into_iter().next_back().and_then(unsaved);
+    let path = root.join("SUMS");
+    assert_eq!(
+        taken,
+        Some(format!(
+            "Cannot save the file\n  {}\n  Already exists",
+            path.display()
+        )),
+        "asked about by no one"
+    );
+}
+
+#[tokio::test]
 async fn a_wait_of_quitting_says_what_it_waits_for_once_it_takes_a_while() {
     let said = std::cell::Cell::new(false);
     waiting(async {}, || said.set(true)).await;
@@ -800,6 +862,21 @@ fn quitting_tells_of_a_change_not_saved_but_not_of_a_read_or_the_recent_places()
         result: Err(reason()),
     };
     assert!(unsaved(history).is_some());
+    let file = Done::Written {
+        location: Location::Remote {
+            host: "web".to_owned(),
+            path: RemotePath::from("/srv/SUMS\u{1b}[2J"),
+        },
+        result: Err(Refused::Failed(reason())),
+    };
+    assert_eq!(
+        unsaved(file).as_deref(),
+        Some(
+            "Cannot save the file\n  web:/srv/SUMS?[2J\n  cannot write /c/hosts.toml\n  \
+             Permission?[2J denied (errno 13)"
+        ),
+        "with the path under the head"
+    );
     let read = Done::Workspaces {
         change: WorkspaceChange::Load,
         result: Err(reason()),

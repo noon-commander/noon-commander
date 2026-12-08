@@ -36,7 +36,7 @@ use super::describe::{self, Reason};
 use super::dialog::Ask;
 use super::find::{FindQuery, FindSummary, Finding};
 use super::machine::{Identity, Names};
-use super::panel::{ListError, ListRequest, Listed, Listing};
+use super::panel::{ListError, ListRequest, Listed, Listing, location_text};
 use super::places::{self, Places};
 use super::progress::{Counts, Found};
 use super::tabs::PanelId;
@@ -63,8 +63,8 @@ use saving::{
 };
 use searching::{Batches, FIND_REPORTS, Named, Searched};
 
-/// How long quitting waits for the jobs to clean up, and then for the connections to shut down
-/// and the changes of the state files to be made.
+/// How long quitting waits for the jobs to clean up and the files to be saved, and then for the
+/// connections to shut down and the changes of the state files to be made.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a wait of quitting goes before it says what it waits for, so that one that ends at
 /// once says nothing.
@@ -368,6 +368,8 @@ pub(crate) struct Tasks {
     hosts: JoinSet<()>,
     /// Jobs that run here, not in the task of a host.
     jobs: JoinSet<()>,
+    /// The writes of [`Effect::WriteFile`], which quitting waits for.
+    files: JoinSet<()>,
     /// The names of what failed writes of files left beside them, as they could not remove it,
     /// for the next write there to remove.
     unsaved: Arc<Mutex<HashMap<Location, Vec<Vec<u8>>>>>,
@@ -433,6 +435,7 @@ impl Tasks {
             askpass,
             hosts: JoinSet::new(),
             jobs: JoinSet::new(),
+            files: JoinSet::new(),
             unsaved: Arc::default(),
             config_saves,
             host_saves,
@@ -1123,25 +1126,19 @@ impl Tasks {
         );
     }
 
-    /// Writes a small file, here or through the session of its host; first it removes what
-    /// earlier writes there left, as they could not.
+    /// Writes a small file in a task of its own, as [`save_file`] does.
     fn write_file(
-        &self,
+        &mut self,
         location: Location,
         bytes: Vec<u8>,
-        (replace, atomic): (bool, bool),
+        flags: (bool, bool),
         host: Option<HostHandle>,
     ) {
         let done = self.done.clone();
         let unsaved = Arc::clone(&self.unsaved);
-        tokio::spawn(async move {
-            let lock = || unsaved.lock().unwrap_or_else(PoisonError::into_inner);
-            let mut left = lock().remove(&location).unwrap_or_default();
-            let result = write_file(&location, bytes, (replace, atomic), host, &mut left).await;
-            if !left.is_empty() {
-                lock().insert(location.clone(), left);
-            }
-            let _ = done.send(Done::Written { location, result });
+        while self.files.try_join_next().is_some() {}
+        self.files.spawn(async move {
+            save_file(location, bytes, flags, host, &unsaved, &done).await;
         });
     }
 
@@ -1151,19 +1148,56 @@ impl Tasks {
     }
 
     /// Waits a while for the jobs, which the app has told to stop, to clean up: a copy removes
-    /// its unfinished file, through a session that is still there.
-    pub(crate) async fn finish_jobs(&mut self) {
-        let all = async { while self.jobs.join_next().await.is_some() {} };
-        let all = waiting(all, || say(&fl!("quit-waiting-jobs")));
-        if tokio::time::timeout(SHUTDOWN_TIMEOUT, all).await.is_err() {
+    /// its unfinished file, through a session that is still there. In the same while, it waits
+    /// for the files being written, and then writes `queued`, the [`Effect::WriteFile`]s that
+    /// waited for them, one after another; those it did not start in time it names.
+    pub(crate) async fn finish_jobs(&mut self, queued: Vec<Effect>) {
+        let deadline = tokio::time::Instant::now() + SHUTDOWN_TIMEOUT;
+        let (jobs, files) = (&mut self.jobs, &mut self.files);
+        let (done, unsaved) = (&self.done, &*self.unsaved);
+        let mut queued = queued.into_iter();
+        let stopped = async { while jobs.join_next().await.is_some() {} };
+        let stopped = waiting(stopped, || say(&fl!("quit-waiting-jobs")));
+        let written = async {
+            while files.join_next().await.is_some() {}
+            for effect in queued.by_ref() {
+                if let Effect::WriteFile {
+                    location,
+                    bytes,
+                    replace,
+                    atomic,
+                    host,
+                } = effect
+                {
+                    save_file(location, bytes, (replace, atomic), host, unsaved, done).await;
+                }
+            }
+        };
+        let written = waiting(written, || say(&fl!("quit-waiting-files")));
+        let (stopped, written) = tokio::join!(
+            tokio::time::timeout_at(deadline, stopped),
+            tokio::time::timeout_at(deadline, written),
+        );
+        if stopped.is_err() {
             tracing::warn!("some jobs did not stop in time");
             say(&fl!("quit-late-jobs"));
+        }
+        if written.is_err() {
+            tracing::warn!("some files were not written in time");
+            say(&fl!("quit-late-files"));
+            // Those never started; the line above covers one cut short.
+            for effect in queued {
+                if let Effect::WriteFile { location, .. } = effect {
+                    say(&(fl!("save-error") + "\n  " + &location_text(&location)));
+                }
+            }
         }
     }
 
     /// Waits a while for the host tasks, which the app has told to stop, to shut down, and for
-    /// the changes of the state files sent so far to be made; then says which of those changes
-    /// failed, from the reports in `done` that the app did not take.
+    /// the changes of the state files sent so far to be made; then says which of those changes,
+    /// and of the files written before, failed, from the reports in `done` that the app did not
+    /// take.
     pub(crate) async fn shutdown(self, done: &mut mpsc::UnboundedReceiver<Done>) {
         let Self {
             mut hosts,
@@ -1212,11 +1246,43 @@ impl Tasks {
     }
 }
 
+/// Writes a small file, here or through the session of its host, and reports to `done`; first
+/// it removes what earlier writes there left, as `unsaved` has them, and keeps there what this
+/// one leaves.
+async fn save_file(
+    location: Location,
+    bytes: Vec<u8>,
+    flags: (bool, bool),
+    host: Option<HostHandle>,
+    unsaved: &Mutex<HashMap<Location, Vec<Vec<u8>>>>,
+    done: &mpsc::UnboundedSender<Done>,
+) {
+    let lock = || unsaved.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut left = lock().remove(&location).unwrap_or_default();
+    let result = write_file(&location, bytes, flags, host, &mut left).await;
+    if !left.is_empty() {
+        lock().insert(location.clone(), left);
+    }
+    let _ = done.send(Done::Written { location, result });
+}
+
 /// What a report says could not be saved, as lines for stderr: the head of the dialog the app
-/// would show, then why, a line each, indented, as the dialog has them. Reading a file, and the
-/// places used last, which only go to the log, are not saves to tell of.
+/// would show, the path of a file under it, then why, a line each, indented, as the dialog has
+/// them. A name taken, which no one can be asked about now, is a failure. Reading a file, and
+/// the places used last, which only go to the log, are not saves to tell of.
 fn unsaved(report: Done) -> Option<String> {
     let (head, reason) = match report {
+        Done::Written {
+            location,
+            result: Err(refused),
+        } => {
+            let reason = match refused {
+                Refused::Failed(reason) => reason,
+                Refused::Taken(_) => fl!("error-already-exists").into(),
+            };
+            let head = fl!("save-error") + "\n  " + &location_text(&location);
+            (head, reason)
+        }
         Done::ConfigSaved {
             result: Err(reason),
             ..

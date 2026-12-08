@@ -1329,14 +1329,16 @@ quit-jobs = { $count ->
        *[other] { $count } jobs are still running. Quit and stop them?
     }
 # What quitting still waits for, each on a line of stderr once its wait takes a second, after
-# the terminal is the shell's again (src/tui/tasks): the jobs told to stop, which clean up, then
-# the connections, and the changes of config.toml, hosts.toml, workspaces.toml, history.toml,
-# and recent.toml.
+# the terminal is the shell's again (src/tui/tasks): the jobs told to stop, which clean up, and
+# the files that Save… writes, then the connections, and the changes of config.toml,
+# hosts.toml, workspaces.toml, history.toml, and recent.toml.
 quit-waiting-jobs = Waiting for the jobs to stop…
+quit-waiting-files = Waiting for the files to be saved…
 quit-waiting-connections = Waiting for the connections to close…
 quit-waiting-saves = Waiting for the changes to be saved…
 # A wait of quitting that ran out after five seconds, on a line of stderr after its Waiting line.
 quit-late-jobs = The jobs did not stop in time and may have left unfinished files
+quit-late-files = Some files were not saved in time and may be left unfinished
 quit-late-connections = The connections did not close in time
 quit-late-saves = Some changes were not saved in time and may be lost
 

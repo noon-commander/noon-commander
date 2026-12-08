@@ -300,6 +300,48 @@ fn saves_to_one_file_go_one_after_another_each_with_its_bytes() {
 }
 
 #[test]
+fn quitting_takes_the_saves_that_wait_for_the_one_under_way_in_their_order() {
+    let (mut app, _) = on_a_host();
+    let (here, there) = (local("/srv/SUMS"), remote("web", "/home/deploy/SUMS"));
+    let saves = [
+        (&here, b"1", false),
+        (&there, b"2", false),
+        (&here, b"3", true),
+        (&there, b"4", false),
+        (&here, b"5", false),
+    ];
+    for (location, bytes, replace) in saves {
+        app.write_file(location.clone(), bytes.to_vec(), replace);
+    }
+    let mut waiting: Vec<_> = (app.waiting_saves().into_iter())
+        .map(|effect| match effect {
+            Effect::WriteFile {
+                location,
+                bytes,
+                replace,
+                atomic,
+                host,
+            } => {
+                assert!(atomic, "as transfer.atomic_upload is by default");
+                (location, bytes, replace, host.is_some())
+            }
+            other => panic!("expected a write, got {other:?}"),
+        })
+        .collect();
+    // Stable, so the order of each file stays.
+    waiting.sort_by_key(|(location, ..)| *location == there);
+    assert_eq!(
+        waiting,
+        [
+            (here.clone(), b"3".to_vec(), true, false),
+            (here, b"5".to_vec(), false, false),
+            (there, b"4".to_vec(), false, true),
+        ]
+    );
+    assert!(app.saving.is_empty());
+}
+
+#[test]
 fn saves_that_wait_for_a_host_gone_meanwhile_say_so_and_give_way() {
     let (mut app, _) = on_a_host();
     let location = remote("web", "/home/deploy/SUMS");

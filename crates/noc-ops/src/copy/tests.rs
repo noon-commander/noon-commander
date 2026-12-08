@@ -922,6 +922,7 @@ async fn a_cancelled_copy_leaves_no_part_of_a_file() {
                 at: Stage::Read,
                 cancel: cancel.clone(),
             }),
+            ..OtherDevice::default()
         };
         let outcome = cancelled_copy(
             (&source, root.path().join("big")),
@@ -1505,10 +1506,12 @@ async fn moving_asks_about_taken_names_and_merges_directories() {
 }
 
 /// The local file system, where every rename crosses file systems, and what is written
-/// arrives late, as on a host; or, with a `stall`, as on a host that stops answering.
+/// arrives late, as on a host; or, with a `stall`, as on a host that stops answering. If
+/// `literal`, it resolves no symlinks, as Go's pkg/sftp, or as no path shows a bind mount.
 #[derive(Default)]
 struct OtherDevice {
     stall: Option<Stall>,
+    literal: bool,
 }
 
 /// Where a host stops answering, and the job it cancels as it does.
@@ -1621,6 +1624,9 @@ impl Vfs for OtherDevice {
         LocalFs.space(path).await
     }
     async fn canonicalize(&self, path: &PathBuf) -> Result<PathBuf, VfsError> {
+        if self.literal {
+            return Ok(path.clone());
+        }
         LocalFs.canonicalize(path).await
     }
     async fn create_dir(&self, path: &PathBuf) -> Result<(), VfsError> {
@@ -2120,7 +2126,10 @@ async fn a_cancel_stops_each_wait_on_a_host_and_takes_away_the_copy() {
             at,
             cancel: cancel.clone(),
         });
-        let host = OtherDevice { stall };
+        let host = OtherDevice {
+            stall,
+            ..OtherDevice::default()
+        };
         let ended = if at == Read {
             cancelled_copy((&host, src), (&LocalFs, dst.clone()), BOTH, &cancel).await
         } else {
@@ -2421,12 +2430,12 @@ fn a_as_it_was(root: &Path) -> bool {
 async fn a_directory_does_not_go_into_itself_through_a_symlink_to_it() {
     // A move whose rename fails as crossing file systems, as on a host whose server says only
     // that it failed, copied into the source and removed it as it went; a copy nested itself.
-    /// Also into its own directory spelled otherwise if `spelled`, where the file system ignores
-    /// case: macOS resolves that, an OpenSSH server does not.
-    async fn check<V: Vfs>(vfs: &V, path: impl Fn(&str) -> V::Path, root: &Path, spelled: bool) {
+    // Into its own directory spelled otherwise too, where the file system ignores case: macOS
+    // resolves that, an OpenSSH server does not, but its directory lists one spelling alone.
+    async fn check<V: Vfs>(vfs: &V, path: impl Fn(&str) -> V::Path, root: &Path) {
         let reason = format!("into itself: {}", report(&path("a")));
         let mut targets = vec!["link", "link/sub", "link/new"];
-        if spelled && ignores_case(root) {
+        if ignores_case(root) {
             targets.push("A/sub");
         }
         for target in targets {
@@ -2447,18 +2456,18 @@ async fn a_directory_does_not_go_into_itself_through_a_symlink_to_it() {
 
     let root = a_and_link();
     let path = |name: &str| root.path().join(name);
-    check(&LocalFs, path, root.path(), true).await;
-    check(&OtherDevice::default(), path, root.path(), true).await;
+    check(&LocalFs, path, root.path()).await;
+    check(&OtherDevice::default(), path, root.path()).await;
+    // Where no path shows it, as across a bind mount, the inodes do.
+    let literal = OtherDevice {
+        literal: true,
+        ..OtherDevice::default()
+    };
+    check(&literal, path, root.path()).await;
     let Some((_server, sftp)) = testing::sftp_server(root.path()).await else {
         return;
     };
-    check(
-        &sftp,
-        |name: &str| RemotePath::from(name),
-        root.path(),
-        false,
-    )
-    .await;
+    check(&sftp, |name: &str| RemotePath::from(name), root.path()).await;
     sftp.close().await.unwrap();
 }
 
@@ -2486,13 +2495,18 @@ async fn a_symlink_moves_into_what_it_leads_to_and_so_do_other_sources() {
 
 #[tokio::test]
 async fn on_a_host_a_directory_does_not_copy_over_itself_through_a_symlink() {
-    // Into `via`, whose `d` is `src/d`, and into `dst`, whose `d` leads to it: each file was a
-    // taken name, which Overwrite emptied with `transfer.atomic_upload` off.
+    // Into `via`, whose `d` is `src/d`, into `dst`, whose `d` leads to it, and where the file
+    // system ignores case, into `SRC`: each file was a taken name, which Overwrite emptied with
+    // `transfer.atomic_upload` off.
     let root = source_and_links();
     let Some((_server, sftp)) = testing::sftp_server(root.path()).await else {
         return;
     };
-    for target in ["via", "dst"] {
+    let mut targets = vec!["via", "dst"];
+    if ignores_case(root.path()) {
+        targets.push("SRC");
+    }
+    for target in targets {
         let script = skipping(&[Decision::Skip]);
         let one = vec![RemotePath::from("src/d")];
         let (outcome, seen) = run_within(&sftp, one, RemotePath::from(target), PLAIN, script).await;
@@ -2547,6 +2561,13 @@ async fn a_directory_does_not_go_into_itself_through_a_symlink_where_it_goes() {
 
     let root = links_into_the_source();
     let path = |name: &str| root.path().join(name);
+    let literal = OtherDevice {
+        literal: true,
+        ..OtherDevice::default()
+    };
+    check(&literal, path, root.path()).await;
+    let root = links_into_the_source();
+    let path = |name: &str| root.path().join(name);
     check(&LocalFs, path, root.path()).await;
     // A move merges into what the symlink leads to, which it copies to.
     let script = skipping(&[Decision::Skip]);
@@ -2563,8 +2584,87 @@ async fn a_directory_does_not_go_into_itself_through_a_symlink_where_it_goes() {
     sftp.close().await.unwrap();
 }
 
-/// `src/d` holding `z/g` and `l/d/z/g`, and `dst/d/l`, a symlink to `src`.
-fn a_link_above_the_source() -> tempfile::TempDir {
+#[tokio::test]
+async fn on_a_host_that_minds_case_names_spelled_otherwise_are_other_entries() {
+    // Copies made with Preserve, alike in all but the case of their names: the directory that
+    // lists both tells that neither is the other.
+    let root = tempfile::tempdir().unwrap();
+    if ignores_case(root.path()) {
+        return;
+    }
+    let path = |name: &str| root.path().join(name);
+    for dir in ["Photos/2024", "photos/2024"] {
+        fs::create_dir_all(path(dir)).unwrap();
+    }
+    for name in ["Photos/2024/p.jpg", "photos/2024/p.jpg", "f", "F"] {
+        fs::write(path(name), "same").unwrap();
+    }
+    for name in [
+        "Photos/2024/p.jpg",
+        "photos/2024/p.jpg",
+        "f",
+        "F",
+        "Photos/2024",
+    ] {
+        set_modified(&path(name), at(1_000));
+    }
+    set_modified(&path("photos/2024"), at(1_000));
+    let Some((_server, sftp)) = testing::sftp_server(root.path()).await else {
+        return;
+    };
+    let remote = |name: &str| RemotePath::from(name);
+    let overwrite = || Script {
+        conflicts: &[Conflict {
+            this: Choice::Overwrite,
+            rest: Rest::Ask,
+        }],
+        ..Script::default()
+    };
+    // Into the other directory, which it merges with, asking about the file there.
+    let one = vec![remote("Photos/2024")];
+    let (outcome, seen) = run_within(&sftp, one, remote("photos"), PLAIN, overwrite()).await;
+    assert!(seen.failed.is_empty(), "{seen:?}");
+    assert_eq!((outcome.done, seen.exists.len()), (2, 1), "{seen:?}");
+    // Over the other file, which it asks about and replaces.
+    let (outcome, seen) = run_move(&sftp, vec![remote("f")], remote("F"), overwrite()).await;
+    assert!(seen.failed.is_empty(), "{seen:?}");
+    assert_eq!((outcome.done, seen.exists.len()), (1, 1), "{seen:?}");
+    assert_eq!(names(root.path()), ["F", "Photos", "photos"]);
+    // Into a directory in the other one.
+    let one = vec![remote("photos")];
+    let (outcome, seen) = run_move(&sftp, one, remote("Photos/2024"), Script::default()).await;
+    assert!(seen.failed.is_empty(), "{seen:?}");
+    assert_eq!(outcome.done, 1);
+    assert!(path("Photos/2024/photos/2024/p.jpg").is_file());
+    sftp.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn names_found_apart_in_a_directory_are_not_listed_again() {
+    let root = tempfile::tempdir().unwrap();
+    let real = root.path().canonicalize().unwrap();
+    fs::create_dir(real.join("a")).unwrap();
+    let (a, upper) = (real.join("a"), real.join("A"));
+    let mut apart = Vec::new();
+    if ignores_case(&real) {
+        // One entry, as its directory lists `a` alone; unless found two before.
+        let one = spelled_within(&LocalFs, &a, &upper, &mut apart)
+            .await
+            .unwrap();
+        assert_eq!(one, Some(upper.clone()));
+        let mut apart = vec![(real.clone(), b"a".to_vec(), b"A".to_vec())];
+        let found = spelled_within(&LocalFs, &a, &upper.join("x"), &mut apart).await;
+        assert_eq!(found.unwrap(), None);
+    } else {
+        fs::create_dir(&upper).unwrap();
+        let found = spelled_within(&LocalFs, &a, &upper, &mut apart).await;
+        assert_eq!(found.unwrap(), None);
+        assert_eq!(apart, [(real, b"a".to_vec(), b"A".to_vec())]);
+    }
+}
+
+/// `src/d` holding `z/g` and `l/d/z/g`, and `dst/d/l`, a symlink to `src`, as `link` names it.
+fn a_link_above_the_source(link: &str) -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
     let path = |name| root.path().join(name);
     for dir in ["src/d/z", "src/d/l/d/z", "dst/d"] {
@@ -2572,7 +2672,7 @@ fn a_link_above_the_source() -> tempfile::TempDir {
     }
     fs::write(path("src/d/z/g"), "g").unwrap();
     fs::write(path("src/d/l/d/z/g"), "mirror").unwrap();
-    symlink("../../src", path("dst/d/l")).unwrap();
+    symlink(link, path("dst/d/l")).unwrap();
     root
 }
 
@@ -2594,10 +2694,28 @@ async fn a_directory_does_not_go_into_itself_below_a_symlink_above_it() {
         assert_eq!(names(&root.join("src")), ["d"]);
     }
 
-    let root = a_link_above_the_source();
+    let root = a_link_above_the_source("../../src");
     let path = |name: &str| root.path().join(name);
     check(&LocalFs, path, root.path()).await;
-    let root = a_link_above_the_source();
+    let root = a_link_above_the_source("../../src");
+    let path = |name: &str| root.path().join(name);
+    let literal = OtherDevice {
+        literal: true,
+        ..OtherDevice::default()
+    };
+    check(&literal, path, root.path()).await;
+    let root = a_link_above_the_source("../../src");
+    let Some((_server, sftp)) = testing::sftp_server(root.path()).await else {
+        return;
+    };
+    check(&sftp, |name: &str| RemotePath::from(name), root.path()).await;
+    sftp.close().await.unwrap();
+    // The symlink spelled otherwise, which a host keeps as written, where the file system ignores
+    // case: the root, which lists `src` alone, shows that `dst/d/l/d` is `src/d`.
+    let root = a_link_above_the_source("../../SRC");
+    if !ignores_case(root.path()) {
+        return;
+    }
     let Some((_server, sftp)) = testing::sftp_server(root.path()).await else {
         return;
     };

@@ -1,5 +1,6 @@
 //! Copying files, symlinks, and directory trees between any two backends.
 
+use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
@@ -171,12 +172,12 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
         self.copy_items(&items, &destination).await
     }
 
-    /// The sources that may go to `destination`: one that the target is, or is in, as where
-    /// their paths lead tells, fails, and a skip leaves it. The job keeps where the others are,
-    /// and the target, as [`Job::copy_dir`] asks; a skip of the target leaves all.
-    // shortcut: where realpath resolves no symlinks, as Go's pkg/sftp, or keeps a case that the
-    // file system ignores, as Linux and OpenSSH's sftp-server do, nothing shows so; compare
-    // listings if that matters.
+    /// The sources that may go to `destination`: one that the target is, as where their paths
+    /// lead tells, or is in, as that, or their inodes, or where none tell, names spelled
+    /// otherwise tell, fails, and a skip leaves it. The job keeps where the others are, and the
+    /// target, as [`Job::copy_dir`] asks; a skip of the target leaves all.
+    // shortcut: on a host whose realpath resolves no symlinks, as Go's pkg/sftp, nothing shows
+    // a target in a source through a symlink; compare listings if such servers matter.
     async fn outside(
         &mut self,
         sources: Vec<V::Path>,
@@ -200,6 +201,7 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
                 Decision::Abort => return Err(Aborted),
             }
         };
+        let up = inodes_up(self.to.vfs, &there).await;
         // Where the directories of the sources lead, once asked: often the target's, as for a
         // rename in place.
         let mut known = vec![(dir.clone(), there.clone())];
@@ -207,7 +209,7 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
         for source in sources {
             loop {
                 match self
-                    .real_source(&source, destination, &there, &mut known)
+                    .real_source(&source, destination, (&there, &up), &mut known)
                     .await
                 {
                     Ok(real) => {
@@ -237,12 +239,14 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
 
     /// Where `source`, which goes to `destination`, whose directory is at `there`, is, with
     /// the symlinks on the way resolved; `None` if nothing is there to tell. A failure if the
-    /// target is the source itself or in it, as where their paths lead tells.
+    /// target is the source itself, as where their paths lead tells, or in it, as that tells,
+    /// or `up`, the inodes of that directory and of those it is in, or where none tell, names
+    /// spelled otherwise.
     async fn real_source(
         &self,
         source: &V::Path,
         destination: &Destination<V::Path>,
-        there: &V::Path,
+        (there, up): (&V::Path, &[(u64, u64)]),
         known: &mut Vec<(V::Path, V::Path)>,
     ) -> Result<Option<V::Path>, Stop<L>> {
         let (Some(parent), Some(name)) = (source.parent(), source.name()) else {
@@ -256,14 +260,38 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
         // A source that is a symlink goes itself, not what it leads to.
         let here = here.join_name(name);
         let target = destination.path(name);
-        let error = if there.join_name(target.name().unwrap_or_default()) == here {
-            VfsError::SameFile(target.display())
-        } else if within(&here, there) {
+        let named = there.join_name(target.name().unwrap_or_default());
+        // Where no inode tells, as on a host, a name spelled otherwise may lead to the source.
+        let spelled = if up.is_empty() {
+            let spelled = spelled_within(self.to.vfs, &here, there, &mut Vec::new()).await;
+            spelled.map_err(|error| self.at_target(&target, Step::Inspect, error))?
+        } else {
+            None
+        };
+        let into = within(&here, there) || spelled.is_some() || self.holds(source, up).await?;
+        // A target named otherwise than its source is told as it is copied: by its directory,
+        // or by the question about its name.
+        let error = if into {
             VfsError::IntoItself(source.display())
+        } else if named == here {
+            VfsError::SameFile(target.display())
         } else {
             return Ok(Some(here));
         };
         Err(self.at_target(&target, Step::Create, error))
+    }
+
+    /// Whether `source` is a directory of `up`, by its inode, as the directory the target is
+    /// in and those that one is in have them; `false` where nothing is there.
+    async fn holds(&self, source: &V::Path, up: &[(u64, u64)]) -> Result<bool, Stop<L>> {
+        if up.is_empty() {
+            return Ok(false);
+        }
+        match self.from.vfs.symlink_metadata(source).await {
+            Ok(here) => Ok(here.inode.is_some_and(|inode| up.contains(&inode))),
+            Err(VfsError::NotFound(..)) => Ok(false),
+            Err(error) => Err(self.at_source(source, Step::Inspect, error)),
+        }
     }
 
     /// Whether `target`, where the only source goes, is `source` under its name spelled
@@ -464,6 +492,97 @@ async fn real<V: Vfs>(
 /// Whether `inner` is `outer` or in it, by their components.
 fn within<P: VfsPath>(outer: &P, inner: &P) -> bool {
     std::iter::successors(Some(inner.clone()), VfsPath::parent).any(|path| path == *outer)
+}
+
+/// `path` and each directory it is in, the deepest first.
+fn up_from<P: VfsPath>(path: &P) -> Vec<P> {
+    std::iter::successors(Some(path.clone()), VfsPath::parent).collect()
+}
+
+/// How many of `path` and the directories it is in there are.
+fn depth<P: VfsPath>(path: &P) -> usize {
+    std::iter::successors(Some(path.clone()), VfsPath::parent).count()
+}
+
+/// The device and inode numbers of `dir` and of each directory it is in, on `vfs`, which names
+/// spelled otherwise or a bind mount do not hide; none where the backend tells none, as over
+/// SFTP, and none from the first it cannot look at.
+async fn inodes_up<V: Vfs>(vfs: &V, dir: &V::Path) -> Vec<(u64, u64)> {
+    let mut inodes = Vec::new();
+    for path in up_from(dir) {
+        match vfs.metadata(&path).await {
+            Ok(Metadata {
+                inode: Some(inode), ..
+            }) => inodes.push(inode),
+            _ => break,
+        }
+    }
+    inodes
+}
+
+/// Where `inner` is `outer`, or in it, under names spelled otherwise, which a file system that
+/// ignores case or Unicode form takes for the same: the directory of `inner` there, or `inner`,
+/// if both are there and the directory of each name spelled otherwise does not list both
+/// spellings, as one that minds case does. `apart` keeps the names in a directory found two
+/// entries so, as a merge goes into many directories below the same two.
+// shortcut: a file system that folds names otherwise than Unicode does shows nothing so; ask
+// the server how it compares names if that matters.
+async fn spelled_within<V: Vfs>(
+    vfs: &V,
+    outer: &V::Path,
+    inner: &V::Path,
+    apart: &mut Vec<(V::Path, Vec<u8>, Vec<u8>)>,
+) -> Result<Option<V::Path>, VfsError> {
+    let (outer_up, inner_up) = (up_from(outer), up_from(inner));
+    let Some(deeper) = inner_up.len().checked_sub(outer_up.len()) else {
+        return Ok(None);
+    };
+    let at = &inner_up[deeper..];
+    let mut spelled = Vec::new();
+    for (a, b) in outer_up.iter().zip(at) {
+        match (a.parent(), a.name(), b.name()) {
+            (_, Some(x), Some(y)) if x == y => {}
+            (Some(dir), Some(x), Some(y)) if alike_names(x, y) => spelled.push((dir, x, y)),
+            (_, None, None) if a == b => {}
+            _ => return Ok(None),
+        }
+    }
+    if spelled.is_empty() {
+        return Ok(Some(at[0].clone()));
+    }
+    let found = |(dir, x, y): &(V::Path, &[u8], &[u8])| {
+        (apart.iter()).any(|(at, a, b)| at == dir && a.as_slice() == *x && b.as_slice() == *y)
+    };
+    if spelled.iter().any(found) {
+        return Ok(None);
+    }
+    match tokio::join!(vfs.symlink_metadata(outer), vfs.symlink_metadata(&at[0])) {
+        (Ok(_), Ok(_)) => {}
+        (Err(VfsError::NotFound(..)), _) | (_, Err(VfsError::NotFound(..))) => return Ok(None),
+        (Err(error), _) | (_, Err(error)) => return Err(error),
+    }
+    for (dir, x, y) in spelled {
+        let entries = match vfs.list_dir(&dir).await {
+            Ok(entries) => entries,
+            Err(VfsError::NotFound(..)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let listed = |name: &[u8]| entries.iter().any(|entry| entry.name == name);
+        if listed(x) && listed(y) {
+            apart.push((dir, x.to_vec(), y.to_vec()));
+            return Ok(None);
+        }
+    }
+    Ok(Some(at[0].clone()))
+}
+
+/// Whether two names are one, or one spelled otherwise: in another case or Unicode form.
+fn alike_names(a: &[u8], b: &[u8]) -> bool {
+    a == b
+        || matches!(
+            (std::str::from_utf8(a), std::str::from_utf8(b)),
+            (Ok(a), Ok(b)) if noc_pattern::fold(a) == noc_pattern::fold(b)
+        )
 }
 
 /// For each of `items`, the index of the last entry within it, at any depth, or its own if it
@@ -681,6 +800,12 @@ struct Job<'a, 'r, A: Vfs, B: Vfs, L> {
     /// For each entry being copied, where the directory it put things in is, so resolved, as
     /// far as the job tells.
     real_dirs: Vec<Option<B::Path>>,
+    /// Within one file system, the directories that the sources hold, by device and inode, with
+    /// the index of each among the entries being copied.
+    source_dirs: HashMap<(u64, u64), usize>,
+    /// Names spelled otherwise that a directory of the target's file system lists both of, as
+    /// two entries.
+    apart: Vec<(B::Path, Vec<u8>, Vec<u8>)>,
     /// The target that the entry being copied may replace without asking, as answered.
     granted: Option<B::Path>,
     /// What a copy of a file that failed left behind, as it could not remove it either, as on
@@ -721,6 +846,8 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             real_sources: Vec::new(),
             real_target: None,
             real_dirs: Vec::new(),
+            source_dirs: HashMap::new(),
+            apart: Vec::new(),
             granted: None,
             leftover: None,
             aside: None,
@@ -759,7 +886,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         let mut kept = vec![false; items.len()];
         // Directories this copy made, rather than went into.
         let mut made = vec![false; items.len()];
-        self.real_dirs = vec![None; items.len()];
+        self.know_dirs(items);
         for (index, item) in items.iter().enumerate() {
             if self.reporter.cancelled().await {
                 return Err(Aborted);
@@ -1205,9 +1332,9 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                 if self.options.remove_sources && unsure(item, &there) {
                     self.dir_not_itself(item, target).await?;
                 }
-                self.real_dirs[index] = self
-                    .outside_sources(target, real.filter(|_| !linked))
-                    .await?;
+                self.not_a_source_dir(items, &there, target)?;
+                let (real, spelled) = (real.filter(|_| !linked), there.inode.is_none());
+                self.real_dirs[index] = self.outside_sources(target, real, spelled).await?;
                 Ok(false)
             }
             _ => {
@@ -1248,35 +1375,94 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
     }
 
     /// Where `target`, a directory there, is: at `real` if the job tells, else where its path
-    /// leads, as a symlink's does; a failure if that is a source or in one. `None` where no
-    /// source is on the target's file system.
+    /// leads, as a symlink's does; a failure if that is a source or in one, under names spelled
+    /// otherwise too if `spelled`, where no inode tells. `None` where no source is on the
+    /// target's file system.
     async fn outside_sources(
-        &self,
+        &mut self,
         target: &B::Path,
         real: Option<B::Path>,
+        spelled: bool,
     ) -> Result<Option<B::Path>, Stop<L>> {
         if self.real_sources.is_empty() {
             return Ok(None);
         }
+        // Where it is told from the directory it is in, which was told so as the copy went
+        // into it, names spelled otherwise matter only as deep as a source.
+        let told = real.is_some();
         let there = if let Some(real) = real {
             real
         } else {
             let there = self.to.vfs.canonicalize(target).await;
             there.map_err(|error| self.at_target(target, Step::Inspect, error))?
         };
-        let found = self
-            .real_sources
-            .iter()
-            .find(|(_, real)| within(real, &there));
-        let Some((source, real)) = found else {
+        let mut found = (self.real_sources.iter())
+            .position(|(_, real)| within(real, &there))
+            .map(|index| (index, self.real_sources[index].1 == there));
+        if spelled && found.is_none() {
+            let deep = depth(&there);
+            for (index, (_, real)) in self.real_sources.iter().enumerate() {
+                if told && depth(real) != deep {
+                    continue;
+                }
+                let at = spelled_within(self.to.vfs, real, &there, &mut self.apart).await;
+                if let Some(at) =
+                    at.map_err(|error| self.at_target(target, Step::Inspect, error))?
+                {
+                    found = Some((index, at == there));
+                    break;
+                }
+            }
+        }
+        let Some((index, itself)) = found else {
             return Ok(Some(there));
         };
-        let error = if *real == there {
+        let error = if itself {
             VfsError::SameFile(target.display())
         } else {
-            VfsError::IntoItself(source.display())
+            VfsError::IntoItself(self.real_sources[index].0.display())
         };
         Err(self.at_target(target, Step::Create, error))
+    }
+
+    /// Fails if `there`, the directory at `target` that a copy goes into, is one of the
+    /// directories in `items`, which the sources hold, by its inode: the source itself if it is
+    /// one the job was given.
+    fn not_a_source_dir(
+        &self,
+        items: &[Item<A::Path>],
+        there: &Metadata,
+        target: &B::Path,
+    ) -> Result<(), Stop<L>> {
+        let Some(&at) = there.inode.and_then(|inode| self.source_dirs.get(&inode)) else {
+            return Ok(());
+        };
+        let mut top = at;
+        while let Some(parent) = items[top].parent {
+            top = parent;
+        }
+        let error = if top == at {
+            VfsError::SameFile(target.display())
+        } else {
+            VfsError::IntoItself(items[top].source.display())
+        };
+        Err(self.at_target(target, Step::Create, error))
+    }
+
+    /// Readies what [`Job::copy_dir`] knows of `items`, about to be copied: where the
+    /// directories it goes into are, as it learns, and within one file system, the directories
+    /// the sources hold, by their inodes.
+    fn know_dirs(&mut self, items: &[Item<A::Path>]) {
+        self.real_dirs = vec![None; items.len()];
+        self.source_dirs.clear();
+        if self.real_target.is_none() {
+            return;
+        }
+        for (index, item) in items.iter().enumerate() {
+            if let (FileKind::Dir, Some(inode)) = (item.metadata.kind, item.metadata.inode) {
+                self.source_dirs.insert(inode, index);
+            }
+        }
     }
 
     /// What to do about the name `target` of a copy of `item`: free, or taken by something

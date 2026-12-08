@@ -1784,6 +1784,7 @@ version = "0.3.2"
 dependencies = [
  "blake3",
  "md-5",
+ "noc-pattern",
  "noc-vfs",
  "sha1",
  "sha2 0.11.1",

@@ -83,7 +83,7 @@ pub trait Vfs: Send + Sync {
     type Writer: FileWriter;
     /// A directory open to remove what is in it: [`LocalDir`](crate::LocalDir), the directory
     /// itself whatever takes its path later; over SFTP, which has no such handle, its path.
-    type Dir: fmt::Debug + Send + Sync;
+    type Dir: Clone + fmt::Debug + Send + Sync;
 
     /// Lists a directory without `.` and `..`, in no particular order.
     fn list_dir(
@@ -144,6 +144,36 @@ pub trait Vfs: Send + Sync {
         path: &Self::Path,
         is_dir: bool,
     ) -> impl Future<Output = Result<(), VfsError>> + Send;
+
+    /// Opens the file that `path` names in `dir`, the directory it is in, for reading, without
+    /// following a symlink there: [`VfsError::Changed`] if it is no regular file. Over SFTP it
+    /// is opened by its path.
+    fn open_file_in(
+        &self,
+        dir: &Self::Dir,
+        path: &Self::Path,
+    ) -> impl Future<Output = Result<Self::Reader, VfsError>> + Send;
+
+    /// Gives `dir`, the directory opened at `path`, the permission bits (the lower twelve of
+    /// `permissions`) and the modification time, where given, as
+    /// [`FileWriter::set_attributes`](crate::FileWriter::set_attributes) does a file: locally
+    /// through the directory opened, over SFTP by its path.
+    fn set_dir_attributes(
+        &self,
+        dir: &Self::Dir,
+        path: &Self::Path,
+        permissions: Option<u32>,
+        modified: Option<SystemTime>,
+    ) -> impl Future<Output = Result<(), VfsError>> + Send;
+
+    /// The device and inode numbers of the entry `path` names in `dir`, the directory it is
+    /// in, without following a symlink, as [`Metadata::inode`] has them; `None` over SFTP,
+    /// which does not report them, without asking.
+    fn inode_in(
+        &self,
+        dir: &Self::Dir,
+        path: &Self::Path,
+    ) -> impl Future<Output = Result<Option<(u64, u64)>, VfsError>> + Send;
 
     /// Renames `from` to `to` within this file system. If `replace`, an existing file at `to`
     /// is replaced where the backend can do that in one step: always locally, and over SFTP

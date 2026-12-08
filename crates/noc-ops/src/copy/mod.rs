@@ -567,8 +567,11 @@ struct Job<'a, 'r, A: Vfs, B: Vfs, L> {
     /// What a rename that failed put aside and could not put back, and the name it goes back
     /// to once the failure is answered.
     aside: Option<(B::Path, B::Path)>,
-    /// The directories of the sources a move keeps open to remove in.
+    /// The directories within the sources, open to read and remove in.
     open: OpenDirs<A>,
+    /// The device and inode numbers of the file read last, which a move removes only while its
+    /// name still leads to it.
+    read: Option<(u64, u64)>,
 }
 
 impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
@@ -596,6 +599,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             leftover: None,
             aside: None,
             open: OpenDirs::new(),
+            read: None,
         }
     }
 
@@ -645,7 +649,15 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             };
             let size = file_size(&item.metadata);
             let dir = item.metadata.kind == FileKind::Dir;
-            let Some(target) = target.filter(|_| !item.skip) else {
+            // A file within a source is read in its directory, held open (ADR 0136).
+            let within = match (&target, item.parent) {
+                (Some(_), Some(parent)) if !dir && !item.skip => {
+                    Some(self.source_dir(items, parent).await?)
+                }
+                _ => None,
+            };
+            let kept_dir = matches!(within, Some(Held::Kept));
+            let Some(target) = target.filter(|_| !item.skip && !kept_dir) else {
                 self.outcome.skipped += 1;
                 self.dirs.done += u64::from(dir);
                 self.bytes_done += size;
@@ -664,7 +676,9 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                         Some(target.clone())
                     }),
                     FileKind::Symlink => self.copy_link(item, &target).await,
-                    FileKind::File | FileKind::Unknown => self.copy_file(item, &target).await,
+                    FileKind::File | FileKind::Unknown => {
+                        self.copy_file(item, &target, within.as_ref()).await
+                    }
                     FileKind::Fifo
                     | FileKind::Socket
                     | FileKind::BlockDevice
@@ -770,9 +784,29 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         Ok(())
     }
 
+    /// The open directory of the sources within `items[dir]`, as [`OpenDirs::reach`] gets
+    /// there.
+    async fn source_dir(
+        &mut self,
+        items: &[Item<A::Path>],
+        dir: usize,
+    ) -> Result<Held<A::Dir>, Aborted> {
+        let reached = self.open.reach(
+            self.from.vfs,
+            self.reporter,
+            self.from.report,
+            dir,
+            |at| items[at].parent,
+            |at| &items[at].source,
+        );
+        reached.await.cloned().ok_or(Aborted)
+    }
+
     /// Removes the source of `items[index]`, which is copied: one the job was given by its
-    /// path, anything else in its directory, which the job opens on the way (ADR 0136); `false`
-    /// if it stays.
+    /// path, anything else in its directory, which the job holds open (ADR 0136); `false` if it
+    /// stays. A file goes only while its name leads to the file the copy read, and a symlink to
+    /// the one counted: else it is not what was copied, as a file an editor saved anew, which
+    /// is a failure.
     async fn remove_source(
         &mut self,
         items: &[Item<A::Path>],
@@ -780,47 +814,30 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
     ) -> Result<bool, Aborted> {
         let (from, item) = (self.from.vfs, &items[index]);
         let dir = item.metadata.kind == FileKind::Dir;
+        let copied = match item.metadata.kind {
+            FileKind::Dir => None,
+            FileKind::File | FileKind::Unknown => self.read.take(),
+            _ => item.metadata.inode,
+        };
         let within = if let Some(parent) = item.parent {
-            let reached = self.open.reach(
-                from,
-                self.reporter,
-                self.from.report,
-                parent,
-                |at| items[at].parent,
-                |at| &items[at].source,
-            );
-            match reached.await {
-                None => return Err(Aborted),
-                Some(Held::Open(within)) => Some(within),
-                Some(Held::Gone) => return Ok(true),
-                Some(Held::Kept) => return Ok(false),
+            match self.source_dir(items, parent).await? {
+                Held::Open(within) => Some(within),
+                Held::Gone => return Ok(true),
+                Held::Kept => return Ok(false),
             }
         } else {
             self.open.clear();
             None
         };
-        // The copy read it by its path, which may lead elsewhere than `within` by now, or to a
-        // file an editor saved anew: then what is there is not what was copied.
-        // shortcut: a path swapped away before the read and back before this look passes, and
-        // a host tells no inodes to look by; read sources in their open directories if it matters.
-        if !dir && item.metadata.inode.is_some() {
-            match from.symlink_metadata(&item.source).await {
-                Ok(now) if now.same_object(&item.metadata) => {}
-                Err(VfsError::NotFound(..)) => return Ok(true),
-                _ => {
-                    tracing::warn!(
-                        path = %item.source.display(),
-                        "keeping a source that is not what was counted there"
-                    );
-                    return Ok(false);
-                }
-            }
-        }
         loop {
-            let result = match within {
-                Some(within) => from.remove_in(within, &item.source, dir).await,
-                None if dir => from.remove_dir(&item.source).await,
-                None => from.remove_file(&item.source).await,
+            let result = match leads_to(from, within.as_ref(), &item.source, copied).await {
+                Ok(true) => match &within {
+                    Some(within) => from.remove_in(within, &item.source, dir).await,
+                    None if dir => from.remove_dir(&item.source).await,
+                    None => from.remove_file(&item.source).await,
+                },
+                Ok(false) => Err(VfsError::Changed(item.source.display())),
+                Err(error) => Err(error),
             };
             let error = match result {
                 Ok(()) | Err(VfsError::NotFound(..)) => return Ok(true),
@@ -1244,8 +1261,9 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         &mut self,
         item: &Item<A::Path>,
         target: &B::Path,
+        within: Option<&Held<A::Dir>>,
     ) -> Result<Option<B::Path>, Stop<L>> {
-        let to = self.to.vfs;
+        let (from, to) = (self.from.vfs, self.to.vfs);
         let mut target = target.clone();
         if let Some(leftover) = self.leftover.take() {
             if leftover == target {
@@ -1258,12 +1276,13 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         if matches!(plan, Plan::Skip) {
             return Ok(None);
         }
-        let mut reader = self
-            .from
-            .vfs
-            .open_file(&item.source)
-            .await
-            .map_err(|error| self.at_source(&item.source, Step::Read, error))?;
+        let opened = match within {
+            None => from.open_file(&item.source).await,
+            Some(Held::Open(dir)) => from.open_file_in(dir, &item.source).await,
+            Some(Held::Gone | Held::Kept) => Err(VfsError::NotFound(item.source.display(), None)),
+        };
+        let mut reader = opened.map_err(|error| self.at_source(&item.source, Step::Read, error))?;
+        self.read = reader.inode();
         let replace = match plan {
             Plan::New | Plan::Skip => false,
             // Written directly, a file would go through a symlink to whatever it points to.
@@ -1276,9 +1295,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             Plan::Replace(_) => true,
         };
         let (writer, written) = self.create(&target, replace).await?;
-        let result = self
-            .transfer(item, &mut reader, writer, (&written, &target))
-            .await;
+        let result = self.transfer(item, &mut reader, writer, &target).await;
         let result = match result {
             Ok(()) if self.options.atomic => {
                 self.rename_over(item, &written, target, replace).await
@@ -1388,16 +1405,16 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         }
     }
 
-    /// Moves the data of `item` from `reader` to `writer`, which writes `written` for `target`,
-    /// and gives it the attributes of `item` if the copy preserves them. Bytes count as they
-    /// arrive, which on a host is when the server has taken them. Failures name `target`, not
-    /// a temporary name the user never sees. A cancel stops the waits for data.
+    /// Moves the data of `item` from `reader` to `writer`, which writes for `target`, and gives
+    /// it the attributes of `item` if the copy preserves them. Bytes count as they arrive, which
+    /// on a host is when the server has taken them. Failures name `target`, not a temporary
+    /// name the user never sees. A cancel stops the waits for data.
     async fn transfer(
         &mut self,
         item: &Item<A::Path>,
         reader: &mut A::Reader,
         mut writer: B::Writer,
-        (written, target): (&B::Path, &B::Path),
+        target: &B::Path,
     ) -> Result<(), Stop<L>> {
         let mut counted = 0;
         loop {
@@ -1431,19 +1448,20 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                 return Err(Stop::Aborted);
             }
         }
-        self.reporter
-            .unless_cancelled(writer.finish())
-            .await
-            .ok_or(Stop::Aborted)?
-            .map_err(|error| self.at_target(target, Step::Write, error))?;
+        // Through the file open, which another program cannot swap for a symlink to its own.
         if self.options.preserve {
+            let (permissions, modified) = (item.metadata.permissions, item.metadata.modified);
             self.reporter
-                .unless_cancelled(self.set_attributes(written, &item.metadata))
+                .unless_cancelled(writer.set_attributes(permissions, modified))
                 .await
                 .ok_or(Stop::Aborted)?
                 .map_err(|error| self.at_target(target, Step::SetAttributes, error))?;
         }
-        Ok(())
+        self.reporter
+            .unless_cancelled(writer.finish())
+            .await
+            .ok_or(Stop::Aborted)?
+            .map_err(|error| self.at_target(target, Step::Write, error))
     }
 
     /// Counts what has arrived through `writer` beyond the `counted` bytes of `item`, and
@@ -1467,20 +1485,20 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         }
     }
 
-    async fn set_attributes(&self, path: &B::Path, metadata: &Metadata) -> Result<(), VfsError> {
-        if let Some(mode) = metadata.permissions {
-            self.to.vfs.set_permissions(path, mode).await?;
-        }
-        if let Some(modified) = metadata.modified {
-            self.to.vfs.set_modified(path, modified).await?;
-        }
-        Ok(())
-    }
-
-    /// Gives a directory made by the copy the attributes of its source.
+    /// Gives a directory made by the copy the attributes of its source, through the directory
+    /// opened without following a symlink that may have taken its name.
     async fn attributes(&mut self, dir: &B::Path, metadata: &Metadata) -> Result<(), Aborted> {
+        let to = self.to.vfs;
         loop {
-            let Err(error) = self.set_attributes(dir, metadata).await else {
+            let set = match to.open_dir(None, dir).await {
+                Ok(opened) => {
+                    let (permissions, modified) = (metadata.permissions, metadata.modified);
+                    to.set_dir_attributes(&opened, dir, permissions, modified)
+                        .await
+                }
+                Err(error) => Err(error),
+            };
+            let Err(error) = set else {
                 return Ok(());
             };
             match self
@@ -1494,6 +1512,26 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             }
         }
     }
+}
+
+/// Whether `path`, in `within` if given, else from where it is named, still leads to the object
+/// of the device and inode numbers `copied`; `true` where they are not known.
+// shortcut: the name can still change between this look and the removal, a step apart; remove
+// by handle where a file system has that.
+async fn leads_to<V: Vfs>(
+    vfs: &V,
+    within: Option<&V::Dir>,
+    path: &V::Path,
+    copied: Option<(u64, u64)>,
+) -> Result<bool, VfsError> {
+    let Some(copied) = copied else {
+        return Ok(true);
+    };
+    let now = match within {
+        Some(within) => vfs.inode_in(within, path).await?,
+        None => vfs.symlink_metadata(path).await?.inode,
+    };
+    Ok(now == Some(copied))
 }
 
 /// A hidden name for writing a copy of `name` before it gets its real one.

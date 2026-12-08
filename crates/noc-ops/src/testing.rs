@@ -16,11 +16,13 @@ pub(crate) type Hook = Mutex<Option<Box<dyn FnOnce() + Send>>>;
 
 /// The local file system, where another file takes the name the first rename that replaces
 /// nothing goes to, just before it; `before_open_dir` runs just before the first directory is
-/// opened, and `after_remove_in` just after the first entry is removed in one.
+/// opened, `after_open_file_in` just after the first file is opened in one, and
+/// `after_remove_in` just after the first entry is removed in one.
 #[derive(Default)]
 pub(crate) struct Racing {
     taken: AtomicBool,
     pub(crate) before_open_dir: Hook,
+    pub(crate) after_open_file_in: Hook,
     pub(crate) after_remove_in: Hook,
 }
 
@@ -79,6 +81,29 @@ impl Vfs for Racing {
         let removed = LocalFs.remove_in(dir, path, is_dir).await;
         run_once(&self.after_remove_in);
         removed
+    }
+    async fn open_file_in(&self, dir: &LocalDir, path: &PathBuf) -> Result<LocalReader, VfsError> {
+        let opened = LocalFs.open_file_in(dir, path).await;
+        run_once(&self.after_open_file_in);
+        opened
+    }
+    async fn set_dir_attributes(
+        &self,
+        dir: &LocalDir,
+        path: &PathBuf,
+        permissions: Option<u32>,
+        modified: Option<SystemTime>,
+    ) -> Result<(), VfsError> {
+        LocalFs
+            .set_dir_attributes(dir, path, permissions, modified)
+            .await
+    }
+    async fn inode_in(
+        &self,
+        dir: &LocalDir,
+        path: &PathBuf,
+    ) -> Result<Option<(u64, u64)>, VfsError> {
+        LocalFs.inode_in(dir, path).await
     }
     async fn rename(&self, from: &PathBuf, to: &PathBuf, replace: bool) -> Result<(), VfsError> {
         if !replace && !self.taken.swap(true, Ordering::Relaxed) {
@@ -175,6 +200,27 @@ impl Vfs for NoReplace {
         is_dir: bool,
     ) -> Result<(), VfsError> {
         LocalFs.remove_in(dir, path, is_dir).await
+    }
+    async fn open_file_in(&self, dir: &LocalDir, path: &PathBuf) -> Result<LocalReader, VfsError> {
+        LocalFs.open_file_in(dir, path).await
+    }
+    async fn set_dir_attributes(
+        &self,
+        dir: &LocalDir,
+        path: &PathBuf,
+        permissions: Option<u32>,
+        modified: Option<SystemTime>,
+    ) -> Result<(), VfsError> {
+        LocalFs
+            .set_dir_attributes(dir, path, permissions, modified)
+            .await
+    }
+    async fn inode_in(
+        &self,
+        dir: &LocalDir,
+        path: &PathBuf,
+    ) -> Result<Option<(u64, u64)>, VfsError> {
+        LocalFs.inode_in(dir, path).await
     }
     async fn rename(&self, from: &PathBuf, to: &PathBuf, _replace: bool) -> Result<(), VfsError> {
         if std::fs::symlink_metadata(to).is_ok() {

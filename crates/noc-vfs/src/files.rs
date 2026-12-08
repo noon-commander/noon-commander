@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::ops::Range;
+use std::time::SystemTime;
 
 use futures_util::StreamExt as _;
 use futures_util::future::BoxFuture;
@@ -13,6 +14,12 @@ use crate::VfsError;
 pub trait FileReader: Send + fmt::Debug {
     /// The next part of the file, in order; `None` at its end.
     fn read(&mut self) -> impl Future<Output = Result<Option<Vec<u8>>, VfsError>> + Send;
+
+    /// The device and inode numbers of the file it reads, as [`Metadata::inode`] has them;
+    /// `None` over SFTP, which does not report them.
+    ///
+    /// [`Metadata::inode`]: crate::Metadata::inode
+    fn inode(&self) -> Option<(u64, u64)>;
 }
 
 /// A file open for writing, from its start.
@@ -28,6 +35,16 @@ pub trait FileWriter: Send + fmt::Debug {
 
     /// Waits until more of the writes on their way have arrived; `false` once none are left.
     fn settle(&mut self) -> impl Future<Output = Result<bool, VfsError>> + Send;
+
+    /// Waits for the writes, then gives the file the permission bits (the lower twelve of
+    /// `permissions`) and the modification time, where given, through the open file, whatever
+    /// has its path by then; the access time becomes the current time. SFTP keeps whole
+    /// seconds from 1970 to 2106.
+    fn set_attributes(
+        &mut self,
+        permissions: Option<u32>,
+        modified: Option<SystemTime>,
+    ) -> impl Future<Output = Result<(), VfsError>> + Send;
 
     /// Waits for the writes and closes the file. Some errors, such as a full disk on a server,
     /// show only here; a writer dropped without this may leave a short file.

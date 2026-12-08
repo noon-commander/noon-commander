@@ -323,6 +323,31 @@ mod tests {
         ) -> Result<(), VfsError> {
             LocalFs.remove_in(dir, path, is_dir).await
         }
+        async fn open_file_in(
+            &self,
+            dir: &LocalDir,
+            path: &PathBuf,
+        ) -> Result<LocalReader, VfsError> {
+            LocalFs.open_file_in(dir, path).await
+        }
+        async fn set_dir_attributes(
+            &self,
+            dir: &LocalDir,
+            path: &PathBuf,
+            permissions: Option<u32>,
+            modified: Option<SystemTime>,
+        ) -> Result<(), VfsError> {
+            LocalFs
+                .set_dir_attributes(dir, path, permissions, modified)
+                .await
+        }
+        async fn inode_in(
+            &self,
+            dir: &LocalDir,
+            path: &PathBuf,
+        ) -> Result<Option<(u64, u64)>, VfsError> {
+            LocalFs.inode_in(dir, path).await
+        }
         async fn rename(
             &self,
             from: &PathBuf,

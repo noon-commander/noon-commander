@@ -158,6 +158,9 @@ error-already-exists = Already exists
 # A copy or a move whose target leads to its source: the same name in another case, where the
 # file system ignores case, or a hard link.
 error-same-file = It is the source itself
+# A path that leads to another file than a job counted or read there, as one an editor saved anew,
+# or a directory put in its place since.
+error-changed = It is not what the job found there
 
 ## The dialog after a failed connection (src/tui/app): Retry tries again, Cancel leaves the
 ## panels where they were. Prefix: reconnect-. Why it failed goes on a line of its own.

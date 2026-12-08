@@ -46,6 +46,10 @@ impl FileReader for SftpReader {
     async fn read(&mut self) -> Result<Option<Vec<u8>>, VfsError> {
         self.pipeline.read().await
     }
+
+    fn inode(&self) -> Option<(u64, u64)> {
+        None
+    }
 }
 
 /// A remote file open for writing, with several writes in flight.
@@ -135,6 +139,27 @@ impl FileWriter for SftpWriter {
         self.settle_one().await?;
         self.take_answers().await?;
         Ok(true)
+    }
+
+    async fn set_attributes(
+        &mut self,
+        permissions: Option<u32>,
+        modified: Option<SystemTime>,
+    ) -> Result<(), VfsError> {
+        while !self.pending.is_empty() {
+            self.settle_one().await?;
+        }
+        let mut attributes = MetaDataBuilder::new();
+        if let Some(mode) = permissions {
+            attributes.permissions(permission_bits(mode));
+        }
+        if let Some(time) = modified {
+            attributes.time(stamp(SystemTime::now())?, stamp(time)?);
+        }
+        self.file
+            .set_metadata(attributes.create())
+            .await
+            .map_err(|err| VfsError::remote(err, &self.path))
     }
 
     async fn finish(mut self) -> Result<(), VfsError> {
@@ -442,6 +467,42 @@ impl Vfs for SftpFs {
         }
     }
 
+    async fn open_file_in(
+        &self,
+        _dir: &RemotePath,
+        path: &RemotePath,
+    ) -> Result<SftpReader, VfsError> {
+        self.open_file(path).await
+    }
+
+    async fn set_dir_attributes(
+        &self,
+        _dir: &RemotePath,
+        path: &RemotePath,
+        permissions: Option<u32>,
+        modified: Option<SystemTime>,
+    ) -> Result<(), VfsError> {
+        let mut attributes = MetaDataBuilder::new();
+        if let Some(mode) = permissions {
+            attributes.permissions(permission_bits(mode));
+        }
+        if let Some(time) = modified {
+            attributes.time(stamp(SystemTime::now())?, stamp(time)?);
+        }
+        let mut fs = self.sftp.fs();
+        fs.set_metadata(wire_path(path), attributes.create())
+            .await
+            .map_err(|err| VfsError::remote(err, path))
+    }
+
+    fn inode_in(
+        &self,
+        _dir: &RemotePath,
+        _path: &RemotePath,
+    ) -> impl Future<Output = Result<Option<(u64, u64)>, VfsError>> + Send {
+        std::future::ready(Ok(None))
+    }
+
     async fn rename(
         &self,
         from: &RemotePath,
@@ -490,9 +551,8 @@ impl Vfs for SftpFs {
     }
 
     async fn set_permissions(&self, path: &RemotePath, mode: u32) -> Result<(), VfsError> {
-        let bits = u16::try_from(mode & 0o7777).unwrap_or_else(|_| unreachable!());
         let mut fs = self.sftp.fs();
-        fs.set_permissions(wire_path(path), Permissions::from(bits))
+        fs.set_permissions(wire_path(path), permission_bits(mode))
             .await
             .map_err(|err| VfsError::remote(err, path))
     }
@@ -551,10 +611,6 @@ impl Vfs for SftpFs {
     }
 
     async fn set_modified(&self, path: &RemotePath, time: SystemTime) -> Result<(), VfsError> {
-        let stamp = |time| {
-            UnixTimeStamp::new(time)
-                .map_err(|err| VfsError::Io(io::Error::new(io::ErrorKind::InvalidInput, err)))
-        };
         let times = MetaDataBuilder::new()
             .time(stamp(SystemTime::now())?, stamp(time)?)
             .create();
@@ -563,6 +619,17 @@ impl Vfs for SftpFs {
             .await
             .map_err(|err| VfsError::remote(err, path))
     }
+}
+
+/// The permission bits of `mode`, the lower twelve.
+fn permission_bits(mode: u32) -> Permissions {
+    Permissions::from(u16::try_from(mode & 0o7777).unwrap_or_else(|_| unreachable!()))
+}
+
+/// `time` as SFTP keeps it: whole seconds from 1970 to 2106.
+fn stamp(time: SystemTime) -> Result<UnixTimeStamp, VfsError> {
+    UnixTimeStamp::new(time)
+        .map_err(|err| VfsError::Io(io::Error::new(io::ErrorKind::InvalidInput, err)))
 }
 
 /// Opens a file in a task of its own, so that if the caller drops the future before the

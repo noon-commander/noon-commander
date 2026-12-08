@@ -58,6 +58,9 @@ pub enum VfsError {
     /// another name or the same.
     #[error("same file: {0}")]
     SameFile(String),
+    /// What the path leads to is not what a job counted, or read, there (from a job).
+    #[error("changed: {0}")]
+    Changed(String),
     /// Any other error of the local file system.
     #[error("I/O error")]
     Io(#[source] io::Error),
@@ -97,7 +100,7 @@ impl VfsError {
             Self::NotFound(_, code)
             | Self::PermissionDenied(_, code)
             | Self::AlreadyExists(_, code) => *code,
-            Self::SameFile(_) => None,
+            Self::SameFile(_) | Self::Changed(_) => None,
             Self::Io(err) => Code::of_io(err),
             Self::Sftp(err) => Code::of_sftp(err),
         }
@@ -173,6 +176,7 @@ mod tests {
             "already exists: b"
         );
         assert_eq!(VfsError::SameFile("c".into()).to_string(), "same file: c");
+        assert_eq!(VfsError::Changed("d".into()).to_string(), "changed: d");
         assert_eq!(
             VfsError::Io(io::ErrorKind::Other.into()).to_string(),
             "I/O error"

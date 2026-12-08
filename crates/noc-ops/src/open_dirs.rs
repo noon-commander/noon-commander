@@ -6,6 +6,7 @@ use noc_vfs::{Vfs, VfsError};
 use crate::job::{Decision, Reporter, Step};
 
 /// A directory on the way down from a target.
+#[derive(Clone)]
 pub(crate) enum Held<D> {
     Open(D),
     /// Gone, with all that was in it.

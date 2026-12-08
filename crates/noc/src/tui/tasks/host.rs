@@ -210,6 +210,34 @@ impl Vfs for Rejoin {
         self.fs().await?.remove_in(dir, path, is_dir).await
     }
 
+    async fn open_file_in(
+        &self,
+        dir: &RemotePath,
+        path: &RemotePath,
+    ) -> Result<SftpReader, VfsError> {
+        self.fs().await?.open_file_in(dir, path).await
+    }
+
+    async fn set_dir_attributes(
+        &self,
+        dir: &RemotePath,
+        path: &RemotePath,
+        permissions: Option<u32>,
+        modified: Option<SystemTime>,
+    ) -> Result<(), VfsError> {
+        let fs = self.fs().await?;
+        fs.set_dir_attributes(dir, path, permissions, modified)
+            .await
+    }
+
+    async fn inode_in(
+        &self,
+        dir: &RemotePath,
+        path: &RemotePath,
+    ) -> Result<Option<(u64, u64)>, VfsError> {
+        self.fs().await?.inode_in(dir, path).await
+    }
+
     async fn rename(
         &self,
         from: &RemotePath,

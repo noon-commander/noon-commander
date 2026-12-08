@@ -1184,12 +1184,16 @@ async fn a_move_keeps_what_a_source_directory_swapped_for_a_link_leads_to() {
     assert_eq!(seen.steps, [Step::List]);
     assert!(!outcome.aborted);
     assert_eq!(fs::read_to_string(path("outside/b")).unwrap(), "outside");
+    assert!(
+        !path("dst/dir/sub/b").exists(),
+        "nothing read through the link"
+    );
     assert!(!path("src/dir/a").exists());
     assert_eq!(fs::read_to_string(path("dst/dir/a")).unwrap(), "a");
 }
 
 #[tokio::test]
-async fn a_move_keeps_a_source_its_path_no_longer_leads_to() {
+async fn a_move_reads_and_removes_in_the_directory_it_opened_whatever_takes_its_path() {
     let root = tempfile::tempdir().unwrap();
     let path = |name: &str| root.path().join(name);
     for dir in ["src/dir/sub", "dst", "outside"] {
@@ -1200,7 +1204,7 @@ async fn a_move_keeps_a_source_its_path_no_longer_leads_to() {
         fs::write(path("outside").join(name), "outside").unwrap();
     }
     // Once the first has moved, in `sub` open, `sub` goes aside and a link to `outside` takes
-    // its place: the copy reads the second from there.
+    // its place.
     let from = testing::Racing::default();
     let (sub, aside, outside) = (path("src/dir/sub"), path("aside"), path("outside"));
     *from.after_remove_in.lock().unwrap() = Some(Box::new(move || {
@@ -1216,26 +1220,108 @@ async fn a_move_keeps_a_source_its_path_no_longer_leads_to() {
         (&from, sources),
         (&LocalFs, path("dst")),
         options,
-        &[],
+        &[Decision::Skip],
         false,
     )
     .await;
-    assert!(!outcome.aborted && seen.failed.is_empty(), "{seen:?}");
-    // The second, which the copy did not read, stays aside, and so do `sub` and `dir`.
-    let left: Vec<_> = fs::read_dir(path("aside"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    assert_eq!(left.len(), 1, "{left:?}");
-    let kept = fs::read_to_string(path("aside").join(&left[0])).unwrap();
-    assert_eq!(kept, left[0]);
+    assert!(!outcome.aborted);
+    // Both moved from `sub` as opened; the link in its place is no directory to remove.
+    assert_eq!(seen.failed, [report(&path("src/dir/sub"))]);
+    assert_eq!(seen.steps, [Step::Remove]);
+    assert_eq!(fs::read_dir(path("aside")).unwrap().count(), 0);
     for name in ["b1", "b2"] {
-        assert_eq!(
-            fs::read_to_string(path("outside").join(name)).unwrap(),
-            "outside"
-        );
+        let copied = fs::read_to_string(path("dst/dir/sub").join(name)).unwrap();
+        assert_eq!(copied, name);
+        let there = fs::read_to_string(path("outside").join(name)).unwrap();
+        assert_eq!(there, "outside");
     }
     assert!(path("src/dir").exists());
+}
+
+#[tokio::test]
+async fn a_directory_made_and_swapped_for_a_link_gives_its_attributes_to_nothing_else() {
+    let root = tempfile::tempdir().unwrap();
+    let path = |name: &str| root.path().join(name);
+    for dir in ["src/dir", "dst", "other"] {
+        fs::create_dir_all(path(dir)).unwrap();
+    }
+    fs::write(path("src/dir/a"), "a").unwrap();
+    fs::set_permissions(path("src/dir"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(path("other"), fs::Permissions::from_mode(0o700)).unwrap();
+    // Once all is in `dst/dir`, it goes aside, and a link to `other` takes its name.
+    let to = testing::Racing::default();
+    let (made, aside, other) = (path("dst/dir"), path("aside"), path("other"));
+    *to.before_open_dir.lock().unwrap() = Some(Box::new(move || {
+        fs::rename(&made, aside).unwrap();
+        symlink(other, made).unwrap();
+    }));
+    // Not atomic, as `Racing` takes the name of the first rename to a free name.
+    let options = CopyOptions {
+        atomic: false,
+        ..BOTH
+    };
+    let sources = vec![path("src/dir")];
+    let (outcome, seen) = run(
+        (&LocalFs, sources),
+        (&to, path("dst")),
+        options,
+        &[Decision::Skip],
+        false,
+    )
+    .await;
+    assert!(!outcome.aborted);
+    assert_eq!(seen.failed, [report(&path("dst/dir"))]);
+    assert_eq!(seen.steps, [Step::SetAttributes]);
+    assert_eq!(mode(&path("other")), 0o700);
+    assert_eq!(fs::read_to_string(path("aside/a")).unwrap(), "a");
+}
+
+/// Moves `src/dir`, which holds `a`, to `dst`, while `save` gives `a` new content under a new
+/// inode, as an editor saves, once `racing` says; what the move did, and where `a` is.
+async fn move_while_saved(
+    save: impl Fn(&testing::Racing) -> &testing::Hook,
+) -> (Seen, tempfile::TempDir) {
+    let root = tempfile::tempdir().unwrap();
+    let path = |name: &str| root.path().join(name);
+    for dir in ["src/dir", "dst"] {
+        fs::create_dir_all(path(dir)).unwrap();
+    }
+    fs::write(path("src/dir/a"), "old").unwrap();
+    let from = testing::Racing::default();
+    let (a, saved) = (path("src/dir/a"), path("src/dir/.a.saved"));
+    *save(&from).lock().unwrap() = Some(Box::new(move || {
+        fs::write(&saved, "new").unwrap();
+        fs::rename(saved, a).unwrap();
+    }));
+    let options = CopyOptions {
+        remove_sources: true,
+        ..BOTH
+    };
+    let sources = vec![path("src/dir")];
+    let to = (&LocalFs, path("dst"));
+    let (_, seen) = run((&from, sources), to, options, &[Decision::Skip], false).await;
+    (seen, root)
+}
+
+#[tokio::test]
+async fn a_move_keeps_a_file_saved_anew_after_it_was_read() {
+    let (seen, root) = move_while_saved(|racing| &racing.after_open_file_in).await;
+    let path = |name: &str| root.path().join(name);
+    assert_eq!(seen.failed, [report(&path("src/dir/a"))]);
+    assert_eq!(seen.steps, [Step::Remove]);
+    assert_eq!(fs::read_to_string(path("src/dir/a")).unwrap(), "new");
+    assert_eq!(fs::read_to_string(path("dst/dir/a")).unwrap(), "old");
+}
+
+#[tokio::test]
+async fn a_move_takes_a_file_saved_anew_before_it_was_read() {
+    let (seen, root) = move_while_saved(|racing| &racing.before_open_dir).await;
+    assert!(seen.failed.is_empty(), "{seen:?}");
+    assert_eq!(
+        fs::read_to_string(root.path().join("dst/dir/a")).unwrap(),
+        "new"
+    );
+    assert!(!root.path().join("src/dir").exists());
 }
 
 #[tokio::test]
@@ -1382,6 +1468,15 @@ impl noc_vfs::FileWriter for Late {
         Ok(left > 0)
     }
 
+    async fn set_attributes(
+        &mut self,
+        permissions: Option<u32>,
+        modified: Option<SystemTime>,
+    ) -> Result<(), VfsError> {
+        stall_at(self.stall.as_ref(), Stage::Attributes).await;
+        self.writer.set_attributes(permissions, modified).await
+    }
+
     async fn finish(self) -> Result<(), VfsError> {
         stall_at(self.stall.as_ref(), Stage::Finish).await;
         self.writer.finish().await
@@ -1403,6 +1498,10 @@ impl noc_vfs::FileReader for Remote {
         }
         self.read = true;
         self.reader.read().await
+    }
+
+    fn inode(&self) -> Option<(u64, u64)> {
+        self.reader.inode()
     }
 }
 
@@ -1450,6 +1549,32 @@ impl Vfs for OtherDevice {
         is_dir: bool,
     ) -> Result<(), VfsError> {
         LocalFs.remove_in(dir, path, is_dir).await
+    }
+    async fn open_file_in(&self, dir: &LocalDir, path: &PathBuf) -> Result<Self::Reader, VfsError> {
+        Ok(Remote {
+            reader: LocalFs.open_file_in(dir, path).await?,
+            read: false,
+            stall: self.stall.clone(),
+        })
+    }
+    async fn set_dir_attributes(
+        &self,
+        dir: &LocalDir,
+        path: &PathBuf,
+        permissions: Option<u32>,
+        modified: Option<SystemTime>,
+    ) -> Result<(), VfsError> {
+        stall_at(self.stall.as_ref(), Stage::Attributes).await;
+        LocalFs
+            .set_dir_attributes(dir, path, permissions, modified)
+            .await
+    }
+    async fn inode_in(
+        &self,
+        dir: &LocalDir,
+        path: &PathBuf,
+    ) -> Result<Option<(u64, u64)>, VfsError> {
+        LocalFs.inode_in(dir, path).await
     }
     async fn rename(&self, from: &PathBuf, to: &PathBuf, replace: bool) -> Result<(), VfsError> {
         // Copies rename their temporary files, which stay on one device.
@@ -1532,6 +1657,14 @@ impl noc_vfs::FileWriter for Cut {
         self.writer.settle().await
     }
 
+    async fn set_attributes(
+        &mut self,
+        permissions: Option<u32>,
+        modified: Option<SystemTime>,
+    ) -> Result<(), VfsError> {
+        self.writer.set_attributes(permissions, modified).await
+    }
+
     async fn finish(self) -> Result<(), VfsError> {
         self.writer.finish().await
     }
@@ -1586,6 +1719,27 @@ impl Vfs for Lost {
         is_dir: bool,
     ) -> Result<(), VfsError> {
         LocalFs.remove_in(dir, path, is_dir).await
+    }
+    async fn open_file_in(&self, dir: &LocalDir, path: &PathBuf) -> Result<Self::Reader, VfsError> {
+        LocalFs.open_file_in(dir, path).await
+    }
+    async fn set_dir_attributes(
+        &self,
+        dir: &LocalDir,
+        path: &PathBuf,
+        permissions: Option<u32>,
+        modified: Option<SystemTime>,
+    ) -> Result<(), VfsError> {
+        LocalFs
+            .set_dir_attributes(dir, path, permissions, modified)
+            .await
+    }
+    async fn inode_in(
+        &self,
+        dir: &LocalDir,
+        path: &PathBuf,
+    ) -> Result<Option<(u64, u64)>, VfsError> {
+        LocalFs.inode_in(dir, path).await
     }
     async fn rename(&self, from: &PathBuf, to: &PathBuf, replace: bool) -> Result<(), VfsError> {
         LocalFs.rename(from, to, replace).await

@@ -188,6 +188,17 @@ pub(crate) async fn check_open_dirs<V: Vfs>(vfs: &V, root: &Path, path: impl Fn(
     let err = vfs.open_dir(None, &path("missing")).await.unwrap_err();
     assert_matches!(err, VfsError::NotFound(..));
 
+    let mut reader = vfs.open_file_in(&dir, &path("dir/file")).await.unwrap();
+    assert_eq!(reader.read().await.unwrap(), Some(b"x".to_vec()));
+    let inode = vfs.inode_in(&dir, &path("dir/file")).await.unwrap();
+    let file = fs::symlink_metadata(on_disk("dir/file")).unwrap();
+    assert!(
+        inode.is_none_or(|inode| inode == (file.dev(), file.ino())),
+        "{inode:?}"
+    );
+    assert_eq!(reader.inode(), inode, "both tell it, or neither");
+    drop(reader);
+
     let err = vfs.remove_in(&dir, &path("dir/sub"), false).await;
     assert!(err.is_err(), "a directory is no file");
     for (name, is_dir) in [("dir/file", false), ("dir/link", false), ("dir/sub", true)] {
@@ -234,6 +245,23 @@ pub(crate) async fn check_attributes<V: Vfs>(vfs: &V, root: &Path, path: impl Fn
     assert_matches!(err, VfsError::NotFound(..));
     let err = vfs.set_modified(&path("missing"), time).await.unwrap_err();
     assert_matches!(err, VfsError::NotFound(..));
+
+    // Through what is open: a file being written, and a directory.
+    let later = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let mut writer = vfs.create_file(&path("written"), false).await.unwrap();
+    writer.write(b"data".to_vec()).await.unwrap();
+    writer
+        .set_attributes(Some(0o604), Some(later))
+        .await
+        .unwrap();
+    writer.finish().await.unwrap();
+    assert_eq!((mode("written"), modified("written")), (0o604, later));
+    assert_eq!(fs::read_to_string(on_disk("written")).unwrap(), "data");
+    let dir = vfs.open_dir(None, &path("dir")).await.unwrap();
+    vfs.set_dir_attributes(&dir, &path("dir"), Some(0o750), Some(later))
+        .await
+        .unwrap();
+    assert_eq!((mode("dir"), modified("dir")), (0o750, later));
 }
 
 /// Makes and reads symlinks through `vfs` in `root`, an empty local directory that `path`

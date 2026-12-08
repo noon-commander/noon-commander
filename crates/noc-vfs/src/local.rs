@@ -27,7 +27,7 @@ pub struct LocalFs;
 
 /// A local directory open to remove what is in it, which stays the one opened whatever takes
 /// its path.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct LocalDir(Arc<OwnedFd>);
 
 /// A local file open for reading.
@@ -37,6 +37,7 @@ pub struct LocalReader {
     path: PathBuf,
     /// Bytes of its range still to give.
     left: u64,
+    inode: (u64, u64),
 }
 
 impl FileReader for LocalReader {
@@ -57,6 +58,10 @@ impl FileReader for LocalReader {
         buffer.truncate(read);
         self.left -= read as u64;
         Ok(Some(buffer))
+    }
+
+    fn inode(&self) -> Option<(u64, u64)> {
+        Some(self.inode)
     }
 }
 
@@ -84,6 +89,21 @@ impl FileWriter for LocalWriter {
 
     fn settle(&mut self) -> impl Future<Output = Result<bool, VfsError>> + Send {
         std::future::ready(Ok(false))
+    }
+
+    async fn set_attributes(
+        &mut self,
+        permissions: Option<u32>,
+        modified: Option<SystemTime>,
+    ) -> Result<(), VfsError> {
+        let error = |err| VfsError::local(err, &self.path);
+        // A write still on its way would change the time after.
+        self.file.flush().await.map_err(error)?;
+        let file = self.file.try_clone().await.map_err(error)?.into_std().await;
+        tokio::task::spawn_blocking(move || set_attributes(&file, permissions, modified))
+            .await
+            .map_err(VfsError::task_failed)?
+            .map_err(error)
     }
 
     async fn finish(mut self) -> Result<(), VfsError> {
@@ -191,6 +211,66 @@ impl Vfs for LocalFs {
             .map_err(|err| VfsError::local(err.into(), path))
     }
 
+    async fn open_file_in(&self, dir: &LocalDir, path: &PathBuf) -> Result<LocalReader, VfsError> {
+        let (dir, target) = (Arc::clone(&dir.0), path.clone());
+        let opened = tokio::task::spawn_blocking(move || {
+            // Not to wait for a writer, should a FIFO have taken the name.
+            let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+            let file = fs::File::from(rustix::fs::openat(
+                &dir,
+                name_of(&target)?,
+                flags,
+                Mode::empty(),
+            )?);
+            let metadata = file.metadata()?;
+            Ok::<_, io::Error>((file, metadata))
+        })
+        .await
+        .map_err(VfsError::task_failed)?
+        .map_err(|err| VfsError::local(err, path))?;
+        let (file, metadata) = opened;
+        if !metadata.is_file() {
+            return Err(VfsError::Changed(path.display().to_string()));
+        }
+        Ok(LocalReader {
+            file: tokio::fs::File::from_std(file),
+            path: path.clone(),
+            left: u64::MAX,
+            inode: (metadata.dev(), metadata.ino()),
+        })
+    }
+
+    async fn set_dir_attributes(
+        &self,
+        dir: &LocalDir,
+        path: &PathBuf,
+        permissions: Option<u32>,
+        modified: Option<SystemTime>,
+    ) -> Result<(), VfsError> {
+        let dir = Arc::clone(&dir.0);
+        tokio::task::spawn_blocking(move || {
+            set_attributes(&fs::File::from(dir.try_clone()?), permissions, modified)
+        })
+        .await
+        .map_err(VfsError::task_failed)?
+        .map_err(|err| VfsError::local(err, path))
+    }
+
+    async fn inode_in(
+        &self,
+        dir: &LocalDir,
+        path: &PathBuf,
+    ) -> Result<Option<(u64, u64)>, VfsError> {
+        let (dir, target) = (Arc::clone(&dir.0), path.clone());
+        tokio::task::spawn_blocking(move || {
+            rustix::fs::statat(&dir, name_of(&target)?, AtFlags::SYMLINK_NOFOLLOW)
+        })
+        .await
+        .map_err(VfsError::task_failed)?
+        .map(|stat| Some(identity(&stat)))
+        .map_err(|err| VfsError::local(err.into(), path))
+    }
+
     async fn rename(&self, from: &PathBuf, to: &PathBuf, replace: bool) -> Result<(), VfsError> {
         let result = if replace {
             tokio::fs::rename(from, to).await
@@ -237,9 +317,17 @@ impl Vfs for LocalFs {
         offset: u64,
         length: u64,
     ) -> Result<LocalReader, VfsError> {
-        let mut file = tokio::fs::File::open(path)
-            .await
-            .map_err(|err| VfsError::local(err, path))?;
+        let target = path.clone();
+        let opened = tokio::task::spawn_blocking(move || {
+            let file = fs::File::open(target)?;
+            let metadata = file.metadata()?;
+            Ok::<_, io::Error>((file, (metadata.dev(), metadata.ino())))
+        })
+        .await
+        .map_err(VfsError::task_failed)?
+        .map_err(|err| VfsError::local(err, path))?;
+        let (file, inode) = opened;
+        let mut file = tokio::fs::File::from_std(file);
         if offset > 0 {
             file.seek(io::SeekFrom::Start(offset))
                 .await
@@ -249,6 +337,7 @@ impl Vfs for LocalFs {
             file,
             path: path.clone(),
             left: length,
+            inode,
         })
     }
 
@@ -300,6 +389,37 @@ fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
         }
         result => Ok(result?),
     }
+}
+
+/// Gives the open `file` the permission bits of `permissions` and the modification time, where
+/// given; the access time becomes the current time.
+fn set_attributes(
+    file: &fs::File,
+    permissions: Option<u32>,
+    modified: Option<SystemTime>,
+) -> io::Result<()> {
+    if let Some(mode) = permissions {
+        file.set_permissions(fs::Permissions::from_mode(mode & 0o7777))?;
+    }
+    if let Some(time) = modified {
+        let times = fs::FileTimes::new()
+            .set_accessed(SystemTime::now())
+            .set_modified(time);
+        file.set_times(times)?;
+    }
+    Ok(())
+}
+
+/// The device and inode numbers of `stat`, as [`MetadataExt`] gives them.
+#[cfg(target_os = "macos")]
+fn identity(stat: &rustix::fs::Stat) -> (u64, u64) {
+    (i64::from(stat.st_dev).cast_unsigned(), stat.st_ino)
+}
+
+/// The device and inode numbers of `stat`, as [`MetadataExt`] gives them.
+#[cfg(target_os = "linux")]
+fn identity(stat: &rustix::fs::Stat) -> (u64, u64) {
+    (stat.st_dev, stat.st_ino)
 }
 
 /// The name of the entry at `path` in the directory it is in.
@@ -457,6 +577,61 @@ mod tests {
     async fn opens_directories_to_remove_in() {
         let dir = tempfile::tempdir().unwrap();
         fixture::check_open_dirs(&LocalFs, dir.path(), |name| dir.path().join(name)).await;
+    }
+
+    #[tokio::test]
+    async fn opens_only_files_in_a_directory_without_following_links() {
+        let root = fixture::special_files();
+        let path = |name: &str| root.path().join(name);
+        fs::create_dir(path("sub")).unwrap();
+        let dir = LocalFs
+            .open_dir(None, &root.path().to_path_buf())
+            .await
+            .unwrap();
+        // `null` is a link to /dev/null, and a socket does not open; the FIFO opens without
+        // waiting for a writer.
+        for name in ["null", "socket"] {
+            let err = LocalFs.open_file_in(&dir, &path(name)).await.unwrap_err();
+            assert_matches!(err, VfsError::Io(..), "{name}");
+        }
+        for name in ["sub", "fifo"] {
+            let err = LocalFs.open_file_in(&dir, &path(name)).await.unwrap_err();
+            assert_matches!(err, VfsError::Changed(..), "{name}");
+        }
+        let err = LocalFs.inode_in(&dir, &path("missing")).await.unwrap_err();
+        assert_matches!(err, VfsError::NotFound(..));
+        let link = fs::symlink_metadata(path("null")).unwrap();
+        let inode = LocalFs.inode_in(&dir, &path("null")).await.unwrap();
+        assert_eq!(inode, Some((link.dev(), link.ino())), "the link's own");
+    }
+
+    #[tokio::test]
+    async fn sets_attributes_through_what_is_open_whatever_takes_its_path() {
+        let root = tempfile::tempdir().unwrap();
+        let path = |name: &str| root.path().join(name);
+        let mode = |name: &str| fs::metadata(path(name)).unwrap().mode() & 0o7777;
+        fs::create_dir(path("dir")).unwrap();
+        fs::create_dir(path("other-dir")).unwrap();
+        fs::write(path("other"), "other").unwrap();
+        for name in ["dir", "other-dir", "other"] {
+            fs::set_permissions(path(name), fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let mut writer = LocalFs.create_file(&path("file"), false).await.unwrap();
+        writer.write(b"x".to_vec()).await.unwrap();
+        let dir = LocalFs.open_dir(None, &path("dir")).await.unwrap();
+        // Each goes aside, and a symlink to another takes its name.
+        for (name, other) in [("file", "other"), ("dir", "other-dir")] {
+            fs::rename(path(name), path(&format!("{name}-aside"))).unwrap();
+            std::os::unix::fs::symlink(path(other), path(name)).unwrap();
+        }
+        writer.set_attributes(Some(0o644), None).await.unwrap();
+        writer.finish().await.unwrap();
+        LocalFs
+            .set_dir_attributes(&dir, &path("dir"), Some(0o755), None)
+            .await
+            .unwrap();
+        assert_eq!((mode("file-aside"), mode("dir-aside")), (0o644, 0o755));
+        assert_eq!((mode("other"), mode("other-dir")), (0o700, 0o700));
     }
 
     #[tokio::test]

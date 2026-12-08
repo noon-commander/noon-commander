@@ -121,6 +121,7 @@ pub(crate) fn vfs_error(error: &VfsError) -> String {
         VfsError::PermissionDenied(..) => fl!("error-permission-denied"),
         VfsError::AlreadyExists(..) => fl!("error-already-exists"),
         VfsError::SameFile(_) => fl!("error-same-file"),
+        VfsError::Changed(_) => fl!("error-changed"),
         VfsError::Io(error) => error.to_string(),
         VfsError::Sftp(error) => chain(error),
     }
@@ -291,6 +292,10 @@ mod tests {
         assert_eq!(
             vfs_error(&VfsError::SameFile("/x".to_owned())),
             "It is the source itself"
+        );
+        assert_eq!(
+            vfs_error(&VfsError::Changed("/x".to_owned())),
+            "It is not what the job found there"
         );
         let unsupported = VfsError::Io(io::ErrorKind::Unsupported.into());
         assert_eq!(vfs_error(&unsupported), "unsupported");

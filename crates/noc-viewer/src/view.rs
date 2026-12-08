@@ -364,7 +364,7 @@ impl Viewer {
 
     /// The index of the last known part.
     fn last_part(&self) -> Option<usize> {
-        self.parts.known().len().checked_sub(1)
+        self.parts.len().checked_sub(1)
     }
 
     /// Takes a part read for [`want`](Self::want). A part no longer wanted is kept if it fits.
@@ -373,8 +373,7 @@ impl Viewer {
     pub fn take(&mut self, part: Part) -> Taken {
         let again = !part.want.new && !part.want.after_feed;
         let known = self.parts.at(part.want.offset).filter(|_| again);
-        let same =
-            part.stopped || known.is_none_or(|index| self.parts.known()[index].len == part.len);
+        let same = part.stopped || known.is_none_or(|index| self.parts[index].len == part.len);
         // As the file was when it was asked for: a larger one has its end elsewhere.
         let wanted = self.want() == Some(part.want);
         let other = self.stamp.filter(|&stamp| stamp != part.stamp);
@@ -424,7 +423,7 @@ impl Viewer {
     /// Notes a part that was not known among the others, and holds its lines if they are
     /// wanted on screen: always those of a `jump`.
     fn add(&mut self, part: Part, jump: bool) {
-        let first = self.parts.known().is_empty();
+        let first = self.parts.is_empty();
         if part.is_empty() && !(part.end && first) {
             let next = part.want.new && !part.want.after_feed;
             if next && part.end && part.offset == self.parts.last_end() {
@@ -567,20 +566,19 @@ impl Viewer {
 
     /// Whether the file ends with the held parts.
     fn at_file_end(&self) -> bool {
-        self.parts.ended() && self.parts.held().end == self.parts.known().len()
+        self.parts.ended() && self.parts.held().end == self.parts.len()
     }
 
     /// Whether the lines of known part `index`, just read, are to be held: it has the goal,
     /// or is the last when the file ends before it; or it goes on from the held parts, unless
     /// it is on the way to a line or a byte, where the parts are only counted.
     fn serves(&self, index: usize) -> bool {
-        let known = self.parts.known();
-        let last = self.parts.ended() && index + 1 == known.len();
+        let last = self.parts.ended() && index + 1 == self.parts.len();
         let joins =
             self.parts.held().is_empty() || self.parts.follows(index) || self.parts.precedes(index);
         match self.goal {
             None => joins,
-            Some(Goal::Start) => known[index].offset == 0,
+            Some(Goal::Start) => self.parts[index].offset == 0,
             Some(Goal::Line(line)) => match self.parts.part_of_line(line) {
                 Some(at) => at == index,
                 None => last && self.parts.all_known(),
@@ -687,8 +685,8 @@ impl Viewer {
             if held.len() < 2 || self.parts.held_bytes() <= window {
                 return;
             }
-            let front = self.parts.known()[held.start].lines;
-            let back = self.parts.known()[held.end - 1].lines;
+            let front = self.parts[held.start].lines;
+            let back = self.parts[held.end - 1].lines;
             let bottom = self.bottom().0;
             let State::Text { lines } = &mut self.state else {
                 return;
@@ -2324,7 +2322,7 @@ mod tests {
         let last = viewer.want().expect("the last part");
         viewer.handle(Command::Scroll(Motion::Down));
         viewer.take(crate::read::part_of(&text, last));
-        assert_eq!(viewer.parts.known().len(), 1);
+        assert_eq!(viewer.parts.len(), 1);
         let screen = draw(&mut viewer, 20, 6);
         assert!(
             screen.contains("2/? ") && screen.contains("l002"),
@@ -2364,7 +2362,7 @@ mod tests {
         }
         let first = viewer.want().expect("the first part again");
         assert_eq!(viewer.take(crate::read::part_of(&text, first)), Taken::Read);
-        assert_eq!(viewer.parts.known().len(), 3);
+        assert_eq!(viewer.parts.len(), 3);
         let above = draw(&mut viewer, 20, 6);
         assert!(above.contains("9/? ") && above.contains("l009"), "{above}");
         viewer.handle(Command::Scroll(Motion::End));
@@ -2384,7 +2382,7 @@ mod tests {
         // The part of the jump comes from a file that has a line more by now.
         let text = short_lines(1..=49);
         assert_eq!(viewer.take(crate::read::part_of(&text, last)), Taken::Read);
-        assert_eq!(viewer.parts.known().len(), 2, "taken, though not the end");
+        assert_eq!(viewer.parts.len(), 2, "taken, though not the end");
         feed(&mut viewer, &text);
         let end = draw(&mut viewer, 20, 6);
         assert!(end.contains("l049") && end.contains("EOF"), "{end}");

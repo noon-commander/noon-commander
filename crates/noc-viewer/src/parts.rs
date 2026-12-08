@@ -1,6 +1,7 @@
 //! The parts of a file the viewer read, and the ones whose lines it holds.
 
-use std::ops::Range;
+use std::collections::VecDeque;
+use std::ops::{Index, Range};
 
 use crate::read::Want;
 
@@ -24,14 +25,19 @@ impl Known {
 /// Every part of the file read, and the ones held: the parts read in order from its start on,
 /// one after another, and after a jump the parts read from there on, one after another too,
 /// apart from the first ones. What lies between was never read, so the lines of the parts apart
-/// have no numbers until the parts read in order reach them.
+/// have no numbers until the parts read in order reach them. The index of a part counts the parts
+/// read in order, then the ones apart.
 #[derive(Debug, Default)]
 pub(crate) struct Parts {
-    known: Vec<Known>,
+    /// The parts read in order.
+    order: Vec<Known>,
+    /// The lines of the file up to the end of each part read in order, to find a line by halving
+    /// rather than by counting.
+    through: Vec<usize>,
+    /// The parts apart, to which a read back from them puts a part in front.
+    apart: VecDeque<Known>,
     /// Whether the last known part ends the file.
     end: bool,
-    /// The index of the first part apart from the ones read in order, if a jump left any.
-    apart: Option<usize>,
     /// The parts whose lines the viewer holds, one after another, never from both sides of the
     /// jump.
     held: Range<usize>,
@@ -39,9 +45,38 @@ pub(crate) struct Parts {
     size: Option<u64>,
 }
 
+impl Index<usize> for Parts {
+    type Output = Known;
+
+    fn index(&self, index: usize) -> &Known {
+        match index.checked_sub(self.order.len()) {
+            Some(apart) => &self.apart[apart],
+            None => &self.order[index],
+        }
+    }
+}
+
 impl Parts {
-    pub(crate) fn known(&self) -> &[Known] {
-        &self.known
+    /// How many parts are known.
+    pub(crate) fn len(&self) -> usize {
+        self.order.len() + self.apart.len()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn get(&self, index: usize) -> Option<&Known> {
+        (index < self.len()).then(|| &self[index])
+    }
+
+    fn last(&self) -> Option<&Known> {
+        self.apart.back().or(self.order.last())
+    }
+
+    /// The index of the first part apart from the ones read in order, if a jump left any.
+    fn first_apart(&self) -> Option<usize> {
+        (!self.apart.is_empty()).then_some(self.order.len())
     }
 
     pub(crate) fn held(&self) -> Range<usize> {
@@ -62,18 +97,17 @@ impl Parts {
 
     /// Where the next part read in order from the start begins.
     pub(crate) fn frontier(&self) -> u64 {
-        let in_order = self.apart.unwrap_or(self.known.len());
-        self.known[..in_order].last().map_or(0, Known::end)
+        self.order.last().map_or(0, Known::end)
     }
 
     /// Where the last known part ends.
     pub(crate) fn last_end(&self) -> u64 {
-        self.known.last().map_or(0, Known::end)
+        self.last().map_or(0, Known::end)
     }
 
     /// Where the parts apart from the ones read in order start, if a jump left any.
     pub(crate) fn apart_start(&self) -> Option<u64> {
-        self.apart.map(|index| self.known[index].offset)
+        self.apart.front().map(|part| part.offset)
     }
 
     /// Whether the last known part ends the file.
@@ -83,7 +117,7 @@ impl Parts {
 
     /// Whether the file was read in order to its end, with no part left to read.
     pub(crate) fn all_known(&self) -> bool {
-        self.end && self.apart.is_none()
+        self.end && self.apart.is_empty()
     }
 
     /// Notes that the file ends with the last known part.
@@ -99,7 +133,7 @@ impl Parts {
     /// Whether the file ends with the last known part, and its last line has no line feed
     /// after it: bytes added to the file go on with that line.
     pub(crate) fn ends_open(&self) -> bool {
-        self.end && self.known.last().is_some_and(|part| part.open)
+        self.end && self.last().is_some_and(|part| part.open)
     }
 
     /// Adds the part read for `want` where it belongs, and gives its index: after the last
@@ -108,7 +142,7 @@ impl Parts {
     /// others changed.
     pub(crate) fn add(&mut self, part: Known, want: Want, end: bool) -> Option<usize> {
         let start = self.apart_start();
-        let in_order = self.apart.unwrap_or(self.known.len());
+        let in_order = self.order.len();
         let reaches = start == Some(part.end());
         match (want.new, want.after_feed) {
             (true, false) if part.offset == self.frontier() => {
@@ -118,30 +152,33 @@ impl Parts {
                     None if self.end => return None,
                     None => self.end = end,
                 }
-                self.insert(in_order, part);
+                self.make_room();
+                self.push_in_order(part);
                 // The parts apart are in order too once the others reach them.
-                self.apart = (!reaches && start.is_some()).then_some(in_order + 1);
+                if reaches {
+                    self.join();
+                }
                 Some(in_order)
             }
             (true, false) if start.is_some() && !self.end && part.offset == self.last_end() => {
-                self.known.push(part);
+                self.apart.push_back(part);
                 self.end = end;
-                Some(self.known.len() - 1)
+                Some(self.len() - 1)
             }
             (true, true) if part.offset > self.frontier() => {
                 if self.held.end > in_order {
                     self.held = in_order..in_order;
                 }
-                self.known.truncate(in_order);
-                self.known.push(part);
-                self.apart = Some(in_order);
+                self.apart.clear();
+                self.apart.push_back(part);
                 self.end = end;
                 Some(in_order)
             }
             (false, true) if reaches && part.offset >= self.frontier() => {
-                self.insert(in_order, part);
+                self.make_room();
+                self.apart.push_front(part);
                 if part.offset == self.frontier() {
-                    self.apart = None;
+                    self.join();
                 }
                 Some(in_order)
             }
@@ -149,22 +186,48 @@ impl Parts {
         }
     }
 
-    /// Puts `part` at `index`; the held parts from there on move on by one.
-    fn insert(&mut self, index: usize, part: Known) {
-        self.known.insert(index, part);
-        if !self.held.is_empty() && self.held.start >= index {
+    /// Makes room for a part between the ones read in order and the ones apart: the held parts
+    /// apart move on by one.
+    fn make_room(&mut self) {
+        if !self.held.is_empty() && self.held.start >= self.order.len() {
             self.held = self.held.start + 1..self.held.end + 1;
         }
     }
 
-    /// The index of the known part at `offset`.
+    fn push_in_order(&mut self, part: Known) {
+        let through = self.through.last().copied().unwrap_or(0) + part.lines;
+        self.through.push(through);
+        self.order.push(part);
+    }
+
+    /// Takes the parts apart in among the ones read in order, which reach them. Their indexes stay.
+    fn join(&mut self) {
+        while let Some(part) = self.apart.pop_front() {
+            self.push_in_order(part);
+        }
+    }
+
+    /// The index of the first known part for which `before` no longer holds, as they lie in the
+    /// file: by halving, as they are in order.
+    fn partition(&self, before: impl Fn(&Known) -> bool) -> usize {
+        let index = self.order.partition_point(&before);
+        if index < self.order.len() {
+            return index;
+        }
+        index + self.apart.partition_point(before)
+    }
+
+    /// The index of the known part at `offset`; the first, the empty one, where an empty file grew.
     pub(crate) fn at(&self, offset: u64) -> Option<usize> {
-        self.known.iter().position(|part| part.offset == offset)
+        let index = self.partition(|part| part.offset < offset);
+        self.get(index)
+            .filter(|part| part.offset == offset)
+            .map(|_| index)
     }
 
     /// What to ask for to read part `index` again.
     pub(crate) fn again(&self, index: usize) -> Option<Want> {
-        let part = self.known.get(index)?;
+        let part = self.get(index)?;
         Some(Want {
             offset: part.offset,
             length: part.len,
@@ -209,7 +272,7 @@ impl Parts {
 
     /// What to ask for to read the part after the held ones.
     pub(crate) fn next(&self, length: u64, most: u64) -> Option<Want> {
-        if self.apart == Some(self.held.end) {
+        if self.first_apart() == Some(self.held.end) {
             return self.in_order(length, most);
         }
         self.again(self.held.end).or_else(|| self.on(length, most))
@@ -222,10 +285,10 @@ impl Parts {
         if self.held.is_empty() {
             return None;
         }
-        if self.apart != Some(self.held.start) {
+        if self.first_apart() != Some(self.held.start) {
             return self.again(self.held.start.checked_sub(1)?);
         }
-        let start = self.known[self.held.start].offset;
+        let start = self[self.held.start].offset;
         if start - self.frontier() <= length {
             return self.in_order(length, length);
         }
@@ -241,22 +304,24 @@ impl Parts {
 
     /// Whether known part `index` comes right after the held ones in the file.
     pub(crate) fn follows(&self, index: usize) -> bool {
-        !self.held.is_empty() && index == self.held.end && self.apart != Some(index)
+        !self.held.is_empty() && index == self.held.end && self.first_apart() != Some(index)
     }
 
     /// Whether known part `index` comes right before the held ones in the file.
     pub(crate) fn precedes(&self, index: usize) -> bool {
-        !self.held.is_empty() && index + 1 == self.held.start && self.apart != Some(index + 1)
+        !self.held.is_empty()
+            && index + 1 == self.held.start
+            && self.first_apart() != Some(index + 1)
     }
 
     /// Whether the file has more after the held parts.
     pub(crate) fn more_after(&self) -> bool {
-        self.held.end < self.known.len() || !self.end
+        self.held.end < self.len() || !self.end
     }
 
     /// Whether the file has more before the held parts.
     pub(crate) fn more_before(&self) -> bool {
-        !self.held.is_empty() && self.known[self.held.start].offset > 0
+        !self.held.is_empty() && self[self.held.start].offset > 0
     }
 
     /// Whether the held parts are the whole file.
@@ -267,11 +332,11 @@ impl Parts {
     /// The first line of part `index` in the file, unless it is apart from the ones read in
     /// order.
     pub(crate) fn line_of(&self, index: usize) -> Option<usize> {
-        if self.apart.is_some_and(|apart| index >= apart) {
+        if self.first_apart().is_some_and(|apart| index >= apart) {
             return None;
         }
-        let before = &self.known[..index.min(self.known.len())];
-        Some(before.iter().map(|part| part.lines).sum())
+        let before = &self.through[..index.min(self.through.len())];
+        Some(before.last().copied().unwrap_or(0))
     }
 
     /// The first line held, in the file, if its number is known.
@@ -282,50 +347,46 @@ impl Parts {
     /// The lines of the file, once every part is known.
     pub(crate) fn lines(&self) -> Option<usize> {
         self.all_known()
-            .then(|| self.known.iter().map(|part| part.lines).sum())
+            .then(|| self.through.last().copied().unwrap_or(0))
     }
 
     /// The bytes held.
     pub(crate) fn held_bytes(&self) -> u64 {
-        self.known[self.held.clone()]
-            .iter()
-            .map(|part| part.len)
-            .sum()
+        self.held.clone().map(|index| self[index].len).sum()
     }
 
     /// The index of the part with line `line` of the file, among the ones read in order.
     pub(crate) fn part_of_line(&self, line: usize) -> Option<usize> {
-        let in_order = self.apart.unwrap_or(self.known.len());
-        let mut first = 0;
-        self.known[..in_order].iter().position(|part| {
-            first += part.lines;
-            line < first
-        })
+        let index = self.through.partition_point(|&through| through <= line);
+        (index < self.through.len()).then_some(index)
     }
 
     /// The index of the known part with byte `byte` of the file.
     pub(crate) fn part_of_byte(&self, byte: u64) -> Option<usize> {
-        self.known
-            .iter()
-            .position(|part| (part.offset..part.end()).contains(&byte))
+        let index = self.partition(|part| part.end() <= byte);
+        self.get(index)
+            .filter(|part| part.offset <= byte)
+            .map(|_| index)
     }
 
     /// The held line about where byte `byte` of held part `index` is, as if its lines were of
     /// one length.
     pub(crate) fn held_line_at(&self, index: usize, byte: u64) -> usize {
-        let part = self.known[index];
-        let before = &self.known[self.held.start.min(index)..index];
+        let part = self[index];
+        let before: usize = (self.held.start.min(index)..index)
+            .map(|index| self[index].lines)
+            .sum();
         let into = byte.saturating_sub(part.offset).min(part.len);
         let lines = u64::try_from(part.lines).unwrap_or(u64::MAX);
         let line = (into * lines).checked_div(part.len).unwrap_or(0);
-        before.iter().map(|part| part.lines).sum::<usize>()
-            + usize::try_from(line).unwrap_or(usize::MAX)
+        before + usize::try_from(line).unwrap_or(usize::MAX)
     }
 
     /// The byte of the file about where held line `line` starts, as if the lines of its part
     /// were of one length; after the last, the end of the held parts.
     pub(crate) fn byte_at(&self, mut line: usize) -> u64 {
-        for part in &self.known[self.held.clone()] {
+        for index in self.held.clone() {
+            let part = &self[index];
             if line < part.lines {
                 let line = u64::try_from(line).unwrap_or(u64::MAX);
                 let lines = u64::try_from(part.lines).unwrap_or(u64::MAX);
@@ -333,8 +394,7 @@ impl Parts {
             }
             line -= part.lines;
         }
-        self.known
-            .get(self.held.end.wrapping_sub(1))
+        self.get(self.held.end.wrapping_sub(1))
             .map_or(0, Known::end)
     }
 
@@ -461,7 +521,7 @@ mod tests {
 
         // Another jump takes their place, and the place of the held ones among them.
         assert_eq!(parts.add(known(500, 100, 10), JUMP, false), Some(2));
-        assert_eq!((parts.known().len(), parts.held()), (3, 2..2));
+        assert_eq!((parts.len(), parts.held()), (3, 2..2));
         assert!(!parts.ended());
         let after = Want {
             offset: 600,
@@ -501,5 +561,36 @@ mod tests {
         assert_eq!((parts.held(), parts.apart_start()), (4..5, None));
         assert!(parts.all_known() && parts.precedes(3));
         assert_eq!((parts.first_line(), parts.lines()), (Some(40), Some(50)));
+    }
+
+    #[test]
+    fn a_read_back_joins_the_parts_apart_and_parts_are_found_on_both_sides() {
+        let mut parts = parts();
+        assert_eq!(parts.add(known(300, 100, 10), JUMP, true), Some(2));
+        parts.set_held(2..3);
+        assert_eq!(parts.add(known(250, 50, 4), BEFORE, false), Some(2));
+        assert_eq!((parts.held(), parts.apart_start()), (3..4, Some(250)));
+        let at = [100, 200, 250, 300].map(|offset| parts.at(offset));
+        assert_eq!(at, [Some(1), None, Some(2), Some(3)]);
+        let bytes = [149, 150, 249, 250, 399, 400].map(|byte| parts.part_of_byte(byte));
+        assert_eq!(bytes, [Some(1), None, None, Some(2), Some(3), None]);
+        let lines = [14, 15].map(|line| parts.part_of_line(line));
+        assert_eq!(lines, [Some(1), None], "no line apart has a number");
+        assert_eq!((parts.line_of(2), parts.first_line()), (None, None));
+
+        assert_eq!(parts.add(known(150, 100, 7), BEFORE, false), Some(2));
+        assert_eq!((parts.held(), parts.apart_start()), (4..5, None));
+        assert!(parts.all_known() && parts.precedes(3));
+        assert_eq!((parts.first_line(), parts.lines()), (Some(26), Some(36)));
+        let lines = [21, 22, 35, 36].map(|line| parts.part_of_line(line));
+        assert_eq!(lines, [Some(2), Some(3), Some(4), None]);
+        assert_eq!((parts.at(150), parts.part_of_byte(200)), (Some(2), Some(2)));
+
+        // An empty file that grew has two parts at its start: the empty one comes first.
+        let mut parts = Parts::default();
+        assert_eq!(parts.add(known(0, 0, 0), NEXT, true), Some(0));
+        parts.grew();
+        assert_eq!(parts.add(known(0, 10, 1), NEXT, false), Some(1));
+        assert_eq!((parts.at(0), parts.part_of_byte(0)), (Some(0), Some(1)));
     }
 }

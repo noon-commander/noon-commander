@@ -7,7 +7,7 @@ use noc_vars::Template;
 use serde::{Deserialize, Serialize};
 use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
 
-use crate::write::{lock, write_atomic, write_new};
+use crate::write::{BY_UMASK, lock, write_atomic, write_new};
 use crate::{ConfigError, Run};
 
 /// Commented template of `hosts.toml` written by `noc config init`; it holds no hosts.
@@ -188,7 +188,7 @@ pub fn save_host(path: &Path, name: &str, host: Option<&HostConfig>) -> Result<(
             }
         }
     }
-    write_atomic(path, document.to_string().as_bytes())
+    write_atomic(path, document.to_string().as_bytes(), BY_UMASK)
 }
 
 /// Sets the keys of `host` in `table`: changed values keep the comments around them, and
@@ -249,7 +249,8 @@ pub(crate) fn read(path: &Path) -> Result<Option<String>, ConfigError> {
     }
 }
 
-/// Writes [`DEFAULT_HOSTS`] to `path`, creating parent directories.
+/// Writes [`DEFAULT_HOSTS`] to `path`, creating parent directories; with `force`, replaces the
+/// file there atomically, so a write that fails leaves it whole.
 ///
 /// # Errors
 ///

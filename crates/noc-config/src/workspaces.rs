@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ConfigError;
 use crate::hosts::read;
-use crate::write::{lock, write_atomic};
+use crate::write::{BY_UMASK, lock, write_atomic};
 
 /// The top of `workspaces.toml`, before the workspaces.
 const HEADER: &str = "\
@@ -335,7 +335,7 @@ fn write(path: &Path, workspaces: &Workspaces) -> Result<(), ConfigError> {
         path: path.to_path_buf(),
         source: io::Error::other(error),
     })?;
-    write_atomic(path, text.as_bytes())
+    write_atomic(path, text.as_bytes(), BY_UMASK)
 }
 
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {

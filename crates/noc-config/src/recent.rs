@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use crate::ConfigError;
 use crate::hosts::read;
-use crate::write::write_atomic;
+use crate::write::{BY_UMASK, write_atomic};
 
 /// The top of `recent.toml`, before the lists.
 const HEADER: &str = "\
@@ -62,7 +62,7 @@ impl Recent {
             path: path.to_path_buf(),
             source: io::Error::other(error),
         })?;
-        write_atomic(path, text.as_bytes())
+        write_atomic(path, text.as_bytes(), BY_UMASK)
     }
 
     /// Makes the host `alias` the most recent. Returns whether the list changed: not if it
@@ -141,8 +141,10 @@ mod tests {
             text.contains("\nvolumes = [\"/Volumes/USB\", \"/\"]\n"),
             "{text}"
         );
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        let plain = dir.path().join("plain");
+        std::fs::write(&plain, "").unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), mode(&plain), "a new file goes by the umask");
     }
 
     #[test]

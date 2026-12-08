@@ -6,7 +6,7 @@ use std::path::Path;
 
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value};
 
-use crate::write::{lock, write_atomic};
+use crate::write::{BY_UMASK, lock, write_atomic};
 use crate::{Config, ConfigError};
 
 /// Writes to the file at `path` the settings that differ between `old`, what the TUI showed,
@@ -71,7 +71,7 @@ pub fn save_config(path: &Path, old: &Config, new: &Config) -> Result<(), Config
     }
     let text = document.to_string();
     Config::from_toml(&text, path)?;
-    write_atomic(path, text.as_bytes())
+    write_atomic(path, text.as_bytes(), BY_UMASK)
 }
 
 /// The settings as a TOML table of sections.

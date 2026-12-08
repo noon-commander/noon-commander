@@ -620,7 +620,8 @@ fn expand_tilde_in(path: &mut PathBuf, home: &Path) {
     *path = expanded;
 }
 
-/// Writes [`DEFAULT_CONFIG`] to `path`, creating parent directories.
+/// Writes [`DEFAULT_CONFIG`] to `path`, creating parent directories; with `force`, replaces the
+/// file there atomically, so a write that fails leaves it whole.
 ///
 /// # Errors
 ///
@@ -634,7 +635,9 @@ pub fn write_default_config(path: &Path, force: bool) -> Result<(), ConfigError>
 mod tests {
     use std::ffi::OsStr;
     use std::fs;
+    use std::io;
     use std::num::NonZeroUsize;
+    use std::os::unix::fs::PermissionsExt as _;
     use std::path::{Path, PathBuf};
 
     use super::{
@@ -1235,15 +1238,31 @@ mod tests {
     }
 
     #[test]
-    fn write_default_config_overwrites_with_force() {
+    fn write_default_config_with_force_creates_a_missing_file() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("config.toml");
         write_default_config(&path, true).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), DEFAULT_CONFIG);
-        // Longer than the template, so a missing truncation would leave a tail behind.
-        fs::write(&path, "#".repeat(DEFAULT_CONFIG.len() * 2)).unwrap();
+    }
+
+    #[test]
+    fn write_default_config_with_force_replaces_the_file_whole() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        fs::write(&path, "# mine\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        let old = fs::File::open(&path).unwrap();
         write_default_config(&path, true).unwrap();
+        assert_eq!(
+            io::read_to_string(old).unwrap(),
+            "# mine\n",
+            "the old file is replaced, not emptied"
+        );
         assert_eq!(fs::read_to_string(&path).unwrap(), DEFAULT_CONFIG);
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, 0o640);
+        let names: Vec<_> = fs::read_dir(tmp.path()).unwrap().collect();
+        assert_eq!(names.len(), 1, "no temporary file is left");
     }
 
     #[test]

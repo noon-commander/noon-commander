@@ -18,8 +18,8 @@ use crate::tui::tasks::{HostHandle, HostLink, JobEvent, Relink};
 use crate::tui::window::Tone;
 
 use super::{
-    Again, App, Effect, Handover, Host, Job, JobKind, Open, Purpose, Shown, Sight, Then, below,
-    files_and_dirs, within,
+    Again, App, Effect, Handover, Host, Job, JobKind, Open, Purpose, Shown, Sight, Then, Way,
+    below, files_and_dirs, within,
 };
 
 impl App {
@@ -338,12 +338,16 @@ impl App {
             return Vec::new();
         };
         match event {
-            JobEvent::Scanning { at, found } => job.view.scanning(found, at),
+            JobEvent::Scanning { at, found } => {
+                job.typed = None;
+                job.view.scanning(found, at);
+            }
             JobEvent::Progress {
                 current,
                 target,
                 reports,
             } => {
+                job.typed = None;
                 if let Some((&(at, counts), before)) = reports.split_last() {
                     for &(at, counts) in before {
                         job.view.passed(counts, at);
@@ -374,6 +378,17 @@ impl App {
                 if let Some(host) = away_of(&self.hosts, &job.hosts) {
                     job.view.away(Some(cells::sanitize(host.as_bytes())));
                     job.held = Some(reply);
+                    return Vec::new();
+                }
+                // Before any work: Change… takes another target, as where the path shows it.
+                if !retry
+                    && !job.cancel.is_cancelled()
+                    && let Some((kind, target, typed)) = job.typed.take()
+                {
+                    let _ = reply.send(Resolution::once(Decision::Abort));
+                    let problem =
+                        Problem::new(kind.error(), reason.sanitized()).at(location_text(&target));
+                    self.show_problem_way(&problem, Way::Change(typed));
                     return Vec::new();
                 }
                 let problem =

@@ -181,6 +181,10 @@ impl App {
             transfer::Kind::Copy => Vec::new(),
         };
         let job = Job::new(id, job_kind, changes, cancel.clone()).followed(moved);
+        let job = match names {
+            [_] => job.typed(kind, target.clone(), typed),
+            _ => job,
+        };
         let options = CopyOptions {
             preserve: self.copy_choices.preserve,
             atomic: self.copy_choices.atomic,

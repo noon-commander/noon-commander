@@ -673,6 +673,110 @@ fn f5_does_not_copy_onto_or_into_itself() {
     assert_eq!(below(&remote("web", "/a"), &remote("worker", "/a/b")), None);
 }
 
+/// That the target of the job `id` is in its source, `/srv/left`, as it says at `path`; and
+/// the decision it gets at once, if any.
+fn fails_into_itself(app: &mut App, id: u64, path: &str) -> Option<Decision> {
+    fails(app, id, (path, "It is in /srv/left"), false)
+}
+
+/// A failure of the job `id` at `path` for `reason`, which Retry may mend if `retry`; and the
+/// decision it gets at once, if any.
+fn fails(app: &mut App, id: u64, (path, reason): (&str, &str), retry: bool) -> Option<Decision> {
+    let (reply, mut decision) = oneshot::channel();
+    let failed = JobEvent::Failed {
+        at: Instant::now(),
+        path: local(path),
+        step: Step::Create,
+        reason: Reason::from(reason.to_owned()),
+        retry,
+        reply,
+    };
+    app.job_event(id, failed);
+    decision.try_recv().ok().map(|resolution| resolution.this)
+}
+
+#[test]
+fn f6_into_itself_through_a_symlink_goes_back_to_its_dialog() {
+    let mut app = two_directories();
+    app.handle(action(Action::Move));
+    retype(&mut app, "/srv/link");
+    let (id, ..) = copy_job(app.handle(action(Action::Confirm)));
+    // As where the path shows it: Change… opens the dialog again, with what was typed.
+    let decision = fails_into_itself(&mut app, id, "/srv/link/left");
+    assert_eq!(decision, Some(Decision::Abort), "the job ends");
+    let text = screen_of(&mut app, 12);
+    let (head, reason) = ("Cannot move to", "It is in /srv/left");
+    assert!(
+        shows_problem(&text, head, Some("/srv/link"), reason),
+        "{text}"
+    );
+    assert!(text.contains("{ Change… } [ Cancel ]"), "{text}");
+    app.job_event(id, JobEvent::Finished { complete: false });
+    app.handle(action(Action::Confirm));
+    assert_eq!(field_text(&app), "/srv/link");
+    assert!(screen(&mut app).contains("Move \"left\" to:"));
+    app.handle(action(Action::Cancel));
+
+    // Once the job has reported, or for more than one entry, it asks as for any failure.
+    app.handle(action(Action::Move));
+    retype(&mut app, "/srv/link");
+    let (id, ..) = copy_job(app.handle(action(Action::Confirm)));
+    let counts = Counts {
+        total: 2,
+        ..Counts::default()
+    };
+    app.job_event(id, report(local("/srv/left"), counts));
+    assert_eq!(fails_into_itself(&mut app, id, "/srv/link/left/sub"), None);
+    let text = screen_of(&mut app, 16);
+    assert!(text.contains("{ Skip } [ Abort ]"), "{text}");
+    assert!(!text.contains("Change…"), "{text}");
+    app.handle(action(Action::Confirm));
+    app.job_event(id, JobEvent::Finished { complete: false });
+    app.handle(action(Action::Home));
+    app.handle(action(Action::Down));
+    app.handle(action(Action::Mark));
+    app.handle(action(Action::Mark));
+    app.handle(action(Action::Move));
+    retype(&mut app, "/srv/link");
+    let (id, sources, ..) = copy_job(app.handle(action(Action::Confirm)));
+    assert_eq!(sources.len(), 2, "{sources:?}");
+    assert_eq!(fails_into_itself(&mut app, id, "/srv/link/left"), None);
+    assert!(screen_of(&mut app, 16).contains("{ Skip } [ Abort ]"));
+    app.handle(action(Action::Confirm));
+    app.job_event(id, JobEvent::Finished { complete: false });
+    app.handle(action(Action::Home));
+    app.handle(action(Action::Down));
+    app.handle(action(Action::Mark));
+    app.handle(action(Action::Mark));
+    app.handle(action(Action::Home));
+    app.handle(action(Action::Down));
+
+    // A failure that Retry may mend asks as for any job.
+    app.handle(action(Action::Move));
+    retype(&mut app, "/srv/link");
+    let (id, sources, ..) = copy_job(app.handle(action(Action::Confirm)));
+    assert_eq!(sources, [local("/srv/left")]);
+    let denied = ("/srv/link", "Permission denied");
+    assert_eq!(fails(&mut app, id, denied, true), None);
+    let text = screen_of(&mut app, 16);
+    assert!(
+        text.contains("{ Retry }") && !text.contains("Change…"),
+        "{text}"
+    );
+    app.handle(action(Action::Cancel));
+    app.job_event(id, JobEvent::Finished { complete: false });
+
+    // Once aborted, the job takes its failures along as it ends.
+    app.handle(action(Action::Move));
+    retype(&mut app, "/srv/link");
+    let (id, ..) = copy_job(app.handle(action(Action::Confirm)));
+    app.handle(action(Action::Cancel));
+    app.handle(Resolved::Hotkey('y'));
+    assert_eq!(fails_into_itself(&mut app, id, "/srv/link/left"), None);
+    app.job_event(id, JobEvent::Finished { complete: false });
+    assert!(app.dialogs.is_empty(), "{:?}", app.dialogs.len());
+}
+
 /// Puts the cursor of the left panel on `name`.
 fn cursor_on(app: &mut App, name: &str) {
     app.handle(action(Action::Home));

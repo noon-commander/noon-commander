@@ -1011,6 +1011,10 @@ struct Job {
     /// The answer to the failure it asked about while a host it works on was away, which
     /// Retry gives once the host connects again.
     held: Option<oneshot::Sender<Resolution>>,
+    /// F5, F6, or Shift+F5 of one entry, by its kind, to its target, from the dialog typed in,
+    /// until the job first reports: a failure that the target is the source or in it, which
+    /// comes before, goes back to that dialog, as where the path shows it.
+    typed: Option<(transfer::Kind, Location, Change)>,
     cancel: CancellationToken,
     /// Holds the job between operations while `true`; its request takes a receiver.
     pause: watch::Sender<bool>,
@@ -1028,6 +1032,12 @@ impl Job {
     /// The sources it moves or deletes that panels show, which they follow.
     fn followed(mut self, sources: Vec<Location>) -> Self {
         self.followed = sources.into_iter().map(|source| (source, None)).collect();
+        self
+    }
+
+    /// The copy or move of one entry, by `kind`, to `target`, from the dialog `typed` in.
+    fn typed(mut self, kind: transfer::Kind, target: Location, typed: Change) -> Self {
+        self.typed = Some((kind, target, typed));
         self
     }
 
@@ -1057,6 +1067,7 @@ impl Job {
             followed: Vec::new(),
             hosts,
             held: None,
+            typed: None,
             cancel,
             pause: watch::Sender::new(false),
             view,

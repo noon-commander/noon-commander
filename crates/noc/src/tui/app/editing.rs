@@ -50,7 +50,7 @@ impl App {
     ) -> Vec<Effect> {
         let location = child(&dir, name);
         let Ok(host) = self.handle_for(&location) else {
-            return self.edit_file(dir, name, line);
+            return self.edit_file(dir, name, line, None);
         };
         self.last_job += 1;
         let id = self.last_job;
@@ -64,8 +64,10 @@ impl App {
     }
 
     /// Takes what [`Effect::Sniff`] `id` read of the file that F4 is to edit, and edits it,
-    /// after a question if that is to come first. A file that could not be read goes to the
-    /// editor, or to the copy for it, all the same, which tell why.
+    /// after a question if that is to come first. A local file that could not be read goes to
+    /// the editor all the same, which tells why; one on a host is not copied, as the copy would
+    /// take a symlink whose end could not be told for the file, and an error says why, with
+    /// Retry.
     pub(crate) fn sniffed(&mut self, id: u64, result: Result<Sniffed, Reason>) -> Vec<Effect> {
         let Some(Sniffing {
             dir, name, line, ..
@@ -75,16 +77,24 @@ impl App {
         };
         match result {
             Ok(sniffed) => self.edit_sniffed(dir, name, line, sniffed),
+            Err(reason) if matches!(dir, Location::Remote { .. }) => {
+                let path = location_text(&child(&dir, &name));
+                let problem = Problem::new(fl!("edit-error"), reason.sanitized()).at(path);
+                let again = Again::EditFile { dir, name, line };
+                self.show_problem_way(&problem, Way::Again(again));
+                Vec::new()
+            }
             Err(reason) => {
                 let reason = reason.one_line();
                 tracing::info!(%reason, "cannot tell whether a file to edit is binary");
-                self.edit_file(dir, &name, line)
+                self.edit_file(dir, &name, line, None)
             }
         }
     }
 
-    /// Edits the file `name` in `dir`, at `line`, as `sniffed` tells it is: one that looks
-    /// binary, or one larger than `edit.large_mib`, after a question whose default is Cancel.
+    /// Edits the file `name` in `dir`, at `line`, as `sniffed` tells it is, and where: one that
+    /// looks binary, or one larger than `edit.large_mib`, after a question whose default is
+    /// Cancel.
     pub(super) fn edit_sniffed(
         &mut self,
         dir: Location,
@@ -95,8 +105,9 @@ impl App {
         let limit = self.config.edit.large_mib.saturating_mul(1 << 20);
         let large = sniffed.size.filter(|&size| limit > 0 && size > limit);
         let shown = cells::sanitize(&name);
+        let real = sniffed.real;
         let mut message = match (sniffed.binary, large) {
-            (false, None) => return self.edit_file(dir, &name, line),
+            (false, None) => return self.edit_file(dir, &name, line, real),
             (true, None) => fl!("edit-ask-binary", name = shown),
             (false, Some(size)) => fl!("edit-ask-large", name = shown, size = short_size(size)),
             (true, Some(size)) => {
@@ -116,20 +127,27 @@ impl App {
         let dialog = Dialog::question(&fl!("edit-ask-title"), &message, buttons, 1, Tone::Warning);
         self.dialogs.push_back(Open {
             dialog,
-            purpose: Purpose::EditAnyway { dir, name, line },
+            purpose: Purpose::EditAnyway {
+                dir,
+                name,
+                line,
+                real,
+            },
         });
         Vec::new()
     }
 
     /// Edits the file `name` in `dir`, at `line` if there is one: a local one where it is, a
-    /// remote one as a local copy, which goes back if it changes.
+    /// remote one as a local copy under that name, which goes back if it changes. On a host,
+    /// the file is at `real`, where `name` is a symlink to it.
     pub(super) fn edit_file(
         &mut self,
         dir: Location,
         name: &[u8],
         line: Option<u64>,
+        real: Option<Location>,
     ) -> Vec<Effect> {
-        let location = child(&dir, name);
+        let location = real.unwrap_or_else(|| child(&dir, name));
         let Location::Remote { host, .. } = &location else {
             if let Location::Local(path) = location {
                 let noted = self.note(&dir);
@@ -160,7 +178,7 @@ impl App {
         let cancel = CancellationToken::new();
         let kind = JobKind::Transfer {
             kind: transfer::Kind::Copy,
-            from: dir.clone(),
+            from: location.parent().unwrap_or_else(|| dir.clone()),
             to: Location::Local(file.clone()),
         };
         let mut job = Job::new(id, kind, Vec::new(), cancel.clone()).then(Then::Edit);
@@ -257,8 +275,9 @@ impl App {
     }
 
     /// Copies `copy`, the edited copy of `remote`, back over it, and removes it then; panels on
-    /// `dir` read it again. A `remote` that is no longer as the copy `was` before the editor
-    /// is asked about first ([`App::ask_changed`]).
+    /// `dir`, and on the directory of `remote` where a symlink in `dir` leads to it, read them
+    /// again. A `remote` that is no longer as the copy `was` before the editor is asked about
+    /// first ([`App::ask_changed`]).
     pub(super) fn send_back(
         &mut self,
         copy: PathBuf,
@@ -284,7 +303,9 @@ impl App {
             from: Location::Local(copy.parent().map_or_default(Path::to_path_buf)),
             to: remote.clone(),
         };
-        let job = Job::new(id, kind, vec![dir], cancel.clone()).then(then);
+        let mut changes = vec![dir];
+        changes.extend(remote.parent().filter(|parent| !changes.contains(parent)));
+        let job = Job::new(id, kind, changes, cancel.clone()).then(then);
         let pause = job.pause.subscribe();
         self.jobs.push(job);
         vec![Effect::Copy(CopyRequest {
@@ -324,6 +345,24 @@ impl App {
             was,
         };
         self.show_problem_way(&problem, Way::Again(again));
+    }
+
+    /// Reads `remote` again in the viewers on it, where the edited `copy` of it went back or
+    /// was kept, and the name it was edited by in `dir`, which the copy has, where that is a
+    /// symlink to it.
+    pub(super) fn reread_edited(
+        &mut self,
+        copy: &Path,
+        remote: &Location,
+        dir: &Location,
+    ) -> Vec<Effect> {
+        let mut effects = self.reread(remote);
+        if let Some(name) = copy.file_name()
+            && child(dir, name.as_bytes()) != *remote
+        {
+            effects.extend(self.reread(&child(dir, name.as_bytes())));
+        }
+        effects
     }
 }
 

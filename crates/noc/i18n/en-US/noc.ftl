@@ -1561,6 +1561,9 @@ edit-kept-copy = They are in { $copy }
 edit-kept-stopped = The copy back did not finish
 # Why the editor did not run.
 edit-cannot-run = Cannot run { $program }: { $reason }
+# Why F4 cannot edit a symlink on a host: its SFTP server resolves paths without following
+# symlinks, so F4 cannot tell which file to copy and send back to.
+edit-link-unresolved = The host does not tell where the symlink leads.
 # Asked before the editor opens a file that looks binary, or a large one, with Edit and Cancel,
 # Cancel the default. A file looks binary with a NUL byte among its first 8000 bytes, as git
 # tells one; a large one is larger than edit.large_mib. Sizes are short, as 812M.

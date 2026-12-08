@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn a_file_edited_at_a_line_hands_the_line_to_the_editor() {
     let mut app = with_files(&["a1"]);
-    app.edit_file(local("/srv"), b"a1", Some(7));
+    app.edit_file(local("/srv"), b"a1", Some(7), None);
     assert_matches!(
         app.take_handover(),
         Some(Handover::Edit { file, line: Some(7) }) if file == Path::new("/srv/a1"),
@@ -290,6 +290,57 @@ fn a_name_rename_gives_the_copy_that_is_taken_too_is_asked_about_as_any() {
         "{effects:?}"
     );
     assert!(screen_of(&mut app, 24).contains("did not go back"));
+}
+
+#[test]
+fn f4_on_a_symlink_on_a_host_edits_the_file_it_leads_to() {
+    let (mut app, _) = on_a_host();
+    let real = remote("web", "/srv/dotfiles/notes.txt");
+    let sniffed = Sniffed {
+        real: Some(real.clone()),
+        ..TEXT
+    };
+    let effects = app.handle(action(Action::Edit));
+    let (id, sources, target, ..) = copy_job(answer_sniff(&mut app, effects, sniffed));
+    assert_eq!(sources, std::slice::from_ref(&real), "what it leads to");
+    let Location::Local(copy) = target else {
+        panic!("expected a local copy, got {target:?}");
+    };
+    assert_eq!(copy.file_name().unwrap(), "notes", "by the symlink's name");
+    app.job_event(id, JobEvent::Finished { complete: true });
+    app.take_edit().unwrap();
+    let (id, _, target, ..) = copy_job(app.edited(Ok(Some(before_edit()))));
+    assert_eq!(target, real, "back to it, and the symlink stays");
+    let path = "/srv/dotfiles/notes.txt";
+    let mut answer = back_to(&mut app, id, &copy, path, file("notes", 12).metadata);
+    assert_eq!(answer.try_recv(), Ok(Conflict::once(Choice::Overwrite)));
+    let job = app.jobs.iter().find(|job| job.id == id).unwrap();
+    let dirs = [
+        remote("web", "/home/deploy"),
+        remote("web", "/srv/dotfiles"),
+    ];
+    assert_eq!(job.changes, dirs, "both read again once it is back");
+}
+
+#[test]
+fn a_file_on_a_host_that_cannot_be_looked_at_is_not_copied() {
+    let (mut app, _) = on_a_host();
+    let Effect::Sniff { id, .. } = one(app.handle(action(Action::Edit))) else {
+        panic!("expected a look at the file");
+    };
+    let why = "The host does not tell where the symlink leads.";
+    assert!(app.sniffed(id, Err(why.to_owned().into())).is_empty());
+    let text = screen_of(&mut app, 14);
+    assert!(
+        shows_problem(&text, "Cannot edit", Some("web:/home/deploy/notes"), why),
+        "{text}"
+    );
+    assert!(text.contains("{ Retry } [ Cancel ]"), "{text}");
+    assert_matches!(
+        one(app.handle(action(Action::Confirm))),
+        Effect::Sniff { .. },
+        "Retry looks again"
+    );
 }
 
 #[test]

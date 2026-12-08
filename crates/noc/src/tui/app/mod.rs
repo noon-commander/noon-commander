@@ -595,11 +595,13 @@ enum Purpose {
         host: String,
         held: Option<(Box<Open>, DialogEvent)>,
     },
-    /// F4 on the file `name` in `dir`, which looks binary or is large: Edit edits it, at `line`.
+    /// F4 on the file `name` in `dir`, which looks binary or is large: Edit edits it, at `line`,
+    /// where it is `real`, if that is another place.
     EditAnyway {
         dir: Location,
         name: Vec<u8>,
         line: Option<u64>,
+        real: Option<Location>,
     },
     /// An error, with a way on from it besides Cancel, which `way` says.
     Problem { way: Way },
@@ -945,12 +947,15 @@ struct Results {
 }
 
 /// What the start and the size of a file tell before F4 edits it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Sniffed {
     /// Its start is of a binary file ([`noc_text::is_binary`]).
     pub(crate) binary: bool,
     /// The size it reports, if any.
     pub(crate) size: Option<u64>,
+    /// Where the file is, if it is a symlink on a host: the file it leads to, which F4 copies
+    /// and sends back to, so that the symlink stays.
+    pub(crate) real: Option<Location>,
 }
 
 /// The file `name` in `dir` that F4 is to edit, at `line`, while [`Effect::Sniff`] `id` reads
@@ -1181,6 +1186,7 @@ impl Viewing {
         let sniffed = Sniffed {
             binary: self.viewer.binary()?,
             size: self.viewer.size(),
+            real: None,
         };
         let line = self
             .viewer

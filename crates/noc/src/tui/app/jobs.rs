@@ -548,9 +548,14 @@ impl App {
                 .map(|editing| Effect::Discard(editing.file))
                 .into_iter()
                 .collect(),
-            (Then::Discard { copy, remote, .. }, true) => {
-                let mut effects = vec![Effect::Discard(copy)];
-                effects.extend(self.reread(&remote));
+            (
+                Then::Discard {
+                    copy, remote, dir, ..
+                },
+                true,
+            ) => {
+                let mut effects = self.reread_edited(&copy, &remote, &dir);
+                effects.insert(0, Effect::Discard(copy));
                 effects
             }
             (

@@ -557,6 +557,7 @@ fn deletes(effects: &[Effect]) -> Vec<(u64, Vec<Location>)> {
 const TEXT: Sniffed = Sniffed {
     binary: false,
     size: Some(12),
+    real: None,
 };
 
 /// How the file that F4 edits was before the editor changed it: as `file("notes", 12)` is.

@@ -435,8 +435,9 @@ impl App {
     }
 
     /// Edits the file of the viewer with F4, at the line on top, once its start is read: after
-    /// a question if it looks binary or is large. The viewer stays, and reads the file again
-    /// once the editor changed it.
+    /// a question if it looks binary or is large. On a host, it looks at the file there first,
+    /// as F4 in the panels does, which tells where a symlink leads. The viewer stays, and reads
+    /// the file again once the editor changed it.
     fn edit_viewed(&mut self) -> Vec<Effect> {
         let Some((location, sniffed, line)) = self.viewing.as_ref().and_then(Viewing::to_edit)
         else {
@@ -445,6 +446,9 @@ impl App {
         let (Some(dir), Some(name)) = (location.parent(), file_name(&location)) else {
             return Vec::new();
         };
+        if matches!(location, Location::Remote { .. }) {
+            return self.ask_edit(dir, &name, line);
+        }
         self.edit_sniffed(dir, name, line, sniffed)
     }
 

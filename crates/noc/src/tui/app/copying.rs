@@ -433,8 +433,11 @@ impl App {
                                 && matches!(then, Then::Discard { remote, .. } if *remote == target)
                         })
                     });
-                if let Some(Then::Discard { remote, .. }) = kept {
-                    return self.reread(&remote);
+                if let Some(Then::Discard {
+                    copy, remote, dir, ..
+                }) = kept
+                {
+                    return self.reread_edited(&copy, &remote, &dir);
                 }
             }
             Answer::Rename { panel, from } if overwrite => {

@@ -682,19 +682,20 @@ fn a_file_that_looks_binary_or_is_large_is_edited_after_a_question() {
     let large = Sniffed {
         binary: false,
         size: Some(100 << 20),
+        real: None,
     };
     let effects = app.handle(action(Action::Edit));
-    assert!(answer_sniff(&mut app, effects, large).is_empty());
+    assert!(answer_sniff(&mut app, effects, large.clone()).is_empty());
     let text = screen_of(&mut app, 14);
     assert!(text.contains("\"big\" is 100M"), "{text}");
     app.handle(action(Action::Cancel));
     assert_eq!(app.take_edit(), None);
     let both = Sniffed {
         binary: true,
-        ..large
+        ..large.clone()
     };
     let effects = app.handle(action(Action::Edit));
-    answer_sniff(&mut app, effects, both);
+    answer_sniff(&mut app, effects, both.clone());
     let text = screen_of(&mut app, 14);
     assert!(text.contains("binary file, and is 100M"), "{text}");
     app.handle(action(Action::Cancel));
@@ -736,7 +737,8 @@ fn a_remote_file_edited_from_the_viewer_is_read_again_once_it_went_back() {
     };
     app.read(id, Ok(whole(forty_lines())));
     screen_of(&mut app, 12);
-    let (id, ..) = copy_job(keys(&mut app, &["e"]));
+    let effects = keys(&mut app, &["e"]);
+    let (id, ..) = copy_job(answer_sniff(&mut app, effects, TEXT));
     app.job_event(id, JobEvent::Finished { complete: true });
     app.take_edit().unwrap();
     let (id, ..) = copy_job(app.edited(Ok(Some(before_edit()))));
@@ -749,13 +751,40 @@ fn a_remote_file_edited_from_the_viewer_is_read_again_once_it_went_back() {
 }
 
 #[test]
+fn a_symlink_on_a_host_edited_from_the_viewer_is_read_again_once_its_file_went_back() {
+    let (mut app, _) = on_a_host();
+    let Effect::Read(ReadRequest { id, .. }) = one(app.handle(action(Action::View))) else {
+        panic!("expected a read");
+    };
+    app.read(id, Ok(whole(forty_lines())));
+    let effects = keys(&mut app, &["e"]);
+    let real = remote("web", "/srv/dotfiles/notes.txt");
+    let sniffed = Sniffed {
+        real: Some(real.clone()),
+        ..TEXT
+    };
+    let (id, sources, ..) = copy_job(answer_sniff(&mut app, effects, sniffed));
+    assert_eq!(sources, [real]);
+    app.job_event(id, JobEvent::Finished { complete: true });
+    app.take_edit().unwrap();
+    let (id, ..) = copy_job(app.edited(Ok(Some(before_edit()))));
+    let effects = app.job_event(id, JobEvent::Finished { complete: true });
+    let again = effects.iter().any(|effect| {
+        matches!(effect, Effect::Read(ReadRequest { location, want, .. })
+            if *location == remote("web", "/home/deploy/notes") && want.offset == 0)
+    });
+    assert!(again, "the viewer on the symlink: {effects:?}");
+}
+
+#[test]
 fn a_remote_file_kept_by_cancel_is_read_again_as_the_host_has_it() {
     let (mut app, _) = on_a_host();
     let Effect::Read(ReadRequest { id, .. }) = one(app.handle(action(Action::View))) else {
         panic!("expected a read");
     };
     app.read(id, Ok(whole(forty_lines())));
-    let (id, ..) = copy_job(keys(&mut app, &["e"]));
+    let effects = keys(&mut app, &["e"]);
+    let (id, ..) = copy_job(answer_sniff(&mut app, effects, TEXT));
     app.job_event(id, JobEvent::Finished { complete: true });
     let copy = app.take_edit().unwrap();
     let (id, ..) = copy_job(app.edited(Ok(Some(before_edit()))));
@@ -1070,7 +1099,8 @@ fn a_question_s_line_views_its_file_over_the_viewer_which_comes_back() {
     };
     app.read(id, Ok(whole(forty_lines())));
     keys(&mut app, &["j", "j"]);
-    let (id, ..) = copy_job(keys(&mut app, &["e"]));
+    let effects = keys(&mut app, &["e"]);
+    let (id, ..) = copy_job(answer_sniff(&mut app, effects, TEXT));
     app.job_event(id, JobEvent::Finished { complete: true });
     let copy = app.take_edit().unwrap();
     let (job, ..) = copy_job(app.edited(Ok(Some(before_edit()))));

@@ -1,6 +1,6 @@
 # 0080. The viewer edits, opens, and follows its file
 
-- Status: Accepted; amended by [ADR 0131](0131-the-marks-of-the-end-are-capitals-in-parentheses.md), the marks `(FOLLOW)` and `(END)` in place of `Follow` and `End`
+- Status: Accepted; amended by [ADR 0131](0131-the-marks-of-the-end-are-capitals-in-parentheses.md), the marks `(FOLLOW)` and `(END)` in place of `Follow` and `End`, and [ADR 0144](0144-f4-on-a-host-edits-the-file-a-symlink-leads-to.md), the look at a file on a host before `e` and F4
 - Date: 2026-11-15
 - Amends: [ADR 0026](0026-open-externally.md), [ADR 0078](0078-the-viewer-reads-small-parts.md)
 

@@ -271,6 +271,7 @@ impl App {
     ) -> Vec<Effect> {
         let ok = event == DialogEvent::Pressed(Button::Ok);
         let yes = event == DialogEvent::Pressed(Button::Yes);
+        let edit = event == DialogEvent::Pressed(Button::Edit);
         match purpose {
             Purpose::Ssh {
                 host, stops, reply, ..
@@ -315,12 +316,10 @@ impl App {
             Purpose::Conflict { answer, target, .. } => {
                 return self.conflict_answered(answer, target, event, dialog);
             }
-            Purpose::ConflictRename { question } => {
-                if ok {
-                    return self.rename_conflict(*question, dialog.text());
-                }
-                self.dialogs.push_front(*question);
+            Purpose::ConflictRename { question } if ok => {
+                return self.rename_conflict(*question, dialog.text());
             }
+            Purpose::ConflictRename { question } => self.dialogs.push_front(*question),
             Purpose::EditHost { name, old, .. } if ok => {
                 return save_host(name, old.as_ref(), dialog);
             }
@@ -349,11 +348,12 @@ impl App {
             Purpose::Quit => self.quit = yes,
             Purpose::Abort { job } if yes => self.abort_job(job),
             Purpose::Disconnect { host, held } => return self.disconnect_closed(&host, held, yes),
-            Purpose::EditAnyway { dir, name, line }
-                if event == DialogEvent::Pressed(Button::Edit) =>
-            {
-                return self.edit_file(dir, &name, line);
-            }
+            Purpose::EditAnyway {
+                dir,
+                name,
+                line,
+                real,
+            } if edit => return self.edit_file(dir, &name, line, real),
             Purpose::EditAnyway { .. }
             | Purpose::Abort { .. }
             | Purpose::EditHost { .. }

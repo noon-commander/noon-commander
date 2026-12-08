@@ -1591,29 +1591,54 @@ async fn entries_in(dir: Location, host: Option<HostHandle>) -> Result<Vec<DirEn
 
 /// What the first bytes and the size of the file at `location` tell, read through `host` if it
 /// is remote: no byte past those that tell whether it is binary, and none of a FIFO, a socket,
-/// or a device, which tells nothing.
+/// or a device, which tells nothing. On a host, where a symlink leads too.
 async fn sniff(location: Location, host: Option<HostHandle>) -> Result<Sniffed, Reason> {
     let result = match (location, share(host).await) {
-        (Location::Local(path), _) => sniff_in(&LocalFs, &path).await,
-        (Location::Remote { path, .. }, Some(Some(fs))) => sniff_in(&*fs, &path).await,
+        (Location::Local(path), _) => sniff_in(&LocalFs, &path).await.map(|(sniffed, _)| sniffed),
+        (Location::Remote { host: name, path }, Some(Some(fs))) => {
+            sniff_in(&*fs, &path).await.map(|(sniffed, real)| Sniffed {
+                real: real.map(|path| Location::Remote { host: name, path }),
+                ..sniffed
+            })
+        }
         _ => return Err(fl!("error-connection-closed").into()),
     };
     result.map_err(|error| describe::vfs_reason(&error))
 }
 
-async fn sniff_in<V: Vfs>(vfs: &V, path: &V::Path) -> Result<Sniffed, VfsError> {
+/// What [`sniff`] tells of `path`, and where it is, if `path` is a symlink: the path its server
+/// resolves it to, which is no symlink.
+async fn sniff_in<V: Vfs>(vfs: &V, path: &V::Path) -> Result<(Sniffed, Option<V::Path>), VfsError> {
     let length = u64::try_from(noc_text::BINARY_START).unwrap_or(u64::MAX);
     // One after the other, though on a host each takes a round trip: opening a FIFO waits for a
     // writer, here or on the host, whose server serves nothing else meanwhile, and reading a
     // device may wait too.
-    let metadata = vfs.metadata(path).await?;
+    let mut metadata = vfs.symlink_metadata(path).await?;
+    let mut real = None;
+    if metadata.kind == FileKind::Symlink {
+        let resolved = vfs.canonicalize(path).await?;
+        metadata = vfs.symlink_metadata(&resolved).await?;
+        if metadata.kind == FileKind::Symlink {
+            // A server whose realpath resolves no symlinks, as Go's pkg/sftp.
+            let unresolved = io::Error::other(fl!("edit-link-unresolved"));
+            return Err(VfsError::Io(unresolved));
+        }
+        real = Some(resolved);
+    }
+    // F4 on a host would copy all of it; the editor of a local one says why it cannot edit.
+    if metadata.kind == FileKind::Dir {
+        return Err(VfsError::Io(rustix::io::Errno::ISDIR.into()));
+    }
     if !matches!(metadata.kind, FileKind::File | FileKind::Unknown) {
-        return Ok(Sniffed {
+        let sniffed = Sniffed {
             binary: false,
             size: None,
-        });
+            real: None,
+        };
+        return Ok((sniffed, real));
     }
-    let mut reader = vfs.open_file_range(path, 0, length).await?;
+    let at = real.as_ref().unwrap_or(path);
+    let mut reader = vfs.open_file_range(at, 0, length).await?;
     let mut start = Vec::new();
     while start.len() < noc_text::BINARY_START {
         let Some(chunk) = reader.read().await? else {
@@ -1621,10 +1646,12 @@ async fn sniff_in<V: Vfs>(vfs: &V, path: &V::Path) -> Result<Sniffed, VfsError> 
         };
         start.extend_from_slice(&chunk);
     }
-    Ok(Sniffed {
+    let sniffed = Sniffed {
         binary: noc_text::is_binary(&start),
         size: metadata.size,
-    })
+        real: None,
+    };
+    Ok((sniffed, real))
 }
 
 /// Lists a local directory.

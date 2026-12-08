@@ -263,7 +263,7 @@ async fn answer_of<T>(request: tokio::task::JoinHandle<T>) -> T {
 }
 
 #[tokio::test]
-async fn f4_reads_the_start_of_regular_files_alone() {
+async fn f4_reads_the_start_of_regular_files_alone_and_follows_symlinks() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     std::fs::write(root.join("text"), "text").unwrap();
@@ -274,22 +274,49 @@ async fn f4_reads_the_start_of_regular_files_alone() {
         .status()
         .unwrap();
     assert!(status.success(), "mkfifo: {status}");
-    let sniffed = |binary, size| Sniffed { binary, size };
+    // A symlink stands for the file it leads to, and tells where that is.
+    std::os::unix::fs::symlink("text", root.join("link")).unwrap();
+    std::os::unix::fs::symlink("nowhere", root.join("dangling")).unwrap();
+    // F4 on a host would copy all of a directory.
+    std::fs::create_dir(root.join("dir")).unwrap();
+    std::os::unix::fs::symlink("dir", root.join("to-dir")).unwrap();
+    let sniffed = |binary, size| Sniffed {
+        binary,
+        size,
+        real: None,
+    };
     let expected = [
-        ("text", sniffed(false, Some(4))),
-        ("binary", sniffed(true, Some(3))),
-        ("fifo", sniffed(false, None)),
+        ("text", sniffed(false, Some(4)), None),
+        ("binary", sniffed(true, Some(3)), None),
+        ("fifo", sniffed(false, None), None),
+        ("link", sniffed(false, Some(4)), Some("text")),
     ];
-    for (name, expected) in expected {
+    let canonical = std::fs::canonicalize(root).unwrap();
+    for (name, expected, real) in &expected {
         let local = sniff_in(&LocalFs, &root.join(name)).await.unwrap();
-        assert_eq!(local, expected, "{name}");
+        let real = real.map(|real| canonical.join(real));
+        assert_eq!(local, (expected.clone(), real), "{name}");
+    }
+    let refused = ["dangling", "dir", "to-dir"];
+    for name in refused {
+        assert!(
+            sniff_in(&LocalFs, &root.join(name)).await.is_err(),
+            "{name}"
+        );
     }
     let Some((_child, fs)) = local_sftp(root).await else {
         return;
     };
-    for (name, expected) in expected {
-        let remote = sniff_in(&fs, &RemotePath::from(name)).await.unwrap();
-        assert_eq!(remote, expected, "{name}");
+    for (name, expected, real) in &expected {
+        let remote = sniff_in(&fs, &RemotePath::from(*name)).await.unwrap();
+        let real = real.map(|real| RemotePath::from(canonical.join(real).to_str().unwrap()));
+        assert_eq!(remote, (expected.clone(), real), "{name}");
+    }
+    for name in refused {
+        assert!(
+            sniff_in(&fs, &RemotePath::from(name)).await.is_err(),
+            "{name}"
+        );
     }
 }
 

@@ -747,6 +747,28 @@ async fn quitting_waits_for_every_change_of_a_state_file_sent() {
     assert_eq!(Recent::load(&context.paths.recent_file()).unwrap(), recent);
 }
 
+#[tokio::test]
+async fn a_wait_of_quitting_says_what_it_waits_for_once_it_takes_a_while() {
+    let said = std::cell::Cell::new(false);
+    waiting(async {}, || said.set(true)).await;
+    assert!(!said.get(), "one that ends at once says nothing");
+    let ended = std::cell::Cell::new(false);
+    // The line lets the wait end, so that no margin of time decides which comes first.
+    let (release, released) = oneshot::channel::<()>();
+    let slow = async {
+        let _ = released.await;
+        ended.set(true);
+    };
+    let say = || {
+        said.set(!ended.get());
+        let _ = release.send(());
+    };
+    let waited = tokio::time::timeout(Duration::from_secs(10), waiting(slow, say)).await;
+    assert!(waited.is_ok(), "the line lets the wait end");
+    assert!(said.get(), "a slow one says so while it still waits");
+    assert!(ended.get(), "and waits to its end");
+}
+
 #[cfg(debug_assertions)]
 #[tokio::test]
 async fn slow_volumes_hold_back_every_answer_as_if_none_came_in_time() {

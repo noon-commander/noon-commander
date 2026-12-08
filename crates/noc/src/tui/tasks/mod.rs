@@ -2,9 +2,11 @@
 //! host that owns its ssh session and SFTP channel.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::{self, Write as _};
 use std::ops::ControlFlow;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
+use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -64,6 +66,9 @@ use searching::{Batches, FIND_REPORTS, Named, Searched};
 /// How long quitting waits for the jobs to clean up, and then for the connections to shut down
 /// and the changes of the state files to be made.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a wait of quitting goes before it says what it waits for, so that one that ends at
+/// once says nothing.
+const SAY_WAITING: Duration = Duration::from_secs(1);
 /// How long the cursor of the location menu rests on a host before `ssh -G` runs for it, so
 /// that moving over hosts runs it for none of them.
 const RESOLVE_DELAY: Duration = Duration::from_millis(150);
@@ -1149,6 +1154,7 @@ impl Tasks {
     /// its unfinished file, through a session that is still there.
     pub(crate) async fn finish_jobs(&mut self) {
         let all = async { while self.jobs.join_next().await.is_some() {} };
+        let all = waiting(all, || say(&fl!("quit-waiting-jobs")));
         if tokio::time::timeout(SHUTDOWN_TIMEOUT, all).await.is_err() {
             tracing::warn!("some jobs did not stop in time");
         }
@@ -1177,7 +1183,9 @@ impl Tasks {
         ));
         let deadline = tokio::time::Instant::now() + SHUTDOWN_TIMEOUT;
         let connections = async { while hosts.join_next().await.is_some() {} };
+        let connections = waiting(connections, || say(&fl!("quit-waiting-connections")));
         let saves = async { while saving.join_next().await.is_some() {} };
+        let saves = waiting(saves, || say(&fl!("quit-waiting-saves")));
         let (connections, saves) = tokio::join!(
             tokio::time::timeout_at(deadline, connections),
             tokio::time::timeout_at(deadline, saves),
@@ -1189,6 +1197,21 @@ impl Tasks {
             tracing::warn!("some changes of the state files were not made in time");
         }
     }
+}
+
+/// Waits for `wait`, and calls `say` once it has taken [`SAY_WAITING`].
+async fn waiting(wait: impl Future<Output = ()>, say: impl FnOnce()) {
+    let mut wait = pin!(wait);
+    if tokio::time::timeout(SAY_WAITING, &mut wait).await.is_err() {
+        say();
+        wait.await;
+    }
+}
+
+/// Writes `text` as a line to stderr, which is the shell's again while quitting waits; a
+/// terminal that went away takes nothing, which is no error worth telling.
+fn say(text: &str) {
+    let _ = writeln!(io::stderr(), "{text}");
 }
 
 /// The entries of `dir`, read through `host` if it is remote; nothing without a host to read it

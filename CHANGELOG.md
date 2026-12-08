@@ -27,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Panels on a directory that F6 moves go to where it went, once all of it has gone there, and those on one that Shift+F6 renames to its new name, and panels on one that F8 deletes go up, without a dialog; panels deeper inside it go along too ([ADR 0122](docs/adr/0122-dotdot-stands-for-the-directory-shown.md)).
 - Help → About shows where the editor, zoxide, ripgrep, and fd are, under each, as found in `PATH`, and `noc debug version` prints it in new keys at its end: `editor-path`, `zoxide-path`, `ripgrep-path`, and `fd-path`.
 - `/` searches the help (`g ?`, F1) in a filter across its top: the sidebar and the text show only the sections and the lines that match, About and the tips too, and all under a title that matches, with what matches highlighted. One line found is marked; Up and Down in the filter, and `n` and `N` outside it, go to the next and the one before through every section, and Enter goes to it in the whole text. It matches plain text or a regular expression, switched by Ctrl+s, and keeps how until Noon Commander quits ([ADR 0130](docs/adr/0130-the-help-searches-in-a-filter-over-it.md)).
+- Quitting says on the terminal what it still waits for once a wait takes more than a second, a line each: `Waiting for the jobs to stop…`, `Waiting for the connections to close…`, `Waiting for the changes to be saved…`; the prompt of the shell stayed away for up to ten seconds with no word ([ADR 0138](docs/adr/0138-quitting-says-what-it-waits-for.md)).
 
 ### Changed
 

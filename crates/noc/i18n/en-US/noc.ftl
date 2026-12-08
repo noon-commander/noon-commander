@@ -1328,6 +1328,13 @@ quit-jobs = { $count ->
         [one] { $count } job is still running. Quit and stop it?
        *[other] { $count } jobs are still running. Quit and stop them?
     }
+# What quitting still waits for, each on a line of stderr once its wait takes a second, after
+# the terminal is the shell's again (src/tui/tasks): the jobs told to stop, which clean up, then
+# the connections, and the changes of config.toml, hosts.toml, workspaces.toml, history.toml,
+# and recent.toml.
+quit-waiting-jobs = Waiting for the jobs to stop…
+quit-waiting-connections = Waiting for the connections to close…
+quit-waiting-saves = Waiting for the changes to be saved…
 
 ## The marked entries that F8, F5, F6, and f # take (src/tui/app). Prefix: marked-.
 

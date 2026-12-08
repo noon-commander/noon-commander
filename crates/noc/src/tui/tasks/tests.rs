@@ -1281,6 +1281,23 @@ async fn ripgrep_finds_lines_stops_at_the_limit_and_says_what_is_wrong() {
 }
 
 #[tokio::test]
+async fn the_stderr_of_a_search_is_read_to_its_end_past_what_is_kept() {
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "yes line | head -c 1000000 >&2 && echo whole"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let stderr = searching::read_stderr(child.stderr.take().unwrap()).await;
+    // The whole lines of the first 64 KiB, without the one cut there.
+    assert_eq!(stderr, b"line\n".repeat(64 * 1024 / 5));
+    let output = child.wait_with_output().await.unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"whole\n");
+}
+
+#[tokio::test]
 async fn on_a_host_ripgrep_runs_there_through_its_task() {
     let (handle, mut requests) = HostHandle::channel();
     let host = tokio::spawn(async move {

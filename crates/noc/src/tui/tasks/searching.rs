@@ -97,11 +97,7 @@ impl Searched<'_> {
         let stdout = child.stdout.take().ok_or_else(closed)?;
         let stderr = child.stderr.take().ok_or_else(closed)?;
         // ripgrep stops once a pipe is full: its stderr is read while its stdout is.
-        let stderr = tokio::spawn(async move {
-            let mut bytes = Vec::new();
-            let _ = stderr.take(SEARCH_STDERR).read_to_end(&mut bytes).await;
-            bytes
-        });
+        let stderr = tokio::spawn(read_stderr(stderr));
         let limit = self.read(stdout, batches).await?;
         if limit {
             // What is left is never read: ripgrep goes.
@@ -221,11 +217,7 @@ impl Named<'_> {
         let closed = || fl!("error-connection-closed");
         let stdout = child.stdout.take().ok_or_else(closed)?;
         let stderr = child.stderr.take().ok_or_else(closed)?;
-        let stderr = tokio::spawn(async move {
-            let mut bytes = Vec::new();
-            let _ = stderr.take(SEARCH_STDERR).read_to_end(&mut bytes).await;
-            bytes
-        });
+        let stderr = tokio::spawn(read_stderr(stderr));
         if self.read(stdout, names, batches).await? {
             let _ = child.start_kill();
             let _ = child.wait().await;
@@ -289,6 +281,23 @@ impl Named<'_> {
             }
         }
     }
+}
+
+/// The first [`SEARCH_STDERR`] bytes of the stderr of ripgrep or fd, read to its end: a pipe
+/// closed sooner would end the search with SIGPIPE at its next error, losing what it had left.
+pub(super) async fn read_stderr(stderr: impl tokio::io::AsyncRead + Unpin) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut kept = stderr.take(SEARCH_STDERR);
+    let _ = kept.read_to_end(&mut bytes).await;
+    // shortcut: the errors are counted in the bytes kept only; count them here if it matters.
+    let more = tokio::io::copy(&mut kept.into_inner(), &mut tokio::io::sink()).await;
+    if more.is_ok_and(|more| more > 0) {
+        // The line cut at the limit is no error of its own.
+        if let Some(end) = bytes.iter().rposition(|&byte| byte == b'\n') {
+            bytes.truncate(end + 1);
+        }
+    }
+    bytes
 }
 
 /// Starts `program` with `args` in `dir` on the host of `handle`, over its connection, or why

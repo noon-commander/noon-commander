@@ -117,6 +117,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - F6 of a directory to the name of a file within one file system, with Overwrite, replaces the file: it failed with `Not a directory` here and `No such file or directory` on a host. Across file systems it still fails, at the rename, as a copy cannot put a directory in a file's place. An answer for the rest by size or time keeps such a file, as a directory has neither to weigh, and F6 of a directory to the name of a symlink to a directory goes into it, as F5 does; on a host it asks about the symlink and replaces it, as a host cannot tell whether it leads to the directory itself. F6 on a host no longer moves a directory into itself through a symlinked directory on the path, which lost its files once Overwrite was answered.
 - The viewer no longer slows down as it reads on through a large file, or back up from where `G` took it, most on a host, whose parts are 256 KiB: each part it read, and each frame, went through all the parts read before.
 - The viewer no longer reads a file again from its start when scrolled back up to it, where the file was empty when it opened and grew since, as a log followed with `F`.
+- The search of a tree with ripgrep or fd no longer loses what it finds, without a word, in a tree with many files it cannot read: past 64 KiB of errors, ripgrep or fd here ended at its next one, and on a host the search could stop for good. The last error it tells of is no longer a line cut short.
 
 ## [0.3.2] - 2026-11-16
 

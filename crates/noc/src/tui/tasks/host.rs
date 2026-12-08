@@ -159,6 +159,7 @@ impl Vfs for Rejoin {
     type Path = RemotePath;
     type Reader = SftpReader;
     type Writer = SftpWriter;
+    type Dir = RemotePath;
 
     async fn list_dir(&self, path: &RemotePath) -> Result<Vec<DirEntry>, VfsError> {
         self.fs().await?.list_dir(path).await
@@ -190,6 +191,23 @@ impl Vfs for Rejoin {
 
     async fn remove_dir(&self, path: &RemotePath) -> Result<(), VfsError> {
         self.fs().await?.remove_dir(path).await
+    }
+
+    async fn open_dir(
+        &self,
+        parent: Option<&RemotePath>,
+        path: &RemotePath,
+    ) -> Result<RemotePath, VfsError> {
+        self.fs().await?.open_dir(parent, path).await
+    }
+
+    async fn remove_in(
+        &self,
+        dir: &RemotePath,
+        path: &RemotePath,
+        is_dir: bool,
+    ) -> Result<(), VfsError> {
+        self.fs().await?.remove_in(dir, path, is_dir).await
     }
 
     async fn rename(

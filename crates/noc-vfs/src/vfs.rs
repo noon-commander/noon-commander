@@ -81,6 +81,9 @@ pub trait Vfs: Send + Sync {
     type Path: VfsPath;
     type Reader: FileReader;
     type Writer: FileWriter;
+    /// A directory open to remove what is in it: [`LocalDir`](crate::LocalDir), the directory
+    /// itself whatever takes its path later; over SFTP, which has no such handle, its path.
+    type Dir: fmt::Debug + Send + Sync;
 
     /// Lists a directory without `.` and `..`, in no particular order.
     fn list_dir(
@@ -123,6 +126,24 @@ pub trait Vfs: Send + Sync {
 
     /// Removes an empty directory.
     fn remove_dir(&self, path: &Self::Path) -> impl Future<Output = Result<(), VfsError>> + Send;
+
+    /// Opens the directory at `path` to remove what is in it, without following a symlink
+    /// there: the entry `path` names in `parent`, if given, which is the directory `path` is
+    /// in. Over SFTP the directory is looked at now, and what has its path later is used.
+    fn open_dir(
+        &self,
+        parent: Option<&Self::Dir>,
+        path: &Self::Path,
+    ) -> impl Future<Output = Result<Self::Dir, VfsError>> + Send;
+
+    /// Removes the entry `path` names in `dir`, the directory it is in: as
+    /// [`Vfs::remove_dir`] if `is_dir`, else as [`Vfs::remove_file`].
+    fn remove_in(
+        &self,
+        dir: &Self::Dir,
+        path: &Self::Path,
+        is_dir: bool,
+    ) -> impl Future<Output = Result<(), VfsError>> + Send;
 
     /// Renames `from` to `to` within this file system. If `replace`, an existing file at `to`
     /// is replaced where the backend can do that in one step: always locally, and over SFTP

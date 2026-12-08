@@ -4,7 +4,7 @@ use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use noc_vfs::{LocalFs, RemotePath, VfsPath};
+use noc_vfs::{LocalDir, LocalFs, RemotePath, VfsPath};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -1301,6 +1301,7 @@ impl Vfs for OtherDevice {
     type Path = PathBuf;
     type Reader = Remote;
     type Writer = Late;
+    type Dir = LocalDir;
 
     async fn list_dir(&self, path: &PathBuf) -> Result<Vec<noc_vfs::DirEntry>, VfsError> {
         LocalFs.list_dir(path).await
@@ -1325,6 +1326,21 @@ impl Vfs for OtherDevice {
     }
     async fn remove_dir(&self, path: &PathBuf) -> Result<(), VfsError> {
         LocalFs.remove_dir(path).await
+    }
+    async fn open_dir(
+        &self,
+        parent: Option<&LocalDir>,
+        path: &PathBuf,
+    ) -> Result<LocalDir, VfsError> {
+        LocalFs.open_dir(parent, path).await
+    }
+    async fn remove_in(
+        &self,
+        dir: &LocalDir,
+        path: &PathBuf,
+        is_dir: bool,
+    ) -> Result<(), VfsError> {
+        LocalFs.remove_in(dir, path, is_dir).await
     }
     async fn rename(&self, from: &PathBuf, to: &PathBuf, replace: bool) -> Result<(), VfsError> {
         // Copies rename their temporary files, which stay on one device.
@@ -1416,6 +1432,7 @@ impl Vfs for Lost {
     type Path = PathBuf;
     type Reader = noc_vfs::LocalReader;
     type Writer = Cut;
+    type Dir = LocalDir;
 
     async fn list_dir(&self, path: &PathBuf) -> Result<Vec<noc_vfs::DirEntry>, VfsError> {
         LocalFs.list_dir(path).await
@@ -1445,6 +1462,21 @@ impl Vfs for Lost {
     }
     async fn remove_dir(&self, path: &PathBuf) -> Result<(), VfsError> {
         LocalFs.remove_dir(path).await
+    }
+    async fn open_dir(
+        &self,
+        parent: Option<&LocalDir>,
+        path: &PathBuf,
+    ) -> Result<LocalDir, VfsError> {
+        LocalFs.open_dir(parent, path).await
+    }
+    async fn remove_in(
+        &self,
+        dir: &LocalDir,
+        path: &PathBuf,
+        is_dir: bool,
+    ) -> Result<(), VfsError> {
+        LocalFs.remove_in(dir, path, is_dir).await
     }
     async fn rename(&self, from: &PathBuf, to: &PathBuf, replace: bool) -> Result<(), VfsError> {
         LocalFs.rename(from, to, replace).await

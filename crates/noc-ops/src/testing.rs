@@ -8,20 +8,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use noc_vfs::{
-    DirEntry, LocalFs, LocalReader, LocalWriter, Metadata, SftpFs, Space, Vfs, VfsError,
+    DirEntry, LocalDir, LocalFs, LocalReader, LocalWriter, Metadata, SftpFs, Space, Vfs, VfsError,
 };
 
 /// The local file system, where another file takes the name the first rename that replaces
-/// nothing goes to, just before it.
+/// nothing goes to, just before it, and where the directory `swap` names goes just before the
+/// first directory is opened, and a symlink to where it says, if anywhere, takes its place.
 #[derive(Debug, Default)]
 pub(crate) struct Racing {
     taken: AtomicBool,
+    pub(crate) swap: Mutex<Option<(PathBuf, Option<PathBuf>)>>,
 }
 
 impl Vfs for Racing {
     type Path = PathBuf;
     type Reader = LocalReader;
     type Writer = LocalWriter;
+    type Dir = LocalDir;
 
     async fn list_dir(&self, path: &PathBuf) -> Result<Vec<DirEntry>, VfsError> {
         LocalFs.list_dir(path).await
@@ -46,6 +49,27 @@ impl Vfs for Racing {
     }
     async fn remove_dir(&self, path: &PathBuf) -> Result<(), VfsError> {
         LocalFs.remove_dir(path).await
+    }
+    async fn open_dir(
+        &self,
+        parent: Option<&LocalDir>,
+        path: &PathBuf,
+    ) -> Result<LocalDir, VfsError> {
+        if let Some((dir, target)) = self.swap.lock().unwrap().take() {
+            std::fs::remove_dir_all(&dir).unwrap();
+            if let Some(target) = target {
+                std::os::unix::fs::symlink(target, dir).unwrap();
+            }
+        }
+        LocalFs.open_dir(parent, path).await
+    }
+    async fn remove_in(
+        &self,
+        dir: &LocalDir,
+        path: &PathBuf,
+        is_dir: bool,
+    ) -> Result<(), VfsError> {
+        LocalFs.remove_in(dir, path, is_dir).await
     }
     async fn rename(&self, from: &PathBuf, to: &PathBuf, replace: bool) -> Result<(), VfsError> {
         if !replace && !self.taken.swap(true, Ordering::Relaxed) {
@@ -102,6 +126,7 @@ impl Vfs for NoReplace {
     type Path = PathBuf;
     type Reader = LocalReader;
     type Writer = LocalWriter;
+    type Dir = LocalDir;
 
     async fn list_dir(&self, path: &PathBuf) -> Result<Vec<DirEntry>, VfsError> {
         LocalFs.list_dir(path).await
@@ -126,6 +151,21 @@ impl Vfs for NoReplace {
     }
     async fn remove_dir(&self, path: &PathBuf) -> Result<(), VfsError> {
         LocalFs.remove_dir(path).await
+    }
+    async fn open_dir(
+        &self,
+        parent: Option<&LocalDir>,
+        path: &PathBuf,
+    ) -> Result<LocalDir, VfsError> {
+        LocalFs.open_dir(parent, path).await
+    }
+    async fn remove_in(
+        &self,
+        dir: &LocalDir,
+        path: &PathBuf,
+        is_dir: bool,
+    ) -> Result<(), VfsError> {
+        LocalFs.remove_in(dir, path, is_dir).await
     }
     async fn rename(&self, from: &PathBuf, to: &PathBuf, _replace: bool) -> Result<(), VfsError> {
         if std::fs::symlink_metadata(to).is_ok() {

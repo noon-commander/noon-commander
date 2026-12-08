@@ -294,6 +294,7 @@ impl Vfs for SftpFs {
     type Path = RemotePath;
     type Reader = SftpReader;
     type Writer = SftpWriter;
+    type Dir = RemotePath;
 
     async fn list_dir(&self, path: &RemotePath) -> Result<Vec<DirEntry>, VfsError> {
         let error = |err| VfsError::remote(err, path);
@@ -413,6 +414,32 @@ impl Vfs for SftpFs {
         fs.remove_dir(wire_path(path))
             .await
             .map_err(|err| VfsError::remote(err, path))
+    }
+
+    async fn open_dir(
+        &self,
+        _parent: Option<&RemotePath>,
+        path: &RemotePath,
+    ) -> Result<RemotePath, VfsError> {
+        // shortcut: SFTP v3 removes only by path, so a directory swapped for a symlink after
+        // this look has its removals go where the symlink leads; use handles once SFTP has them.
+        if self.symlink_metadata(path).await?.kind != FileKind::Dir {
+            return Err(VfsError::Io(io::ErrorKind::NotADirectory.into()));
+        }
+        Ok(path.clone())
+    }
+
+    async fn remove_in(
+        &self,
+        _dir: &RemotePath,
+        path: &RemotePath,
+        is_dir: bool,
+    ) -> Result<(), VfsError> {
+        if is_dir {
+            self.remove_dir(path).await
+        } else {
+            self.remove_file(path).await
+        }
     }
 
     async fn rename(
@@ -806,6 +833,16 @@ mod tests {
         };
         assert!(server.fs.sftp.support_posix_rename(), "OpenSSH has it");
         fixture::check_changes(&server.fs, dir.path(), |name: &str| RemotePath::from(name)).await;
+        server.stop().await;
+    }
+
+    #[tokio::test]
+    async fn opens_directories_to_remove_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(server) = Server::start(dir.path()).await else {
+            return;
+        };
+        fixture::check_open_dirs(&server.fs, dir.path(), |name: &str| RemotePath::from(name)).await;
         server.stop().await;
     }
 

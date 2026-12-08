@@ -269,7 +269,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Mutex;
 
-    use noc_vfs::{DirEntry, LocalFs, LocalReader, LocalWriter, Metadata, Space};
+    use noc_vfs::{DirEntry, LocalDir, LocalFs, LocalReader, LocalWriter, Metadata, Space};
 
     use super::*;
 
@@ -282,6 +282,7 @@ mod tests {
         type Path = PathBuf;
         type Reader = LocalReader;
         type Writer = LocalWriter;
+        type Dir = LocalDir;
 
         async fn list_dir(&self, path: &PathBuf) -> Result<Vec<DirEntry>, VfsError> {
             LocalFs.list_dir(path).await
@@ -306,6 +307,21 @@ mod tests {
         }
         async fn remove_dir(&self, path: &PathBuf) -> Result<(), VfsError> {
             LocalFs.remove_dir(path).await
+        }
+        async fn open_dir(
+            &self,
+            parent: Option<&LocalDir>,
+            path: &PathBuf,
+        ) -> Result<LocalDir, VfsError> {
+            LocalFs.open_dir(parent, path).await
+        }
+        async fn remove_in(
+            &self,
+            dir: &LocalDir,
+            path: &PathBuf,
+            is_dir: bool,
+        ) -> Result<(), VfsError> {
+            LocalFs.remove_in(dir, path, is_dir).await
         }
         async fn rename(
             &self,

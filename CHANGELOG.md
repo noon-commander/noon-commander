@@ -71,6 +71,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- F8 no longer removes files outside the tree it deletes when another program puts a symlink in place of a directory in it while it runs: it removes each entry in its directory, held open from the target down, and asks about a directory that is now a symlink, which Skip keeps. Over SFTP, which removes by path only, a directory is looked at once as the delete goes into it ([ADR 0136](docs/adr/0136-a-delete-removes-in-the-directories-it-opened.md)).
 - `sudo noc` no longer leaves root's files among those of the user who ran it, which that user could then not read, as `history.toml`: root goes by its own home directory, from the user database as ssh does, and by `XDG_*` and `TMPDIR` only where they name directories of its own. The location menu lists root's hosts, those that ssh connects to as root ([ADR 0134](docs/adr/0134-root-goes-by-its-own-directories.md)).
 - Tab completes names that start with a dot with no dot typed where the panels show them (`ui.show_hidden`, `o h`), in the fields of dialogs and on the command line ([ADR 0124](docs/adr/0124-the-command-line-completes-the-entry-under-the-cursor-first.md)).
 - Dates and times pad their numeric fields for columns, from a language tag and from the system on macOS: `en` writes `12/04/26 01:58 AM` rather than `12/4/26 1:58 AM`, so the `Modify time` column lines up.

@@ -1,12 +1,14 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
-use rustix::fs::{CWD, RenameFlags};
+use rustix::fs::{AtFlags, CWD, Mode, OFlags, RenameFlags};
 use rustix::io::Errno;
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
 
@@ -22,6 +24,11 @@ const CHUNK: usize = 256 * 1024;
 /// directory, like the empty [`RemotePath`](crate::RemotePath) is the remote home directory.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LocalFs;
+
+/// A local directory open to remove what is in it, which stays the one opened whatever takes
+/// its path.
+#[derive(Debug)]
+pub struct LocalDir(Arc<OwnedFd>);
 
 /// A local file open for reading.
 #[derive(Debug)]
@@ -91,6 +98,7 @@ impl Vfs for LocalFs {
     type Path = PathBuf;
     type Reader = LocalReader;
     type Writer = LocalWriter;
+    type Dir = LocalDir;
 
     async fn list_dir(&self, path: &PathBuf) -> Result<Vec<DirEntry>, VfsError> {
         let path = path.clone();
@@ -144,6 +152,43 @@ impl Vfs for LocalFs {
         tokio::fs::remove_dir(path)
             .await
             .map_err(|err| VfsError::local(err, path))
+    }
+
+    async fn open_dir(
+        &self,
+        parent: Option<&LocalDir>,
+        path: &PathBuf,
+    ) -> Result<LocalDir, VfsError> {
+        let (parent, target) = (parent.map(|dir| Arc::clone(&dir.0)), path.clone());
+        tokio::task::spawn_blocking(move || {
+            let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            match parent {
+                Some(dir) => rustix::fs::openat(&dir, name_of(&target)?, flags, Mode::empty()),
+                None => rustix::fs::openat(CWD, os_path(&target), flags, Mode::empty()),
+            }
+        })
+        .await
+        .map_err(VfsError::task_failed)?
+        .map(|fd| LocalDir(Arc::new(fd)))
+        .map_err(|err| VfsError::local(err.into(), path))
+    }
+
+    async fn remove_in(
+        &self,
+        dir: &LocalDir,
+        path: &PathBuf,
+        is_dir: bool,
+    ) -> Result<(), VfsError> {
+        let (dir, target) = (Arc::clone(&dir.0), path.clone());
+        let flags = if is_dir {
+            AtFlags::REMOVEDIR
+        } else {
+            AtFlags::empty()
+        };
+        tokio::task::spawn_blocking(move || rustix::fs::unlinkat(&dir, name_of(&target)?, flags))
+            .await
+            .map_err(VfsError::task_failed)?
+            .map_err(|err| VfsError::local(err.into(), path))
     }
 
     async fn rename(&self, from: &PathBuf, to: &PathBuf, replace: bool) -> Result<(), VfsError> {
@@ -255,6 +300,11 @@ fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
         }
         result => Ok(result?),
     }
+}
+
+/// The name of the entry at `path` in the directory it is in.
+fn name_of(path: &Path) -> Result<&OsStr, Errno> {
+    path.file_name().ok_or(Errno::INVAL)
 }
 
 /// The path to pass to the OS, which rejects the empty path.
@@ -401,6 +451,31 @@ mod tests {
     async fn changes_entries() {
         let dir = tempfile::tempdir().unwrap();
         fixture::check_changes(&LocalFs, dir.path(), |name| dir.path().join(name)).await;
+    }
+
+    #[tokio::test]
+    async fn opens_directories_to_remove_in() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture::check_open_dirs(&LocalFs, dir.path(), |name| dir.path().join(name)).await;
+    }
+
+    #[tokio::test]
+    async fn removes_in_the_directory_opened_whatever_takes_its_path() {
+        let root = tempfile::tempdir().unwrap();
+        let path = |name: &str| root.path().join(name);
+        fs::create_dir_all(path("dir")).unwrap();
+        fs::create_dir_all(path("outside")).unwrap();
+        fs::write(path("dir/file"), "x").unwrap();
+        fs::write(path("outside/file"), "keep").unwrap();
+        let dir = LocalFs.open_dir(None, &path("dir")).await.unwrap();
+        fs::rename(path("dir"), path("moved")).unwrap();
+        std::os::unix::fs::symlink(path("outside"), path("dir")).unwrap();
+        LocalFs
+            .remove_in(&dir, &path("dir/file"), false)
+            .await
+            .unwrap();
+        assert!(!path("moved/file").exists());
+        assert!(path("outside/file").exists());
     }
 
     #[tokio::test]

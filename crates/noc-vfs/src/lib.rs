@@ -18,7 +18,7 @@ mod fixture;
 pub use entry::{DirEntry, FileKind, Metadata};
 pub use error::{Code, VfsError};
 pub use files::{FileReader, FileWriter};
-pub use local::{LocalFs, LocalReader, LocalWriter};
+pub use local::{LocalDir, LocalFs, LocalReader, LocalWriter};
 pub use location::Location;
 pub use remote_path::RemotePath;
 pub use sftp::{SftpFs, SftpReader, SftpWriter};

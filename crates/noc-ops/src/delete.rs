@@ -21,9 +21,10 @@ struct Aborted;
 
 /// Deletes `targets`: files, symlinks (never what they point to), and directories with
 /// everything in them. It counts the entries and the bytes of the files first, so that progress
-/// has totals, then removes the deepest ones first. When an operation fails it asks `reporter`
-/// what to do; a directory that keeps an entry is left alone. Entries that are already gone
-/// count as deleted.
+/// has totals, then removes the deepest ones first, each in its directory opened from the
+/// target down without following a symlink: a directory swapped for one meanwhile keeps what
+/// that leads to. When an operation fails it asks `reporter` what to do; a directory that keeps
+/// an entry is left alone. Entries that are already gone count as deleted.
 pub async fn delete<V: Vfs>(
     vfs: &V,
     targets: Vec<V::Path>,
@@ -162,15 +163,15 @@ async fn remove<V: Vfs>(
         done: 0,
         total: items.iter().filter(|item| item.dir).count() as u64,
     };
+    let mut open = Vec::new();
     for index in (0..items.len()).rev() {
         if reporter.cancelled().await {
             return Err(Aborted);
         }
-        let item = &items[index];
-        let mut removed = !item.kept;
+        let mut removed = !items[index].kept;
         if removed {
             reporter.report(Event::Progress(Progress {
-                current: item.path.clone(),
+                current: items[index].path.clone(),
                 target: None,
                 items_done: outcome.done + outcome.skipped,
                 items_total: total,
@@ -182,27 +183,9 @@ async fn remove<V: Vfs>(
                 bytes_copied: 0,
                 file: None,
             }));
-            loop {
-                let result = if item.dir {
-                    vfs.remove_dir(&item.path).await
-                } else {
-                    vfs.remove_file(&item.path).await
-                };
-                match result {
-                    Ok(()) | Err(VfsError::NotFound(..)) => break,
-                    Err(error) => {
-                        match reporter.ask(item.path.clone(), Step::Remove, error).await {
-                            Decision::Retry => {}
-                            Decision::Skip => {
-                                removed = false;
-                                break;
-                            }
-                            Decision::Abort => return Err(Aborted),
-                        }
-                    }
-                }
-            }
+            removed = remove_one(vfs, reporter, items, index, &mut open).await?;
         }
+        let item = &items[index];
         bytes_done += item.size;
         dirs.done += u64::from(item.dir);
         if removed {
@@ -213,6 +196,97 @@ async fn remove<V: Vfs>(
                 items[parent].kept = true;
             }
         }
+    }
+    Ok(())
+}
+
+/// Removes `items[index]`: a target by its path, anything else in its directory, which `open`
+/// opens on the way. `false` if it stays.
+async fn remove_one<V: Vfs>(
+    vfs: &V,
+    reporter: &mut Reporter<V::Path>,
+    items: &mut [Item<V::Path>],
+    index: usize,
+    open: &mut Vec<(usize, Option<V::Dir>)>,
+) -> Result<bool, Aborted> {
+    let within = if let Some(parent) = items[index].parent {
+        reach(vfs, reporter, items, parent, open).await?;
+        match open.last() {
+            Some((_, Some(dir))) => Some(dir),
+            // Gone with what was in it, or kept with it, as the user skipped it.
+            last => return Ok(last.is_some_and(|&(at, _)| !items[at].kept)),
+        }
+    } else {
+        open.clear();
+        None
+    };
+    let item = &items[index];
+    loop {
+        let result = match within {
+            Some(dir) => vfs.remove_in(dir, &item.path, item.dir).await,
+            None if item.dir => vfs.remove_dir(&item.path).await,
+            None => vfs.remove_file(&item.path).await,
+        };
+        match result {
+            Ok(()) | Err(VfsError::NotFound(..)) => return Ok(true),
+            Err(error) => match reporter.ask(item.path.clone(), Step::Remove, error).await {
+                Decision::Retry => {}
+                Decision::Skip => return Ok(false),
+                Decision::Abort => return Err(Aborted),
+            },
+        }
+    }
+}
+
+/// Makes `open`, the directories open from a target down, by their items, end with
+/// `items[dir]`: it keeps those on the way there and opens the rest, each in the one above. One
+/// that cannot be opened ends it as `None`: gone, or kept if the user skips it.
+async fn reach<V: Vfs>(
+    vfs: &V,
+    reporter: &mut Reporter<V::Path>,
+    items: &mut [Item<V::Path>],
+    dir: usize,
+    open: &mut Vec<(usize, Option<V::Dir>)>,
+) -> Result<(), Aborted> {
+    if open.last().is_some_and(|&(at, _)| at == dir) {
+        return Ok(());
+    }
+    let mut way = vec![dir];
+    let mut at = dir;
+    while let Some(parent) = items[at].parent {
+        way.push(parent);
+        at = parent;
+    }
+    way.reverse();
+    let kept = open
+        .iter()
+        .zip(&way)
+        .take_while(|((at, _), want)| at == *want)
+        .count();
+    open.truncate(kept);
+    for &at in &way[kept..] {
+        let parent = match open.last() {
+            Some((_, None)) => break,
+            last => last.and_then(|(_, dir)| dir.as_ref()),
+        };
+        let opened = loop {
+            match vfs.open_dir(parent, &items[at].path).await {
+                Ok(opened) => break Some(opened),
+                Err(VfsError::NotFound(..)) => break None,
+                Err(error) => {
+                    let path = items[at].path.clone();
+                    match reporter.ask(path, Step::List, error).await {
+                        Decision::Retry => {}
+                        Decision::Skip => {
+                            items[at].kept = true;
+                            break None;
+                        }
+                        Decision::Abort => return Err(Aborted),
+                    }
+                }
+            }
+        };
+        open.push((at, opened));
     }
     Ok(())
 }
@@ -368,6 +442,65 @@ mod tests {
         assert!(!root.path().join("file").exists());
         let keep = fs::read_to_string(root.path().join("outside/keep")).unwrap();
         assert_eq!(keep, "keep", "the link went, not its target");
+    }
+
+    #[tokio::test]
+    async fn a_directory_swapped_for_a_link_keeps_what_the_link_leads_to() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = tree(root.path());
+        let outside = root.path().join("outside");
+        fs::create_dir(outside.join("deeper")).unwrap();
+        fs::write(outside.join("b"), "b").unwrap();
+        fs::write(outside.join("deeper/c"), "c").unwrap();
+        // Once counted, `sub` is a link to `outside`, which holds what `sub` held.
+        let vfs = testing::Racing::default();
+        *vfs.swap.lock().unwrap() = Some((dir.join("sub"), Some(outside.clone())));
+        let (outcome, failed, ..) = run(
+            &vfs,
+            vec![dir.clone()],
+            &[Resolution::once(Decision::Skip)],
+            CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(failed, [(dir.join("sub"), Step::List)]);
+        // a and dangling go; c, b, out, deeper, sub, and dir stay, and nothing is asked again.
+        assert_eq!(
+            outcome,
+            Outcome {
+                done: 2,
+                skipped: 6,
+                aborted: false
+            }
+        );
+        for name in ["keep", "b", "deeper", "deeper/c"] {
+            assert!(outside.join(name).exists(), "{name}");
+        }
+        assert!(!dir.join("a").exists());
+    }
+
+    #[tokio::test]
+    async fn a_directory_gone_meanwhile_counts_as_deleted_and_its_sibling_goes() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("dir");
+        for name in ["a", "b", "c"] {
+            fs::create_dir_all(dir.join(name)).unwrap();
+            fs::write(dir.join(name).join("file"), name).unwrap();
+        }
+        // Whichever of `a` and `c` goes first, the other is opened after it, in `dir`.
+        let vfs = testing::Racing::default();
+        *vfs.swap.lock().unwrap() = Some((dir.join("b"), None));
+        let (outcome, failed, ..) =
+            run(&vfs, vec![dir.clone()], &[], CancellationToken::new()).await;
+        assert!(failed.is_empty(), "{failed:?}");
+        assert_eq!(
+            outcome,
+            Outcome {
+                done: 7,
+                skipped: 0,
+                aborted: false
+            }
+        );
+        assert!(!dir.exists());
     }
 
     #[tokio::test]

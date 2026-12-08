@@ -169,6 +169,38 @@ pub(crate) async fn check_changes<V: Vfs>(vfs: &V, root: &Path, path: impl Fn(&s
     assert_eq!(fs::read_dir(root).unwrap().count(), 0);
 }
 
+/// Opens directories through `vfs` in `root`, an empty local directory that `path` names
+/// entries of for `vfs`, and removes entries in them.
+pub(crate) async fn check_open_dirs<V: Vfs>(vfs: &V, root: &Path, path: impl Fn(&str) -> V::Path) {
+    let on_disk = |name: &str| root.join(name);
+    fs::create_dir_all(on_disk("dir/sub")).unwrap();
+    fs::write(on_disk("dir/file"), "x").unwrap();
+    symlink("sub", on_disk("dir/link")).unwrap();
+    symlink("dir", on_disk("link")).unwrap();
+
+    let dir = vfs.open_dir(None, &path("dir")).await.unwrap();
+    drop(vfs.open_dir(Some(&dir), &path("dir/sub")).await.unwrap());
+    for name in ["link", "dir/file"] {
+        assert!(vfs.open_dir(None, &path(name)).await.is_err(), "{name}");
+    }
+    let err = vfs.open_dir(Some(&dir), &path("dir/link")).await;
+    assert!(err.is_err(), "a link in an open directory");
+    let err = vfs.open_dir(None, &path("missing")).await.unwrap_err();
+    assert_matches!(err, VfsError::NotFound(..));
+
+    let err = vfs.remove_in(&dir, &path("dir/sub"), false).await;
+    assert!(err.is_err(), "a directory is no file");
+    for (name, is_dir) in [("dir/file", false), ("dir/link", false), ("dir/sub", true)] {
+        vfs.remove_in(&dir, &path(name), is_dir).await.unwrap();
+    }
+    let err = vfs
+        .remove_in(&dir, &path("dir/file"), false)
+        .await
+        .unwrap_err();
+    assert_matches!(err, VfsError::NotFound(..));
+    assert_eq!(fs::read_dir(on_disk("dir")).unwrap().count(), 0);
+}
+
 /// Sets permissions and modification times through `vfs` in `root`, an empty local directory
 /// that `path` names entries of for `vfs`, and checks them on disk.
 pub(crate) async fn check_attributes<V: Vfs>(vfs: &V, root: &Path, path: impl Fn(&str) -> V::Path) {

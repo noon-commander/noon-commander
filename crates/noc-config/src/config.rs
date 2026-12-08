@@ -231,9 +231,9 @@ impl Default for ZoxideConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TransferConfig {
-    /// Whether a copy is written under a hidden temporary name next to its target and renamed
-    /// when complete, so that the target never holds part of a file; otherwise the target is
-    /// written directly. Default: `true`.
+    /// Whether a copy, or a file saved, is written under a hidden temporary name next to its
+    /// target and renamed when complete, so that the target never holds part of a file;
+    /// otherwise the target is written directly. Default: `true`.
     pub atomic_upload: bool,
     /// How many jobs run at once; later ones wait their turn. Editing (F4) never waits.
     /// Default: `2`.

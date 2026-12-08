@@ -3,12 +3,13 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use noc_vfs::{
-    DirEntry, LocalDir, LocalFs, LocalReader, LocalWriter, Metadata, SftpFs, Space, Vfs, VfsError,
+    DirEntry, FileWriter, LocalDir, LocalFs, LocalReader, LocalWriter, Metadata, SftpFs, Space,
+    Vfs, VfsError,
 };
 
 /// What another program does once, as a job gets to some step.
@@ -268,6 +269,16 @@ impl Vfs for NoReplace {
     }
 }
 
+/// The names in `dir`, sorted.
+pub(crate) fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
 /// Makes a FIFO at `path`.
 pub(crate) fn mkfifo(path: &Path) {
     let status = std::process::Command::new("mkfifo")
@@ -331,4 +342,158 @@ async fn connect(mut command: tokio::process::Command) -> (tokio::process::Child
     let stdout = child.stdout.take().unwrap();
     let fs = SftpFs::from_pipes(stdin, stdout).await.unwrap();
     (child, fs)
+}
+
+/// The local file system as a host whose connection is lost while the first file is
+/// written, and back once the job has tried to clean up: the write fails, and so does the
+/// removal of what it left.
+#[derive(Debug, Default)]
+pub(crate) struct Lost {
+    /// Whether the connection was lost already, and whether it is lost now.
+    state: Arc<Mutex<(bool, bool)>>,
+}
+
+/// A local file whose first write loses the connection, if `lost` is the state of one
+/// still there.
+#[derive(Debug)]
+pub(crate) struct Cut {
+    writer: LocalWriter,
+    lost: Option<Arc<Mutex<(bool, bool)>>>,
+}
+
+impl FileWriter for Cut {
+    async fn write(&mut self, data: Vec<u8>) -> Result<(), VfsError> {
+        self.writer.write(data).await?;
+        match self.lost.take() {
+            Some(lost) => {
+                *lost.lock().unwrap() = (true, true);
+                Err(VfsError::Io(io::ErrorKind::BrokenPipe.into()))
+            }
+            None => Ok(()),
+        }
+    }
+
+    fn written(&self) -> u64 {
+        self.writer.written()
+    }
+
+    async fn settle(&mut self) -> Result<bool, VfsError> {
+        self.writer.settle().await
+    }
+
+    async fn set_attributes(
+        &mut self,
+        permissions: Option<u32>,
+        modified: Option<SystemTime>,
+    ) -> Result<(), VfsError> {
+        self.writer.set_attributes(permissions, modified).await
+    }
+
+    async fn finish(self) -> Result<(), VfsError> {
+        self.writer.finish().await
+    }
+}
+
+impl Vfs for Lost {
+    type Path = PathBuf;
+    type Reader = LocalReader;
+    type Writer = Cut;
+    type Dir = LocalDir;
+
+    async fn list_dir(&self, path: &PathBuf) -> Result<Vec<DirEntry>, VfsError> {
+        LocalFs.list_dir(path).await
+    }
+    async fn metadata(&self, path: &PathBuf) -> Result<Metadata, VfsError> {
+        LocalFs.metadata(path).await
+    }
+    async fn symlink_metadata(&self, path: &PathBuf) -> Result<Metadata, VfsError> {
+        LocalFs.symlink_metadata(path).await
+    }
+    async fn space(&self, path: &PathBuf) -> Result<Option<Space>, VfsError> {
+        LocalFs.space(path).await
+    }
+    async fn canonicalize(&self, path: &PathBuf) -> Result<PathBuf, VfsError> {
+        LocalFs.canonicalize(path).await
+    }
+    async fn create_dir(&self, path: &PathBuf) -> Result<(), VfsError> {
+        LocalFs.create_dir(path).await
+    }
+    async fn remove_file(&self, path: &PathBuf) -> Result<(), VfsError> {
+        // The first removal after the loss fails, and the connection is back then.
+        let down = std::mem::replace(&mut self.state.lock().unwrap().1, false);
+        if down {
+            return Err(VfsError::Io(io::ErrorKind::BrokenPipe.into()));
+        }
+        LocalFs.remove_file(path).await
+    }
+    async fn remove_dir(&self, path: &PathBuf) -> Result<(), VfsError> {
+        LocalFs.remove_dir(path).await
+    }
+    async fn open_dir(
+        &self,
+        parent: Option<&LocalDir>,
+        path: &PathBuf,
+    ) -> Result<LocalDir, VfsError> {
+        LocalFs.open_dir(parent, path).await
+    }
+    async fn remove_in(
+        &self,
+        dir: &LocalDir,
+        path: &PathBuf,
+        is_dir: bool,
+    ) -> Result<(), VfsError> {
+        LocalFs.remove_in(dir, path, is_dir).await
+    }
+    async fn open_file_in(&self, dir: &LocalDir, path: &PathBuf) -> Result<Self::Reader, VfsError> {
+        LocalFs.open_file_in(dir, path).await
+    }
+    async fn open_regular_file(&self, path: &PathBuf) -> Result<Self::Reader, VfsError> {
+        LocalFs.open_regular_file(path).await
+    }
+    async fn set_dir_attributes(
+        &self,
+        dir: &LocalDir,
+        path: &PathBuf,
+        permissions: Option<u32>,
+        modified: Option<SystemTime>,
+    ) -> Result<(), VfsError> {
+        LocalFs
+            .set_dir_attributes(dir, path, permissions, modified)
+            .await
+    }
+    async fn read_link_in(&self, dir: &LocalDir, path: &PathBuf) -> Result<Vec<u8>, VfsError> {
+        LocalFs.read_link_in(dir, path).await
+    }
+    async fn symlink_metadata_in(
+        &self,
+        dir: &LocalDir,
+        path: &PathBuf,
+    ) -> Result<Metadata, VfsError> {
+        LocalFs.symlink_metadata_in(dir, path).await
+    }
+    async fn rename(&self, from: &PathBuf, to: &PathBuf, replace: bool) -> Result<(), VfsError> {
+        LocalFs.rename(from, to, replace).await
+    }
+    async fn read_link(&self, path: &PathBuf) -> Result<Vec<u8>, VfsError> {
+        LocalFs.read_link(path).await
+    }
+    async fn create_symlink(&self, target: &[u8], path: &PathBuf) -> Result<(), VfsError> {
+        LocalFs.create_symlink(target, path).await
+    }
+    async fn open_file_range(
+        &self,
+        path: &PathBuf,
+        offset: u64,
+        length: u64,
+    ) -> Result<Self::Reader, VfsError> {
+        LocalFs.open_file_range(path, offset, length).await
+    }
+    async fn create_file(&self, path: &PathBuf, replace: bool) -> Result<Self::Writer, VfsError> {
+        let writer = LocalFs.create_file(path, replace).await?;
+        let lost = !self.state.lock().unwrap().0;
+        Ok(Cut {
+            writer,
+            lost: lost.then(|| Arc::clone(&self.state)),
+        })
+    }
 }

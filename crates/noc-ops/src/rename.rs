@@ -7,7 +7,8 @@ use noc_vfs::{FileKind, Vfs, VfsError, VfsPath};
 use crate::copy::temporary_name;
 use crate::spelling::spelled_otherwise;
 
-/// Why [`rename`] did not rename: all is as it was, but after [`RenameError::LeftAside`].
+/// Why [`rename`] did not rename, or [`write`](crate::write) did not write: all is as it was,
+/// but after [`RenameError::LeftAside`].
 #[derive(Debug, thiserror::Error)]
 pub enum RenameError {
     /// Another entry, of this kind, has the new name.
@@ -190,21 +191,11 @@ impl Drop for Midway {
 mod tests {
     use std::assert_matches;
     use std::fs;
-    use std::path::Path;
 
     use noc_vfs::{LocalFs, RemotePath};
 
     use super::*;
-    use crate::testing;
-
-    fn names(dir: &Path) -> Vec<String> {
-        let mut names: Vec<String> = fs::read_dir(dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        names
-    }
+    use crate::testing::{self, names};
 
     #[tokio::test]
     async fn renames_to_a_free_name() {

@@ -549,7 +549,7 @@ config-animations-spinners-hint = The spinner in front of what waits, such as a 
 # Settings of copying and moving, [transfer].
 config-transfers = Transfers
 config-atomic-upload = &Atomic copies
-config-atomic-upload-hint = Write each copy under a hidden name and rename it when complete, so the target never holds part of a file.
+config-atomic-upload-hint = Write each copy, and each file saved, under a hidden name and rename it when complete, so the target never holds part of a file.
 config-parallel-jobs = &Parallel jobs
 config-parallel-jobs-hint = How many jobs run at once; later ones wait. Editing with F4 never waits.
 config-parallel-jobs-invalid = "{ $text }" is not a number of jobs: it takes a whole number, at least 1.
@@ -1456,10 +1456,11 @@ duplicate-not-utf8 = "{ $name }" cannot be edited: the name is not valid UTF-8; 
 
 # Over the path and why, each on a line of its own.
 rename-error = Cannot rename
+# Why a rename, or a save, does not go to a name that a directory has.
 rename-dir-exists = A directory has that name
-# The name of the file that had the new name: put aside to make way, it could not go back, as
-# when the connection is lost. Then, on lines of its own, why the rename failed, which its code
-# follows.
+# The name of the file that had the new name, or the name a save went to: put aside to make
+# way, it could not go back, as when the connection is lost. Then, on lines of its own, why the
+# rename failed, which its code follows.
 rename-left-aside =
     The file that had the name is now "{ $name }"
     { $reason }

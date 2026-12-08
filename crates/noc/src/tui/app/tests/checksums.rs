@@ -1,3 +1,5 @@
+use std::assert_matches;
+
 use super::*;
 
 /// An app with both panels on `/srv`, which holds `sub`, `a`, and `b`, the cursor of the
@@ -251,6 +253,78 @@ fn the_dialog_of_saving_takes_a_path_from_its_directory_and_completes_it_there()
 }
 
 #[test]
+fn saves_to_one_file_go_one_after_another_each_with_its_bytes() {
+    let mut app = on_files();
+    let location = local("/srv/SUMS");
+    let busy = || Err(Refused::Failed("Busy".to_owned().into()));
+    let writes = |effects: Vec<Effect>| -> Vec<(Vec<u8>, bool)> {
+        (effects.into_iter())
+            .filter_map(|effect| match effect {
+                Effect::WriteFile {
+                    location: at,
+                    bytes,
+                    atomic,
+                    ..
+                } => {
+                    assert_eq!(at, local("/srv/SUMS"));
+                    Some((bytes, atomic))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let first = app.write_file(location.clone(), b"1".to_vec(), false);
+    assert_eq!(writes(first), [(b"1".to_vec(), true)]);
+    // The second waits for the first, which fails: its error offers Retry, and the second goes.
+    assert!(
+        app.write_file(location.clone(), b"2".to_vec(), false)
+            .is_empty()
+    );
+    assert_eq!(
+        writes(app.written(&location, busy())),
+        [(b"2".to_vec(), true)]
+    );
+    // Retry waits for the second, then writes what the first had, as the settings say then.
+    assert!(app.handle(action(Action::Confirm)).is_empty());
+    app.copy_choices.atomic = false;
+    let second = app.written(&location, Ok(()));
+    assert_eq!(
+        second.len(),
+        3,
+        "both panels on /srv read it again: {second:?}"
+    );
+    assert_eq!(writes(second), [(b"1".to_vec(), false)]);
+    let last = app.written(&location, Ok(()));
+    assert_eq!(writes(last), Vec::<(Vec<u8>, bool)>::new());
+    assert_eq!(app.saving.len(), 0);
+}
+
+#[test]
+fn saves_that_wait_for_a_host_gone_meanwhile_say_so_and_give_way() {
+    let (mut app, _) = on_a_host();
+    let location = remote("web", "/home/deploy/SUMS");
+    let first = one(app.write_file(location.clone(), b"1".to_vec(), false));
+    assert_matches!(first, Effect::WriteFile { host: Some(_), .. });
+    for bytes in [b"2", b"3"] {
+        assert!(
+            app.write_file(location.clone(), bytes.to_vec(), false)
+                .is_empty()
+        );
+    }
+    app.disconnect("web");
+    let before = app.dialogs.len();
+    let closed = Err(Refused::Failed(
+        "The connection is closed".to_owned().into(),
+    ));
+    assert!(app.written(&location, closed).is_empty());
+    // The error of the first, then that the host is away for each after it, with Connect.
+    assert_eq!(app.dialogs.len(), before + 3);
+    assert_eq!(app.saving.len(), 0);
+    let text = screen_of(&mut app, 24);
+    assert!(text.contains("Cannot save the file"), "{text}");
+}
+
+#[test]
 fn checksums_of_many_files_are_saved_as_sha256sum_writes_them() {
     let mut app = on_files();
     app.handle(action(Action::Home));
@@ -306,9 +380,11 @@ fn checksums_of_many_files_are_saved_as_sha256sum_writes_them() {
             location,
             bytes,
             replace,
+            atomic,
             host,
         } => {
             assert!(host.is_none());
+            assert!(atomic, "as transfer.atomic_upload is by default");
             (location, String::from_utf8(bytes).unwrap(), replace)
         }
         other => panic!("expected a write, got {other:?}"),

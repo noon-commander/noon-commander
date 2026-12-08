@@ -1,5 +1,7 @@
 //! Checksum jobs and their results.
 
+use std::collections::VecDeque;
+
 use noc_ops::Algorithm;
 use noc_vfs::Location;
 use tokio_util::sync::CancellationToken;
@@ -344,40 +346,80 @@ impl App {
         });
     }
 
-    /// Writes `bytes` to the file at `location`, over what is there if `replace`.
+    /// Writes `bytes` to the file at `location`, over what is there if `replace`, once the
+    /// writes there before it are done.
     pub(super) fn write_file(
         &mut self,
         location: Location,
         bytes: Vec<u8>,
         replace: bool,
     ) -> Vec<Effect> {
-        let Ok(host) = self.handle_for(&location) else {
-            let again = Again::Write {
-                location: location.clone(),
-                bytes,
-            };
-            self.show_not_connected(fl!("save-error"), &location, again);
+        let queue = self.saving.entry(location.clone()).or_default();
+        queue.push_back((bytes, replace));
+        if queue.len() > 1 {
             return Vec::new();
-        };
-        self.saving.insert(location.clone(), bytes.clone());
-        vec![Effect::WriteFile {
-            location,
-            bytes,
-            replace,
-            host,
-        }]
+        }
+        self.start_write(location)
+    }
+
+    /// Starts the first write that waits for `location`, if any; one whose host is not
+    /// connected says so, and gives way to the next.
+    fn start_write(&mut self, location: Location) -> Vec<Effect> {
+        let atomic = self.copy_choices.atomic;
+        loop {
+            let host = self.handle_for(&location);
+            let queue = self.saving.entry(location.clone()).or_default();
+            match (host, queue.front()) {
+                (_, None) => {
+                    self.saving.remove(&location);
+                    return Vec::new();
+                }
+                (Ok(host), Some((bytes, replace))) => {
+                    return vec![Effect::WriteFile {
+                        bytes: bytes.clone(),
+                        replace: *replace,
+                        location,
+                        atomic,
+                        host,
+                    }];
+                }
+                (Err(()), Some(_)) => {
+                    if let Some((bytes, _)) = queue.pop_front() {
+                        let again = Again::Write {
+                            location: location.clone(),
+                            bytes,
+                        };
+                        self.show_not_connected(fl!("save-error"), &location, again);
+                    }
+                }
+            }
+        }
     }
 
     /// Takes the end of an [`Effect::WriteFile`]: panels on its directory read it again, where
-    /// the file shows; a taken name asks what to do, as a copy does.
+    /// the file shows; a taken name asks what to do, as a copy does. Then the next write there
+    /// starts.
     pub(crate) fn written(
         &mut self,
         location: &Location,
         result: Result<(), Refused>,
     ) -> Vec<Effect> {
-        let Some(bytes) = self.saving.remove(location) else {
+        let Some((bytes, _)) = self.saving.get_mut(location).and_then(VecDeque::pop_front) else {
             return Vec::new();
         };
+        let mut effects = self.write_ended(location, bytes, result);
+        effects.extend(self.start_write(location.clone()));
+        effects
+    }
+
+    /// What the write of `bytes` to `location` ending with `result` does, as
+    /// [`App::written`] tells.
+    fn write_ended(
+        &mut self,
+        location: &Location,
+        bytes: Vec<u8>,
+        result: Result<(), Refused>,
+    ) -> Vec<Effect> {
         match result {
             Ok(()) => location
                 .parent()

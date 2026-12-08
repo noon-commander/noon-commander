@@ -165,17 +165,22 @@ pub(super) fn remote_location(host: String) -> impl Fn(&RemotePath) -> Location 
     }
 }
 
-/// Writes `bytes` to the file at `location`, over a file there only if `replace`.
+/// Writes `bytes` to the file at `location`, over a file there only if `replace`: under a
+/// temporary name beside it first if `atomic`, where `left` are the names of what earlier
+/// writes there could not remove ([`noc_ops::write`]).
 pub(super) async fn write_file(
     location: &Location,
     bytes: Vec<u8>,
-    replace: bool,
+    (replace, atomic): (bool, bool),
     host: Option<HostHandle>,
+    left: &mut Vec<Vec<u8>>,
 ) -> Result<(), Refused> {
     match (location, share(host).await) {
-        (Location::Local(path), _) => write_all(&LocalFs, path, bytes, replace).await,
+        (Location::Local(path), _) => {
+            write_all(&LocalFs, path, bytes, (replace, atomic), left).await
+        }
         (Location::Remote { path, .. }, Some(Some(fs))) => {
-            write_all(&*fs, path, bytes, replace).await
+            write_all(&*fs, path, bytes, (replace, atomic), left).await
         }
         _ => Err(Refused::Failed(fl!("error-connection-closed").into())),
     }
@@ -185,8 +190,15 @@ pub(super) async fn write_all<V: Vfs>(
     vfs: &V,
     path: &V::Path,
     bytes: Vec<u8>,
-    replace: bool,
+    (replace, atomic): (bool, bool),
+    left: &mut Vec<Vec<u8>>,
 ) -> Result<(), Refused> {
+    if atomic {
+        return match noc_ops::write(vfs, path, bytes, replace, left).await {
+            Ok(()) => Ok(()),
+            Err(error) => Err(refused(vfs, None, path, error).await),
+        };
+    }
     let written = async {
         let mut writer = vfs.create_file(path, replace).await?;
         writer.write(bytes).await?;
@@ -227,18 +239,28 @@ pub(super) async fn rename_on<V: Vfs>(
 ) -> Result<(), Refused> {
     match noc_ops::rename(vfs, from, to, replace).await {
         Ok(()) => Ok(()),
-        Err(RenameError::Exists(FileKind::Dir)) => {
-            Err(Refused::Failed(fl!("rename-dir-exists").into()))
-        }
-        Err(RenameError::Exists(_)) => Err(taken(vfs, Some(from), to).await),
-        Err(RenameError::LeftAside(error, name)) => {
+        Err(error) => Err(refused(vfs, Some(from), to, error).await),
+    }
+}
+
+/// Why the rename of `from`, or a write if `None`, to `to` failed with `error`.
+async fn refused<V: Vfs>(
+    vfs: &V,
+    from: Option<&V::Path>,
+    to: &V::Path,
+    error: RenameError,
+) -> Refused {
+    match error {
+        RenameError::Exists(FileKind::Dir) => Refused::Failed(fl!("rename-dir-exists").into()),
+        RenameError::Exists(_) => taken(vfs, from, to).await,
+        RenameError::LeftAside(error, name) => {
             let reason = describe::vfs_reason(&error);
             // The reason keeps its line breaks when sanitized, so the name loses its own here.
             let name = crate::tui::cells::sanitize(&name);
             let text = fl!("rename-left-aside", reason = reason.text, name = name);
-            Err(Refused::Failed(describe::Reason { text, ..reason }))
+            Refused::Failed(describe::Reason { text, ..reason })
         }
-        Err(RenameError::Vfs(error)) => Err(Refused::Failed(describe::vfs_reason(&error))),
+        RenameError::Vfs(error) => Refused::Failed(describe::vfs_reason(&error)),
     }
 }
 

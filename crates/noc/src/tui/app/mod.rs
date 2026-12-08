@@ -202,12 +202,14 @@ pub(crate) enum Effect {
         cancel: CancellationToken,
         pause: watch::Receiver<bool>,
     },
-    /// Write `bytes` to a new file at `location`, or with `replace` over the one there, through
-    /// `host` if it is remote, and report to [`App::written`].
+    /// Write `bytes` to a new file at `location`, or with `replace` over the one there, under a
+    /// temporary name renamed to it once complete if `atomic`, through `host` if it is remote,
+    /// and report to [`App::written`].
     WriteFile {
         location: Location,
         bytes: Vec<u8>,
         replace: bool,
+        atomic: bool,
         host: Option<HostHandle>,
     },
     /// Connect to a host and report to [`App::connected`] and [`App::closed`]; `stop` ends the
@@ -1299,8 +1301,9 @@ pub(crate) struct App {
     results: VecDeque<Results>,
     /// Text for the event loop to put on the clipboard.
     clipboard: Option<String>,
-    /// Files that the dialog of saving writes, with what goes in them.
-    saving: HashMap<Location, Vec<u8>>,
+    /// Files that the dialog of saving writes, with what goes in them and whether it replaces
+    /// what is there, one write after another: the first is under way, the others wait for it.
+    saving: HashMap<Location, VecDeque<(Vec<u8>, bool)>>,
     /// For the times in questions and in the command history.
     tz: TimeZone,
     /// Running jobs: at most one in front, over the panels and the help and under the

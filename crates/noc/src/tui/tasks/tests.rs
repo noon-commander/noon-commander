@@ -1124,6 +1124,26 @@ async fn the_copy_of_f4_has_a_private_directory_that_goes_with_it_once_empty() {
     assert!(dir.join("notes~").exists());
 }
 
+#[tokio::test]
+async fn a_save_removes_what_one_before_left_and_asks_about_a_taken_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let leftover = tmp.path().join(".SUMS.noc-1-1");
+    std::fs::write(&leftover, b"part").unwrap();
+    let mut left = vec![b".SUMS.noc-1-1".to_vec()];
+    let at = Location::Local(tmp.path().join("SUMS"));
+    write_file(&at, b"x".to_vec(), (false, true), None, &mut left)
+        .await
+        .unwrap();
+    assert!(!leftover.exists());
+    assert_eq!(left, Vec::<Vec<u8>>::new());
+    assert_eq!(std::fs::read(tmp.path().join("SUMS")).unwrap(), b"x");
+    for atomic in [true, false] {
+        let taken = write_file(&at, b"y".to_vec(), (false, atomic), None, &mut left).await;
+        assert_matches!(taken, Err(Refused::Taken(_)), "atomic: {atomic}");
+    }
+    assert_eq!(std::fs::read(tmp.path().join("SUMS")).unwrap(), b"x");
+}
+
 #[test]
 fn reports_of_progress_wait_for_their_batch() {
     let start = Instant::now();

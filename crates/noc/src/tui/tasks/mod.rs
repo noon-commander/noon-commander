@@ -1,11 +1,11 @@
 //! Background work for the app: listings, new directories, jobs, and one task per connected
 //! host that owns its ssh session and SFTP channel.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::ControlFlow;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use futures_util::future::{BoxFuture, FutureExt as _};
@@ -363,6 +363,9 @@ pub(crate) struct Tasks {
     hosts: JoinSet<()>,
     /// Jobs that run here, not in the task of a host.
     jobs: JoinSet<()>,
+    /// The names of what failed writes of files left beside them, as they could not remove it,
+    /// for the next write there to remove.
+    unsaved: Arc<Mutex<HashMap<Location, Vec<Vec<u8>>>>>,
     /// Changes to the config file, which one task writes in turn, so that a change never
     /// overtakes the one before it.
     config_saves: mpsc::UnboundedSender<(Config, Config)>,
@@ -416,6 +419,7 @@ impl Tasks {
             askpass,
             hosts: JoinSet::new(),
             jobs: JoinSet::new(),
+            unsaved: Arc::default(),
             config_saves,
             workspace_changes,
             history_changes,
@@ -519,8 +523,9 @@ impl Tasks {
                     location,
                     bytes,
                     replace,
+                    atomic,
                     host,
-                } => self.write_file(location, bytes, replace, host),
+                } => self.write_file(location, bytes, (replace, atomic), host),
                 Effect::Connect {
                     host,
                     connection,
@@ -1120,17 +1125,24 @@ impl Tasks {
         );
     }
 
-    /// Writes a small file, here or through the session of its host.
+    /// Writes a small file, here or through the session of its host; first it removes what
+    /// earlier writes there left, as they could not.
     fn write_file(
         &self,
         location: Location,
         bytes: Vec<u8>,
-        replace: bool,
+        (replace, atomic): (bool, bool),
         host: Option<HostHandle>,
     ) {
         let done = self.done.clone();
+        let unsaved = Arc::clone(&self.unsaved);
         tokio::spawn(async move {
-            let result = write_file(&location, bytes, replace, host).await;
+            let lock = || unsaved.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut left = lock().remove(&location).unwrap_or_default();
+            let result = write_file(&location, bytes, (replace, atomic), host, &mut left).await;
+            if !left.is_empty() {
+                lock().insert(location.clone(), left);
+            }
             let _ = done.send(Done::Written { location, result });
         });
     }

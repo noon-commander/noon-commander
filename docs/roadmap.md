@@ -176,6 +176,7 @@
 - [x] AUR packages `noon-commander`, `noon-commander-bin`, and `noon-commander-git`, updated by each release ([ADR 0090](adr/0090-aur-packages.md))
 - [x] Pause and Resume in the window of a job, which hold it between two chunks or two entries, with its clock; `--slow-jobs` in debug builds ([ADR 0104](adr/0104-pause-holds-a-job-between-its-steps.md))
 - [ ] Combo boxes that take typed text, filtering their list or giving a value of their own
+- [ ] A window for a save that takes long, as Reading is for the viewer, with Cancel: a write that hangs, and the saves to the same file behind it, no longer wait unseen ([ADR 0137](adr/0137-a-save-writes-under-a-temporary-name.md))
 - [ ] Letters of other keyboard layouts as their keys in Normal and Visual mode, from the key the kitty keyboard protocol reports for the place on a standard keyboard, once crossterm reads it ([crossterm#1074](https://github.com/crossterm-rs/crossterm/pull/1074)); letters and digits at least, and whether Shift with a sign, as `;` for `:`, goes by the standard layout
 
 ## Known issues

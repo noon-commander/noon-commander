@@ -95,6 +95,12 @@ impl Colors {
         }
     }
 
+    /// The body's style faint, as the brackets of boxes: for what stands back, as the tabs in the
+    /// title that do not show.
+    pub(crate) fn faint_style(self) -> Style {
+        self.body.patch(self.bracket)
+    }
+
     /// The body's style, and that of the marks of text cut short over it.
     pub(crate) fn body_styles(self) -> (Style, Style) {
         (self.body, self.mark)
@@ -106,7 +112,7 @@ impl Colors {
         let (bracket, symbol) = if focused {
             (self.focused, self.focused)
         } else {
-            (self.body.patch(self.bracket), self.body.patch(self.symbol))
+            (self.faint_style(), self.body.patch(self.symbol))
         };
         let check = if on { theme.glyphs.check } else { ' ' };
         vec![

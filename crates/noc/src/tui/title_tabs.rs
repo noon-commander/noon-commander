@@ -1,7 +1,7 @@
 //! Tabs in the title of a window: on the line of its frame, before its right corner, the number
-//! and the label of each tab between `╡` and `╞`, in the colors of the line of tabs over a panel,
-//! the one that shows in those of a panel's tab that shows; and the title, the name of the tab
-//! that shows, and its label, centered on the window as titles are, as
+//! and the label of each tab between `╡` and `╞`, faint on the window's body, the one that shows
+//! on the body tinted as a marked row, or in the focus's colors (ADR 0159); and the title,
+//! the name of the tab that shows, and its label, centered on the window as titles are, as
 //! `Find · Files and dirs · fd` (ADR 0156). Alt and the number of a tab show it, its number being
 //! its letter, as the digits of the categories of the Configuration dialog are; the tabs take no
 //! focus. Whoever holds them draws them over the frame that `window::draw_box` drew, and gives
@@ -17,7 +17,7 @@ use ratatui::widgets::Clear;
 
 use super::cells;
 use super::glyphs;
-use super::tabs::{tab_spans, tab_styles};
+use super::tabs::tab_spans;
 use super::theme::Theme;
 use super::window::Colors;
 
@@ -97,11 +97,11 @@ impl TitleTabs {
 
     /// Draws the tabs and `title` on the top line of the frame around `inner`, the room inside a
     /// box that `window::draw_box` drew, in place of the title it drew there: the tabs before the
-    /// right corner, `╡ 1 fd │ 2 rg ╞`, each as a tab of the panel with the keys, on the colors
-    /// of the line of tabs; the title, the name of that tab, and its label, as many of them as fit
-    /// before the tabs with a cell of the frame's line on either side, centered on the window as a
-    /// title is, or as near as the tabs leave, and the `dots` of a wait in front of them, if any.
-    /// Keeps where each tab is for the mouse.
+    /// right corner, `╡ 1 fd │ 2 rg ╞`, faint on the window's body, the one that shows tinted, each
+    /// number in the color of letters; the title, the name of that tab, and its label, as many of
+    /// them as fit before the tabs with a cell of the frame's line on either side, centered on the
+    /// window as a title is, or as near as the tabs leave, and the `dots` of a wait in front of
+    /// them, if any. Keeps where each tab is for the mouse.
     pub(crate) fn render(
         &self,
         frame: &mut Frame<'_>,
@@ -126,13 +126,21 @@ impl TitleTabs {
         frame.render_widget(frame_line, line);
         let bold = colors.title.bold();
         let cell = |c: char, style| (None, vec![Span::styled(c.to_string(), style)]);
+        // The tab that shows as a marked row of the window, or with the focus's colors where the
+        // theme has no tint; the others faint on the body. Their numbers are letters (ADR 0033).
+        let (shown, on_focus) = match theme.title_tab(colors.body) {
+            Some(tint) => (colors.body.patch(tint).bold(), false),
+            None => (colors.focused.bold(), true),
+        };
+        let shown = (shown, shown.patch(colors.hotkey_style(on_focus)));
+        let faint = colors.faint_style();
+        let others = (faint, colors.body.patch(colors.hotkey_style(false)));
         let mut tabs = vec![cell(lines.tab_ends.0, colors.body)];
         for (index, (_, label)) in self.tabs.iter().enumerate() {
             if index > 0 {
-                tabs.push(cell(glyphs::COLUMN, theme.tab));
+                tabs.push(cell(glyphs::COLUMN, colors.body));
             }
-            // A window with tabs in its title has the keys, as the panel with them.
-            let styles = tab_styles(theme, index == self.active, true);
+            let styles = if index == self.active { shown } else { others };
             let name = vec![Span::styled(label.clone(), styles.0)];
             tabs.push((Some(index), tab_spans(index, styles, name)));
         }
@@ -209,6 +217,7 @@ mod tests {
     use ratatui::style::{Color, Modifier};
 
     use super::*;
+    use crate::tui::theme::ColorDepth;
 
     fn tabs() -> TitleTabs {
         let tab = |name: &str, label: &str| (name.to_owned(), label.to_owned());
@@ -279,30 +288,70 @@ mod tests {
         assert_eq!(line, "──── Find ─┤ 1 fd │ 2 rg ├");
     }
 
+    /// The colors of the cells `x` of the top line, and whether they are bold.
+    fn colors(terminal: &Terminal<TestBackend>, xs: [u16; 2]) -> [(Color, Color, bool); 2] {
+        xs.map(|x| {
+            let cell = &terminal.backend().buffer()[(x, 0)];
+            (cell.fg, cell.bg, cell.modifier.contains(Modifier::BOLD))
+        })
+    }
+
     #[test]
-    fn the_tabs_have_the_colors_of_the_line_of_tabs_and_a_click_finds_a_tab() {
+    fn the_tab_that_shows_is_tinted_as_a_marked_row_the_others_on_the_window() {
+        let theme = Theme::by_name("catppuccin-mocha", ColorDepth::TrueColor).unwrap();
+        let (_, terminal) = drawn(&tabs(), ("Find", None), 56, &theme);
+        let buffer = terminal.backend().buffer();
+        let fd = crate::tui::mouse::find(buffer, "1 fd");
+        let rg = crate::tui::mouse::find(buffer, "2 rg");
+        let (text, mauve) = (Color::Rgb(0xcd, 0xd6, 0xf4), Color::Rgb(0xcb, 0xa6, 0xf7));
+        let (dialog, tint) = (Color::Rgb(0x31, 0x32, 0x44), Color::Rgb(0x4d, 0x47, 0x64));
+        let overlay1 = Color::Rgb(0x7f, 0x84, 0x9c);
+        // Mauve, the color of marks, faint over the dialog; the other's name faint, as brackets;
+        // the numbers in the color of letters.
+        assert_eq!(
+            colors(&terminal, [fd.x, fd.x + 2]),
+            [(mauve, tint, true), (text, tint, true)]
+        );
+        assert_eq!(
+            colors(&terminal, [rg.x, rg.x + 2]),
+            [(mauve, dialog, false), (overlay1, dialog, false)]
+        );
+        assert_eq!(
+            colors(&terminal, [rg.x - 2, fd.x - 2]),
+            [(text, dialog, false); 2],
+            "│ and ╡"
+        );
+    }
+
+    #[test]
+    fn the_tab_that_shows_has_the_focus_s_colors_without_a_tint_and_a_click_finds_a_tab() {
         let theme = Theme::mc_classic();
         let mut tabs = tabs();
         let (_, terminal) = drawn(&tabs, ("Find", None), 56, &theme);
         let buffer = terminal.backend().buffer();
         let fd = crate::tui::mouse::find(buffer, "1 fd");
         let rg = crate::tui::mouse::find(buffer, "2 rg");
-        let colors = |x: u16| {
-            let cell = &buffer[(x, 0)];
-            (cell.fg, cell.bg, cell.modifier.contains(Modifier::BOLD))
-        };
-        // `╡ 1 fd │ 2 rg ╞`: the one that shows as a panel's, its number in the accent, the
-        // other and what parts them dark, as the line of tabs over a panel; the ends the frame's.
-        assert_eq!(colors(fd.x), (Color::LightYellow, Color::Blue, true));
-        assert_eq!(colors(fd.x + 2), (Color::White, Color::Blue, true));
-        assert_eq!(colors(rg.x - 2), (Color::Gray, Color::Black, false), "│");
+        // `╡ 1 fd │ 2 rg ╞`: the one that shows as a button with the focus, the other and what
+        // parts them on the gray of dialogs, its name faint, every number in the blue of letters.
         assert_eq!(
-            colors(rg.x),
-            (Color::LightYellow, Color::Black, false),
-            "every number in the accent"
+            colors(&terminal, [fd.x, fd.x + 2]),
+            [
+                (Color::Blue, Color::Cyan, true),
+                (Color::Black, Color::Cyan, true)
+            ]
         );
-        assert_eq!(colors(rg.x + 2), (Color::Gray, Color::Black, false));
-        assert_eq!(colors(fd.x - 2), (Color::Black, Color::Gray, false), "╡");
+        assert_eq!(
+            colors(&terminal, [rg.x, rg.x + 2]),
+            [
+                (Color::Blue, Color::Gray, false),
+                (Color::DarkGray, Color::Gray, false)
+            ]
+        );
+        assert_eq!(
+            colors(&terminal, [rg.x - 2, fd.x - 2]),
+            [(Color::Black, Color::Gray, false); 2],
+            "│ and ╡"
+        );
         // A click finds the tab under it, its blanks too; the title and the frame none.
         assert_eq!(tabs.at(Position::new(rg.x - 1, 0)), Some(1));
         assert_eq!(

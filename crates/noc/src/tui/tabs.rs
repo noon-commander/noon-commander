@@ -218,11 +218,10 @@ pub(crate) struct Bar<'a> {
     pub(crate) theme: &'a Theme,
 }
 
-/// The styles of a tab and of its number, of the panels' and of those in the title of a dialog,
-/// which has the keys: the one that shows in the panel's colors, as if it grew out of it,
-/// plainer on the side without the keys; the others as the line of tabs. Where the keys are,
-/// every number is in an accent, as the key Alt and it make there.
-pub(crate) fn tab_styles(theme: &Theme, shows: bool, focused: bool) -> (Style, Style) {
+/// The styles of a panel's tab and of its number: the one that shows in the panel's colors, as
+/// if it grew out of it, plainer on the side without the keys; the others as the line of tabs.
+/// Where the keys are, every number is in an accent, as the key Alt and it make there.
+fn tab_styles(theme: &Theme, shows: bool, focused: bool) -> (Style, Style) {
     let style = match (shows, focused) {
         (true, true) => theme.tab_active,
         (true, false) => theme.tab_active_idle,
@@ -236,7 +235,8 @@ pub(crate) fn tab_styles(theme: &Theme, shows: bool, focused: bool) -> (Style, S
     (style, number)
 }
 
-/// The tab `index` as ` 1 name `, in the styles of [`tab_styles`], with `name` after its number.
+/// The tab `index` as ` 1 name `, in the styles of a tab and of its number, with `name` after
+/// its number: of a panel's tab, or of one in the title of a window.
 pub(crate) fn tab_spans(
     index: usize,
     (style, number): (Style, Style),

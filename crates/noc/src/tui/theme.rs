@@ -186,15 +186,15 @@ pub(crate) struct Theme {
     pub(crate) warning_bracket: Style,
     pub(crate) warning_symbol: Style,
     pub(crate) warning_input_hotkey: Style,
-    /// Tabs: the line of tabs, the tabs that do not show, and what parts them; tabs drawn
-    /// in a panel's frame take it too, and those in the title of a dialog.
+    /// The panels' tabs: the line of tabs, the tabs that do not show, and what parts them; tabs
+    /// drawn in a panel's frame take it too. Those in the title of a window take the window's
+    /// colors ([`Theme::title_tab`]).
     pub(crate) tab: Style,
     /// The tab that shows, in the panel's colors as if it grew out of it, on the side with the
-    /// keys, and in the title of a dialog, and on the other side.
+    /// keys, and on the other side.
     pub(crate) tab_active: Style,
     pub(crate) tab_active_idle: Style,
-    /// Drawn over `tab_active` and `tab`: the numbers of the tabs on the side with the keys, and
-    /// in the title of a dialog.
+    /// Drawn over `tab_active` and `tab`: the numbers of the tabs on the side with the keys.
     pub(crate) tab_number: Style,
     /// What mc draws to the right of and below a dialog; `None` draws nothing.
     pub(crate) shadow: Option<Style>,
@@ -877,6 +877,16 @@ impl Theme {
         }
     }
 
+    /// The background of the tab that shows in the title of a window whose body is `body`: the
+    /// color of marks faint over it, as [`tint`] lays a mark over a panel; `None` where the theme
+    /// has no color between them, as mc-classic and the terminal theme, or where a fifth of the
+    /// mark does not leave the body's color in 256 colors, as on most warnings and errors, where
+    /// the focus's colors stand for it.
+    pub(crate) fn title_tab(&self, body: Style) -> Option<Style> {
+        let tint = tint(self.mark.fg?, body.bg?);
+        (tint.bg.is_some() && tint.bg != body.bg).then_some(tint)
+    }
+
     /// The style of a host's status icon or marker in a dialog, such as the location menu.
     pub(crate) fn dialog_host_status(&self, status: HostStatus) -> Style {
         let [idle, connecting, connected, failed] = self.dialog_host;
@@ -1348,6 +1358,38 @@ mod tests {
                 let number = theme.tab.patch(theme.tab_number);
                 if let (Some(fg), Some(bg)) = (number.fg, number.bg) {
                     assert_ne!(fg, bg, "{name} {depth:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_tab_that_shows_in_a_title_stands_out_from_the_window_and_its_letters_read_on_it() {
+        for name in Theme::NAMES {
+            for depth in [ColorDepth::TrueColor, ColorDepth::Indexed] {
+                let theme = Theme::by_name(name, depth).unwrap();
+                let tones = [
+                    (theme.dialog, theme.dialog_hotkey),
+                    (theme.warning_dialog, theme.warning_hotkey),
+                    (theme.error_dialog, theme.error_hotkey),
+                ];
+                for (body, letter) in tones {
+                    let Some(tint) = theme.title_tab(body) else {
+                        assert!(
+                            ["mc-classic", "terminal"].contains(name) || body != theme.dialog,
+                            "{name} {depth:?}: the focus's colors on plain dialogs"
+                        );
+                        continue;
+                    };
+                    assert_eq!(tint.fg, None, "{name}: keeps the text's colors");
+                    let tab = body.patch(tint);
+                    assert_ne!(tab.bg, body.bg, "{name} {depth:?}");
+                    for text in [tab, tab.patch(letter)] {
+                        assert_ne!(text.fg, text.bg, "{name} {depth:?}");
+                    }
+                    if depth == ColorDepth::Indexed {
+                        assert_matches!(tab.bg, Some(Color::Indexed(16..)), "{name}");
+                    }
                 }
             }
         }

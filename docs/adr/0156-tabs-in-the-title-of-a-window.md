@@ -1,6 +1,6 @@
 # 0156. Tabs in the title of a window
 
-- Status: Accepted; amended by [ADR 0157](0157-each-tab-of-the-search-of-a-tree-keeps-what-it-found.md): each tab of the search of a tree keeps what it found, and [ADR 0158](0158-the-search-of-a-tree-has-the-same-buttons-in-both-tabs-and-refresh.md): the buttons stay the same across its tabs, and the focus no longer comes to the default in place of Cancel
+- Status: Accepted; amended by [ADR 0157](0157-each-tab-of-the-search-of-a-tree-keeps-what-it-found.md): each tab of the search of a tree keeps what it found, and [ADR 0158](0158-the-search-of-a-tree-has-the-same-buttons-in-both-tabs-and-refresh.md): the buttons stay the same across its tabs, and the focus no longer comes to the default in place of Cancel, and [ADR 0159](0159-tabs-in-a-title-take-the-colors-of-their-window.md): the tabs take the colors of their window, the one that shows tinted as a marked row
 - Date: 2026-12-09
 - Amends: [ADR 0018](0018-mouse-support.md), [ADR 0029](0029-files-and-directories-with-fd.md), [ADR 0033](0033-letters-in-dialogs.md), [ADR 0057](0057-combo-boxes.md)
 

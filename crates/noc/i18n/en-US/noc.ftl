@@ -304,8 +304,8 @@ jump-not-installed = zoxide is not installed: cannot run { $program }. Get it fr
 ## find-. As in every dialog, an & marks the letter that Alt and it act on, and && stands for &;
 ## letters must differ within a dialog, and Cancel has none.
 
-# The title: where it searches, as the panel's title shows it.
-find-title = Find in { $dir }
+# The title. Where it searches, as the panel's title shows it, is on the line over the rows.
+find-title = Find
 # The label of the combo box of its modes, and the modes, which Alt and their letters take in its
 # open list: text in the files, with ripgrep, or files and directories by name, with fd.
 find-mode = &Mode:

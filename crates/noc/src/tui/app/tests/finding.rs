@@ -37,7 +37,7 @@ fn f_slash_lists_the_files_then_searches_as_the_text_is_typed() {
         (Mode::Insert, Context::FindInput),
         "typing in its text"
     );
-    assert!(screen_of(&mut app, 24).contains("═ … Find in"));
+    assert!(screen_of(&mut app, 24).contains("═ … Find ═"));
     let effects = keys(&mut app, &["r"]);
     let request = find_request(&effects);
     assert_eq!(request.query.lines().pattern, "r");
@@ -59,7 +59,7 @@ fn f_slash_lists_the_files_then_searches_as_the_text_is_typed() {
     app.find_ended(generation, Ok(FindSummary::default()));
     let text = screen_of(&mut app, 24);
     assert!(
-        text.contains("Find in /srv")
+        text.contains(&format!("─ {} /srv ─", app.theme.glyphs.kinds.dir))
             && text.contains("Text:")
             && text.contains(&format!(" {}  ║", app.theme.glyphs.search_modes.regex))
             && text.contains("1 line"),

@@ -255,27 +255,27 @@ The fzf mode follows [ADR 0016](adr/0016-fuzzy-search.md). `tui/fuzzy.rs` wraps 
 [ADR 0029](adr/0029-files-and-directories-with-fd.md)):
 
 ```text
-╔════════════════════════ Find in ~/src/noc ═════════════════════════╗
-║ (*) Text   ( ) Files and dirs                                      ║
+╔═══════════════════════════════ Find ═══════════════════════════════╗
+║ Mode: [Text           ▼]                                           ║
 ║ Text:                                                              ║
 ║ handle                                                      Aa .*  ║
 ║ Files:                                                             ║
 ║ *.rs !target                                                 Aa *  ║
-╟────────────────────────────────────────────────────────────────────╢
+╟─ / ~/src/noc ──────────────────────────────────────────────────────╢
 ║   crates/noc/src/tui/app.rs                                     2  ║
 ║    2599  fn handle(&mut self, input: Resolved) {                   ║
 ║    3700  fn handle_find(&mut self) {                               ║
 ║   crates/noc/src/tui/find.rs                                    1  ║
 ║     172  pub(crate) fn handle(&mut self, input: Resolved) {        ║
 ╟────────────────────────────────────────────────────────────────────╢
-║ ⠹ 3 lines in 2 files                                               ║
+║ 3 lines in 2 files                                                 ║
 ║ 2 errors: rg: ./secret: Permission denied (os error 13)            ║
 ╟────────────────────────────────────────────────────────────────────╢
 ║               { Go to } [ View ] [ Edit ] [ Cancel ]               ║
 ╚════════════════════════════════════════════════════════════════════╝
 ```
 
-- A `Dialog` (`tui/dialog/`) with rows, a picker without a filter (`Picker::without_filter`, `Dialog::with_picker`): two fields, the text and the globs of the files, split at blanks, `!` before one leaving those out; the rows; and four buttons. The text is a regular expression in the regex and fzf [search modes](#search-modes) and as it is in the plain one, with smart case; the keys after Ctrl+s in its field switch both, and the glyphs at the end of the field say which (`Dialog::with_search`). The globs are shell patterns, their field's one way, whose case the keys after Ctrl+s switch too. Both fields open as they were last. With no text it lists the files. The dialog is a large window (`Dialog::large`, [ADR 0088](adr/0088-large-windows.md)). The picker keeps the cursor of the rows and scrolls them, its rows filling the room the dialog leaves them (`Body.fill`); `FindWindow` (`tui/find.rs`) keeps what was found, gives the picker as many rows, and draws each row.
+- A `Dialog` (`tui/dialog/`) with rows, a picker without a filter (`Picker::without_filter`, `Dialog::with_picker`): two fields, the text and the globs of the files, split at blanks, `!` before one leaving those out; the rows; and four buttons. The text is a regular expression in the regex and fzf [search modes](#search-modes) and as it is in the plain one, with smart case; the keys after Ctrl+s in its field switch both, and the glyphs at the end of the field say which (`Dialog::with_search`). The globs are shell patterns, their field's one way, whose case the keys after Ctrl+s switch too. Both fields open as they were last. With no text it lists the files. The dialog is a large window (`Dialog::large`, [ADR 0088](adr/0088-large-windows.md)), titled Find; where it searches, as the panel's title shows it, after the icon of a directory, is on the line over the rows, whose paths start there, and loses its start when too long (`Body.header_label`). The picker keeps the cursor of the rows and scrolls them, its rows filling the room the dialog leaves them (`Body.fill`); `FindWindow` (`tui/find.rs`) keeps what was found, gives the picker as many rows, and draws each row.
 - Two modes, in a combo box above the fields (Mode, [ADR 0057](adr/0057-combo-boxes.md)): Text, with ripgrep (`FindQuery::Lines`), and Files and dirs, with fd (`FindQuery::Names`), whose buttons are Go to and Cancel (`Dialog::set_buttons`). By name, fd matches the text against the names, as a regular expression or as it is, with the case of the text; `!` globs go to it as `--exclude`, which tells case apart, as do the others then (`search::Kind::FILES_FD`), and `noc_tools::fd::Names` keeps what the other globs let through and finds where the name matches, with fd's regex engine, for `find_match`. On a host `fd` runs, or `fdfind` where the shell says 127. Its rows (`Finding::Entry`) are the files and directories, each with its icon and its path, which loses its start when too long (`cells::fit_spans_end`); Go to goes into a directory (`FindEvent::Open`).
 - Each change starts a search 150 ms after the last key (`FIND_DELAY`), the first at once. A task (`Effect::Find`) runs ripgrep through `noc_tools::ripgrep`: locally in the directory, as `[search] program`; on a host, `rg` through the host's task and `Session::spawn_in`, over the master without a terminal ([ADR 0028](adr/0028-programs-on-hosts-without-a-terminal.md)). It reads ripgrep's JSON (`Hits`) while a task of its own drains stderr, reports what it found at most every 50 ms (`Done::Found`), stops ripgrep after `[search] max_results` lines (or files), takes `[search] max_per_file` lines of a file at most (`--max-count`, `100+` by the file), then reports how it ended (`Done::FindEnded`): the limit, and the errors ripgrep told of. Each search has a generation, so the reports of an earlier one are dropped; the dialog holds the `CancellationToken` of the last, so a new search or closing the dialog stops it.
 - Its keys are those of dialogs (contexts `find_input` in a field, `find` elsewhere): it opens in Insert mode, typing in the text; Tab, Up, and Down go through the fields, the rows, and the buttons; Esc leaves Insert mode in a field, and again closes the dialog. While the rows have the focus, the motions and the page keys move their cursor. F3 and F4 work wherever the focus is, and `g f` and `e` as they do off the fields, the keys after Ctrl+s in the field of the text, and the letters of the dialog work as in every dialog ([ADR 0033](adr/0033-letters-in-dialogs.md)). The wheel scrolls the rows.

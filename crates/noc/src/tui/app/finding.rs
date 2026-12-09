@@ -89,13 +89,13 @@ impl App {
     /// and lists the files at once.
     pub(super) fn open_find(&mut self, mode: FindMode) -> Vec<Effect> {
         let location = self.panel(self.active).location().clone();
-        let title = match &location {
+        let shown = match &location {
             Location::Local(path) => home_text(path, &self.home),
             Location::Remote { .. } => location_text(&location),
         };
         let search = &self.config.search;
         self.find = Some(FindWindow::new(
-            (location, title),
+            (location, shown),
             mode,
             (search.max_results.get(), search.max_per_file.get()),
             self.config.ui.show_hidden,

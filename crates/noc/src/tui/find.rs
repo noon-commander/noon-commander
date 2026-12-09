@@ -181,8 +181,10 @@ type Settings = (usize, String, String, Way, Case, Case);
 /// The dialog, with what the last search found.
 #[derive(Debug)]
 pub(crate) struct FindWindow {
-    /// Where it searches.
+    /// Where it searches, and as the panel's title shows it, which the line over the rows
+    /// shows.
     root: Location,
+    shown_root: String,
     /// The text and the globs of the files in its fields, the rows in its picker, and its
     /// buttons.
     dialog: Dialog,
@@ -220,19 +222,19 @@ impl Drop for FindWindow {
 }
 
 impl FindWindow {
-    /// The dialog of the search in `root`, shown as `title`, in `find` mode, typing in its text,
-    /// which takes as many results as `[search]` says, in all and in a file; hidden files too
-    /// if `hidden`. The text and the globs match as `text` and `files` say, as they were last;
-    /// fd tells case apart in the globs.
+    /// The dialog of the search in `root`, shown as `shown_root`, in `find` mode, typing in its
+    /// text, which takes as many results as `[search]` says, in all and in a file; hidden files
+    /// too if `hidden`. The text and the globs match as `text` and `files` say, as they were
+    /// last; fd tells case apart in the globs.
     pub(crate) fn new(
-        (root, title): (Location, String),
+        (root, shown_root): (Location, String),
         find: FindMode,
         (max_results, max_per_file): (usize, usize),
         hidden: bool,
         (text, files): (Input, Input),
         decor: Decor,
     ) -> Self {
-        let title = fl!("find-title", dir = title);
+        let title = fl!("find-title");
         let modes = [fl!("find-mode-text"), fl!("find-mode-names")];
         let chosen = find.choice();
         let dialog = Dialog::fields(&title, &[], &[], buttons(chosen))
@@ -245,6 +247,7 @@ impl FindWindow {
             .with_search(FILES, files_in(chosen, files));
         Self {
             root,
+            shown_root,
             dialog,
             rg_files: files,
             hidden,
@@ -766,9 +769,25 @@ impl FindWindow {
         }
     }
 
+    /// Where it searches, for the line over the rows `width` cells across: after the icon of a
+    /// directory, as the panel's title has it, the path, which loses its start where it does not
+    /// fit beside the blanks around it.
+    fn root_label(&self, width: usize, colors: Colors, theme: &Theme) -> Line<'static> {
+        let icon = format!("{} ", self.decor.directory());
+        let room =
+            (width.saturating_sub(2 + cells::width(&icon))).min(cells::width(&self.shown_root));
+        let cut = (Align::Left, cells::Cut::Start);
+        let styles = (colors.title, theme.truncated_dialog);
+        let path = cells::fitted(&self.shown_root, room, cut, styles, theme.glyphs.marks);
+        let mut spans = vec![Span::raw(icon)];
+        spans.extend(path.spans);
+        Line::from(spans).style(colors.title)
+    }
+
     /// Draws the dialog centered over `area`, the panels, as tall as they are: the rows in its
-    /// picker, scrolled to the cursor, and under them how many it found, a skeleton crossed by
-    /// the shine of `spin` while it searches, and what kept it from finding all.
+    /// picker, scrolled to the cursor, under the line that says where it searches, and under
+    /// them how many it found, a skeleton crossed by the shine of `spin` while it searches, and
+    /// what kept it from finding all.
     pub(crate) fn render(&mut self, frame: &mut Frame<'_>, area: Rect, theme: &Theme, spin: &Spin) {
         let items = self.items();
         let colors = Colors::plain(theme);
@@ -799,6 +818,7 @@ impl FindWindow {
             lines: &lines,
             message: self.message(),
             footer,
+            header_label: Some(self.root_label(width, colors, theme)),
             fill: true,
             waiting,
             ..Body::default()
@@ -1496,6 +1516,52 @@ mod tests {
     }
 
     #[test]
+    fn a_long_root_keeps_its_end_on_the_line_over_the_rows() {
+        let root = format!("~/{}end", "deep/".repeat(30));
+        let mut window = FindWindow::new(
+            (Location::Local("/x".into()), root),
+            FindMode::Text,
+            (50, 2),
+            true,
+            opens(SearchMode::Fzf),
+            Decor::new(false),
+        );
+        let screen = draw(&mut window, 60);
+        let line = screen
+            .lines()
+            .find(|line| line.contains("deep/end"))
+            .unwrap_or_else(|| panic!("{screen}"));
+        assert!(line.contains("╟─ / «"), "{screen}");
+        assert!(line.contains("deep/end ─╢"), "{screen}");
+    }
+
+    #[test]
+    fn the_line_after_the_root_keeps_the_color_of_the_line_before_it() {
+        let mut window = window();
+        let mut terminal = Terminal::new(TestBackend::new(70, 24)).unwrap();
+        let spin = Spin::new(
+            Instant::now(),
+            Instant::now(),
+            false,
+            Glyphs::PLAIN.spinners,
+        );
+        terminal
+            .draw(|frame| window.render(frame, frame.area(), &Theme::mc_classic(), &spin))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let y = (0..24)
+            .find(|&y| (0..70).any(|x| buffer[(x, y)].symbol() == "╟"))
+            .unwrap();
+        let lines: Vec<_> = (0..70)
+            .map(|x| &buffer[(x, y)])
+            .filter(|cell| cell.symbol() == "─")
+            .collect();
+        // The last is the frame's padding, which the label never reaches; the one before is in.
+        let (first, after) = (lines[0], lines[lines.len() - 2]);
+        assert_eq!(after.style(), first.style());
+    }
+
+    #[test]
     fn a_new_search_or_closing_stops_the_last() {
         let mut window = window();
         let first = CancellationToken::new();
@@ -1582,8 +1648,12 @@ mod tests {
         window.restart(1, CancellationToken::new());
         let screen = draw(&mut window, 60);
         assert!(
-            screen.contains("═ … Find in"),
+            screen.contains("═ … Find ═"),
             "dots in front of the title: {screen}"
+        );
+        assert!(
+            screen.contains("─ / ~/src/noc ─"),
+            "where it searches over the skeleton: {screen}"
         );
         let bars: Vec<&str> = screen.lines().filter(|line| line.contains("---")).collect();
         assert_eq!(

@@ -117,6 +117,9 @@ pub(crate) struct Body<'a> {
     /// On the line over the footer, at its right end, as a title on the frame: such as when the
     /// command under the cursor ran.
     pub(crate) footer_label: Option<Line<'static>>,
+    /// On the line over the rows, at its left end, as a title on the frame: such as where the
+    /// search of a tree searches, which the paths of its rows start from.
+    pub(crate) header_label: Option<Line<'static>>,
     /// The whole text of the row under the cursor, which always shows under the rows, broken
     /// between words, while there are rows, unless the window has a footer.
     pub(crate) full: Option<String>,
@@ -795,6 +798,11 @@ impl Picker {
             Over::Line => draw_separator(frame, inner, inner.y, Colors::plain(theme), theme),
             Over::Nothing => {}
         }
+        if let Some(label) = body.header_label
+            && top > 0
+        {
+            draw_label(frame, inner, inner.y + top - 1, label, cells::Align::Left);
+        }
         let room = inner.height.saturating_sub(top + below);
         self.page = usize::from(room).max(1);
         let rows = self.len();
@@ -966,21 +974,33 @@ fn draw_below(frame: &mut Frame<'_>, inner: Rect, below: u16, parts: Below<'_>, 
     draw_footer(frame, inner, (below, footer, parts.column), theme);
     if let Some(label) = label {
         let top = inner.height.saturating_sub(below);
-        draw_label(frame, inner, inner.y + top, label);
+        draw_label(frame, inner, inner.y + top, label, cells::Align::Right);
     }
 }
 
 /// `label` on the line across `inner` on its row `y`, as a title on the frame: a blank cell on
-/// either side, the last at the end of the room inside, where the text under it ends.
-fn draw_label(frame: &mut Frame<'_>, inner: Rect, y: u16, label: Line<'static>) {
+/// either side, against the end of the room inside that `align` says, where the text under it
+/// starts or ends.
+fn draw_label(
+    frame: &mut Frame<'_>,
+    inner: Rect,
+    y: u16,
+    label: Line<'static>,
+    align: cells::Align,
+) {
     let style = label.style;
     let mut spans = vec![Span::raw(" ")];
     spans.extend(label.spans);
     spans.push(Span::raw(" "));
     let label = Line::from(spans).style(style);
     let width = u16::try_from(label.width()).unwrap_or(u16::MAX);
-    let x = inner.right().saturating_sub(width).max(inner.x);
-    let row = Rect::new(x, y, inner.right() - x, 1).intersection(frame.area());
+    let x = match align {
+        cells::Align::Left => inner.x,
+        cells::Align::Center => inner.x + inner.width.saturating_sub(width) / 2,
+        cells::Align::Right => inner.right().saturating_sub(width).max(inner.x),
+    };
+    // No wider than the label: a line styles its whole area, which would color the line after it.
+    let row = Rect::new(x, y, width.min(inner.right() - x), 1).intersection(frame.area());
     frame.render_widget(label, row);
 }
 

@@ -545,7 +545,7 @@ config-animations = Animations
 config-animations-windows = &Windows
 config-animations-windows-hint = A window's frame grows from its middle as it opens and shrinks back as it closes.
 config-animations-spinners = &Spinners
-config-animations-spinners-hint = The spinner in front of what waits, such as a directory being read, turns; off, a still mark stands there.
+config-animations-spinners-hint = Dots turn in front of what waits, and a shine crosses what is still to come; off, a still mark stands for the dots and the shine rests.
 # Settings of copying and moving, [transfer].
 config-transfers = Transfers
 config-atomic-upload = &Atomic copies

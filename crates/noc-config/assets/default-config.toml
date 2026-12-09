@@ -103,8 +103,9 @@ which_key_delay_ms = 500
 # Let a window's frame grow from its middle as it opens and shrink back as it closes, which
 # takes a moment; keys work at once all the same.
 windows = true
-# Turn the spinner in front of what Noon Commander waits for, such as a directory being read or
-# a host it connects to. When off, a still mark stands there.
+# Turn the dots in front of what Noon Commander waits for, such as a directory being read or a
+# host it connects to, and run a shine over what is still to come. When off, a still mark stands
+# for the dots and the shine rests.
 spinners = true
 
 [transfer]

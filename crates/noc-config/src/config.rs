@@ -330,8 +330,9 @@ pub struct AnimationsConfig {
     /// Whether a window's frame grows from its middle as it opens and shrinks back as it
     /// closes. Default: `true`.
     pub windows: bool,
-    /// Whether the spinner in front of what waits, such as a directory being read, turns;
-    /// otherwise a still mark stands there. Default: `true`.
+    /// Whether the dots in front of what waits, such as a directory being read, turn, and a shine
+    /// crosses what is still to come; otherwise a still mark stands for the dots and the shine
+    /// rests. Default: `true`.
     pub spinners: bool,
 }
 

@@ -82,6 +82,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - With icons, the files that `f /` and `f f` find have the icon of their name, as in the panels; each had the icon of files.
+- The hint of `animations.spinners` in the Configuration dialog, and its comment in `noc config init`, say that it stops the shine over what is still to come too, not the dots alone.
 - Enter, F3, F4, and a double click in `f /` and `f f` no longer go to or open what the search found before it failed, as when a host goes, while why it cannot search shows in place of the rows: the rows go with it.
 - Reading a directory again, with `R`, after a command, or once its host is back, keeps the rows on screen where they were; the rows could move up a row or more, under the cursor still on its entry.
 - The question about a taken name shows a size a file does not tell, as from a server that does not, as `-`, where `bytes` stood alone ([ADR 0145](docs/adr/0145-the-question-about-a-taken-name-shows-seconds.md)).

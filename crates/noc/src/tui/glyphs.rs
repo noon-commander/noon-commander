@@ -96,6 +96,9 @@ pub(crate) struct Glyphs {
     pub(crate) spinners: Spinners,
     /// The bars of a skeleton, which stand where rows are still to come.
     pub(crate) skeleton: char,
+    /// In front of how many the search of a tree found, on the line over its buttons, where the
+    /// dots turn while it searches.
+    pub(crate) found: char,
     /// On the line of the mode while Noon Commander runs as root.
     pub(crate) root: char,
     pub(crate) scroll_bar: BarGlyphs,
@@ -163,6 +166,8 @@ impl Glyphs {
             still: '⋯',
         },
         skeleton: '▬',
+        // nf-md-magnify, as the Search category.
+        found: '󰍉',
         // nf-md-shield_account.
         root: '󰢏',
         scroll_bar: BarGlyphs {
@@ -253,6 +258,8 @@ impl Glyphs {
             still: '…',
         },
         skeleton: '-',
+        // The sign of a number.
+        found: '#',
         // The prompt of root's shell.
         root: '#',
         scroll_bar: BarGlyphs {
@@ -461,6 +468,13 @@ mod tests {
     }
 
     #[test]
+    fn what_a_search_found_is_a_magnifier_or_a_number_sign() {
+        // nf-md-magnify.
+        assert_eq!(u32::from(Glyphs::NERD.found), 0xf0349);
+        assert_eq!(Glyphs::PLAIN.found, '#');
+    }
+
+    #[test]
     fn a_whole_checksum_is_a_pound_sign() {
         // nf-md-pound, in one cell.
         assert_eq!(u32::from(CHECKSUM), 0xf0423);
@@ -498,6 +512,7 @@ mod tests {
             }
             assert_eq!(noc_text::width(glyphs.marks.after), 1);
             assert_eq!(noc_text::width(&glyphs.root.to_string()), 1);
+            assert_eq!(noc_text::width(&glyphs.found.to_string()), 1);
             assert_eq!(noc_text::width(&glyphs.bullet.to_string()), 1);
             assert_eq!(noc_text::width(&glyphs.combo_box.to_string()), 1);
             assert_eq!(noc_text::width(&glyphs.more.to_string()), 1);

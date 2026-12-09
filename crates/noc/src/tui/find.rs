@@ -3,10 +3,11 @@
 //! among the files that the globs of the second let through, again as either changes, or the
 //! keys after Ctrl+s in the text switch whether case counts or take it as it is or as a regular
 //! expression, or in the globs whether case counts. The dialog lists each file it found, in the
-//! order of their paths, with the lines that match under it, the matches highlighted; with no text it lists the files. Its buttons go
-//! to the file in the panel, and view and edit it at the line, as in the results of mc's Find
-//! File. Its other mode, Files and dirs, finds files and directories whose names match the text
-//! with fd, and goes to them; `f f` and F9 → Search → Find files and dirs… open the dialog in it.
+//! order of their paths, with the lines that match under it, the matches highlighted; with no
+//! text it lists the files. Its buttons go to the file in the panel, and view and edit it at the
+//! line, as in the results of mc's Find File. Its other mode, Files and dirs, finds files and
+//! directories whose names match the text with fd, and goes to them; `f f` and F9 → Search →
+//! Find files and dirs… open the dialog in it.
 
 use std::ops::Range;
 use std::time::Duration;
@@ -827,8 +828,9 @@ impl FindWindow {
     /// picker, scrolled to the cursor, under the line that says where it searches, with a
     /// skeleton crossed by the shine of `spin` until the first come, or in place of those of the
     /// last search once the wait for the next shows; at their bottom what kept it from finding
-    /// all, in callouts; and how many they are on the line over the buttons, after the dots
-    /// while it searches on. Its title stays still: what it waits for answers its fields.
+    /// all, in callouts; and how many they are on the line over the buttons, after an icon, in
+    /// whose place the dots turn while it searches on. Its title stays still: what it waits for
+    /// answers its fields.
     pub(crate) fn render(&mut self, frame: &mut Frame<'_>, area: Rect, theme: &Theme, spin: &Spin) {
         let items = self.items();
         let colors = Colors::plain(theme);
@@ -841,19 +843,17 @@ impl FindWindow {
         let width = self.dialog.text_width(area);
         let cut = (Align::Left, cells::Cut::End);
         let count = self.count(veiled);
-        // Not veiled, rows of a search before the last show no dots: their wait is young. The
-        // blanks around a label on the frame, and the dots with a blank after them.
-        let lead = if dots.is_some() { 4 } else { 2 };
-        let room = width.saturating_sub(lead).min(cells::width(&count));
+        // The blanks around a label on the frame, and the icon with a blank after it.
+        let room = width.saturating_sub(4).min(cells::width(&count));
         let styles = (colors.title, theme.truncated_dialog);
         let mut count = cells::fitted(&count, room, cut, styles, theme.glyphs.marks);
-        if let Some(dots) = dots {
-            let lead = [
-                Span::styled(dots.to_string(), theme.busy_dialog),
-                Span::raw(" "),
-            ];
-            count.spans.splice(0..0, lead);
-        }
+        // The dots in place of the icon, as in the title of a panel, so that the count stays
+        // put. Not veiled, rows of a search before the last show no dots: their wait is young.
+        let icon = match dots {
+            Some(dots) => Span::styled(dots.to_string(), theme.busy_dialog),
+            None => Span::raw(theme.glyphs.found.to_string()),
+        };
+        count.spans.splice(0..0, [icon, Span::raw(" ")]);
         let skeleton = if veiled {
             // As many lines as the rows it stands for took.
             Some(u16::try_from(items.len()).unwrap_or(u16::MAX).max(1))
@@ -1796,12 +1796,12 @@ mod tests {
         window.finished(2, Err("rg: command not found".to_owned()));
         let screen = draw(&mut window, 60);
         assert!(screen.contains("Cannot search here: rg: command not found"));
-        assert!(screen.contains("╟─ 0 files ─"), "{screen}");
+        assert!(screen.contains("╟─ # 0 files ─"), "{screen}");
         window.restart(3, CancellationToken::new(), Duration::ZERO);
         window.finished(3, Ok(FindSummary::default()));
         let screen = draw(&mut window, 60);
         assert!(screen.contains("Nothing found"), "{screen}");
-        assert!(screen.contains("╟─ 0 files ─"), "{screen}");
+        assert!(screen.contains("╟─ # 0 files ─"), "{screen}");
     }
 
     #[test]
@@ -1827,7 +1827,7 @@ mod tests {
         window.finished(1, Ok(FindSummary::default()));
         let screen = draw(&mut window, 60);
         assert!(
-            over_buttons(&screen).contains("╟─ 2 lines in 2 files ─"),
+            over_buttons(&screen).contains("╟─ # 2 lines in 2 files ─"),
             "{screen}"
         );
         // A host lost after the first rows came: why shows in their place, and they go.
@@ -1837,7 +1837,7 @@ mod tests {
         let screen = draw(&mut window, 60);
         assert!(screen.contains("Cannot search here"), "{screen}");
         assert!(
-            over_buttons(&screen).contains("╟─ 0 lines in 0 files ─"),
+            over_buttons(&screen).contains("╟─ # 0 lines in 0 files ─"),
             "{screen}"
         );
         assert_eq!(press(&mut window, Action::View), FindEvent::Pending);
@@ -1852,7 +1852,7 @@ mod tests {
         window.found(1, vec![entry("src", true, &[])]);
         window.finished(1, Ok(FindSummary::default()));
         let screen = draw(&mut window, 60);
-        assert!(screen.contains("╟─ 1 file or directory ─"), "{screen}");
+        assert!(screen.contains("╟─ # 1 file or directory ─"), "{screen}");
         let hotkey = |window: &mut FindWindow, c| {
             window.handle(Typed::from(Resolved::Hotkey(c)), &mut Registers::default())
         };

@@ -229,6 +229,27 @@ pub(crate) struct FindWindow {
     cancel: CancellationToken,
     /// The wait for the end of the search, which turns the dots in front of the count.
     wait: Wait,
+    /// What the search `generation` looks for, so that a tab shown again keeps what it found
+    /// while the fields ask for the same.
+    searched: Option<FindQuery>,
+    /// What the other tab found, as it was left.
+    other: OtherTab,
+}
+
+/// What the tab that does not show found: the fields of [`FindWindow`] that the tab that shows
+/// has, and the picker, with its filter, its cursor, and its scrolling. Its search stopped as
+/// it was left.
+#[derive(Debug)]
+struct OtherTab {
+    generation: u64,
+    shown: u64,
+    rows: Vec<FileRow>,
+    current: Option<usize>,
+    state: State,
+    cursor: Option<(Vec<u8>, Option<usize>)>,
+    wait: Wait,
+    searched: Option<FindQuery>,
+    picker: Picker,
 }
 
 impl Drop for FindWindow {
@@ -256,11 +277,12 @@ impl FindWindow {
             (fl!("find-mode-text"), fl!("find-tool-text")),
         ];
         let chosen = find.choice();
+        let picker = || Picker::new(filter).on_rows().folded();
         let dialog = Dialog::fields(&title, &[], &[], buttons(chosen))
             .with_tabs(&modes, chosen)
             .with_field(&fl!("find-text"), "")
             .with_field(&fl!("find-files"), "")
-            .with_picker(Picker::new(filter).on_rows().folded())
+            .with_picker(picker())
             .large()
             .with_search(TEXT, text)
             .with_search(FILES, files_in(chosen, files));
@@ -281,6 +303,18 @@ impl FindWindow {
             decor,
             cancel: CancellationToken::new(),
             wait: Wait::default(),
+            searched: None,
+            other: OtherTab {
+                generation: 0,
+                shown: 0,
+                rows: Vec::new(),
+                current: None,
+                state: State::Searching,
+                cursor: None,
+                wait: Wait::default(),
+                searched: None,
+                picker: picker(),
+            },
         }
     }
 
@@ -339,6 +373,7 @@ impl FindWindow {
             self.wait = Wait::later(delay);
         }
         self.generation = generation;
+        self.searched = Some(self.query());
     }
 
     /// The wait for the end of the search, while it searches.
@@ -760,26 +795,61 @@ impl FindWindow {
         self.event(event, &before)
     }
 
-    /// The buttons of the mode chosen now, and the case of the globs: fd's, or ripgrep's as
-    /// it was.
-    fn follow_mode(&mut self, before: &Settings) {
+    /// The buttons of the mode chosen now, the case of the globs: fd's, or ripgrep's as it was,
+    /// and what its tab found; whether that still answers the fields, which then need no search.
+    fn follow_mode(&mut self, before: &Settings) -> bool {
         let mode = self.dialog.tab();
-        if mode != before.0 {
-            if before.0 == TEXT_MODE
-                && let Some(files) = self.dialog.search(FILES)
-            {
-                self.rg_files = files;
-            }
-            self.dialog.set_buttons(buttons(mode));
-            self.dialog.set_search(FILES, files_in(mode, self.rg_files));
+        if mode == before.0 {
+            return false;
         }
+        if before.0 == TEXT_MODE
+            && let Some(files) = self.dialog.search(FILES)
+        {
+            self.rg_files = files;
+        }
+        self.dialog.set_buttons(buttons(mode));
+        self.dialog.set_search(FILES, files_in(mode, self.rg_files));
+        self.swap_tabs()
+    }
+
+    /// Stops the search of the tab left and keeps what it found, and shows what the other found
+    /// as it was left, its filter taking the keys if the one left took them and matching as it
+    /// did. Whether that still answers the fields: its search ended, and asked for the same.
+    fn swap_tabs(&mut self) -> bool {
+        self.cancel.cancel();
+        let other = &mut self.other;
+        std::mem::swap(&mut self.generation, &mut other.generation);
+        std::mem::swap(&mut self.shown, &mut other.shown);
+        std::mem::swap(&mut self.rows, &mut other.rows);
+        std::mem::swap(&mut self.current, &mut other.current);
+        std::mem::swap(&mut self.state, &mut other.state);
+        std::mem::swap(&mut self.cursor, &mut other.cursor);
+        std::mem::swap(&mut self.wait, &mut other.wait);
+        std::mem::swap(&mut self.searched, &mut other.searched);
+        if let Some(picker) = self.dialog.picker_mut() {
+            std::mem::swap(picker, &mut other.picker);
+            let left = &other.picker;
+            picker.set_input(left.input());
+            if picker.mode() != left.mode() {
+                let to = match left.mode() {
+                    Mode::Insert => Action::QuickSearch,
+                    _ => Action::NormalMode,
+                };
+                picker.handle(Resolved::Action(to));
+            }
+        }
+        self.put_cursor();
+        !self.stale()
+            && matches!(self.state, State::Over(_))
+            && self.searched.as_ref() == Some(&self.query())
     }
 
     /// What `event` of the dialog does, its settings `before` it.
     fn event(&mut self, event: DialogEvent, before: &Settings) -> FindEvent {
-        self.follow_mode(before);
+        let kept = self.follow_mode(before);
         match event {
             // It has no items.
+            DialogEvent::Pending | DialogEvent::Opened(_) if kept => FindEvent::Pending,
             DialogEvent::Pending | DialogEvent::Opened(_) => self.changed(before),
             DialogEvent::Cancelled | DialogEvent::Pressed(Button::Cancel) => FindEvent::Closed,
             DialogEvent::Pressed(button) => self.press(button),
@@ -1950,8 +2020,8 @@ mod tests {
         assert!(draw(&mut window, 70).contains("View"));
         assert_eq!(
             press(&mut window, Action::PrevTab),
-            FindEvent::Search,
-            "round"
+            FindEvent::Pending,
+            "round, to what it found by name"
         );
         assert_matches!(window.query(), FindQuery::Names(_));
         // After a count, the tab of that number, as vim's `g t`; a number past them, none.
@@ -1987,6 +2057,67 @@ mod tests {
                 "{stops}"
             );
         }
+    }
+
+    #[test]
+    fn each_tab_keeps_what_it_found_while_the_fields_ask_for_the_same() {
+        let mut window = window();
+        let hotkey = |window: &mut FindWindow, c| {
+            window.handle(Typed::from(Resolved::Hotkey(c)), &mut Registers::default())
+        };
+        window.restart(1, CancellationToken::new(), Duration::ZERO);
+        window.found(1, hits());
+        window.finished(1, Ok(FindSummary::default()));
+        to_rows(&mut window);
+        press(&mut window, Action::QuickSearch);
+        // The filter of the other tab takes the keys too, as the one left took them.
+        assert_eq!(press(&mut window, Action::NextTab), FindEvent::Search);
+        assert_eq!(
+            (window.mode(), window.context()),
+            (Mode::Insert, Context::Find)
+        );
+        assert_eq!(press(&mut window, Action::PrevTab), FindEvent::Pending);
+        filtered(&mut window, "find");
+        press(&mut window, Action::NormalMode);
+        press(&mut window, Action::Down);
+        // By name, the first time, it searches, with its own rows and filter.
+        assert_eq!(hotkey(&mut window, '1'), FindEvent::Search);
+        assert_eq!(window.mode(), Mode::Normal, "on the rows, as the tab left");
+        let cancel = CancellationToken::new();
+        window.restart(2, cancel.clone(), Duration::ZERO);
+        window.found(2, vec![entry("src", true, &[])]);
+        assert_eq!(shown(&window), [("src".to_owned(), None)]);
+        // Back to the text: what it found, filtered, the cursor where it was, and no search;
+        // the search by name, which had not ended, stops.
+        assert_eq!(hotkey(&mut window, '2'), FindEvent::Pending);
+        assert!(cancel.is_cancelled());
+        let app = || "crates/noc/src/tui/app.rs".to_owned();
+        assert_eq!(shown(&window), [(app(), None), (app(), Some(3700))]);
+        assert_matches!(
+            press(&mut window, Action::View),
+            FindEvent::View {
+                line: Some(3700),
+                ..
+            }
+        );
+        // So it starts again by name, and once it ended, it stays.
+        assert_eq!(hotkey(&mut window, '1'), FindEvent::Search);
+        window.restart(3, CancellationToken::new(), Duration::ZERO);
+        window.found(3, vec![entry("src", true, &[])]);
+        window.finished(3, Ok(FindSummary::default()));
+        assert_eq!(hotkey(&mut window, '2'), FindEvent::Pending);
+        assert_eq!(hotkey(&mut window, '1'), FindEvent::Pending);
+        // The text changed since, the other tab searches again.
+        hotkey(&mut window, 't');
+        typed(&mut window, "x");
+        assert_eq!(hotkey(&mut window, '2'), FindEvent::Search);
+        // Left before its search found anything, a tab shows the rows of the one before, which
+        // answer other fields: it searches again.
+        window.restart(4, CancellationToken::new(), Duration::ZERO);
+        assert_eq!(hotkey(&mut window, '1'), FindEvent::Search);
+        window.restart(5, CancellationToken::new(), Duration::ZERO);
+        window.finished(5, Ok(FindSummary::default()));
+        assert_eq!(hotkey(&mut window, '2'), FindEvent::Search);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # 0156. Tabs in the title of a window
 
-- Status: Accepted
+- Status: Accepted; amended by [ADR 0157](0157-each-tab-of-the-search-of-a-tree-keeps-what-it-found.md): each tab of the search of a tree keeps what it found
 - Date: 2026-12-09
 - Amends: [ADR 0018](0018-mouse-support.md), [ADR 0029](0029-files-and-directories-with-fd.md), [ADR 0033](0033-letters-in-dialogs.md), [ADR 0057](0057-combo-boxes.md)
 

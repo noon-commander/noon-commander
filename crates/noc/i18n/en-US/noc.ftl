@@ -347,6 +347,26 @@ find-count-entries = { $files ->
         [one] { $dirs } dir
        *[other] { $dirs } dirs
     }
+# The counts above, while the filter of the rows (`/`) has text: how many of each it shows, of
+# all those found.
+find-count-filtered = { $lines_shown } of { $lines ->
+        [one] { $lines } line
+       *[other] { $lines } lines
+    } in { $files_shown } of { $files ->
+        [one] { $files } file
+       *[other] { $files } files
+    }
+find-count-files-filtered = { $files_shown } of { $files ->
+        [one] { $files } file
+       *[other] { $files } files
+    }
+find-count-entries-filtered = { $files_shown } of { $files ->
+        [one] { $files } file
+       *[other] { $files } files
+    } and { $dirs_shown } of { $dirs ->
+        [one] { $dirs } dir
+       *[other] { $dirs } dirs
+    }
 # On the line over the buttons in place of the count, while a skeleton stands for the rows:
 # before the first come, or over those of the search before.
 find-searching = Searching…
@@ -975,6 +995,7 @@ help-jump-open = Jump to a directory that zoxide ranks, in this panel
 help-jump-go = Open the directory in the active panel
 help-find-view = View the file, from the line
 help-find-edit = Edit the file, at the line
+help-find-filter = Filter what it found, in Insert mode: a line shows with its file
 help-new-tab = A new tab in this panel, on the same directory
 help-close-tab = Close this tab; the last one stays
 help-next-tab = The next tab in this panel
@@ -1120,7 +1141,7 @@ help-tip-lists = Lists
 help-tip-lists-open = The lists open in Insert mode, typing in the filter: Esc goes to the rows, in Normal mode, / types in the filter again, and Esc there closes the list.
 help-tip-lists-jump = In the zoxide window, what is typed filters its directories, or, in the plain search mode, is keywords, as z takes them in a shell.
 help-tip-search = Search modes
-help-tip-search-where = Quick search, the filters of the lists (the location menu, the tab menu, the zoxide window, the workspaces, the command history, and the key hints), the Text field of f /, the pattern of g +, and the search of this help (/) open in the default search mode of Configuration the first time, or in their own way if they have not that one; then each opens as it was last, until Noon Commander quits. The last glyph at the end of each field says which; Ctrl+s Ctrl+s in the field, or a click on the glyph, goes to the next for that field alone, and Ctrl+s p, f, r, or g to plain text, fzf, a regular expression, or a shell pattern, of those it has.
+help-tip-search-where = Quick search, the filters of the lists (the location menu, the tab menu, the zoxide window, the workspaces, the command history, and the key hints), the Text field of f / and its filter of what it found (/), the pattern of g +, and the search of this help (/) open in the default search mode of Configuration the first time, or in their own way if they have not that one; then each opens as it was last, until Noon Commander quits. The last glyph at the end of each field says which; Ctrl+s Ctrl+s in the field, or a click on the glyph, goes to the next for that field alone, and Ctrl+s p, f, r, or g to plain text, fzf, a regular expression, or a shell pattern, of those it has.
 help-tip-search-case = Every field starts with smart case: case counts only once what is typed has a capital letter. The glyph before the mode says whether case counts; Ctrl+s c, or a click on it, goes round smart case, case ignored, and case, and Ctrl+s a, i, or m goes to one. The Files field of f / tells case apart in each glob alike; by name, fd always does.
 help-tip-search-plain = Plain: the text anywhere.
 help-tip-search-fzf = fzf: the letters typed in order, not necessarily together, best match first. Words separated by spaces must all match; 'word matches as it is, ^word at the start, word$ at the end, and !word where it is not.

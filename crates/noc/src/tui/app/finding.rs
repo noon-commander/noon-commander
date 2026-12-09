@@ -102,6 +102,7 @@ impl App {
             (
                 self.search_opens(Slot::FindText),
                 self.search_opens(Slot::FindFiles),
+                self.search_opens(Slot::FindFilter),
             ),
             self.decor,
         ));

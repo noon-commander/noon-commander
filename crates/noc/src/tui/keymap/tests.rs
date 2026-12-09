@@ -340,6 +340,49 @@ fn g_f_views_as_f3_does_in_the_search_of_a_tree_off_its_fields() {
 }
 
 #[test]
+fn slash_types_in_the_filter_of_the_search_of_a_tree_wherever_the_focus_is() {
+    for place in [
+        (Mode::Normal, Context::Find),
+        (Mode::Normal, Context::FindInput),
+    ] {
+        assert_eq!(
+            typed(place, &["/"]),
+            actions(&[Action::QuickSearch]),
+            "{place:?}"
+        );
+    }
+    assert_eq!(
+        typed((Mode::Insert, Context::FindInput), &["/", "ctrl-o"]),
+        [
+            Typed::from(Resolved::Insert('/')),
+            Typed::from(Resolved::Action(Action::NormalOnce))
+        ],
+        "text in a field in Insert mode, where Ctrl+o / reaches it"
+    );
+    let filter = (Mode::Insert, Context::Find);
+    assert_eq!(typed(filter, &["/", "j", "e"]), inserts("/je"));
+    assert_eq!(
+        typed(
+            filter,
+            &[
+                "enter", "esc", "ctrl-c", "tab", "backtab", "f3", "f4", "ctrl-u", "down"
+            ]
+        ),
+        actions(&[
+            Action::Confirm,
+            Action::NormalMode,
+            Action::Cancel,
+            Action::NextField,
+            Action::PrevField,
+            Action::View,
+            Action::Edit,
+            Action::DeleteToStart,
+            Action::Down
+        ])
+    );
+}
+
+#[test]
 fn g_f_and_f3_view_the_ssh_config_of_a_host_in_the_location_menu() {
     let list = (Mode::Normal, Context::LocationMenu);
     let filter = (Mode::Insert, Context::LocationMenu);
@@ -758,6 +801,7 @@ fn the_keys_after_ctrl_s_switch_the_field_with_the_focus_and_nothing_elsewhere()
         (Mode::Normal, Context::DialogInput),
         (Mode::Insert, Context::FindInput),
         (Mode::Normal, Context::FindInput),
+        (Mode::Insert, Context::Find),
         (Mode::Insert, Context::Completion),
         (Mode::Insert, Context::CommandCompletion),
     ];

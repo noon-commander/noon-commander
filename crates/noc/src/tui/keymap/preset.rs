@@ -889,11 +889,15 @@ pub(super) const PRESET: Preset = &[
     // the file of the row at the line, as in the results of mc's Find File, wherever the focus
     // is; off the fields, g f and e view and edit it too, as in the panels. On the rows, Ctrl+u
     // and Ctrl+d move half a page, as in the lists. In the field of the text, Ctrl+s and the key
-    // after it switch how it matches (`search_input`).
+    // after it switch how it matches (`search_input`). `/` types in the filter of what it found,
+    // as in the lists and the help, wherever the focus is: in a field from Normal mode, or after
+    // Ctrl+o, as `/` is text in Insert mode; while the filter takes text, its keys fall back to
+    // the lists' and the text fields', and Tab leaves it, as in the window of checksums.
     (
         Mode::Normal,
         Context::Find,
         Bound::Keys(&[
+            (Action::QuickSearch, &["/"]),
             (Action::View, &["g f", "f3"]),
             (Action::Edit, &["e", "f4"]),
             (Action::HalfPageUp, &["ctrl-u"]),
@@ -901,9 +905,23 @@ pub(super) const PRESET: Preset = &[
         ]),
     ),
     (
+        Mode::Insert,
+        Context::Find,
+        Bound::Keys(&[
+            (Action::View, &["f3"]),
+            (Action::Edit, &["f4"]),
+            (Action::NextField, &["tab", "ctrl-i"]),
+            (Action::PrevField, &["backtab"]),
+        ]),
+    ),
+    (
         Mode::Normal,
         Context::FindInput,
-        Bound::Keys(&[(Action::View, &["f3"]), (Action::Edit, &["f4"])]),
+        Bound::Keys(&[
+            (Action::QuickSearch, &["/"]),
+            (Action::View, &["f3"]),
+            (Action::Edit, &["f4"]),
+        ]),
     ),
     (
         Mode::Insert,

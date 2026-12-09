@@ -88,6 +88,7 @@
 - [x] Search modes: plain, fzf, and regex in quick search and the filters of the lists, `ui.default_search_mode`, switched by Ctrl+s, each field keeping its way and case ([ADR 0030](adr/0030-search-modes.md), [ADR 0047](adr/0047-search-fields-remember-their-way-and-case.md))
 - [x] `f /` searches the files below for text with ripgrep, local or on the host, in a dialog with a field for the text and one for the files; `[search]` ([ADR 0027](adr/0027-search-of-a-whole-tree.md), [ADR 0028](adr/0028-programs-on-hosts-without-a-terminal.md))
 - [x] `f f` finds files and directories by name with fd, in the Files and dirs mode of `f /` ([ADR 0029](adr/0029-files-and-directories-with-fd.md))
+- [x] `/` in the search of a tree filters what it found without searching again, a line with its file, as the help's search ([ADR 0152](adr/0152-the-search-of-a-tree-filters-what-it-found.md))
 - [ ] Panelize what the search of a tree found, as mc and Far do, to act on it in a panel
 - [x] Workspaces: the tabs of both panels saved under a name (t W), restored from their window (t w), by name, which also saves, saves in place of one, renames, and deletes them; `workspaces.toml` ([ADR 0017](adr/0017-workspaces.md), [ADR 0070](adr/0070-workspaces-by-name-and-saved-in-place.md))
 - [ ] Favorites in the location menu: directories the user chooses, local or remote, as bookmarks in its Favorites group

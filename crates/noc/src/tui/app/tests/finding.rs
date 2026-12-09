@@ -318,6 +318,82 @@ fn f_f_opens_the_search_by_name_typing_in_its_text() {
 }
 
 #[test]
+#[expect(
+    clippy::single_range_in_vec_init,
+    reason = "matches are ranges; one is common"
+)]
+fn slash_filters_what_was_found_and_the_filter_opens_as_it_matched_last() {
+    let mut app = with_files(&["a1"]);
+    let effects = app.handle(action(Action::FindFile));
+    let generation = find_request(&effects).generation;
+    let line = |number, text: &str| Hit::Line {
+        number,
+        text: text.as_bytes().to_vec(),
+        matches: vec![3..6],
+    };
+    app.found(
+        generation,
+        findings(vec![
+            Hit::File(b"a.rs".to_vec()),
+            line(2, "fn one() {}"),
+            Hit::File(b"src/b.rs".to_vec()),
+            line(5, "fn two() {}"),
+        ]),
+    );
+    app.find_ended(generation, Ok(FindSummary::default()));
+    // Past the two fields, to the rows.
+    keys(&mut app, &["tab", "tab"]);
+    assert_eq!(app.place(), (Mode::Normal, Context::Find));
+    assert!(keys(&mut app, &["/", "t", "w"]).is_empty(), "no new search");
+    assert_eq!(app.place(), (Mode::Insert, Context::Find));
+    assert_eq!(app.key_place().search, Some(search::Kind::FOUND));
+    let screen = screen_of(&mut app, 24);
+    assert!(
+        screen.contains("Filter: tw") && screen.contains("src/b.rs") && !screen.contains("a.rs"),
+        "{screen}"
+    );
+    assert!(screen.contains("1 of 2 lines in 1 of 2 files"), "{screen}");
+    keys(&mut app, &["ctrl-s", "r"]);
+    // A paste in Normal mode types in the filter too.
+    keys(&mut app, &["esc"]);
+    assert_eq!(app.place(), (Mode::Normal, Context::Find));
+    app.paste("o");
+    assert_eq!(app.place(), (Mode::Insert, Context::Find));
+    assert!(screen_of(&mut app, 24).contains("Filter: two"));
+    let effects = keys(&mut app, &["enter"]);
+    assert_eq!(app.context(), Context::Panel);
+    let [Effect::List { request, .. }] = &effects[..] else {
+        panic!("expected a listing, got {effects:?}");
+    };
+    assert_eq!(request.location, local("/srv/src"));
+    assert_eq!(app.search_opens(Slot::FindFilter).way(), Way::Regex);
+}
+
+#[test]
+fn slash_opens_the_filter_from_a_field_in_normal_mode_or_after_ctrl_o() {
+    let mut app = with_files(&["a1"]);
+    keys(&mut app, &["f", "/"]);
+    assert_eq!(app.place(), (Mode::Insert, Context::FindInput));
+    assert!(
+        keys(&mut app, &["ctrl-o", "/"]).is_empty(),
+        "no new search: no text was typed"
+    );
+    assert_eq!(app.place(), (Mode::Insert, Context::Find));
+    keys(&mut app, &["x", "esc"]);
+    assert_eq!(app.place(), (Mode::Normal, Context::Find));
+    // Alt+t goes back to the text, in Insert mode; after Esc, `/` opens the filter again.
+    keys(&mut app, &["alt-t", "esc"]);
+    assert_eq!(app.place(), (Mode::Normal, Context::FindInput));
+    keys(&mut app, &["/"]);
+    assert_eq!(app.place(), (Mode::Insert, Context::Find));
+    assert!(screen_of(&mut app, 24).contains("Filter: x"));
+    // The text field took no `/`, and goes back to Insert mode as Ctrl+o leaves it.
+    keys(&mut app, &["alt-t"]);
+    let effects = keys(&mut app, &["a"]);
+    assert_eq!(find_request(&effects).query.lines().pattern, "a");
+}
+
+#[test]
 fn the_wheel_scrolls_the_rows_of_the_search_wherever_the_focus_is() {
     let mut app = with_files(&["a1"]);
     let effects = app.handle(action(Action::FindFile));

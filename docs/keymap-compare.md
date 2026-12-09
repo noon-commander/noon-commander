@@ -610,7 +610,7 @@ A text field for a path, in Go to directory, F5, F6, and F7, in Insert mode; it 
 
 ## Fields that search (`search_input`, Insert and Normal mode)
 
-A field that searches, while it has the focus: quick search, the filter of a list while it takes text, in Insert mode, a field of a dialog that searches, the text and the globs of the search of a tree and the pattern of g + and g -, in either mode, and the list of completions while it shows, by the start of the names or as fzf does
+A field that searches, while it has the focus: quick search, the filter of a list, or of what the search of a tree found, while it takes text, in Insert mode, a field of a dialog that searches, the text and the globs of the search of a tree and the pattern of g + and g -, in either mode, and the list of completions while it shows, by the start of the names or as fzf does
 ([ADR 0045](adr/0045-ctrl-s-switches-the-field-typed-in.md),
 [ADR 0046](adr/0046-case-and-the-keys-of-search-fields.md),
 [ADR 0047](adr/0047-search-fields-remember-their-way-and-case.md),
@@ -755,7 +755,7 @@ The keys that the windows listing items to choose from share, in Normal mode, af
 
 ## Lists (`list`, Insert mode)
 
-The filter takes text, in Insert mode, as every list opens and after `/`: characters are text, and the windows fall back to `list`, then to `input`, whose keys edit the filter, then to `global`. So does the search of the help, after `/` there, where Up and Down mark the line found before and the next, and Enter goes to it ([ADR 0130](adr/0130-the-help-searches-in-a-filter-over-it.md)). Home and End go to the start and the end of the filter here, and to the first and the last item in Normal mode. Ctrl+r types the text of a register, as in a text field. The filter searches, so `search_input` goes before them: Ctrl+s and a letter, or a click on a glyph at the end of the filter, which brings the keys back to it from the rows. Esc goes back to the rows with the filter kept, and Ctrl+c closes the window. mc, Far, and yazi have no modes in their lists: their keys are under Normal mode.
+The filter takes text, in Insert mode, as every list opens and after `/`: characters are text, and the windows fall back to `list`, then to `input`, whose keys edit the filter, then to `global`. So does the search of the help, after `/` there, where Up and Down mark the line found before and the next, and Enter goes to it ([ADR 0130](adr/0130-the-help-searches-in-a-filter-over-it.md)), and so do the filters of the windows of checksums and of the search of a tree, after `/` there. Home and End go to the start and the end of the filter here, and to the first and the last item in Normal mode. Ctrl+r types the text of a register, as in a text field. The filter searches, so `search_input` goes before them: Ctrl+s and a letter, or a click on a glyph at the end of the filter, which brings the keys back to it from the rows. Esc goes back to the rows with the filter kept, and Ctrl+c closes the window. mc, Far, and yazi have no modes in their lists: their keys are under Normal mode.
 
 | Description | Action | Status | noc | mc | far | yazi | ranger |
 | ----------- | ------ | :----: | --- | -- | --- | ---- | ------ |
@@ -945,22 +945,35 @@ As it opens, and after `/`, its filter takes text. It falls back to `list`, then
 
 ## Search of a whole tree (`find`, Normal mode)
 
-f / in a panel, or F9 → Search → Find text…: ripgrep searches the files under the panel's directory, local or on a host, for the text of the first field, among those the globs of the second let through, again as either changes, or either switches how it matches or whether case counts; with no text it lists the files. It is a dialog: two fields, the rows, and the buttons Go to, View, Edit, and Cancel, as in the results of mc's Find File, which, as Far's Find file, asks for a mask and a text in a dialog first. Its other mode, Files and dirs, in the combo box Mode above the fields, finds files and directories by name with fd, and Go to goes into a directory; f f, or F9 → Search → Find files and dirs…, opens the dialog in it. Its focus on the rows or a button, it falls back to `dialog`, whose motions move the cursor of the rows while they have the focus, and Tab leaves them; Enter and Space on a row go to it. F3 and F4 work wherever the focus is, but in the open list of the modes (`combo_box`); g f and e view and edit too where the focus is not on a field, as in the panels. In the field of the text, Ctrl+s and a letter take it as it is or as a regular expression and switch its case (`search_input`); in the field of the globs, shell patterns, they switch their case, which by name, where fd tells case apart in them, they cannot. Each field opens as it was last, at first in `ui.default_search_mode` (fzf is regex there) and smart case, and the glyphs at the end of the field say which; elsewhere they do nothing. Alt and the letters of the dialog act on its elements, as in every dialog. yazi's s and S find with fd and rg, and show the result as a directory of its own.
+f / in a panel, or F9 → Search → Find text…: ripgrep searches the files under the panel's directory, local or on a host, for the text of the first field, among those the globs of the second let through, again as either changes, or either switches how it matches or whether case counts; with no text it lists the files. It is a dialog: two fields, the rows, and the buttons Go to, View, Edit, and Cancel, as in the results of mc's Find File, which, as Far's Find file, asks for a mask and a text in a dialog first. Its other mode, Files and dirs, in the combo box Mode above the fields, finds files and directories by name with fd, and Go to goes into a directory; f f, or F9 → Search → Find files and dirs…, opens the dialog in it. Its focus on the rows or a button, it falls back to `dialog`, whose motions move the cursor of the rows while they have the focus, and Tab leaves them; Enter and Space on a row go to it. F3 and F4 work wherever the focus is, but in the open list of the modes (`combo_box`); g f and e view and edit too where the focus is not on a field, as in the panels. In the field of the text, Ctrl+s and a letter take it as it is or as a regular expression and switch its case (`search_input`); in the field of the globs, shell patterns, they switch their case, which by name, where fd tells case apart in them, they cannot. Each field opens as it was last, at first in `ui.default_search_mode` (fzf is regex there) and smart case, and the glyphs at the end of the field say which; elsewhere they do nothing. Alt and the letters of the dialog act on its elements, as in every dialog. Wherever the focus is, but in the open list of the modes, `/` types in a filter over the rows, as in the lists and the help; in a field, from Normal mode, or after Ctrl+o in Insert mode, where `/` is text (`find_input`). The filter narrows what was found without searching again, as the help's search narrows the help: a line shows with its file, and a file whose path matches with all its lines ([ADR 0152](adr/0152-the-search-of-a-tree-filters-what-it-found.md)). It shows while it has the keys or text, and keeps its text for the next search; the count over the buttons then says how many of all it shows, `1 of 3 lines in 1 of 2 files`. It matches as it is or as a regular expression, as the help's search, with smart case, and opens as it was last. yazi's s and S find with fd and rg, and show the result as a directory of its own.
 
 | Description | Action | Status | noc | mc | far | yazi | ranger |
 | ----------- | ------ | :----: | --- | -- | --- | ---- | ------ |
+| Filter what was found, in Insert mode: a line shows with its file | `quick_search` | ⏳ | / | — | — | — | — |
 | View the file, from the line | `view` | ⏳ | g f<br>F3 | F3 | F3 | — | — |
 | Edit the file, at the line | `edit` | ⏳ | e<br>F4 | F4 | F4 | — | — |
 | Half a page up | `half_page_up` | ⏳ | Ctrl+u | — | — | — | — |
 | Half a page down | `half_page_down` | ⏳ | Ctrl+d | — | — | — | — |
 | The files found in a panel | — | ⏳ | — | Panelize | Panel (F2) | — | — |
 
-## Search of a whole tree (`find_input`, Insert and Normal mode)
+## Search of a whole tree (`find`, Insert mode)
 
-A field of the dialog, which opens typing in its text. It falls back as the text fields of dialogs do: to `dialog_input`, then to `input`, then to `dialog`, then to `global`. In the field of the text, `search_input` goes before it.
+While the filter of the rows takes text. It falls back to `list`, then to `input`, then to `global`: characters and the keys of text fields edit the filter, Up and Down move the cursor of the rows, Enter goes to the row under it, as Go to does, Esc goes back to the rows, with the filter kept while it has text, and Ctrl+c closes the dialog. F3 and F4 still view and edit the file of the row, and Tab and Shift+Tab leave the filter, as in the window of checksums. `search_input` goes before it: Ctrl+s and a letter take the filter as it is or as a regular expression and switch its case.
 
 | Description | Action | Status | noc | mc | far | yazi | ranger |
 | ----------- | ------ | :----: | --- | -- | --- | ---- | ------ |
+| View the file, from the line | `view` | ⏳ | F3 | F3 | F3 | — | — |
+| Edit the file, at the line | `edit` | ⏳ | F4 | F4 | F4 | — | — |
+| Leave the filter for the buttons | `next_field` | ⏳ | Tab<br>Ctrl+i | — | — | — | — |
+| Leave the filter for the field of the files | `prev_field` | ⏳ | Shift+Tab | — | — | — | — |
+
+## Search of a whole tree (`find_input`, Insert and Normal mode)
+
+A field of the dialog, which opens typing in its text. It falls back as the text fields of dialogs do: to `dialog_input`, then to `input`, then to `dialog`, then to `global`. In the field of the text, `search_input` goes before it. `/` is text in Insert mode, and in Normal mode types in the filter of the rows, as off the fields; Ctrl+o / reaches it from Insert mode, as Ctrl+o runs one command of Normal mode.
+
+| Description | Action | Status | noc | mc | far | yazi | ranger |
+| ----------- | ------ | :----: | --- | -- | --- | ---- | ------ |
+| Filter what was found, in Normal mode: a line shows with its file | `quick_search` | ⏳ | / | — | — | — | — |
 | View the file, from the line | `view` | ⏳ | F3 | F3 | F3 | — | — |
 | Edit the file, at the line | `edit` | ⏳ | F4 | F4 | F4 | — | — |
 

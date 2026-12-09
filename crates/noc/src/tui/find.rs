@@ -7,7 +7,9 @@
 //! text it lists the files. Its buttons go to the file in the panel, and view and edit it at the
 //! line, as in the results of mc's Find File. Its other mode, Files and dirs, finds files and
 //! directories whose names match the text with fd, and goes to them; `f f` and F9 → Search →
-//! Find files and dirs… open the dialog in it.
+//! Find files and dirs… open the dialog in it. `/` filters what it found, as the help's search
+//! filters the help: a line shows with its file, and a file whose path matches with all its
+//! lines.
 
 use std::ops::Range;
 use std::time::Duration;
@@ -143,6 +145,13 @@ struct LineRow {
     parts: Vec<(String, bool)>,
 }
 
+impl LineRow {
+    /// Its text whole, as it shows.
+    fn text(&self) -> String {
+        self.parts.iter().map(|(part, _)| part.as_str()).collect()
+    }
+}
+
 /// A file found, with the lines of it that matched; or a file or a directory found by name.
 #[derive(Debug)]
 struct FileRow {
@@ -154,6 +163,13 @@ struct FileRow {
     /// Found by name: whether it is a directory, its icon or its marker, and its path in parts
     /// that match or not.
     entry: Option<EntryRow>,
+}
+
+impl FileRow {
+    /// Whether it is a directory found by name.
+    fn dir(&self) -> bool {
+        self.entry.as_ref().is_some_and(|entry| entry.dir)
+    }
 }
 
 /// A file or a directory that fd found.
@@ -227,14 +243,14 @@ impl Drop for FindWindow {
 impl FindWindow {
     /// The dialog of the search in `root`, shown as `shown_root`, in `find` mode, typing in its
     /// text, which takes as many results as `[search]` says, in all and in a file; hidden files
-    /// too if `hidden`. The text and the globs match as `text` and `files` say, as they were
-    /// last; fd tells case apart in the globs.
+    /// too if `hidden`. The text, the globs, and the filter of what it found match as `text`,
+    /// `files`, and `filter` say, as they were last; fd tells case apart in the globs.
     pub(crate) fn new(
         (root, shown_root): (Location, String),
         find: FindMode,
         (max_results, max_per_file): (usize, usize),
         hidden: bool,
-        (text, files): (Input, Input),
+        (text, files, filter): (Input, Input, Input),
         decor: Decor,
     ) -> Self {
         let title = fl!("find-title");
@@ -244,7 +260,7 @@ impl FindWindow {
             .with_combo_box(&fl!("find-mode"), &modes, chosen)
             .with_field(&fl!("find-text"), "")
             .with_field(&fl!("find-files"), "")
-            .with_picker(Picker::without_filter())
+            .with_picker(Picker::new(filter).on_rows().folded())
             .large()
             .with_search(TEXT, text)
             .with_search(FILES, files_in(chosen, files));
@@ -463,7 +479,13 @@ impl FindWindow {
         }
     }
 
-    /// The kind of the field with the focus, if it searches: the text's.
+    /// How the filter of what it found matches, and whether case counts.
+    pub(crate) fn filter_input(&self) -> Option<Input> {
+        self.dialog.picker().map(Picker::input)
+    }
+
+    /// The kind of the field with the focus, if it searches: the text's, the globs', or the
+    /// filter's while it takes the keys.
     pub(crate) fn search_focused(&self) -> Option<Kind> {
         self.dialog.search_focused()
     }
@@ -537,7 +559,7 @@ impl FindWindow {
         }
     }
 
-    /// Every row, in the order they show.
+    /// Every row, in their order.
     fn items(&self) -> Vec<Item> {
         let mut items = Vec::new();
         for (file, row) in self.rows.iter().enumerate() {
@@ -545,6 +567,48 @@ impl FindWindow {
             items.extend((0..row.lines.len()).map(|line| (file, Some(line))));
         }
         items
+    }
+
+    /// The rows the filter shows, in their order.
+    fn shown_items(&self) -> Vec<Item> {
+        let items = self.items();
+        match self.dialog.picker() {
+            Some(picker) => picker.shown(items),
+            None => items,
+        }
+    }
+
+    /// What the filter of the rows has, and how it matches.
+    fn filter(&self) -> Option<(String, Input)> {
+        let picker = self.dialog.picker()?;
+        Some((picker.text().to_owned(), picker.input()))
+    }
+
+    /// What the filter finds each of `items` by while it has text, so that it keeps a line with
+    /// its file, and a file whose path matches with all its lines, as the help keeps what is
+    /// under a title: a file by its path and its lines, a line by its text and the path of its
+    /// file. Nothing while it has no text, which shows every row.
+    // shortcut: built again for each batch of what the search finds while the filter has text,
+    // and as it gets its first character; keep them with the rows if that grows slow.
+    fn texts(&self, items: &[Item]) -> Vec<Vec<String>> {
+        if (self.dialog.picker()).is_none_or(|picker| picker.text().is_empty()) {
+            return vec![Vec::new(); items.len()];
+        }
+        let paths: Vec<String> = (self.rows.iter())
+            .map(|row| cells::sanitize(&row.path))
+            .collect();
+        (items.iter())
+            .map(|&(file, line)| {
+                let row = &self.rows[file];
+                let path = paths[file].clone();
+                match line {
+                    Some(line) => vec![path, row.lines[line].text()],
+                    None => std::iter::once(path)
+                        .chain(row.lines.iter().map(LineRow::text))
+                        .collect(),
+                }
+            })
+            .collect()
     }
 
     /// The index of the row under the cursor among `items`.
@@ -567,12 +631,18 @@ impl FindWindow {
         self.dialog.picker().map_or(0, Picker::cursor)
     }
 
-    /// Gives the picker of the dialog its rows, with the cursor on the row it was on.
+    /// Gives the picker of the dialog its rows, which its filter matches, with the cursor on the
+    /// row it was on, or on the first it shows if it hides that one.
     fn put_cursor(&mut self) {
         let items = self.items();
-        let cursor = self.cursor_in(&items);
+        let texts = self.texts(&items);
+        let Some(picker) = self.dialog.picker_mut() else {
+            return;
+        };
+        picker.set_rows(texts);
+        let shown = picker.shown(items);
+        let cursor = self.cursor_in(&shown);
         if let Some(picker) = self.dialog.picker_mut() {
-            picker.set_rows(vec![Vec::new(); items.len()]);
             picker.set_cursor(cursor);
         }
     }
@@ -583,10 +653,28 @@ impl FindWindow {
         if index == before {
             return;
         }
-        let items = self.items();
-        self.cursor = items
+        let shown = self.shown_items();
+        self.cursor = shown
             .get(index)
             .map(|&(file, line)| (self.rows[file].path.clone(), line));
+    }
+
+    /// After a key or a press: if the filter changed from `filter`, the rows it shows now, with
+    /// the cursor on the first, as in the lists; else the row that the cursor of the rows is
+    /// on, if it moved from `before`. The picker matched them already, but with no texts if the
+    /// filter had none.
+    fn follow(&mut self, filter: Option<&(String, Input)>, before: usize) {
+        let now = self.filter();
+        if now.as_ref() == filter {
+            self.take_cursor(before);
+            return;
+        }
+        self.cursor = None;
+        let empty =
+            |filter: Option<&(String, Input)>| filter.is_none_or(|(text, _)| text.is_empty());
+        if empty(now.as_ref()) != empty(filter) {
+            self.put_cursor();
+        }
     }
 
     /// The file and line of the row under the cursor, unless the rows are stale.
@@ -594,8 +682,8 @@ impl FindWindow {
         if self.stale() {
             return None;
         }
-        let items = self.items();
-        let &(file, line) = items.get(self.rows_cursor())?;
+        let shown = self.shown_items();
+        let &(file, line) = shown.get(self.rows_cursor())?;
         let row = &self.rows[file];
         let line = match line {
             Some(line) => Some(row.lines[line].number),
@@ -624,7 +712,7 @@ impl FindWindow {
             return FindEvent::Pending;
         };
         let (location, name) = self.place(&row.path);
-        let dir = row.entry.as_ref().is_some_and(|entry| entry.dir);
+        let dir = row.dir();
         match button {
             Button::GoTo if dir => FindEvent::Open {
                 location: child(&location, &name),
@@ -646,18 +734,15 @@ impl FindWindow {
     }
 
     /// Puts the cursor on the file found `count` files after the one of the row under it, or
-    /// before it, passing over directories found by name, and views it from its first line that
-    /// matched, as F3 on its row does: `] f` and `[ f` in the viewer. No further than the last
-    /// file or the first; `None` from there.
+    /// before it, of those the filter shows, passing over directories found by name, and views
+    /// it from its first line that matched, as F3 on its row does: `] f` and `[ f` in the
+    /// viewer. No further than the last file or the first; `None` from there.
     pub(crate) fn step_file(&mut self, forward: bool, count: usize) -> Option<FindEvent> {
-        let items = self.items();
-        let &(file, _) = items.get(self.rows_cursor())?;
-        let files = self
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| !row.entry.as_ref().is_some_and(|entry| entry.dir))
-            .map(|(index, _)| index);
+        let shown = self.shown_items();
+        let &(file, _) = shown.get(self.rows_cursor())?;
+        let files = (shown.iter())
+            .filter(|&&(index, line)| line.is_none() && !self.rows[index].dir())
+            .map(|&(index, _)| index);
         let to = if forward {
             files.filter(|&index| index > file).take(count).last()
         } else {
@@ -672,16 +757,17 @@ impl FindWindow {
     /// Takes a key as a dialog does: the fields edit, Tab and the motions move the focus, and
     /// over the rows they move their cursor; Enter presses Go to, the default, and Alt and a
     /// letter act on what has it. F3 and F4 view and edit the file of the row; in the field of
-    /// the text, the keys after Ctrl+s switch how it matches and whether case counts.
+    /// the text, the keys after Ctrl+s switch how it matches and whether case counts. `/` types
+    /// in the filter of the rows, from a field in Normal mode too, whose Enter presses Go to.
     pub(crate) fn handle(&mut self, typed: Typed, registers: &mut Registers) -> FindEvent {
         let before = self.settings();
-        let cursor = self.rows_cursor();
+        let (filter, cursor) = (self.filter(), self.rows_cursor());
         let event = match typed.resolved {
             Resolved::Action(Action::View) => return self.press(Button::View),
             Resolved::Action(Action::Edit) => return self.press(Button::Edit),
             _ => self.dialog.handle_typed(typed, registers),
         };
-        self.take_cursor(cursor);
+        self.follow(filter.as_ref(), cursor);
         self.event(event, &before)
     }
 
@@ -737,9 +823,9 @@ impl FindWindow {
     /// Takes a press of the mouse, as a dialog does: a double click on a row goes to its file.
     pub(crate) fn pointer(&mut self, pointer: Pointer) -> FindEvent {
         let before = self.settings();
-        let cursor = self.rows_cursor();
+        let (filter, cursor) = (self.filter(), self.rows_cursor());
         let event = self.dialog.pointer(pointer);
-        self.take_cursor(cursor);
+        self.follow(filter.as_ref(), cursor);
         self.event(event, &before)
     }
 
@@ -787,28 +873,65 @@ impl FindWindow {
     }
 
     /// How many the rows show, as they come: lines in files, files, or files and directories by
-    /// name; zero, in the words of the fields, without rows.
-    fn count(&self) -> String {
+    /// name; zero, in the words of the fields, without rows. While the filter has text, how many
+    /// of each it shows, `shown`, of all.
+    fn count(&self, shown: &[Item]) -> String {
         let rows = &self.rows;
-        let lines: usize = rows.iter().map(|row| row.lines.len()).sum();
+        let tally = |items: &[Item]| -> (usize, usize, usize) {
+            let (mut lines, mut files, mut dirs) = (0, 0, 0);
+            for &(file, line) in items {
+                match line {
+                    Some(_) => lines += 1,
+                    None if rows[file].dir() => dirs += 1,
+                    None => files += 1,
+                }
+            }
+            (lines, files, dirs)
+        };
+        let (lines, files, dirs) = tally(&self.items());
         // Without rows, the fields say what it counts.
-        let (names, files) = match rows.first() {
+        let (names, no_lines) = match rows.first() {
             Some(first) => (first.entry.is_some(), lines == 0),
             None => (
                 self.dialog.chosen(MODE) == NAMES_MODE,
                 self.dialog.text_of(TEXT).is_empty(),
             ),
         };
+        // Without rows, nothing is filtered: "0 of 0" would say no more than 0.
+        let filtered = !rows.is_empty()
+            && (self.dialog.picker()).is_some_and(|picker| !picker.text().is_empty());
+        if !filtered {
+            return if names {
+                fl!("find-count-entries", files = files, dirs = dirs)
+            } else if no_lines {
+                fl!("find-count-files", files = files)
+            } else {
+                fl!("find-count", lines = lines, files = files)
+            };
+        }
+        let (lines_shown, files_shown, dirs_shown) = tally(shown);
         if names {
-            let dirs = (rows.iter())
-                .filter(|row| row.entry.as_ref().is_some_and(|entry| entry.dir))
-                .count();
-            let files = rows.len() - dirs;
-            fl!("find-count-entries", files = files, dirs = dirs)
-        } else if files {
-            fl!("find-count-files", files = rows.len())
+            fl!(
+                "find-count-entries-filtered",
+                files_shown = files_shown,
+                files = files,
+                dirs_shown = dirs_shown,
+                dirs = dirs
+            )
+        } else if no_lines {
+            fl!(
+                "find-count-files-filtered",
+                files_shown = files_shown,
+                files = files
+            )
         } else {
-            fl!("find-count", lines = lines, files = rows.len())
+            fl!(
+                "find-count-filtered",
+                lines_shown = lines_shown,
+                lines = lines,
+                files_shown = files_shown,
+                files = files
+            )
         }
     }
 
@@ -827,15 +950,16 @@ impl FindWindow {
         Line::from(spans).style(colors.title)
     }
 
-    /// Draws the dialog centered over `area`, the panels, as tall as they are: the rows in its
-    /// picker, scrolled to the cursor, under the line that says where it searches, with a
-    /// skeleton crossed by the shine of `spin` until the first come, or in place of those of the
-    /// last search once the wait for the next shows; at their bottom what kept it from finding
-    /// all, in callouts; and how many they are on the line over the buttons, or that it searches
-    /// while the skeleton stands for them, after an icon, in whose place the dots turn while it
-    /// searches on. Its title stays still: what it waits for answers its fields.
+    /// Draws the dialog centered over `area`, the panels, as tall as they are: the rows that its
+    /// filter shows in its picker, scrolled to the cursor, under the filter while it shows and
+    /// the line that says where it searches, with a skeleton crossed by the shine of `spin` until
+    /// the first come, or in place of those of the last search once the wait for the next shows;
+    /// at their bottom what kept it from finding all, in callouts; and how many they are on the
+    /// line over the buttons, or that it searches while the skeleton stands for them, after an
+    /// icon, in whose place the dots turn while it searches on. Its title stays still: what it
+    /// waits for answers its fields.
     pub(crate) fn render(&mut self, frame: &mut Frame<'_>, area: Rect, theme: &Theme, spin: &Spin) {
-        let items = self.items();
+        let shown = self.shown_items();
         let colors = Colors::plain(theme);
         let outdated = self.stale();
         // The field, not `wait()`, which would hold all of `self` while the dialog draws.
@@ -847,14 +971,14 @@ impl FindWindow {
         let cut = (Align::Left, cells::Cut::End);
         let skeleton = if veiled {
             // As many lines as the rows it stands for took.
-            Some(u16::try_from(items.len()).unwrap_or(u16::MAX).max(1))
+            Some(u16::try_from(shown.len()).unwrap_or(u16::MAX).max(1))
         } else {
             (self.rows.is_empty() && self.state == State::Searching).then_some(1)
         };
         // Zero would say it found nothing before it knows.
         let count = match skeleton {
             Some(_) => fl!("find-searching"),
-            None => self.count(),
+            None => self.count(&shown),
         };
         // The blanks around a label on the frame, and the icon with a blank after it.
         let room = width.saturating_sub(4).min(cells::width(&count));
@@ -874,7 +998,7 @@ impl FindWindow {
             right_bar: self.dialog.chosen(MODE) == TEXT_MODE
                 && !self.dialog.text_of(TEXT).is_empty(),
         });
-        let lines: Vec<MenuLine> = (0..items.len()).map(MenuLine::Row).collect();
+        let lines: Vec<MenuLine> = (0..shown.len()).map(MenuLine::Row).collect();
         let body = Body {
             lines: &lines,
             message: self.message(),
@@ -887,17 +1011,17 @@ impl FindWindow {
         };
         let (rows, max_per_file) = (&self.rows, self.max_per_file);
         self.dialog
-            .render_picker(frame, area, theme, body, &mut |shown| {
-                let Some(&(file, number)) = items.get(shown.index) else {
+            .render_picker(frame, area, theme, body, &mut |drawn| {
+                let Some(&(file, number)) = shown.get(drawn.index) else {
                     return Line::default();
                 };
-                let style = if shown.selected {
+                let style = if drawn.selected {
                     colors.focused_style()
                 } else {
                     colors.body_styles().0
                 };
                 let row = &rows[file];
-                let width = shown.width;
+                let width = drawn.width;
                 let spans = match (number, &row.entry) {
                     (None, Some(entry)) => entry_spans(entry, width, style, theme),
                     (None, None) => file_spans(row, (width, max_per_file), style, theme),
@@ -1111,11 +1235,13 @@ mod tests {
     use crate::tui::mouse::Press;
     use crate::tui::spinner;
 
-    /// The text and the globs as they open the first time, the text in `mode`.
-    fn opens(mode: SearchMode) -> (Input, Input) {
+    /// The text, the globs, and the filter as they open the first time, the text and the
+    /// filter in `mode`.
+    fn opens(mode: SearchMode) -> (Input, Input, Input) {
         (
             Input::new(Kind::TREE, mode),
             Input::new(Kind::FILES, Way::Glob),
+            Input::new(Kind::FOUND, mode),
         )
     }
 
@@ -1461,6 +1587,186 @@ mod tests {
             press(&mut window, Action::Right);
         }
         assert_eq!(press(&mut window, Action::Confirm), FindEvent::Closed);
+    }
+
+    /// Types `text` in the filter of the rows, which searches nothing again.
+    fn filtered(window: &mut FindWindow, text: &str) {
+        for c in text.chars() {
+            let typed = Typed::from(Resolved::Insert(c));
+            let event = window.handle(typed, &mut Registers::default());
+            assert_eq!(event, FindEvent::Pending);
+        }
+    }
+
+    /// The rows the filter shows: the path of each, and the number of its line.
+    fn shown(window: &FindWindow) -> Vec<(String, Option<u64>)> {
+        (window.shown_items().into_iter())
+            .map(|(file, line)| {
+                let row = &window.rows[file];
+                let path = String::from_utf8_lossy(&row.path).into_owned();
+                (path, line.map(|line| row.lines[line].number))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn slash_filters_what_it_found_keeping_a_line_with_its_file_as_the_help_does() {
+        let mut window = window();
+        window.restart(1, CancellationToken::new(), Duration::ZERO);
+        window.found(1, hits());
+        window.finished(1, Ok(FindSummary::default()));
+        assert!(!draw(&mut window, 70).contains("Filter:"), "folded");
+        to_rows(&mut window);
+        assert_eq!(press(&mut window, Action::QuickSearch), FindEvent::Pending);
+        assert_eq!(
+            (window.mode(), window.context()),
+            (Mode::Insert, Context::Find)
+        );
+        assert_eq!(window.search_focused(), Some(Kind::FOUND));
+        filtered(&mut window, "find");
+        let app = || "crates/noc/src/tui/app.rs".to_owned();
+        assert_eq!(shown(&window), [(app(), None), (app(), Some(3700))]);
+        let screen = draw(&mut window, 70);
+        assert!(screen.contains("Filter: find"), "{screen}");
+        assert!(screen.contains("─ / ~/src/noc ─"), "under it: {screen}");
+        assert!(
+            screen.contains("# 1 of 3 lines in 1 of 2 files ─"),
+            "{screen}"
+        );
+        // A path that matches keeps every line of its file; the cursor goes to the first row.
+        press(&mut window, Action::DeleteToStart);
+        filtered(&mut window, "toml");
+        let cargo = || "Cargo.toml".to_owned();
+        assert_eq!(shown(&window), [(cargo(), None), (cargo(), Some(4))]);
+        press(&mut window, Action::Down);
+        let root = || Location::Local("/src/noc".into());
+        assert_eq!(
+            press(&mut window, Action::View),
+            FindEvent::View {
+                location: root(),
+                name: b"Cargo.toml".to_vec(),
+                line: Some(4)
+            }
+        );
+        assert_eq!(
+            press(&mut window, Action::Confirm),
+            FindEvent::Go {
+                location: root(),
+                name: b"Cargo.toml".to_vec()
+            },
+            "Enter in the filter goes to the row"
+        );
+        // Esc keeps the filter while it has text; with none, it folds.
+        press(&mut window, Action::NormalMode);
+        assert_eq!(window.mode(), Mode::Normal);
+        assert!(draw(&mut window, 70).contains("Filter: toml"));
+        press(&mut window, Action::QuickSearch);
+        filtered(&mut window, "zz");
+        assert!(draw(&mut window, 70).contains("Nothing matches"));
+        press(&mut window, Action::DeleteToStart);
+        assert_eq!(shown(&window).len(), 5);
+        press(&mut window, Action::NormalMode);
+        let screen = draw(&mut window, 70);
+        assert!(
+            !screen.contains("Filter:") && screen.contains("# 3 lines in 2 files ─"),
+            "{screen}"
+        );
+    }
+
+    #[test]
+    fn what_comes_later_is_filtered_too_and_bracket_f_goes_through_the_files_shown() {
+        let mut window = window();
+        window.restart(1, CancellationToken::new(), Duration::ZERO);
+        window.found(1, hits());
+        to_rows(&mut window);
+        press(&mut window, Action::QuickSearch);
+        filtered(&mut window, "find");
+        press(&mut window, Action::Down);
+        // Rows that come in before the cursor, shown or hidden, leave it on its row.
+        let later = vec![
+            file("a/find.rs"),
+            line(1, "nothing", &[0..7]),
+            file("find.md"),
+            line(9, "nothing", &[0..7]),
+            file("z.rs"),
+            line(1, "nothing", &[0..7]),
+        ];
+        window.found(1, later);
+        let (rs, app, md) = ("a/find.rs", "crates/noc/src/tui/app.rs", "find.md");
+        let rows = [
+            (rs, None),
+            (rs, Some(1)),
+            (app, None),
+            (app, Some(3700)),
+            (md, None),
+            (md, Some(9)),
+        ];
+        let rows = rows.map(|(path, line)| (path.to_owned(), line));
+        assert_eq!(shown(&window), rows);
+        assert_eq!(
+            press(&mut window, Action::View),
+            FindEvent::View {
+                location: Location::Local("/src/noc/crates/noc/src/tui".into()),
+                name: b"app.rs".to_vec(),
+                line: Some(3700)
+            }
+        );
+        // ] f and [ f in the viewer pass over Cargo.toml, which the filter hides.
+        assert_matches!(
+            window.step_file(true, 1),
+            Some(FindEvent::View { name, line: Some(9), .. }) if name == b"find.md"
+        );
+        assert_matches!(
+            window.step_file(false, 2),
+            Some(FindEvent::View { name, .. }) if name == b"find.rs"
+        );
+        assert_eq!(window.step_file(false, 1), None, "the first it shows");
+    }
+
+    #[test]
+    fn tab_leaves_the_filter_and_by_name_it_counts_the_files_and_dirs_it_shows() {
+        let mut window = window_with(FindMode::Names, Decor::new(false));
+        window.restart(1, CancellationToken::new(), Duration::ZERO);
+        let found = vec![
+            entry("src", true, &[]),
+            entry("src/a.rs", false, &[]),
+            entry("b.md", false, &[]),
+        ];
+        window.found(1, found);
+        window.finished(1, Ok(FindSummary::default()));
+        to_rows(&mut window);
+        press(&mut window, Action::QuickSearch);
+        filtered(&mut window, "src");
+        let screen = draw(&mut window, 60);
+        assert!(
+            screen.contains("# 1 of 2 files and 1 of 1 dir ─"),
+            "{screen}"
+        );
+        // Tab goes to Go to, which goes into the directory under the cursor, the first shown.
+        press(&mut window, Action::NextField);
+        assert_eq!(
+            (window.mode(), window.context()),
+            (Mode::Normal, Context::Find)
+        );
+        assert_eq!(
+            press(&mut window, Action::Confirm),
+            FindEvent::Open {
+                location: Location::Local("/src/noc/src".into())
+            }
+        );
+        // `/` types in the filter again from a button, and Ctrl+c closes from there.
+        press(&mut window, Action::QuickSearch);
+        assert_eq!(window.mode(), Mode::Insert);
+        assert!(draw(&mut window, 60).contains("Filter: src"));
+        // A search that finds nothing counts zero, not zero of zero.
+        window.restart(2, CancellationToken::new(), Duration::ZERO);
+        window.finished(2, Ok(FindSummary::default()));
+        let screen = draw(&mut window, 60);
+        assert!(
+            screen.contains("Filter: src") && screen.contains("# 0 files and 0 dirs ─"),
+            "{screen}"
+        );
+        assert_eq!(press(&mut window, Action::Cancel), FindEvent::Closed);
     }
 
     #[test]

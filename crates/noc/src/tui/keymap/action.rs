@@ -82,7 +82,8 @@ pub(crate) enum Context {
     /// The window of the command history; falls back as the location menu does.
     CommandHistory,
     /// The dialog of the search of a whole tree, its focus on a check box, the rows, or a
-    /// button; falls back to `Dialog`.
+    /// button; falls back to `Dialog`, and, while the filter of the rows takes text, to `List`
+    /// and `Input`.
     Find,
     /// A field of the dialog of the search of a whole tree; falls back as the text fields of
     /// dialogs do.
@@ -202,6 +203,7 @@ impl Context {
                 &[Self::CommandHistory, Self::List, Self::Input, Self::Global]
             }
             Self::CommandHistory => &[Self::CommandHistory, Self::List, Self::Global],
+            Self::Find if filtering => &[Self::Find, Self::List, Self::Input, Self::Global],
             Self::Find => &[Self::Find, Self::Dialog, Self::Global],
             Self::FindInput => &[
                 Self::FindInput,

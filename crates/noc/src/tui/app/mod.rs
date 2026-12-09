@@ -1686,9 +1686,10 @@ impl App {
 
     /// Takes pasted text: the command line gets all of it, line breaks included, and runs
     /// nothing; a text field gets it but its control characters, as one change in any mode;
-    /// either filters a list of completions as an edit does; quick search, the filter of a list,
-    /// and the search of the help get its characters, a list or the help in Normal mode typing
-    /// in its filter first; panels and menus whose keys are commands take none of it.
+    /// either filters a list of completions as an edit does; quick search, the filter of a list
+    /// or of what the search of a tree found, and the search of the help get its characters, a
+    /// list, the search of a tree off its fields, or the help in Normal mode typing in its filter
+    /// first; panels and menus whose keys are commands take none of it.
     pub(crate) fn paste(&mut self, text: &str) -> Vec<Effect> {
         let typed = || text.chars().filter(|c| !c.is_control());
         match self.place() {
@@ -1757,7 +1758,8 @@ impl App {
                 | Context::CommandHistory
                 | Context::KeyHints
                 | Context::Checksums
-                | Context::Help,
+                | Context::Help
+                | Context::Find,
             ) => {
                 let mut effects = Vec::new();
                 if mode == Mode::Normal {

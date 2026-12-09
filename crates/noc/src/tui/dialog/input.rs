@@ -111,20 +111,19 @@ impl Dialog {
     }
 
     /// Gives a key to the picker, if there is one. `/` brings the focus to its rows, typing in
-    /// its filter, if it has one. While they have the focus they take every key but Enter,
-    /// Space, Tab, and Shift+Tab, which leave them: the motions move the cursor, as many rows as
-    /// a count says, and stop at the first row and the last, Left and Right go to the stop before
-    /// or after while the filter takes nothing, and Esc on the rows closes the dialog. `None`
-    /// for a key the dialog takes.
+    /// its filter, if it has one, from a field too where the keymap makes it no text, which
+    /// gives up the command the field has waiting, such as the one after Ctrl+o. While they
+    /// have the focus they take every key but Enter, Space, Tab, and Shift+Tab, which leave
+    /// them: the motions move the cursor, as many rows as a count says, and stop at the first
+    /// row and the last, Left and Right go to the stop before or after while the filter takes
+    /// nothing, and Esc on the rows closes the dialog. `None` for a key the dialog takes.
     fn handle_picker(&mut self, resolved: Resolved, extra: Extra) -> Option<DialogEvent> {
         let filters = self.picker.as_ref()?.has_filter();
         if self.focus != Focus::Picker {
-            if resolved != Resolved::Action(Action::QuickSearch)
-                || !filters
-                || self.focused_field().is_some()
-            {
+            if resolved != Resolved::Action(Action::QuickSearch) || !filters {
                 return None;
             }
+            self.give_up();
             self.focus_on(Focus::Picker, Mode::Normal);
         }
         let picker = self.picker.as_mut()?;

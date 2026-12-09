@@ -98,6 +98,7 @@ impl App {
                 Slot::Jump => self.jump.as_ref().map(JumpMenu::input),
                 Slot::FindText => self.find.as_ref().map(FindWindow::text_input),
                 Slot::FindFiles => self.find.as_ref().map(FindWindow::files_input),
+                Slot::FindFilter => self.find.as_ref().and_then(FindWindow::filter_input),
                 Slot::Checksums => self
                     .results
                     .front()

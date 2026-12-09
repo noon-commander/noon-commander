@@ -1749,8 +1749,11 @@ fn describe_find(context: Context, action: Action) -> Option<String> {
         return None;
     }
     let text = match action {
+        Action::QuickSearch => fl!("help-find-filter"),
         Action::View => fl!("help-find-view"),
         Action::Edit => fl!("help-find-edit"),
+        Action::NextField => fl!("help-next-field"),
+        Action::PrevField => fl!("help-prev-field"),
         _ => return None,
     };
     Some(text)

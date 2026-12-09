@@ -184,6 +184,9 @@ impl Kind {
         target: Target::Names,
         cases: &CASES,
     };
+    /// The filter of what the search of a tree found, `/` there: its lines keep their order
+    /// under their files, so it matches as the search of the help does.
+    pub(crate) const FOUND: Self = Self::HELP;
     /// The list of completions, under a path field or over the command line: plain text is the
     /// start of a name there, as Tab completes in vim and bash, and fzf ranks the names.
     pub(crate) const COMPLETION: Self = Self {
@@ -349,6 +352,8 @@ pub(crate) enum Slot {
     FindText,
     /// Its globs, as ripgrep takes them.
     FindFiles,
+    /// The filter of what it found.
+    FindFilter,
     /// The pattern of `g +` and `g -`.
     Mark,
     /// The filter of the window of checksums.
@@ -361,7 +366,7 @@ pub(crate) enum Slot {
 
 impl Slot {
     /// Every slot.
-    pub(crate) const ALL: [Self; 13] = [
+    pub(crate) const ALL: [Self; 14] = [
         Self::QuickSearch,
         Self::LocationMenu,
         Self::TabMenu,
@@ -371,6 +376,7 @@ impl Slot {
         Self::Jump,
         Self::FindText,
         Self::FindFiles,
+        Self::FindFilter,
         Self::Mark,
         Self::Checksums,
         Self::Completion,
@@ -390,6 +396,7 @@ impl Slot {
             Self::Jump => Kind::FILTER_PATHS,
             Self::FindText => Kind::TREE,
             Self::FindFiles => Kind::FILES,
+            Self::FindFilter => Kind::FOUND,
             Self::Mark => Kind::MARK,
             Self::Completion => Kind::COMPLETION,
             Self::Help => Kind::HELP,
@@ -823,6 +830,12 @@ mod tests {
             (
                 "the search of the help",
                 Kind::HELP,
+                &[Plain, Regex],
+                [Plain, Plain, Regex],
+            ),
+            (
+                "the filter of what the search of a tree found",
+                Kind::FOUND,
                 &[Plain, Regex],
                 [Plain, Plain, Regex],
             ),

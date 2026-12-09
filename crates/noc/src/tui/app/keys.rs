@@ -168,7 +168,7 @@ impl App {
             Context::DialogInput | Context::PathInput => {
                 self.dialogs.front()?.dialog.search_focused()
             }
-            Context::FindInput => self.find.as_ref()?.search_focused(),
+            Context::Find | Context::FindInput => self.find.as_ref()?.search_focused(),
             _ => None,
         }
     }
@@ -281,6 +281,7 @@ impl App {
                     | Context::KeyHints
                     | Context::Checksums
                     | Context::Help
+                    | Context::Find
             )
         )
     }

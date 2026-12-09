@@ -267,6 +267,13 @@ The panels group keys of noc's own under a first key, as vim groups its own unde
 | F3 | `view` | mc, Far | g f (vim) | Same | View the file of the row from its line, as in the results of mc's and Far's Find file. |
 | e<br>F4 | `edit` | noc, mc, Far | e (noc) | Same | Edit the file of the row at the line, as e edits a file in the panels, and F4 in the results of mc's and Far's Find file. vim's e goes to the end of a word. |
 
+## Search of a whole tree (`find`, Insert mode)
+
+| Keys | Action | From | Vim-style keys | Without kitty | Why |
+| ---- | ------ | ---- | -------------- | ------------- | --- |
+| F3<br>F4 | `view`<br>`edit` | mc, Far | — | Same | As in Normal mode, while the filter of the rows takes text, whose letters stay text ([ADR 0152](adr/0152-the-search-of-a-tree-filters-what-it-found.md)). |
+| Tab<br>Ctrl+i<br>Shift+Tab | `next_field`<br>`next_field`<br>`prev_field` | noc | — | Same | Leave the filter for the buttons or the field of the files, as Tab goes through the fields of a dialog, and as in the window of checksums. vim's Tab is Ctrl+i, which goes forward through the jump list. |
+
 ## Search of a whole tree (`find_input`, Normal and Insert mode)
 
 | Keys | Action | From | Vim-style keys | Without kitty | Why |

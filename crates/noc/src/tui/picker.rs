@@ -266,6 +266,9 @@ pub(crate) struct Picker {
     /// What is over the rows: a filter, or without one, which shows every row, a line in its
     /// place, or nothing.
     over: Over,
+    /// The filter shows only while it takes what is typed or has text, a line in its place
+    /// otherwise, as the help's search.
+    folds: bool,
     /// How the filter matches, and whether case counts, as they were last until the keys after
     /// Ctrl+s switch them.
     input: Input,
@@ -306,6 +309,7 @@ impl Picker {
             shows: Vec::new(),
             filter: Field::plain(""),
             over: Over::Filter,
+            folds: false,
             input,
             plain_keywords: false,
             error: None,
@@ -356,9 +360,26 @@ impl Picker {
         self
     }
 
-    /// Whether it has a filter.
+    /// The same picker, whose filter shows only while it takes what is typed or has text, as
+    /// the help's search; a line stands in its place otherwise, as without a filter.
+    pub(crate) fn folded(mut self) -> Self {
+        self.folds = true;
+        self
+    }
+
+    /// Whether it has a filter, shown or folded.
     pub(crate) fn has_filter(&self) -> bool {
         self.over == Over::Filter
+    }
+
+    /// What is over the rows now: a line in place of a folded filter that takes no keys and
+    /// has no text.
+    fn over(&self) -> Over {
+        if self.folds && !self.filtering && self.filter.text().is_empty() {
+            Over::Line
+        } else {
+            self.over
+        }
     }
 
     /// Whether the picker picks the rows by the filter itself, rather than a program by the
@@ -749,7 +770,7 @@ impl Picker {
 
     /// Lines over the rows: the filter and the line under it, or the line alone, or none.
     fn top(&self) -> u16 {
-        match self.over {
+        match self.over() {
             Over::Filter => 2,
             Over::Line => 1,
             Over::Nothing => 0,
@@ -816,7 +837,7 @@ impl Picker {
             label: body.footer_label,
         };
         let line = |index: u16| Rect::new(inner.x, inner.y + index, inner.width, 1);
-        match self.over {
+        match self.over() {
             Over::Filter => {
                 self.glyphs = self.draw_filter(frame, inner, theme, (body.prompt, body.note));
             }
@@ -1240,6 +1261,34 @@ mod tests {
         press(&mut picker, Action::NormalMode);
         press(&mut picker, Action::HalfPageDown);
         assert_eq!(press(&mut picker, Action::Confirm), Pick::Chosen(1));
+    }
+
+    #[test]
+    fn a_folded_filter_shows_while_it_takes_the_keys_or_has_text() {
+        let mut picker = picker(&["one", "two"], SearchMode::Plain)
+            .on_rows()
+            .folded();
+        let lines = [MenuLine::Row(0), MenuLine::Row(1)];
+        let screen = |picker: &mut Picker| {
+            let body = Body {
+                title: "List",
+                width: 30,
+                lines: &lines,
+                ..Body::default()
+            };
+            drawn(picker, body)
+        };
+        assert!(picker.has_filter());
+        assert!(!screen(&mut picker).contains("Filter:"));
+        typed(&mut picker, "o");
+        assert!(screen(&mut picker).contains("Filter: o"));
+        press(&mut picker, Action::NormalMode);
+        assert!(screen(&mut picker).contains("Filter: o"), "it has text");
+        press(&mut picker, Action::QuickSearch);
+        press(&mut picker, Action::Backspace);
+        assert!(screen(&mut picker).contains("Filter:"), "it takes the keys");
+        press(&mut picker, Action::NormalMode);
+        assert!(!screen(&mut picker).contains("Filter:"));
     }
 
     #[test]

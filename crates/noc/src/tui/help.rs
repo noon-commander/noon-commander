@@ -161,7 +161,13 @@ impl Part {
                     fl!("help-search-fields"),
                 ),
                 (Mode::Insert, Context::FindInput, fl!("help-find-fields")),
+                (
+                    Mode::Normal,
+                    Context::FindInput,
+                    fl!("help-find-fields-normal"),
+                ),
                 (Mode::Normal, Context::Find, fl!("help-find")),
+                (Mode::Insert, Context::Find, fl!("help-find-filtering")),
                 (Mode::Insert, Context::Rename, fl!("help-renaming-insert")),
                 (Mode::Normal, Context::Rename, fl!("help-renaming")),
             ],
@@ -172,6 +178,11 @@ impl Part {
                     Context::CommandLine,
                     fl!("help-command-line-normal"),
                 ),
+                (
+                    Mode::Visual,
+                    Context::CommandLine,
+                    fl!("help-command-line-visual"),
+                ),
                 (Mode::Normal, Context::CommandHistory, fl!("help-history")),
             ],
             Self::ListsAndMenus => vec![
@@ -181,6 +192,11 @@ impl Part {
                 (Mode::Normal, Context::TabMenu, fl!("help-tab-menu")),
                 (Mode::Normal, Context::Workspaces, fl!("help-workspaces")),
                 (Mode::Normal, Context::Checksums, fl!("help-checksums")),
+                (
+                    Mode::Insert,
+                    Context::Checksums,
+                    fl!("help-checksums-filtering"),
+                ),
             ],
             Self::MenusAndDialogs => vec![
                 (Mode::Normal, Context::PullDown, fl!("help-pulldown")),
@@ -1525,8 +1541,9 @@ pub(crate) fn heading_title(heading: Heading) -> String {
     }
 }
 
-/// What `action` does in `context` in `mode`: as [`describe`] says, but for the commands of
-/// files in Visual mode, which act on the rows selected.
+/// What `action` does in `context` in `mode`: as [`describe`] says, but where the mode changes
+/// what a key does, such as the commands of files in Visual mode, which act on the rows
+/// selected.
 pub(crate) fn describe_in((mode, context): (Mode, Context), action: Action) -> Option<String> {
     let text = match (mode, context, action) {
         (Mode::Visual, Context::Panel, Action::Mark) => fl!("help-visual-mark"),
@@ -1541,6 +1558,13 @@ pub(crate) fn describe_in((mode, context): (Mode, Context), action: Action) -> O
         (Mode::Insert, Context::Help, Action::Up) => fl!("help-search-prev"),
         (Mode::Insert, Context::Help, Action::Down) => fl!("help-search-next-match"),
         (Mode::Insert, Context::Help, Action::Confirm) => fl!("help-this-help-go"),
+        // The filters of the dialogs with rows.
+        (Mode::Insert, Context::Find | Context::Checksums, Action::NextField) => {
+            fl!("help-filter-next")
+        }
+        (Mode::Insert, Context::Find | Context::Checksums, Action::PrevField) => {
+            fl!("help-filter-prev")
+        }
         _ => return describe(context, action),
     };
     Some(text)
@@ -1752,8 +1776,6 @@ fn describe_find(context: Context, action: Action) -> Option<String> {
         Action::QuickSearch => fl!("help-find-filter"),
         Action::View => fl!("help-find-view"),
         Action::Edit => fl!("help-find-edit"),
-        Action::NextField => fl!("help-next-field"),
-        Action::PrevField => fl!("help-prev-field"),
         _ => return None,
     };
     Some(text)
@@ -1781,8 +1803,6 @@ fn describe_checksums(context: Context, action: Action) -> Option<String> {
     let text = match action {
         Action::QuickSearch => fl!("help-list-filter"),
         Action::View => fl!("help-checksums-view"),
-        Action::NextField => fl!("help-next-field"),
-        Action::PrevField => fl!("help-prev-field"),
         _ => return None,
     };
     Some(text)
@@ -2193,6 +2213,86 @@ mod tests {
     }
 
     #[test]
+    fn the_fields_and_filters_of_the_dialogs_with_rows_list_their_keys_in_each_mode() {
+        let help = help();
+        let under = |title: &str| -> Vec<(String, String)> {
+            all_entries(&help)
+                .skip_while(|entry| **entry != Entry::Heading(title.to_owned()))
+                .skip(1)
+                .take_while(|entry| !matches!(entry, Entry::Heading(_)))
+                .filter_map(|entry| match entry {
+                    Entry::Keys { keys, text } => Some((keys.clone(), text.clone())),
+                    _ => None,
+                })
+                .collect()
+        };
+        let row = |keys: &str, text: String| (keys.to_owned(), text);
+        assert_eq!(
+            under(&fl!("help-find-fields-normal")),
+            [
+                row("/", fl!("help-find-filter")),
+                row("F3", fl!("help-find-view")),
+                row("F4", fl!("help-find-edit")),
+            ]
+        );
+        assert_eq!(
+            under(&fl!("help-find-filtering")),
+            [
+                row("F3", fl!("help-find-view")),
+                row("F4", fl!("help-find-edit")),
+                row("Tab, Ctrl+i", fl!("help-filter-next")),
+                row("Shift+Tab", fl!("help-filter-prev")),
+            ]
+        );
+        assert_eq!(
+            under(&fl!("help-checksums-filtering")),
+            [
+                row("F3", fl!("help-checksums-view")),
+                row("Tab, Ctrl+i", fl!("help-filter-next")),
+                row("Shift+Tab", fl!("help-filter-prev")),
+            ]
+        );
+    }
+
+    #[test]
+    fn every_mode_and_context_with_keys_of_its_own_has_a_section() {
+        let keymap = Keymap::default();
+        let listed: Vec<(Mode, Context)> = (Part::ALL.into_iter())
+            .flat_map(Part::sections)
+            .map(|(mode, context, _)| (mode, context))
+            .collect();
+        // An action that a section of its context in another mode lists with each of its
+        // `keys`, saying the same, as the F-keys of the filter of a list are those of its rows.
+        let elsewhere = |(mode, context), action, keys: &str| {
+            listed.iter().any(|&(other, listed)| {
+                let there = keymap.help(other, context);
+                let has = |key| {
+                    (there.iter()).any(|(bound, all)| {
+                        *bound == action && all.split(", ").any(|each| each == key)
+                    })
+                };
+                listed == context
+                    && other != mode
+                    && keys.split(", ").all(has)
+                    && describe_in((other, context), action) == describe_in((mode, context), action)
+            })
+        };
+        let mut missing = Vec::new();
+        for &mode in Mode::ALL {
+            for &context in Context::ALL {
+                let place = (mode, context);
+                let unlisted = (keymap.help(mode, context).into_iter()).any(|(action, keys)| {
+                    describe_in(place, action).is_some() && !elsewhere(place, action, &keys)
+                });
+                if unlisted && !listed.contains(&place) {
+                    missing.push(place);
+                }
+            }
+        }
+        assert_eq!(missing, []);
+    }
+
+    #[test]
     fn tips_have_titles_and_points_under_them() {
         let help = help();
         let tips = &help.groups.last().unwrap().entries;
@@ -2262,7 +2362,9 @@ mod tests {
                         "Quick search",
                         "Every field that searches, while it has the focus",
                         "Search of a whole tree, in its fields",
+                        "Search of a whole tree, in its fields, in Normal mode",
                         "Search of a whole tree",
+                        "Search of a whole tree, in the filter of what it found",
                         "Renaming in place",
                         "Renaming in place, in Normal mode"
                     ]
@@ -2272,6 +2374,7 @@ mod tests {
                     vec![
                         "Command line",
                         "Command line in Normal mode",
+                        "Command line in Visual mode",
                         "Command history"
                     ]
                 ),
@@ -2283,7 +2386,8 @@ mod tests {
                         "Location menu",
                         "Tab menu",
                         "Workspaces",
-                        "Checksums of several files"
+                        "Checksums of several files",
+                        "Checksums of several files, in the filter"
                     ]
                 ),
                 (

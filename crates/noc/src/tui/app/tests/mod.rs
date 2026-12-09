@@ -474,18 +474,6 @@ fn keys(app: &mut App, keys: &[&str]) -> Vec<Effect> {
     effects
 }
 
-/// Feeds `keys` to the app as the event loop does, with the key hints, which `state` keeps.
-fn keys_with_hints(app: &mut App, state: &mut KeyState, keys: &[&str]) -> Vec<Effect> {
-    let mut effects = Vec::new();
-    for key in keys {
-        let combination = crokey::parse(key).unwrap().normalized();
-        let event = KeyEvent::new(*combination.codes.first(), combination.modifiers);
-        effects.extend(app.key(state, event, Instant::now()));
-        app.set_hints(state);
-    }
-    effects
-}
-
 /// Draws `app` 160 by 12 and finds where `text` starts on the screen.
 fn find(app: &mut App, text: &str) -> (u16, u16) {
     let mut terminal = Terminal::new(TestBackend::new(160, 12)).unwrap();

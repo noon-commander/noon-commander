@@ -733,9 +733,6 @@ dialog-wait = &Wait
 dialog-to-clipboard = To &clipboard
 dialog-all-to-clipboard = &All to clipboard
 dialog-save = &Save…
-# Faint at the right end of a path field in Insert mode, while its text leaves room: the key that
-# completes the path, and the one that goes to the next field, as Tab does in other fields.
-dialog-path-keys = { $complete } complete · { $next } next field
 
 ## Help screen (src/tui/help). Prefix: help-. One line per key: say what it does, briefly.
 

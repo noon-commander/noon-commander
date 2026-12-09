@@ -20,6 +20,18 @@ fn key_hints_show_every_key_of_the_panel_over_it_until_a_dialog_hides_them() {
     assert!(!screen_of(&mut app, 16).contains("Esc closes"));
 }
 
+/// Feeds `keys` to the app as the event loop does, with the key hints, which `state` keeps.
+fn keys_with_hints(app: &mut App, state: &mut KeyState, keys: &[&str]) -> Vec<Effect> {
+    let mut effects = Vec::new();
+    for key in keys {
+        let combination = crokey::parse(key).unwrap().normalized();
+        let event = KeyEvent::new(*combination.codes.first(), combination.modifiers);
+        effects.extend(app.key(state, event, Instant::now()));
+        app.set_hints(state);
+    }
+    effects
+}
+
 #[test]
 fn ctrl_k_lists_the_keys_to_filter_and_run_where_they_went() {
     let mut app = loaded();

@@ -1,4 +1,4 @@
-# 0151. A path field says what Tab does
+# 0151. The line of the mode names path fields
 
 - Status: Accepted
 - Date: 2026-12-09
@@ -14,10 +14,9 @@ mc's and Far's Tab always goes on, and their completion takes a key of its own, 
 
 - **The keys stay.** Tab completes in a path field in Insert mode, and goes on everywhere else.
 - **The line of the mode names the path field and the list of completions** as kinds of their own, by their keys ([ADR 0032](0032-line-of-the-mode.md)): `INSERT · Path field` (context `path_input` in Insert mode, the only mode it has keys of its own in) and `INSERT · Completion list` (context `completion`, from the Tab that opens it on, [ADR 0150](0150-the-list-of-completions-waits-in-a-skeleton.md)). In Normal and Visual mode, and after Ctrl+o, a path field takes the keys of every field of a dialog, Tab going on, and stays `Dialog`, as the other fields do; `window_kind` takes the mode too. The list over the command line names none, as the command line takes the line.
-- **A path field says what Tab and Down do**, faint at its right end, `Tab complete · Down next field`, while they do that: in Insert mode, with no list of completions and no key waiting for the next, as after Ctrl+v, while its text, the cursor after it, and a blank leave room. Its keys come from the keymap (`Keymap::key_in`), its words from Fluent (`dialog-path-keys`).
+- **The field itself does not name its keys**: a faint `Tab complete · Down next field` at its right end was tried and dropped.
 
 ## Consequences
 
-- A look at the field, or at the line of the mode, tells whether Tab completes or goes on.
-- A long path hides the keys, as it needs the room.
-- Tab still does not reach the check box and the buttons from a path field in Insert mode; Down does, as the keys say.
+- A look at the line of the mode tells whether Tab completes or goes on.
+- Tab still does not reach the check box and the buttons from a path field in Insert mode; Down does.

@@ -408,7 +408,6 @@ impl App {
         }
         let middle = |window| (window, Grows::FromMiddle);
         let theme = &self.theme;
-        let path_keys = self.path_keys();
         if let Some(open) = self.dialogs.front() {
             if matches!(open.purpose, Purpose::InfoOver)
                 && let Some(under) = self.dialogs.get(1)
@@ -424,9 +423,6 @@ impl App {
                 middle(zoom::Window::Dialog(open.dialog.id())),
                 |frame| {
                     open.dialog.render_spun(frame, panels, theme, spin);
-                    if let Some(keys) = &path_keys {
-                        open.dialog.render_field_keys(frame, keys, theme);
-                    }
                 },
             );
             if let Some(completing) = &self.completion
@@ -437,19 +433,6 @@ impl App {
                 render_choices(frame, completing, (field, panels), (colors, theme), spin);
             }
         }
-    }
-
-    /// What Tab and Down do in a path field, while they do it: in Insert mode, with no list of
-    /// completions and no key waiting for the next, as after Ctrl+v; their keys as the keymap
-    /// has them.
-    fn path_keys(&self) -> Option<String> {
-        let place = (Mode::Insert, Context::PathInput);
-        if self.place() != place || !self.showcmd.is_empty() {
-            return None;
-        }
-        let key = |action| self.keymap.key_in(place.0, place.1, action);
-        let (complete, next) = (key(Action::Complete)?, key(Action::Down)?);
-        Some(fl!("dialog-path-keys", complete = complete, next = next))
     }
 
     /// The list of completions over the command line in `line`, after `prompt`, if it shows:

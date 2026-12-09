@@ -25,6 +25,7 @@ mod parts;
 mod pickers;
 mod pointer;
 mod rows;
+mod tabs;
 
 fn action(action: Action) -> Resolved {
     Resolved::Action(action)

@@ -39,7 +39,7 @@ fn f_slash_lists_the_files_then_searches_as_the_text_is_typed() {
     );
     let screen = screen_of(&mut app, 24);
     assert!(
-        screen.contains("═ Find ═"),
+        screen.contains("═ Find · Text · rg ═"),
         "no dots in the title: {screen}"
     );
     let effects = keys(&mut app, &["r"]);
@@ -269,13 +269,9 @@ fn g_f_and_e_view_and_edit_a_file_found_as_f3_and_f4_do() {
 fn files_and_dirs_find_names_with_fd_and_enter_opens_a_directory() {
     let mut app = with_files(&["a1", "b2"]);
     keys(&mut app, &["f", "/"]);
-    keys(&mut app, &["backtab", "space"]);
-    assert_eq!(app.place(), (Mode::Normal, Context::ComboBox));
-    assert!(
-        mode_of(&mut app).contains("Combo box"),
-        "the line of the mode"
-    );
-    let effects = keys(&mut app, &["j", "enter"]);
+    // g t in Normal mode shows the next tab of the title, round, the focus staying in the field.
+    let effects = keys(&mut app, &["esc", "g", "t"]);
+    assert_eq!(app.place(), (Mode::Normal, Context::FindInput));
     let request = find_request(&effects);
     let FindQuery::Names(query) = &request.query else {
         panic!("expected a search by name, got {:?}", request.query);
@@ -289,8 +285,9 @@ fn files_and_dirs_find_names_with_fd_and_enter_opens_a_directory() {
     };
     app.found(generation, vec![found]);
     app.find_ended(generation, Ok(FindSummary::default()));
-    // Past the combo box and the fields, to the rows.
-    keys(&mut app, &["tab", "tab", "tab", "tab"]);
+    // Past the field of the files, to the rows.
+    keys(&mut app, &["tab", "tab"]);
+    assert_eq!(app.place(), (Mode::Normal, Context::Find));
     let effects = keys(&mut app, &["enter"]);
     assert_eq!(app.context(), Context::Panel);
     let [Effect::List { request, .. }] = &effects[..] else {
@@ -315,6 +312,49 @@ fn f_f_opens_the_search_by_name_typing_in_its_text() {
         panic!("expected a search by name");
     };
     assert_eq!(query.pattern, "m");
+    // Alt+2 shows the tab of Text while typing, g T in Normal mode the one before, round, and
+    // a count before g t the tab of that number; Alt+1 in Normal mode the first.
+    let lines = |effects: &[Effect]| matches!(find_request(effects).query, FindQuery::Lines(_));
+    let effects = keys(&mut app, &["alt-2"]);
+    assert!(lines(&effects));
+    assert_eq!(app.place(), (Mode::Insert, Context::FindInput));
+    keys(&mut app, &["n"]);
+    let effects = keys(&mut app, &["esc", "g", "shift-t"]);
+    assert!(!lines(&effects));
+    assert!(lines(&keys(&mut app, &["2", "g", "t"])));
+    assert!(!lines(&keys(&mut app, &["alt-1"])));
+    assert_eq!(app.place(), (Mode::Normal, Context::FindInput));
+    assert!(lines(&keys(&mut app, &["alt-2"])));
+    let effects = keys(&mut app, &["a", "x"]);
+    let FindQuery::Lines(query) = &find_request(&effects).query else {
+        panic!("expected a search of lines");
+    };
+    assert_eq!(query.pattern, "mnx", "the text stays as typed");
+}
+
+#[test]
+fn ctrl_pgdn_and_ctrl_pgup_switch_the_modes_while_typing_too() {
+    let mut app = with_files(&["a1", "b2"]);
+    keys(&mut app, &["f", "/", "m"]);
+    let names = |effects: &[Effect]| matches!(find_request(effects).query, FindQuery::Names(_));
+    assert!(names(&keys(&mut app, &["ctrl-pagedown"])));
+    assert_eq!(app.place(), (Mode::Insert, Context::FindInput));
+    let effects = keys(&mut app, &["n"]);
+    let FindQuery::Names(query) = &find_request(&effects).query else {
+        panic!("expected a search by name");
+    };
+    assert_eq!(query.pattern, "mn", "typing on");
+    // In the filter of what it found, which goes on taking text, and on the rows.
+    keys(&mut app, &["esc", "/"]);
+    assert_eq!(app.place(), (Mode::Insert, Context::Find));
+    assert!(!names(&keys(&mut app, &["ctrl-pageup"])));
+    assert_eq!(app.place(), (Mode::Insert, Context::Find));
+    assert!(names(&keys(&mut app, &["alt-1"])), "Alt and a number too");
+    assert_eq!(app.place(), (Mode::Insert, Context::Find));
+    assert!(!names(&keys(&mut app, &["alt-2"])));
+    keys(&mut app, &["esc"]);
+    assert_eq!(app.place(), (Mode::Normal, Context::Find));
+    assert!(names(&keys(&mut app, &["ctrl-pageup"])), "round");
 }
 
 #[test]

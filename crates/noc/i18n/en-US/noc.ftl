@@ -303,11 +303,15 @@ jump-not-installed = zoxide is not installed: cannot run { $program }. Get it fr
 
 # The title. Where it searches, as the panel's title shows it, is on the line over the rows.
 find-title = Find
-# The label of the combo box of its modes, and the modes, which Alt and their letters take in its
-# open list: text in the files, with ripgrep, or files and directories by name, with fd.
-find-mode = &Mode:
-find-mode-text = Te&xt
-find-mode-names = Files and &dirs
+# Its modes, the tabs of its title, which Alt and their numbers, Ctrl+PgDn, Ctrl+PgUp, g t, g T,
+# and a click switch: files and directories by name, with fd, or text in the files, with
+# ripgrep. The title shows the mode that shows after it, then its program, as
+# Find · Files and dirs · fd; the tabs at the end of its line show the programs after their
+# numbers. The programs are their commands, which stay as they are.
+find-mode-names = Files and dirs
+find-mode-text = Text
+find-tool-names = fd
+find-tool-text = rg
 # The labels of the fields: the text to find, whose field ends with the glyphs of whether case
 # counts and how it matches, as it is or as a regular expression (the keys after Ctrl+s), and the
 # globs of the files to search, whose field ends with the glyphs of whether case counts and of
@@ -1050,6 +1054,11 @@ help-dialog-page-up = The first field or button; in a list or this help, one pag
 help-dialog-page-down = The last field or button; in a list or this help, one page down
 help-dialog-home = The first field or button; in a list or this help, the top
 help-dialog-end = The last field or button; in a list or this help, the end
+help-dialog-next-tab = The next tab in the title, as the modes of Find; after a count, the tab of that number
+help-dialog-prev-tab = The previous tab in the title; after a count, as many before
+# Ctrl+PgDn and Ctrl+PgUp while typing in a field, or in the filter of the search of a tree.
+help-dialog-next-tab-insert = The next tab in the title, as the modes of Find
+help-dialog-prev-tab-insert = The previous tab in the title
 help-next-field = Next field or button; in this help, the sections or the text
 help-prev-field = Previous field or button; in this help, the sections or the text
 help-confirm = Press the button with the focus

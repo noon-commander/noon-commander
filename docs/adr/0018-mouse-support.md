@@ -1,6 +1,6 @@
 # 0018. Mouse support
 
-- Status: Accepted; amended by [ADR 0057](0057-combo-boxes.md): a click opens the list of a combo box, where radio buttons were
+- Status: Accepted; amended by [ADR 0057](0057-combo-boxes.md): a click opens the list of a combo box, where radio buttons were, and [ADR 0156](0156-tabs-in-the-title-of-a-window.md): a click on a tab in the title of a window shows it
 - Date: 2026-10-05
 
 ## Context

@@ -1,7 +1,8 @@
 //! Modal dialogs: prompts from ssh (passwords and passphrases, host keys, confirmations, and
 //! notices), the app's own questions, and the search of a whole tree, whose dialog has rows (a
 //! picker). As in mc and Far, Alt and the letter that an `&` marks in a label act on what it
-//! labels: press a button, switch a check box, open a combo box, or put the focus in a field.
+//! labels: press a button, switch a check box, open a combo box, or put the focus in a field;
+//! Alt and the number of a tab of its title show it.
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -25,6 +26,7 @@ use super::mouse::Scroll;
 use super::picker::{Body, Picker, ShownRow};
 use super::search::{GlyphSpots, Input, Kind, Switch};
 use super::spinner::Wait;
+use super::title_tabs::TitleTabs;
 use super::window::{self, Callout, Tone, box_width};
 use crate::i18n::fl;
 
@@ -315,14 +317,18 @@ pub(crate) enum DialogEvent {
     Cancelled,
 }
 
-/// A modal dialog: a message, combo boxes, text fields, check boxes, lines of text, a picker,
-/// and buttons, each of them optional but the buttons. Whoever opens it reads the
-/// choices of the combo boxes, the fields, and the check boxes once it closes.
+/// A modal dialog: tabs in its title, a message, combo boxes, text fields, check boxes, lines of
+/// text, a picker, and buttons, each of them optional but the buttons. Whoever opens it reads
+/// the tab that shows, the choices of the combo boxes, the fields, and the check boxes once it
+/// closes, or as they change.
 #[derive(Debug)]
 pub(crate) struct Dialog {
     /// Tells this dialog from one that takes its place.
     id: u64,
     title: String,
+    /// On the line of the frame, before its right corner, the title naming the one that shows;
+    /// they take no focus.
+    tabs: Option<TitleTabs>,
     /// The text above the rest; a form's marks the letter of its field.
     message: Label,
     /// Each on a line of its own, the boxes lined up after the labels.
@@ -616,6 +622,7 @@ impl Dialog {
         Self {
             id: LAST_ID.fetch_add(1, Ordering::Relaxed) + 1,
             title: cells::sanitize(title.as_bytes()),
+            tabs: None,
             message: Label::plain(message.trim_end()),
             combo_boxes: Vec::new(),
             fields: Vec::new(),
@@ -761,6 +768,41 @@ impl Dialog {
         self
     }
 
+    /// The same dialog with tabs of the names and labels `tabs` in its title, of which `active`
+    /// shows: Alt and the number of one, `g t`, `g T`, Ctrl+PgDn, Ctrl+PgUp, and a click show
+    /// another, the focus staying where it is.
+    pub(crate) fn with_tabs(mut self, tabs: &[(String, String)], active: usize) -> Self {
+        self.tabs = Some(TitleTabs::new(tabs, active));
+        self
+    }
+
+    /// The index of the tab that shows; 0 without tabs.
+    pub(crate) fn tab(&self) -> usize {
+        self.tabs.as_ref().map_or(0, TitleTabs::active)
+    }
+
+    /// Shows another tab for `action`, `g t` or `g T`, Ctrl+PgDn or Ctrl+PgUp: the next, the tab
+    /// of the number `count` gives, or as many before, as vim's go through its tab pages.
+    fn switch_tab(&mut self, action: Action, count: Option<usize>) {
+        let Some(tabs) = &mut self.tabs else {
+            return;
+        };
+        match (action, count) {
+            (Action::NextTab, Some(count)) => {
+                tabs.select(count.saturating_sub(1));
+            }
+            (Action::NextTab, None) => {
+                tabs.step(true);
+            }
+            _ => {
+                // Round, so a large count takes no more steps than there are tabs.
+                for _ in 0..count.unwrap_or(1) % tabs.len().max(1) {
+                    tabs.step(false);
+                }
+            }
+        }
+    }
+
     /// The same dialog, whose field `index` shows, faint and empty but for its placeholder, but
     /// cannot be used; the focus on it goes to the first stop.
     pub(crate) fn with_disabled(mut self, index: usize) -> Self {
@@ -777,14 +819,20 @@ impl Dialog {
 
     /// Puts `buttons` in place of the buttons, the first the default; the focus on one of them
     /// stays on it where it is still there, else on the one in its place, as Resume in that of
-    /// Pause.
+    /// Pause, but on the default rather than on Cancel, which Enter would press unawares.
     pub(crate) fn set_buttons(&mut self, buttons: Vec<Button>) {
         let last = buttons.len().saturating_sub(1);
         if let Focus::Button(index) = &mut self.focus {
             let focused = self.buttons.get(*index).copied();
+            let in_place = (*index).min(last);
+            let in_place = if buttons.get(in_place) == Some(&Button::Cancel) {
+                self.default.min(last)
+            } else {
+                in_place
+            };
             *index = focused
                 .and_then(|focused| buttons.iter().position(|&button| button == focused))
-                .unwrap_or((*index).min(last));
+                .unwrap_or(in_place);
         }
         self.buttons = buttons;
         self.default = self.default.min(last);

@@ -505,7 +505,10 @@ pub(super) const PRESET: Preset = &[
         ]),
     ),
     // Dialogs whose focus is on a button or a list, and the text fields of dialogs in Normal
-    // mode, after the keys of the field.
+    // mode, after the keys of the field. g t and g T switch the tabs of the title, as vim's go
+    // through its tab pages and the panel's through its tabs, and so do Ctrl+PgDn and Ctrl+PgUp,
+    // as vim's, in Insert mode too; not in the panels, where mc and Far go into a directory and
+    // up with them.
     (
         Mode::Normal,
         Context::Dialog,
@@ -518,6 +521,8 @@ pub(super) const PRESET: Preset = &[
             (Action::PageDown, &["ctrl-f", "pagedown"]),
             (Action::Home, &["g g", "home"]),
             (Action::End, &["shift-g", "end"]),
+            (Action::NextTab, &["g t", "ctrl-pagedown"]),
+            (Action::PrevTab, &["g shift-t", "ctrl-pageup"]),
             (Action::NextField, &["tab", "ctrl-i"]),
             (Action::PrevField, &["backtab"]),
             (Action::Confirm, &["enter", "ctrl-m"]),
@@ -546,13 +551,16 @@ pub(super) const PRESET: Preset = &[
         ]),
     ),
     // The text fields of dialogs: the field's keys, then the dialog's. In Insert mode, Up,
-    // Down, Tab, and Shift+Tab still move between the fields and the buttons.
+    // Down, Tab, and Shift+Tab still move between the fields and the buttons, and Ctrl+PgDn and
+    // Ctrl+PgUp switch the tabs of the title.
     (
         Mode::Insert,
         Context::DialogInput,
         Bound::Keys(&[
             (Action::Up, &["up"]),
             (Action::Down, &["down"]),
+            (Action::NextTab, &["ctrl-pagedown"]),
+            (Action::PrevTab, &["ctrl-pageup"]),
             (Action::NextField, &["tab", "ctrl-i"]),
             (Action::PrevField, &["backtab"]),
             (Action::Confirm, &["enter", "ctrl-m"]),
@@ -893,7 +901,7 @@ pub(super) const PRESET: Preset = &[
     // as in the lists and the help, wherever the focus is: in a field from Normal mode, or after
     // Ctrl+o, as `/` is text in Insert mode; while the filter takes text, its keys fall back to
     // the lists' and the text fields', and Tab leaves it for the rows, as in the window of
-    // checksums.
+    // checksums. Ctrl+PgDn and Ctrl+PgUp switch the tabs of the title there too, as in a field.
     (
         Mode::Normal,
         Context::Find,
@@ -911,6 +919,8 @@ pub(super) const PRESET: Preset = &[
         Bound::Keys(&[
             (Action::View, &["f3"]),
             (Action::Edit, &["f4"]),
+            (Action::NextTab, &["ctrl-pagedown"]),
+            (Action::PrevTab, &["ctrl-pageup"]),
             (Action::NextField, &["tab", "ctrl-i"]),
             (Action::PrevField, &["backtab"]),
         ]),

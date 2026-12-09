@@ -396,7 +396,7 @@ pub(crate) const GAUGE_UNKNOWN: &str = "▒";
 pub(crate) const NO_NEWLINE: &str = "⏎";
 
 /// On the line of the mode, between the mode and the window that has the keys, as lualine
-/// parts its sections.
+/// parts its sections; in a title, between it, the name of its tab, and the tab's label.
 pub(crate) const MODE_SEPARATOR: char = '·';
 
 /// Between the first and the last of keys that differ only by their digit, in the help and the
@@ -408,8 +408,9 @@ pub(crate) const SECRET: char = '*';
 
 /// A single line across a dialog, a menu, or a list, and the line after the end of a text.
 pub(crate) const LINE: &str = "─";
-/// The line between columns, between tabs, and beside the categories of the Configuration
-/// dialog, and where it meets a line across below it and above it.
+/// The line between columns, between tabs, on a line of their own and in a title, and beside the
+/// categories of the Configuration dialog, and where it meets a line across below it and above
+/// it.
 pub(crate) const COLUMN: char = '│';
 pub(crate) const COLUMN_FOOT: char = '┴';
 pub(crate) const COLUMN_HEAD: char = '┬';
@@ -436,6 +437,8 @@ pub(crate) struct Lines {
     pub(crate) corner_tees: (char, char),
     /// Where a line between columns meets its bottom: `╧` on a double frame.
     pub(crate) bottom_tee: char,
+    /// Where the tabs in its top line begin and end: `╡` and `╞` on a double frame.
+    pub(crate) tab_ends: (char, char),
 }
 
 impl Lines {
@@ -446,6 +449,7 @@ impl Lines {
         column_tees: ('╤', '┴'),
         corner_tees: ('╠', '╣'),
         bottom_tee: '╧',
+        tab_ends: ('╡', '╞'),
     };
 
     pub(crate) const SINGLE: Self = Self {
@@ -455,6 +459,7 @@ impl Lines {
         column_tees: ('┬', '┴'),
         corner_tees: ('├', '┤'),
         bottom_tee: '┴',
+        tab_ends: ('┤', '├'),
     };
 
     /// The lines of `ui.borders`.

@@ -5,11 +5,11 @@
 //! expression, or in the globs whether case counts. The dialog lists each file it found, in the
 //! order of their paths, with the lines that match under it, the matches highlighted; with no
 //! text it lists the files. Its buttons go to the file in the panel, and view and edit it at the
-//! line, as in the results of mc's Find File. Its other mode, Files and dirs, finds files and
-//! directories whose names match the text with fd, and goes to them; `f f` and F9 → Search →
-//! Find files and dirs… open the dialog in it. `/` filters what it found, as the help's search
-//! filters the help: a line shows with its file, and a file whose path matches with all its
-//! lines.
+//! line, as in the results of mc's Find File. Its other mode, Files and dirs, the first tab of
+//! its title, finds files and directories whose names match the text with fd, and goes to them;
+//! `f f` and F9 → Search → Find files and dirs… open the dialog in it. `/` filters what it
+//! found, as the help's search filters the help: a line shows with its file, and a file whose
+//! path matches with all its lines.
 
 use std::ops::Range;
 use std::time::Duration;
@@ -25,7 +25,6 @@ use ratatui::text::{Line, Span};
 use tokio_util::sync::CancellationToken;
 
 use super::cells::{self, Align};
-use super::combo_box::ComboBox;
 use super::decor::Decor;
 use super::dialog::{Button, Dialog, DialogEvent, Field};
 use super::edit::Registers;
@@ -44,11 +43,9 @@ const BEFORE_MATCH: usize = 8;
 /// The fields of the dialog, and its check boxes.
 const TEXT: usize = 0;
 const FILES: usize = 1;
-/// Its combo box of the modes, and the modes, as its choices: text in the files, or files and
-/// directories by name.
-const MODE: usize = 0;
-const TEXT_MODE: usize = 0;
-const NAMES_MODE: usize = 1;
+/// The modes, as the tabs of its title: files and directories by name, or text in the files.
+const NAMES_MODE: usize = 0;
+const TEXT_MODE: usize = 1;
 
 /// The mode the dialog opens in: text in the files, or files and directories by name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,7 +55,7 @@ pub(crate) enum FindMode {
 }
 
 impl FindMode {
-    /// Its choice in the combo box of the modes.
+    /// Its tab.
     fn choice(self) -> usize {
         match self {
             Self::Text => TEXT_MODE,
@@ -254,10 +251,13 @@ impl FindWindow {
         decor: Decor,
     ) -> Self {
         let title = fl!("find-title");
-        let modes = [fl!("find-mode-text"), fl!("find-mode-names")];
+        let modes = [
+            (fl!("find-mode-names"), fl!("find-tool-names")),
+            (fl!("find-mode-text"), fl!("find-tool-text")),
+        ];
         let chosen = find.choice();
         let dialog = Dialog::fields(&title, &[], &[], buttons(chosen))
-            .with_combo_box(&fl!("find-mode"), &modes, chosen)
+            .with_tabs(&modes, chosen)
             .with_field(&fl!("find-text"), "")
             .with_field(&fl!("find-files"), "")
             .with_picker(Picker::new(filter).on_rows().folded())
@@ -302,7 +302,7 @@ impl FindWindow {
         let input = self.text_input();
         let regex = input.way() == Way::Regex;
         let case = input.case();
-        if self.dialog.chosen(MODE) == NAMES_MODE {
+        if self.dialog.tab() == NAMES_MODE {
             return FindQuery::Names(fd::Query {
                 pattern,
                 globs,
@@ -474,7 +474,7 @@ impl FindWindow {
     /// text mode.
     pub(crate) fn files_input(&self) -> Input {
         match self.dialog.search(FILES) {
-            Some(files) if self.dialog.chosen(MODE) == TEXT_MODE => files,
+            Some(files) if self.dialog.tab() == TEXT_MODE => files,
             _ => self.rg_files,
         }
     }
@@ -490,25 +490,13 @@ impl FindWindow {
         self.dialog.search_focused()
     }
 
-    /// The keymap context for the next key: `FindInput` while a field has the focus, and
-    /// `ComboBox` while the list of the modes is open.
+    /// The keymap context for the next key: `FindInput` while a field has the focus.
     pub(crate) fn context(&self) -> Context {
-        if self.dialog.combo_box_open() {
-            Context::ComboBox
-        } else if self.dialog.focused_field().is_some() {
+        if self.dialog.focused_field().is_some() {
             Context::FindInput
         } else {
             Context::Find
         }
-    }
-
-    /// The combo box of the modes while its list is open, which has the keys.
-    pub(crate) fn open_combo_box(&self) -> Option<&ComboBox> {
-        self.dialog.open_combo_box()
-    }
-
-    pub(crate) fn open_combo_box_mut(&mut self) -> Option<&mut ComboBox> {
-        self.dialog.open_combo_box_mut()
     }
 
     /// The mode keys are typed in: the focused field's, or Normal mode elsewhere.
@@ -534,7 +522,7 @@ impl FindWindow {
     /// What the search depends on now.
     fn settings(&self) -> Settings {
         (
-            self.dialog.chosen(MODE),
+            self.dialog.tab(),
             self.dialog.text_of(TEXT).to_owned(),
             self.dialog.text_of(FILES).to_owned(),
             self.text_input().way(),
@@ -775,7 +763,7 @@ impl FindWindow {
     /// The buttons of the mode chosen now, and the case of the globs: fd's, or ripgrep's as
     /// it was.
     fn follow_mode(&mut self, before: &Settings) {
-        let mode = self.dialog.chosen(MODE);
+        let mode = self.dialog.tab();
         if mode != before.0 {
             if before.0 == TEXT_MODE
                 && let Some(files) = self.dialog.search(FILES)
@@ -897,7 +885,7 @@ impl FindWindow {
         let (names, no_lines) = match rows.first() {
             Some(first) => (first.entry.is_some(), lines == 0),
             None => (
-                self.dialog.chosen(MODE) == NAMES_MODE,
+                self.dialog.tab() == NAMES_MODE,
                 self.dialog.text_of(TEXT).is_empty(),
             ),
         };
@@ -999,8 +987,7 @@ impl FindWindow {
             skeleton,
             shine,
             // By name, or listing the files with no text, a row has nothing on the right.
-            right_bar: self.dialog.chosen(MODE) == TEXT_MODE
-                && !self.dialog.text_of(TEXT).is_empty(),
+            right_bar: self.dialog.tab() == TEXT_MODE && !self.dialog.text_of(TEXT).is_empty(),
         });
         let lines: Vec<MenuLine> = (0..shown.len()).map(MenuLine::Row).collect();
         let body = Body {
@@ -1236,6 +1223,7 @@ mod tests {
 
     use super::*;
     use crate::tui::glyphs::Glyphs;
+    use crate::tui::keymap::Extra;
     use crate::tui::mouse::Press;
     use crate::tui::spinner;
 
@@ -1425,9 +1413,7 @@ mod tests {
         let hotkey = |window: &mut FindWindow, c| {
             window.handle(Typed::from(Resolved::Hotkey(c)), &mut Registers::default())
         };
-        hotkey(&mut window, 'm');
-        hotkey(&mut window, 'd');
-        hotkey(&mut window, 'f');
+        hotkey(&mut window, '1');
         assert_eq!(window.search_focused(), Some(Kind::FILES_FD));
         assert_eq!(press(&mut window, Action::CaseIgnore), FindEvent::Pending);
         assert_eq!(window.pointer(click(case)), FindEvent::Pending);
@@ -1436,16 +1422,15 @@ mod tests {
             Case::Ignore,
             "ripgrep's is kept"
         );
-        hotkey(&mut window, 'm');
-        hotkey(&mut window, 'x');
+        hotkey(&mut window, '2');
         assert_eq!(window.query().lines().globs_case, Case::Ignore, "and back");
     }
 
     #[test]
-    fn alt_and_the_letters_choose_the_mode_and_reach_the_fields() {
+    fn alt_and_the_numbers_choose_the_mode_and_the_letters_reach_the_fields() {
         let mut window = window();
         let letters = window.dialog.letters();
-        assert_eq!(letters, ['m', 't', 'f', 'g', 'v', 'e'], "each its own");
+        assert_eq!(letters, ['1', '2', 't', 'f', 'g', 'v', 'e'], "each its own");
         let hotkey = |window: &mut FindWindow, c| {
             window.handle(Typed::from(Resolved::Hotkey(c)), &mut Registers::default())
         };
@@ -1457,24 +1442,27 @@ mod tests {
         );
         typed(&mut window, "*.rs");
         assert_eq!(window.query().lines().globs, ["*.rs"]);
-        assert_eq!(hotkey(&mut window, 'm'), FindEvent::Pending);
+        // The number of a tab of the title shows it, the focus staying in the field, typing.
         assert_eq!(
-            (window.mode(), window.context()),
-            (Mode::Normal, Context::ComboBox),
-            "the list of the modes"
-        );
-        assert_eq!(
-            hotkey(&mut window, 'v'),
-            FindEvent::Pending,
-            "no View there"
-        );
-        assert_eq!(
-            hotkey(&mut window, 'd'),
+            hotkey(&mut window, '1'),
             FindEvent::Search,
             "the other mode"
         );
         assert_matches!(window.query(), FindQuery::Names(_));
-        assert_eq!(window.dialog.letters(), ['m', 't', 'f', 'g'], "Go to alone");
+        assert_eq!(
+            (window.mode(), window.search_focused()),
+            (Mode::Insert, Some(Kind::FILES_FD))
+        );
+        assert_eq!(
+            hotkey(&mut window, '1'),
+            FindEvent::Pending,
+            "the tab that shows"
+        );
+        assert_eq!(
+            window.dialog.letters(),
+            ['1', '2', 't', 'f', 'g'],
+            "Go to alone"
+        );
         assert_eq!(
             hotkey(&mut window, 'v'),
             FindEvent::Pending,
@@ -1902,11 +1890,9 @@ mod tests {
     #[test]
     fn by_name_it_finds_files_and_directories_and_goes_into_one() {
         let mut window = window();
-        // Shift+Tab from the text goes to the modes, whose list Space opens.
-        press(&mut window, Action::PrevField);
-        assert_eq!(press(&mut window, Action::Toggle), FindEvent::Pending);
-        assert_eq!(press(&mut window, Action::Down), FindEvent::Pending);
-        assert_eq!(press(&mut window, Action::Confirm), FindEvent::Search);
+        // g t shows the next tab of the title, round: Files and dirs, the first.
+        assert_eq!(press(&mut window, Action::NextTab), FindEvent::Search);
+        assert_eq!(window.context(), Context::FindInput, "the focus stays");
         let FindQuery::Names(query) = window.query() else {
             panic!("expected a search by name");
         };
@@ -1922,13 +1908,16 @@ mod tests {
         );
         window.finished(1, Ok(FindSummary::default()));
         let screen = draw(&mut window, 70);
-        assert!(screen.contains("Files and dirs"), "{screen}");
+        assert!(
+            screen.contains("═ Find · Files and dirs · fd ═"),
+            "{screen}"
+        );
         assert!(screen.contains("# 2 files and 1 dir ─"), "{screen}");
         assert!(
             screen.contains("Go to") && !screen.contains("View"),
             "{screen}"
         );
-        to_rows_from_the_modes(&mut window);
+        to_rows(&mut window);
         // Find.md first, then src/find, a directory, which Go to goes into, and F3 views none.
         assert_eq!(
             press(&mut window, Action::Confirm),
@@ -1954,15 +1943,50 @@ mod tests {
                 line: None
             }
         );
-        // Back to the text, the first mode, three stops before the rows: its buttons come back.
-        for _ in 0..3 {
-            press(&mut window, Action::PrevField);
-        }
-        press(&mut window, Action::Toggle);
-        press(&mut window, Action::Home);
-        assert_eq!(press(&mut window, Action::Confirm), FindEvent::Search);
+        // g T, from the rows too, goes back to the text, round: its buttons come back.
+        assert_eq!(press(&mut window, Action::PrevTab), FindEvent::Search);
+        assert_eq!(window.context(), Context::Find);
         assert_matches!(window.query(), FindQuery::Lines(_));
         assert!(draw(&mut window, 70).contains("View"));
+        assert_eq!(
+            press(&mut window, Action::PrevTab),
+            FindEvent::Search,
+            "round"
+        );
+        assert_matches!(window.query(), FindQuery::Names(_));
+        // After a count, the tab of that number, as vim's `g t`; a number past them, none.
+        let counted = |count| Typed {
+            resolved: Resolved::Action(Action::NextTab),
+            extra: Extra {
+                count: Some(count),
+                ..Extra::default()
+            },
+        };
+        let registers = &mut Registers::default();
+        assert_eq!(window.handle(counted(2), registers), FindEvent::Search);
+        assert_matches!(window.query(), FindQuery::Lines(_));
+        assert_eq!(window.handle(counted(3), registers), FindEvent::Pending);
+    }
+
+    #[test]
+    fn another_tab_from_view_or_edit_leaves_the_focus_on_go_to_not_cancel() {
+        for stops in [3, 4] {
+            let mut window = window();
+            // Past the files, and the rows that show none, to Go to, then View or Edit.
+            for _ in 0..stops {
+                press(&mut window, Action::NextField);
+            }
+            let hotkey = Typed::from(Resolved::Hotkey('1'));
+            assert_eq!(
+                window.handle(hotkey, &mut Registers::default()),
+                FindEvent::Search
+            );
+            assert_eq!(
+                press(&mut window, Action::Confirm),
+                FindEvent::Pending,
+                "{stops}"
+            );
+        }
     }
 
     #[test]
@@ -1989,21 +2013,28 @@ mod tests {
             screen.contains("Go to") && !screen.contains("View"),
             "{screen}"
         );
-        // Shift+Tab from the text to the modes, whose list opens on Files and dirs; Text is up.
-        press(&mut window, Action::PrevField);
-        press(&mut window, Action::Toggle);
-        press(&mut window, Action::Up);
-        assert_eq!(press(&mut window, Action::Confirm), FindEvent::Search);
+        // A click on the tab of Text shows it, the focus staying in the field, typing.
+        let tab = text_at(&mut window, "│ 2 rg ╞").expect("the tab in the title");
+        let click = |at: Position| Pointer {
+            press: Press::Click,
+            at,
+        };
+        assert_eq!(
+            window.pointer(click(Position::new(tab.x + 2, tab.y))),
+            FindEvent::Search
+        );
         assert_eq!(window.query().lines().pattern, "main");
+        assert_eq!(
+            (window.mode(), window.context()),
+            (Mode::Insert, Context::FindInput)
+        );
         assert!(draw(&mut window, 70).contains("View"));
-    }
-
-    /// Tab from the modes to the rows: past the fields.
-    fn to_rows_from_the_modes(window: &mut FindWindow) {
-        for _ in 0..3 {
-            press(window, Action::NextField);
-        }
-        assert_eq!(window.context(), Context::Find);
+        let title = text_at(&mut window, "Find · Text · rg").expect("the title names it");
+        assert_eq!(
+            window.pointer(click(title)),
+            FindEvent::Pending,
+            "the title is no tab"
+        );
     }
 
     #[test]
@@ -2207,7 +2238,7 @@ mod tests {
         window.restart(1, CancellationToken::new(), Duration::ZERO);
         let screen = draw(&mut window, 60);
         assert!(
-            screen.contains("═ Find ═"),
+            screen.contains("═ Find · Text · rg ═"),
             "no dots in front of the title: {screen}"
         );
         assert!(
@@ -2301,8 +2332,7 @@ mod tests {
         let hotkey = |window: &mut FindWindow, c| {
             window.handle(Typed::from(Resolved::Hotkey(c)), &mut Registers::default())
         };
-        hotkey(&mut window, 'm');
-        assert_eq!(hotkey(&mut window, 'x'), FindEvent::Search, "Text");
+        assert_eq!(hotkey(&mut window, '2'), FindEvent::Search, "Text");
         window.restart(3, CancellationToken::new(), Duration::ZERO);
         let screen = draw(&mut window, 60);
         assert!(
@@ -2356,7 +2386,7 @@ mod tests {
         );
         let screen = screen_at(&mut window, start + spinner::DELAY + delay);
         assert!(
-            screen.contains("═ Find ═"),
+            screen.contains("═ Find · Text · rg ═"),
             "no dots in the title: {screen}"
         );
         assert!(!screen.contains("Cargo.toml"), "{screen}");

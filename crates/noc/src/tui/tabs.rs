@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use noc_vfs::Location;
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::app::Side;
@@ -217,10 +218,43 @@ pub(crate) struct Bar<'a> {
     pub(crate) theme: &'a Theme,
 }
 
+/// The styles of a tab and of its number, of the panels' and of those in the title of a dialog,
+/// which has the keys: the one that shows in the panel's colors, as if it grew out of it,
+/// plainer on the side without the keys; the others as the line of tabs. Where the keys are,
+/// every number is in an accent, as the key Alt and it make there.
+pub(crate) fn tab_styles(theme: &Theme, shows: bool, focused: bool) -> (Style, Style) {
+    let style = match (shows, focused) {
+        (true, true) => theme.tab_active,
+        (true, false) => theme.tab_active_idle,
+        (false, _) => theme.tab,
+    };
+    let number = if focused {
+        style.patch(theme.tab_number)
+    } else {
+        style
+    };
+    (style, number)
+}
+
+/// The tab `index` as ` 1 name `, in the styles of [`tab_styles`], with `name` after its number.
+pub(crate) fn tab_spans(
+    index: usize,
+    (style, number): (Style, Style),
+    name: Vec<Span<'static>>,
+) -> Vec<Span<'static>> {
+    let mut spans = vec![
+        Span::styled(" ", style),
+        Span::styled((index + 1).to_string(), number),
+        Span::styled(" ", style),
+    ];
+    spans.extend(name);
+    spans.push(Span::styled(" ", style));
+    spans
+}
+
 impl Bar<'_> {
-    /// Draws the tab `index` as ` label ` at `x` in `area`'s line: the one that shows in the
-    /// panel's colors, its number in an accent on the side with the keys, the others as tabs
-    /// that do not show. Returns where it ends.
+    /// Draws the tab `index` as ` label ` at `x` in `area`'s line, as [`tab_styles`] says.
+    /// Returns where it ends.
     fn draw_tab(
         &self,
         frame: &mut Frame<'_>,
@@ -229,25 +263,16 @@ impl Bar<'_> {
         (index, name): (usize, Fitted),
     ) -> u16 {
         let theme = self.theme;
-        let (style, number) = match (index == self.active, self.focused) {
-            (true, true) => (theme.tab_active, theme.tab_active.patch(theme.tab_number)),
-            (true, false) => (theme.tab_active_idle, theme.tab_active_idle),
-            (false, _) => (theme.tab, theme.tab),
-        };
+        let shows = index == self.active;
+        let styles = tab_styles(theme, shows, self.focused);
         // The tab that shows takes the panel's colors, and the panel's mark with them.
-        let mark = if index == self.active {
+        let mark = if shows {
             theme.truncated
         } else {
             theme.truncated_bar
         };
-        let mut line = Line::from(vec![
-            Span::styled(" ", style),
-            Span::styled((index + 1).to_string(), number),
-            Span::styled(" ", style),
-        ]);
-        line.spans
-            .extend(cells::spans(name, (style, mark), theme.glyphs.marks));
-        line.spans.push(Span::styled(" ", style));
+        let name = cells::spans(name, (styles.0, mark), theme.glyphs.marks);
+        let line = Line::from(tab_spans(index, styles, name));
         let width = u16::try_from(line.width()).unwrap_or(u16::MAX);
         let width = width.min(area.right().saturating_sub(x));
         frame.render_widget(line, Rect::new(x, area.y, width, 1));
@@ -542,12 +567,19 @@ mod tests {
         assert_eq!(cell(0).symbol(), "║");
         assert_eq!(cell(0).bg, Color::Blue, "the frame's vertical");
         assert_eq!((cell(2).symbol(), cell(2).bg), ("1", Color::Black));
+        assert_eq!(
+            cell(2).fg,
+            Color::LightYellow,
+            "the numbers of the others too"
+        );
+        assert_eq!((cell(4).symbol(), cell(4).fg), ("s", Color::Gray));
         assert_eq!((cell(8).symbol(), cell(8).fg), ("│", Color::Gray));
         assert_eq!((cell(10).symbol(), cell(10).fg), ("2", Color::LightYellow));
         assert_eq!((cell(12).symbol(), cell(12).bg), ("n", Color::Blue));
         assert_eq!(cell(20).bg, Color::Black, "the rest of the line");
         let idle = draw(false, false);
         assert_eq!(idle.cell((10, 0)).unwrap().fg, Color::Gray, "no accent");
+        assert_eq!(idle.cell((2, 0)).unwrap().fg, Color::Gray, "on none");
         // In the frame, the line of the frame runs between them.
         let framed = draw(true, true);
         assert_eq!(framed.cell((2, 0)).unwrap().bg, Color::Black);

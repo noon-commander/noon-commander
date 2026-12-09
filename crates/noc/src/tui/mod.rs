@@ -45,6 +45,7 @@ mod tab_menu;
 mod tabs;
 mod tasks;
 mod theme;
+mod title_tabs;
 mod told;
 mod transfer;
 mod which_key;

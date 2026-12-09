@@ -177,8 +177,11 @@ impl Dialog {
             (width, height + 4)
         };
         let inner = draw_box(frame, area, size, &self.title, colors, theme);
-        if let Some(dots) = dots {
-            draw_title_dots(frame, inner, &self.title, (dots, theme.busy_dialog), colors);
+        let dots = dots.map(|dots| (dots, theme.busy_dialog));
+        if let Some(tabs) = &self.tabs {
+            tabs.render(frame, inner, &self.title, dots, (colors, theme));
+        } else if let Some(dots) = dots {
+            draw_title_dots(frame, inner, &self.title, dots, colors);
         }
         let row = |index: u16| Rect::new(inner.x, inner.y + index, inner.width, 1);
         let mut spots = self.spots.borrow_mut();

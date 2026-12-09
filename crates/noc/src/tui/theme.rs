@@ -187,13 +187,14 @@ pub(crate) struct Theme {
     pub(crate) warning_symbol: Style,
     pub(crate) warning_input_hotkey: Style,
     /// Tabs: the line of tabs, the tabs that do not show, and what parts them; tabs drawn
-    /// in a panel's frame take it too.
+    /// in a panel's frame take it too, and those in the title of a dialog.
     pub(crate) tab: Style,
     /// The tab that shows, in the panel's colors as if it grew out of it, on the side with the
-    /// keys and on the other side.
+    /// keys, and in the title of a dialog, and on the other side.
     pub(crate) tab_active: Style,
     pub(crate) tab_active_idle: Style,
-    /// Drawn over `tab_active`: the number of the tab that shows on the side with the keys.
+    /// Drawn over `tab_active` and `tab`: the numbers of the tabs on the side with the keys, and
+    /// in the title of a dialog.
     pub(crate) tab_number: Style,
     /// What mc draws to the right of and below a dialog; `None` draws nothing.
     pub(crate) shadow: Option<Style>,
@@ -1334,6 +1335,19 @@ mod tests {
                     if let (Some(fg), Some(bg)) = (marked.fg, marked.bg) {
                         assert_ne!(fg, bg, "{name} {depth:?}: {surface}");
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_numbers_of_tabs_read_on_the_line_of_tabs_too() {
+        for name in Theme::NAMES {
+            for depth in [ColorDepth::TrueColor, ColorDepth::Indexed] {
+                let theme = Theme::by_name(name, depth).unwrap();
+                let number = theme.tab.patch(theme.tab_number);
+                if let (Some(fg), Some(bg)) = (number.fg, number.bg) {
+                    assert_ne!(fg, bg, "{name} {depth:?}");
                 }
             }
         }

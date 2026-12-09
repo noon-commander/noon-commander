@@ -213,7 +213,6 @@ impl App {
     fn pointer_window(&mut self, pointer: Pointer) -> Vec<Effect> {
         let front = self.front();
         if let Some(keys) = self.wheel_keys(pointer.press) {
-            let combo = self.open_combo_box().is_some();
             return match (front, &mut self.help) {
                 (Front::Job | Front::Reading, _) => Vec::new(),
                 // The wheel scrolls the jobs, wherever the focus is.
@@ -224,8 +223,6 @@ impl App {
                     }
                     Vec::new()
                 }
-                // The wheel moves in the open list of a combo box, as in a menu.
-                (Front::Find, _) if combo => self.wheel(keys),
                 // The wheel scrolls the rows of the search, wherever the focus is.
                 (Front::Find, _) => {
                     if let Some(window) = &mut self.find {
@@ -551,12 +548,11 @@ impl App {
         }
     }
 
-    /// The combo box whose list is open in what is in front: a dialog, the search of a tree,
-    /// or the Configuration dialog.
+    /// The combo box whose list is open in what is in front: a dialog or the Configuration
+    /// dialog.
     fn open_combo_box(&self) -> Option<&ComboBox> {
         match self.front() {
             Front::Dialog(_) => self.dialogs.front()?.dialog.open_combo_box(),
-            Front::Find => self.find.as_ref()?.open_combo_box(),
             Front::Configuration => self.configuration.as_ref()?.open_combo_box(),
             _ => None,
         }
@@ -565,7 +561,6 @@ impl App {
     fn open_combo_box_mut(&mut self) -> Option<&mut ComboBox> {
         match self.front() {
             Front::Dialog(_) => self.dialogs.front_mut()?.dialog.open_combo_box_mut(),
-            Front::Find => self.find.as_mut()?.open_combo_box_mut(),
             Front::Configuration => self.configuration.as_mut()?.open_combo_box_mut(),
             _ => None,
         }

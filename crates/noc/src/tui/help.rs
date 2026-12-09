@@ -1565,6 +1565,13 @@ pub(crate) fn describe_in((mode, context): (Mode, Context), action: Action) -> O
         (Mode::Insert, Context::Find | Context::Checksums, Action::PrevField) => {
             fl!("help-filter-prev")
         }
+        // Typed, they take no count.
+        (Mode::Insert, Context::DialogInput | Context::Find, Action::NextTab) => {
+            fl!("help-dialog-next-tab-insert")
+        }
+        (Mode::Insert, Context::DialogInput | Context::Find, Action::PrevTab) => {
+            fl!("help-dialog-prev-tab-insert")
+        }
         _ => return describe(context, action),
     };
     Some(text)
@@ -1628,6 +1635,8 @@ pub(crate) fn describe(context: Context, action: Action) -> Option<String> {
         (Context::Dialog, Action::PageDown) => fl!("help-dialog-page-down"),
         (Context::Dialog, Action::Home) => fl!("help-dialog-home"),
         (Context::Dialog, Action::End) => fl!("help-dialog-end"),
+        (Context::Dialog, Action::NextTab) => fl!("help-dialog-next-tab"),
+        (Context::Dialog, Action::PrevTab) => fl!("help-dialog-prev-tab"),
         (Context::Dialog | Context::DialogInput, Action::NextField) => fl!("help-next-field"),
         (Context::Dialog | Context::DialogInput, Action::PrevField) => fl!("help-prev-field"),
         (Context::Dialog | Context::DialogInput, Action::Confirm) => fl!("help-confirm"),
@@ -2240,6 +2249,8 @@ mod tests {
             [
                 row("F3", fl!("help-find-view")),
                 row("F4", fl!("help-find-edit")),
+                row("Ctrl+PgDn", fl!("help-dialog-next-tab-insert")),
+                row("Ctrl+PgUp", fl!("help-dialog-prev-tab-insert")),
                 row("Tab, Ctrl+i", fl!("help-filter-next")),
                 row("Shift+Tab", fl!("help-filter-prev")),
             ]

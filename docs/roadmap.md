@@ -172,12 +172,13 @@
 - [x] Formats of the region for dates, times, and numbers: the system's (on macOS as System Settings has them), `iso`, or a language tag, `ui.formats`; plural forms that see the numbers in every message with a count ([ADR 0035](adr/0035-formats-of-the-region.md))
 - [x] Names sorted as the language of the formats orders them, numbers by value; `ui.natural_sort`
 - [x] Search that matches names in either Unicode form, NFC or NFD (as macOS has them), and ignores case by full case folding (`ß` as `ss`), in plain text, regular expressions, `g +` and `g -`, and completion
-- [x] Combo boxes in place of radio buttons and `< … >`: the algorithm of `f #`, the mode of the search of a tree, and the choices of the Configuration dialog; a list that opens under the box and has the keys, context `combo_box` ([ADR 0057](adr/0057-combo-boxes.md))
+- [x] Combo boxes in place of radio buttons and `< … >`: the algorithm of `f #`, the mode of the search of a tree (tabs in its title since ADR 0156), and the choices of the Configuration dialog; a list that opens under the box and has the keys, context `combo_box` ([ADR 0057](adr/0057-combo-boxes.md))
 - [x] Ctrl+\\ (Ctrl+4 without the kitty keyboard protocol) views the log of this run from its end, in every mode, in front of the menus, windows, and dialogs, which come back once it closes
 - [x] CI on Linux as well as macOS: clippy, tests (SFTP against the system's `sftp-server`), the release build, and MSRV
 - [x] Static Linux binaries for x86-64 and 64-bit ARM in each release, linked with musl ([ADR 0089](adr/0089-static-linux-binaries-with-musl.md))
 - [x] AUR packages `noon-commander`, `noon-commander-bin`, and `noon-commander-git`, updated by each release ([ADR 0090](adr/0090-aur-packages.md))
 - [x] Pause and Resume in the window of a job, which hold it between two chunks or two entries, with its clock; `--slow-jobs` in debug builds ([ADR 0104](adr/0104-pause-holds-a-job-between-its-steps.md))
+- [x] Tabs in the title of a window, which Alt and their numbers, `g t`, `g T`, Ctrl+PgDn, Ctrl+PgUp, and a click switch without moving the focus: the modes of the search of a tree, in place of its combo box ([ADR 0156](adr/0156-tabs-in-the-title-of-a-window.md))
 - [ ] Combo boxes that take typed text, filtering their list or giving a value of their own
 - [ ] A window for a save that takes long, as Reading is for the viewer, with Cancel: a write that hangs, and the saves to the same file behind it, no longer wait unseen ([ADR 0137](adr/0137-a-save-writes-under-a-temporary-name.md))
 - [ ] Letters of other keyboard layouts as their keys in Normal and Visual mode, from the key the kitty keyboard protocol reports for the place on a standard keyboard, once crossterm reads it ([crossterm#1074](https://github.com/crossterm-rs/crossterm/pull/1074)); letters and digits at least, and whether Shift with a sign, as `;` for `:`, goes by the standard layout

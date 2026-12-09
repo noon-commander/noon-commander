@@ -266,9 +266,9 @@ pub(crate) struct Picker {
     /// What is over the rows: a filter, or without one, which shows every row, a line in its
     /// place, or nothing.
     over: Over,
-    /// The filter shows only while it takes what is typed or has text, a line in its place
-    /// otherwise, as the help's search.
-    folds: bool,
+    /// What shows in place of the filter while it takes nothing typed and has no text, if it
+    /// folds, as the help's search: a line, or nothing.
+    folded: Option<Over>,
     /// How the filter matches, and whether case counts, as they were last until the keys after
     /// Ctrl+s switch them.
     input: Input,
@@ -312,7 +312,7 @@ impl Picker {
             shows: Vec::new(),
             filter: Field::plain(""),
             over: Over::Filter,
-            folds: false,
+            folded: None,
             input,
             plain_keywords: false,
             error: None,
@@ -340,11 +340,15 @@ impl Picker {
         }
     }
 
-    /// The same picker without a filter, with no line over its rows either, as the list of jobs,
-    /// whose rows start right under the title of its dialog.
+    /// The same picker with no line over its rows in place of a filter, which it has not or
+    /// which is folded, as the list of jobs and the window of checksums, whose rows start right
+    /// under the title of their dialog.
     pub(crate) fn bare(mut self) -> Self {
         if self.over == Over::Line {
             self.over = Over::Nothing;
+        }
+        if self.folded == Some(Over::Line) {
+            self.folded = Some(Over::Nothing);
         }
         self
     }
@@ -365,9 +369,10 @@ impl Picker {
     }
 
     /// The same picker, whose filter shows only while it takes what is typed or has text, as
-    /// the help's search; a line stands in its place otherwise, as without a filter.
+    /// the help's search; a line stands in its place otherwise, as without a filter, or nothing
+    /// once [`bare`](Self::bare).
     pub(crate) fn folded(mut self) -> Self {
-        self.folds = true;
+        self.folded = Some(Over::Line);
         self
     }
 
@@ -382,13 +387,12 @@ impl Picker {
         self.over() == Over::Filter
     }
 
-    /// What is over the rows now: a line in place of a folded filter that takes no keys and
-    /// has no text.
+    /// What is over the rows now: what stands in place of a folded filter that takes no keys
+    /// and has no text.
     fn over(&self) -> Over {
-        if self.folds && !self.filtering && self.filter.text().is_empty() {
-            Over::Line
-        } else {
-            self.over
+        match self.folded {
+            Some(over) if !self.filtering && self.filter.text().is_empty() => over,
+            _ => self.over,
         }
     }
 

@@ -1,6 +1,6 @@
 # 0153. The filter of a picker in a dialog is a stop of the focus
 
-- Status: Accepted
+- Status: Accepted; amended by [ADR 0154](0154-the-filter-of-the-window-of-checksums-folds.md): the filter of the window of checksums folds, and is no stop then
 - Date: 2026-12-09
 - Amends: [ADR 0058](0058-the-window-of-checksums-filters-and-views-them.md), [ADR 0061](0061-a-picker-is-a-part-of-a-dialog.md), [ADR 0152](0152-the-search-of-a-tree-filters-what-it-found.md)
 

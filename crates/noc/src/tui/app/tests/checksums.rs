@@ -505,10 +505,12 @@ fn the_checksums_filter_finds_a_file_and_f3_views_them_all_then_comes_back() {
     assert_eq!(app.place(), (Mode::Normal, Context::Checksums));
     assert_eq!(mode_of(&mut app), "NORMAL · Dialog");
     let text = screen_of(&mut app, 30);
-    assert!(text.contains("Filter:"), "{text}");
+    assert!(!text.contains("Filter:"), "folded: {text}");
     assert!(text.contains("[ View ]"), "{text}");
     keys(&mut app, &["/"]);
     assert_eq!(app.place(), (Mode::Insert, Context::Checksums));
+    let text = screen_of(&mut app, 30);
+    assert!(text.contains("Filter:"), "{text}");
     assert_eq!(app.key_place().search, Some(search::Kind::FILTER));
     keys(&mut app, &["s", "u", "b", "/", "y"]);
     let text = screen_of(&mut app, 30);

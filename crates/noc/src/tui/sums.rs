@@ -98,7 +98,7 @@ impl SumsWindow {
         let view = buttons.contains(&Button::View);
         let mut dialog = Dialog::question(title, "", buttons, 0, Tone::Plain);
         if rows.len() > 1 && verdict.is_none() {
-            let mut picker = Picker::new(input).on_rows();
+            let mut picker = Picker::new(input).on_rows().folded().bare();
             picker.set_rows(rows.iter().map(texts).collect());
             dialog = dialog.with_picker(picker);
         } else {
@@ -581,6 +581,7 @@ mod tests {
         let mut window = many();
         assert_eq!(window.mode(), Mode::Normal, "it opens on the rows");
         assert_eq!(window.search(), None);
+        assert!(!draw(&mut window, 80, 18).contains("Filter:"), "folded");
         assert_eq!(
             window.handle(Typed::from(Resolved::Insert('c'))),
             SumsEvent::Pending

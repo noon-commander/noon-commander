@@ -437,6 +437,44 @@ fn the_skeleton_of_the_list_of_completions_stands_where_its_rows_will() {
     insta::assert_snapshot!(format!("{names}\n{field}\n{line}"));
 }
 
+#[test]
+fn a_path_field_says_at_its_end_what_tab_and_down_do_while_they_do_it() {
+    let keys_of = "Tab complete · Down next field";
+    let mut app = loaded();
+    app.handle(action(Action::GoToDir));
+    type_text(&mut app, "left/");
+    insta::assert_snapshot!(screen_of_size(&mut app, (60, 14)));
+
+    // Not while the list of completions has the keys, nor in Normal mode.
+    let (generation, ..) = names_request(&keys(&mut app, &["ctrl-d"]));
+    assert!(!screen_of_size(&mut app, (60, 14)).contains(keys_of));
+    let two = names_of(&[("alpha", true), ("beta", true)]);
+    app.names(generation, Ok(two), &[]);
+    assert!(!screen_of_size(&mut app, (60, 14)).contains(keys_of));
+    keys(&mut app, &["esc"]);
+    assert!(screen_of_size(&mut app, (60, 14)).contains(keys_of));
+    keys(&mut app, &["esc"]);
+    assert!(!screen_of_size(&mut app, (60, 14)).contains(keys_of));
+
+    // Nor while a key waits for the next, as Ctrl+v, which takes Tab as a character.
+    keys(&mut app, &["shift-a"]);
+    type_text(&mut app, &"a".repeat(14));
+    let mut state = KeyState::default();
+    keys_with_hints(&mut app, &mut state, &["ctrl-v"]);
+    assert!(!screen_of_size(&mut app, (60, 14)).contains(keys_of));
+    keys_with_hints(&mut app, &mut state, &["b"]);
+    assert_eq!(field(&app), format!("left/{}b|", "a".repeat(14)));
+
+    // Nor where the text, the cursor after it, and a blank leave no room for them: the field
+    // has 52 cells, and they take 30.
+    assert!(
+        screen_of_size(&mut app, (60, 14)).contains(keys_of),
+        "room just left"
+    );
+    type_text(&mut app, "c");
+    assert!(!screen_of_size(&mut app, (60, 14)).contains(keys_of));
+}
+
 /// The lines of the screen `text` with a skeleton in the list of completions.
 fn skeleton_rows(text: &str) -> usize {
     text.lines().filter(|line| line.contains("│ ---")).count()

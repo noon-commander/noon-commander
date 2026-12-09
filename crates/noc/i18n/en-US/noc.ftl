@@ -61,6 +61,11 @@ window-menu = Menu
 # Every dialog: questions, forms, errors, prompts of ssh, the Configuration dialog, the search
 # of a whole tree, the jobs, and the checksums.
 window-dialog = Dialog
+# The field of a dialog for a path in Insert mode, where Tab completes: Go to directory, F5, F6,
+# F7, and Save. In the other modes it is a Dialog.
+window-path-field = Path field
+# The list of completions under a path field, from the Tab that opens it on.
+window-completion = Completion list
 # The open list of a combo box, a box with a choice and an arrow in a dialog, which opens a list
 # of the others.
 window-combo-box = Combo box
@@ -708,6 +713,9 @@ dialog-wait = &Wait
 dialog-to-clipboard = To &clipboard
 dialog-all-to-clipboard = &All to clipboard
 dialog-save = &Save…
+# Faint at the right end of a path field in Insert mode, while its text leaves room: the key that
+# completes the path, and the one that goes to the next field, as Tab does in other fields.
+dialog-path-keys = { $complete } complete · { $next } next field
 
 ## Help screen (src/tui/help). Prefix: help-. One line per key: say what it does, briefly.
 
@@ -1102,7 +1110,7 @@ help-tip-modes = Modes
 help-tip-modes-keys = Keys are vim's, in its modes; the F-keys of the panels are mc's, in Normal and Visual mode and in quick search.
 help-tip-modes-fields = Text fields open in Insert mode, where characters are text; Esc goes to Normal mode, and Esc there closes.
 help-tip-modes-close = Quick search and the command line close on Esc, as vim's search and command line do.
-help-tip-modes-line = The line above the F-key bar says the mode, NORMAL, INSERT, or VISUAL, and the window that has the keys, as INSERT · Dialog; quick search and the command line are typed there in its place, as in vim. (insert) is the one command of Normal mode after Ctrl+o. The cursor is a bar in Insert mode.
+help-tip-modes-line = The line above the F-key bar says the mode, NORMAL, INSERT, or VISUAL, and the window that has the keys, as INSERT · Dialog, or INSERT · Path field where Tab completes; quick search and the command line are typed there in its place, as in vim. (insert) is the one command of Normal mode after Ctrl+o. The cursor is a bar in Insert mode.
 help-tip-modes-alt = Alt and a key stand for Esc and the key in Insert and Visual mode and in the panels, but on a password, and in the dialogs and the pull-down menu, where Alt and a highlighted letter act on what has it.
 help-tip-modes-cancel = Ctrl+c closes or cancels in every mode.
 help-tip-counts = Counts and registers

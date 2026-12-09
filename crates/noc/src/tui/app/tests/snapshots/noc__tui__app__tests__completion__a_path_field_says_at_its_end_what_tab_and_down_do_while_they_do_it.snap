@@ -1,0 +1,18 @@
+---
+source: crates/noc/src/tui/app/tests/completion.rs
+expression: "screen_of_size(&mut app, (60, 14))"
+---
+"╔ / /srv ════════════╤═══════╗╔ / /srv ════════════╤═══════╗"
+"║       ↑Name        │ Size  ║║       ↑Name        │ Size  ║"
+"║                                                          ║"
+"║ ╔══════════════════ Go to directory ═══════════════════╗ ║"
+"║ ║ Path:                                                ║ ║"
+"║ ║ left/                 Tab complete · Down next field ║ ║"
+"║ ╟──────────────────────────────────────────────────────╢ ║"
+"║ ║                  { OK } [ Cancel ]                   ║ ║"
+"║ ╚══════════════════════════════════════════════════════╝ ║"
+"╟                                                          ╢"
+"║..                          ║║..                          ║"
+"╚═ 0B in 0 files, 2 dirs ════╝╚═ 0B in 0 files, 2 dirs ════╝"
+"INSERT · Path field                                         "
+"1     2     3     4     5     6     7     8     9     10Ca»l"

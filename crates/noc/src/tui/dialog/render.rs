@@ -86,6 +86,28 @@ impl Dialog {
         self.render_with(frame, area, theme, None, (None, shine));
     }
 
+    /// Draws `keys`, faint, at the right end of the first field, as drawn last with the cursor
+    /// in it, where its text, the cursor after it, and a blank leave room for them.
+    pub(crate) fn render_field_keys(&self, frame: &mut Frame<'_>, keys: &str, theme: &Theme) {
+        let (Some(area), Some(cursor), Some(first)) = (
+            self.field_area.get(),
+            self.cursor.get(),
+            self.fields.first(),
+        ) else {
+            return;
+        };
+        let width = cells::width(keys);
+        if cursor.y != area.y
+            || cells::width(first.field.text()) + 2 + width > usize::from(area.width)
+        {
+            return;
+        }
+        let x = area.right() - u16::try_from(width).unwrap_or(0);
+        let style = Colors::of(theme, self.tone).input.patch(theme.disabled);
+        let line = Line::styled(keys.to_owned(), style);
+        frame.render_widget(line, Rect::new(x, area.y, area.right() - x, 1));
+    }
+
     /// Draws the dialog as [`render`](Self::render) does, but under another, which has the
     /// keys: without the terminal cursor and the open list of a combo box.
     pub(crate) fn render_under(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {

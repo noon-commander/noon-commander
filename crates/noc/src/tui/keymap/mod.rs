@@ -787,20 +787,26 @@ impl Keymap {
     /// The first key sequence along `context`'s chain that does `action` there in Normal mode,
     /// as text such as `g t`, for the pull-down menu.
     pub(crate) fn key(&self, context: Context, action: Action) -> Option<String> {
-        self.first_sequence(context, action)
+        self.key_in(Mode::Normal, context, action)
+    }
+
+    /// The first key sequence along `context`'s chain that does `action` there in `mode`, as
+    /// text such as `Tab`.
+    pub(crate) fn key_in(&self, mode: Mode, context: Context, action: Action) -> Option<String> {
+        self.first_sequence((mode, context), action)
             .map(|sequence| describe(sequence))
     }
 
     /// The same key sequence as vim's `showcmd` writes it, such as `^X`, for the line of the
     /// mode.
     pub(crate) fn short_key(&self, context: Context, action: Action) -> Option<String> {
-        let sequence = self.first_sequence(context, action)?;
+        let sequence = self.first_sequence((Mode::Normal, context), action)?;
         Some(sequence.iter().map(|key| short_key(*key)).collect())
     }
 
-    /// The first key sequence along `context`'s chain that does `action` there in Normal mode.
-    fn first_sequence(&self, context: Context, action: Action) -> Option<&Sequence> {
-        let place = Place::from((Mode::Normal, context));
+    /// The first key sequence along the chain of `place` that does `action` there.
+    fn first_sequence(&self, place: (Mode, Context), action: Action) -> Option<&Sequence> {
+        let place = Place::from(place);
         let does = |sequence: &[KeyCombination]| match self.lookup(place, sequence) {
             Lookup::Exact(bound) | Lookup::Prefix(Some(bound)) => bound == action,
             Lookup::Prefix(None) | Lookup::Unknown => false,

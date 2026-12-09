@@ -31,5 +31,5 @@ Quick work flickered: a directory read in 5 ms drew a spinner for one frame and 
 - A new place that waits keeps a `Wait`, gives it to `App::waits`, and draws `Spin::wait` with `Spin::wait_dots` in its title, with a skeleton where rows or text are to come. It needs no tick of its own.
 - The event loop wakes at most every 40 ms while a shine shows, every 80 ms while dots alone turn, and not at all before 150 ms.
 - Spinners and windows are turned off apart. Configs with `ui.animations` must move it to `animations.windows`.
-- The glyphs of spinners live in `glyphs.rs`, in `Spinners`, by `ui.icons`.
+- The glyphs of the dots live in `glyphs.rs`, in `Dots`, by `ui.icons`.
 - Tests draw twice, at a start and 150 ms later, to see a spinner, and turn spinners off for a still mark that does not change between frames.

@@ -1297,7 +1297,7 @@ pub(crate) struct App {
     theme: Theme,
     /// What the terminal can show, for themes in RGB.
     color_depth: ColorDepth,
-    /// When the first frame was drawn, which spinners of one cell turn from.
+    /// When the first frame was drawn, which the dots turn from.
     epoch: Wait,
     /// Hosts whose last attempt failed or whose connection was lost, with why, terminal-safe
     /// and on one line.

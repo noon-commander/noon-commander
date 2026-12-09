@@ -374,7 +374,7 @@ fn a_wait_shows_nothing_for_its_first_moment() {
         hosts: &hosts,
         decor: Decor::new(false),
         theme: &theme,
-        spin: Spin::new(now, now, true, theme.glyphs.spinners),
+        spin: Spin::new(now, now, true, theme.glyphs.dots),
         tz: &TimeZone::UTC,
         formats: &Formats::iso(),
         whole: false,

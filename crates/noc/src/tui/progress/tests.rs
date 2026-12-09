@@ -19,7 +19,7 @@ fn draw_in(height: u16, view: &mut JobView, now: Instant) -> String {
     let mut terminal = Terminal::new(TestBackend::new(80, height)).unwrap();
     terminal
         .draw(|frame| {
-            let spin = Spin::new(now, now, false, Glyphs::PLAIN.spinners);
+            let spin = Spin::new(now, now, false, Glyphs::PLAIN.dots);
             view.render(frame, frame.area(), &Theme::terminal(), (now, &spin));
         })
         .unwrap();
@@ -32,7 +32,7 @@ fn busy_lines(view: &mut JobView, now: Instant) -> (String, String, Vec<bool>) {
     let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
     terminal
         .draw(|frame| {
-            let spin = Spin::new(now, now, true, Glyphs::PLAIN.spinners);
+            let spin = Spin::new(now, now, true, Glyphs::PLAIN.dots);
             view.render(frame, frame.area(), &Theme::terminal(), (now, &spin));
         })
         .unwrap();
@@ -97,7 +97,7 @@ fn style_in(view: &mut JobView, now: Instant, (text, cell): (&str, u16)) -> rata
     let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
     terminal
         .draw(|frame| {
-            let spin = Spin::new(now, now, false, Glyphs::PLAIN.spinners);
+            let spin = Spin::new(now, now, false, Glyphs::PLAIN.dots);
             view.render(frame, frame.area(), &mc_colors(), (now, &spin));
         })
         .unwrap();
@@ -389,7 +389,7 @@ fn the_file_at_hand_has_a_gauge_of_its_own_among_more_files() {
     let mut terminal = Terminal::new(TestBackend::new(80, 15)).unwrap();
     terminal
         .draw(|frame| {
-            let spin = Spin::new(now, now, true, Glyphs::PLAIN.spinners);
+            let spin = Spin::new(now, now, true, Glyphs::PLAIN.dots);
             view.render(frame, frame.area(), &Theme::terminal(), (now, &spin));
         })
         .unwrap();

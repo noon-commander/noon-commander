@@ -255,7 +255,7 @@ impl App {
             at,
             self.epoch.since(at),
             self.config.animations.spinners,
-            self.theme.glyphs.spinners,
+            self.theme.glyphs.dots,
         )
     }
 

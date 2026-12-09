@@ -124,7 +124,7 @@ fn a_notice_turns_the_dots_in_front_of_its_title_once_they_show() {
     let start = Instant::now();
     let draw_at = |at, turns| {
         let mut terminal = Terminal::new(TestBackend::new(50, 7)).unwrap();
-        let spin = Spin::new(at, start, turns, Glyphs::PLAIN.spinners);
+        let spin = Spin::new(at, start, turns, Glyphs::PLAIN.dots);
         terminal
             .draw(|frame| notice.render_spun(frame, frame.area(), &Theme::terminal(), &spin))
             .unwrap();

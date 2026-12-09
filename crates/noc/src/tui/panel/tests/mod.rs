@@ -167,7 +167,7 @@ fn render_themed(
             hosts,
             decor,
             theme,
-            spin: Spin::new(at, start, false, theme.glyphs.spinners),
+            spin: Spin::new(at, start, false, theme.glyphs.dots),
             tz: &TimeZone::UTC,
             formats: &Formats::iso(),
             whole: false,

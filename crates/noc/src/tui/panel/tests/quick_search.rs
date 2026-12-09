@@ -281,7 +281,7 @@ fn found(panel: &mut Panel, width: u16) -> Vec<String> {
         hosts: &hosts,
         decor: Decor::new(false),
         theme: &theme,
-        spin: Spin::new(Instant::now(), Instant::now(), false, theme.glyphs.spinners),
+        spin: Spin::new(Instant::now(), Instant::now(), false, theme.glyphs.dots),
         tz: &TimeZone::UTC,
         formats: &Formats::iso(),
         whole: false,

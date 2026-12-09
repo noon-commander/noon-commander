@@ -97,7 +97,7 @@ Two-panel, Midnight Commander-style terminal file manager for macOS and Linux. A
 
 ### Look
 
-- Special characters (icons, markers, frame lines, scroll bars, marks of cut text, checks, spinner) live only in `crates/noc/src/tui/glyphs.rs`: Nerd and plain sets by `ui.icons`, lines by `ui.borders`. Library crates take them as parameters. `scripts/glyphs.sh`, part of `just lint`, checks; Fluent text does not count.
+- Special characters (icons, markers, frame lines, scroll bars, marks of cut text, checks, the dots of spinners) live only in `crates/noc/src/tui/glyphs.rs`: Nerd and plain sets by `ui.icons`, lines by `ui.borders`. Library crates take them as parameters. `scripts/glyphs.sh`, part of `just lint`, checks; Fluent text does not count.
 - Icons: Nerd Fonts v3 as literal glyphs in Rust and TOML, never escape sequences. Without icons: `/` directory, `*` executable, `@` symlink, `~` symlink to a directory
 - Themes: one function over named palette roles per family. Without truecolor, map to indexes 16–255 only, never the low 16 (ADR 0010).
 - Fuzzy matching: `nucleo-matcher` only, only in `crates/noc/src/tui/fuzzy.rs` (ADR 0016).

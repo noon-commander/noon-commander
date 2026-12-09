@@ -58,9 +58,9 @@ impl Decor {
     }
 
     /// The prefix of a host, which tells its status in one cell, as every prefix takes one:
-    /// with icons a server, a server with a cross after a failure, or `dots`, the frame of the
-    /// spinner, while connecting; without them a circle, a dot, a cross, or the spinner. The
-    /// theme colors it by the status.
+    /// with icons a server, a server with a cross after a failure, or `dots`, their frame now,
+    /// while connecting; without them a circle, a dot, a cross, or the dots. The theme colors it
+    /// by the status.
     pub(crate) fn host(self, status: HostStatus, dots: char) -> String {
         format!("{} ", self.host_marker(status, dots))
     }

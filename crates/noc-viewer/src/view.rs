@@ -946,7 +946,7 @@ impl Viewer {
     }
 
     /// Draws the viewer over `area`: a title line, `icon` in front of the path, then the text.
-    /// While it waits for the file, the text is empty; the app turns the frames of its spinner
+    /// While it waits for the file, the text is empty; the app turns the frames of its dots
     /// as `icon`. `size` writes a number of bytes short, with its unit, in the formats of the
     /// region: where the screen is in a file after a jump, whose lines have no numbers. `pair`
     /// writes a part of a whole, as the app writes every one, such as `120/4,512`.

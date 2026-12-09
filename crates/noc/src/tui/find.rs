@@ -1187,7 +1187,7 @@ mod tests {
         // Drawn again once what it waits for shows, with a still spinner.
         let start = Instant::now();
         for at in [start, start + spinner::DELAY] {
-            let spin = Spin::new(at, start, false, Glyphs::PLAIN.spinners);
+            let spin = Spin::new(at, start, false, Glyphs::PLAIN.dots);
             terminal
                 .draw(|frame| window.render(frame, frame.area(), &Theme::terminal(), &spin))
                 .unwrap();
@@ -1629,12 +1629,7 @@ mod tests {
     fn the_line_after_the_root_keeps_the_color_of_the_line_before_it() {
         let mut window = window();
         let mut terminal = Terminal::new(TestBackend::new(70, 24)).unwrap();
-        let spin = Spin::new(
-            Instant::now(),
-            Instant::now(),
-            false,
-            Glyphs::PLAIN.spinners,
-        );
+        let spin = Spin::new(Instant::now(), Instant::now(), false, Glyphs::PLAIN.dots);
         terminal
             .draw(|frame| window.render(frame, frame.area(), &Theme::mc_classic(), &spin))
             .unwrap();
@@ -1883,7 +1878,7 @@ mod tests {
         let start = Instant::now();
         let screen_at = |window: &mut FindWindow, at| {
             let mut terminal = Terminal::new(TestBackend::new(70, 24)).unwrap();
-            let spin = Spin::new(at, start, false, Glyphs::PLAIN.spinners);
+            let spin = Spin::new(at, start, false, Glyphs::PLAIN.dots);
             terminal
                 .draw(|frame| window.render(frame, frame.area(), &Theme::terminal(), &spin))
                 .unwrap();

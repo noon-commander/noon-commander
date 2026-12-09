@@ -1874,7 +1874,7 @@ mod tests {
     }
 
     #[test]
-    fn spinners_show_on_the_panels_and_the_dialogs() {
+    fn dots_show_on_the_panels_and_the_dialogs() {
         for name in Theme::NAMES {
             for depth in [ColorDepth::TrueColor, ColorDepth::Indexed] {
                 let theme = Theme::by_name(name, depth).unwrap();

@@ -297,7 +297,7 @@ mod tests {
         // Drawn again once what it waits for shows, with a still spinner.
         let start = Instant::now();
         for at in [start, start + spinner::DELAY] {
-            let spin = Spin::new(at, start, false, Glyphs::PLAIN.spinners);
+            let spin = Spin::new(at, start, false, Glyphs::PLAIN.dots);
             terminal
                 .draw(|frame| menu.render(frame, frame.area(), &Theme::terminal(), &spin))
                 .unwrap();
@@ -530,7 +530,7 @@ mod tests {
         menu.ask(3);
         let mut terminal = Terminal::new(TestBackend::new(70, 20)).unwrap();
         let now = Instant::now() + spinner::DELAY;
-        let spin = Spin::new(now, now, false, Glyphs::PLAIN.spinners);
+        let spin = Spin::new(now, now, false, Glyphs::PLAIN.dots);
         terminal
             .draw(|frame| menu.render(frame, frame.area(), &Theme::terminal(), &spin))
             .unwrap();
@@ -565,7 +565,7 @@ mod tests {
                 menu.handle(Resolved::Insert(c));
             }
             let now = Instant::now();
-            let spin = Spin::new(now, now, false, Glyphs::PLAIN.spinners);
+            let spin = Spin::new(now, now, false, Glyphs::PLAIN.dots);
             terminal
                 .draw(|frame| menu.render(frame, frame.area(), &Theme::terminal(), &spin))
                 .unwrap();

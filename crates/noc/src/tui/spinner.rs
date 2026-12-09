@@ -1,12 +1,12 @@
-//! The spinner in front of what Noon Commander waits for: dots that turn in one cell, and the
-//! shine that crosses the skeletons standing where what it waits for is still to come. A wait
+//! The spinners of what Noon Commander waits for: dots that turn in one cell, and the shine
+//! that crosses the skeletons and gauges standing where what it waits for is still to come. A wait
 //! shows nothing for its first moment, so that one that ends at once, such as a small local
 //! directory, does not flicker. Frames go by the time, not by how often the screen is drawn.
 
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
-use super::glyphs::Spinners;
+use super::glyphs::Dots;
 
 /// How long a wait goes before its spinner shows.
 pub(crate) const DELAY: Duration = Duration::from_millis(150);
@@ -147,11 +147,11 @@ pub(crate) struct Spin {
     epoch: Instant,
     /// With `animations.spinners`; otherwise a still mark stands in their place.
     turns: bool,
-    glyphs: Spinners,
+    glyphs: Dots,
 }
 
 impl Spin {
-    pub(crate) fn new(at: Instant, epoch: Instant, turns: bool, glyphs: Spinners) -> Self {
+    pub(crate) fn new(at: Instant, epoch: Instant, turns: bool, glyphs: Dots) -> Self {
         Self {
             at,
             epoch,
@@ -193,8 +193,9 @@ impl Spin {
         if !self.turns {
             return self.glyphs.still;
         }
-        let dots = self.glyphs.dots;
-        dots.get(frame_of(elapsed, DOTS_FRAME, dots.len()))
+        let frames = self.glyphs.frames;
+        frames
+            .get(frame_of(elapsed, DOTS_FRAME, frames.len()))
             .copied()
             .unwrap_or(self.glyphs.still)
     }
@@ -212,7 +213,7 @@ mod tests {
     use crate::tui::glyphs::Glyphs;
 
     fn spin(at: Instant, turns: bool) -> Spin {
-        Spin::new(at, at, turns, Glyphs::NERD.spinners)
+        Spin::new(at, at, turns, Glyphs::NERD.dots)
     }
 
     #[test]
@@ -223,14 +224,14 @@ mod tests {
                 start + Duration::from_millis(ms),
                 start,
                 true,
-                Glyphs::NERD.spinners,
+                Glyphs::NERD.dots,
             )
         };
         assert_eq!(at(0).dots(), '⠋');
         assert_eq!(at(79).dots(), '⠋');
         assert_eq!(at(80).dots(), '⠙');
         assert_eq!(at(800).dots(), '⠋');
-        let plain = Spin::new(start + DOTS_FRAME, start, true, Glyphs::PLAIN.spinners);
+        let plain = Spin::new(start + DOTS_FRAME, start, true, Glyphs::PLAIN.dots);
         assert_eq!(plain.dots(), '/');
         assert_eq!(spin(start, false).dots(), '⋯');
     }

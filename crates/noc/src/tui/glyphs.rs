@@ -23,7 +23,7 @@ pub(crate) struct Kinds {
     pub(crate) file: char,
 }
 
-/// The status of a host in one cell; while it connects, a frame of [`Spinners::dots`].
+/// The status of a host in one cell; while it connects, a frame of [`Dots::frames`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Hosts {
     pub(crate) idle: char,
@@ -43,8 +43,8 @@ pub(crate) struct Ran {
 /// What turns while something waits, in one cell: the frames of the dots, and what stands still
 /// in their place without animations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Spinners {
-    pub(crate) dots: &'static [char],
+pub(crate) struct Dots {
+    pub(crate) frames: &'static [char],
     pub(crate) still: char,
 }
 
@@ -93,7 +93,7 @@ pub(crate) struct Glyphs {
     pub(crate) network_volume: &'static str,
     pub(crate) hosts: Hosts,
     pub(crate) ran: Ran,
-    pub(crate) spinners: Spinners,
+    pub(crate) dots: Dots,
     /// The bars of a skeleton, which stand where rows are still to come.
     pub(crate) skeleton: char,
     /// In front of how many the search of a tree found, on the line over its buttons, where the
@@ -161,8 +161,8 @@ impl Glyphs {
             here: '󰍹',
             dir: '',
         },
-        spinners: Spinners {
-            dots: &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'],
+        dots: Dots {
+            frames: &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'],
             still: '⋯',
         },
         skeleton: '▬',
@@ -253,8 +253,8 @@ impl Glyphs {
             dir: '›',
         },
         // Fonts without the smaller squares and braille have these.
-        spinners: Spinners {
-            dots: &['|', '/', '-', '\\'],
+        dots: Dots {
+            frames: &['|', '/', '-', '\\'],
             still: '…',
         },
         skeleton: '-',
@@ -532,9 +532,9 @@ mod tests {
             for glyph in [ran.host, ran.here, ran.dir] {
                 assert_eq!(noc_text::width(&glyph.to_string()), 1, "{glyph:?}");
             }
-            let spinners = glyphs.spinners;
-            let still = [spinners.still, glyphs.skeleton];
-            for glyph in spinners.dots.iter().chain(&still) {
+            let dots = glyphs.dots;
+            let still = [dots.still, glyphs.skeleton];
+            for glyph in dots.frames.iter().chain(&still) {
                 assert_eq!(noc_text::width(&glyph.to_string()), 1, "{glyph:?}");
             }
         }

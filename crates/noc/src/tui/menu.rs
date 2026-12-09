@@ -706,7 +706,7 @@ struct Look<'a> {
     theme: &'a Theme,
     decor: Decor,
     hosts: &'a dyn Fn(&str) -> HostState,
-    /// The frame of the spinner of hosts that connect.
+    /// The frame of the dots of hosts that connect.
     dots: char,
     /// The shine over the skeletons of sizes still to come, and of what volumes mount.
     shine: Option<Shine<'a>>,
@@ -1344,7 +1344,7 @@ mod tests {
     /// Spinners that stand still.
     fn still() -> Spin {
         let now = Instant::now();
-        Spin::new(now, now, false, Glyphs::PLAIN.spinners)
+        Spin::new(now, now, false, Glyphs::PLAIN.dots)
     }
 
     fn draw(menu: &mut LocationMenu, height: u16) -> String {
@@ -1361,7 +1361,7 @@ mod tests {
         // Drawn again once what it waits for shows, with a still spinner.
         let start = Instant::now();
         for at in [start, start + spinner::DELAY] {
-            let spin = Spin::new(at, start, false, Glyphs::PLAIN.spinners);
+            let spin = Spin::new(at, start, false, Glyphs::PLAIN.dots);
             terminal
                 .draw(|frame| {
                     menu.render(

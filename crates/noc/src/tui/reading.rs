@@ -209,7 +209,7 @@ mod tests {
         for at in [start, now] {
             terminal
                 .draw(|frame| {
-                    let spin = Spin::new(at, start, false, Glyphs::PLAIN.spinners);
+                    let spin = Spin::new(at, start, false, Glyphs::PLAIN.dots);
                     reading.render(frame, frame.area(), &Theme::terminal(), &spin);
                 })
                 .unwrap();
@@ -323,7 +323,7 @@ mod tests {
         for at in [start, now] {
             terminal
                 .draw(|frame| {
-                    let spin = Spin::new(at, start, false, Glyphs::PLAIN.spinners);
+                    let spin = Spin::new(at, start, false, Glyphs::PLAIN.dots);
                     reading.render(frame, frame.area(), &Theme::terminal(), &spin);
                 })
                 .unwrap();

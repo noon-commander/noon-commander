@@ -985,7 +985,7 @@ fn the_dots_turn_in_the_title_of_a_notice() {
     app.config.animations.spinners = true;
     app.notice(1, "web", "Confirm user presence for key ECDSA-SK");
     let start = Instant::now();
-    let first = format!(" {} web ", app.theme.glyphs.spinners.dots[0]);
+    let first = format!(" {} web ", app.theme.glyphs.dots.frames[0]);
     let title = |text: &str| text.lines().any(|line| line.contains(&first));
     let text = screen_at(&mut app, 9, start);
     assert!(!title(&text), "not at once: {text}");

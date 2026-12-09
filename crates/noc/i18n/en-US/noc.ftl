@@ -333,10 +333,14 @@ find-count-files = { $files ->
         [one] { $files } file
        *[other] { $files } files
     }
-# On the line over the buttons, by name: how many files and directories it found.
-find-count-entries = { $count ->
-        [one] { $count } file or directory
-       *[other] { $count } files and directories
+# On the line over the buttons, by name: how many files, any entry but a directory, and how
+# many directories it found, 0 too.
+find-count-entries = { $files ->
+        [one] { $files } file
+       *[other] { $files } files
+    } and { $dirs ->
+        [one] { $dirs } dir
+       *[other] { $dirs } dirs
     }
 # Nothing matches.
 find-none = Nothing found.

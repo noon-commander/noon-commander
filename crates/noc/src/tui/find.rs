@@ -801,7 +801,11 @@ impl FindWindow {
             ),
         };
         if names {
-            fl!("find-count-entries", count = rows.len())
+            let dirs = (rows.iter())
+                .filter(|row| row.entry.as_ref().is_some_and(|entry| entry.dir))
+                .count();
+            let files = rows.len() - dirs;
+            fl!("find-count-entries", files = files, dirs = dirs)
         } else if files {
             fl!("find-count-files", files = rows.len())
         } else {
@@ -1480,7 +1484,7 @@ mod tests {
         window.finished(1, Ok(FindSummary::default()));
         let screen = draw(&mut window, 70);
         assert!(screen.contains("Files and dirs"), "{screen}");
-        assert!(screen.contains("3 files and directories"), "{screen}");
+        assert!(screen.contains("# 2 files and 1 dir ─"), "{screen}");
         assert!(
             screen.contains("Go to") && !screen.contains("View"),
             "{screen}"
@@ -1744,10 +1748,7 @@ mod tests {
         names.restart(1, CancellationToken::new(), Duration::ZERO);
         let screen = draw(&mut names, 60);
         assert_eq!(skeleton_bars(&screen), [1], "by name: {screen}");
-        assert!(
-            screen.contains("╟─ … 0 files and directories ─"),
-            "{screen}"
-        );
+        assert!(screen.contains("╟─ … 0 files and 0 dirs ─"), "{screen}");
         let mut window = window();
         window.restart(1, CancellationToken::new(), Duration::ZERO);
         let screen = draw(&mut window, 60);
@@ -1844,10 +1845,11 @@ mod tests {
     fn under_the_skeleton_the_fields_say_what_it_counts() {
         let mut window = window_with(FindMode::Names, Decor::new(false));
         window.restart(1, CancellationToken::new(), Duration::ZERO);
-        window.found(1, vec![entry("src", true, &[])]);
+        let found = vec![entry("src", true, &[]), entry("src/a.rs", false, &[])];
+        window.found(1, found);
         window.finished(1, Ok(FindSummary::default()));
         let screen = draw(&mut window, 60);
-        assert!(screen.contains("╟─ # 1 file or directory ─"), "{screen}");
+        assert!(screen.contains("╟─ # 1 file and 1 dir ─"), "{screen}");
         let hotkey = |window: &mut FindWindow, c| {
             window.handle(Typed::from(Resolved::Hotkey(c)), &mut Registers::default())
         };

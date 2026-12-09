@@ -57,11 +57,23 @@ fn the_rows_of_a_picker_are_a_stop_whose_motions_move_its_cursor() {
         DialogEvent::Pressed(Button::Ok),
         "Enter on a row presses the default button"
     );
-    // Tab leaves them for the buttons, and the filter takes no more.
+    // Tab goes from the filter to the rows under it, and the filter takes no more; Shift+Tab
+    // goes back to it, and Tab from the rows to the buttons.
     dialog.handle(action(Action::NextField));
-    assert_eq!(dialog.focus, Focus::Button(0));
-    assert_eq!(dialog.mode(), Mode::Normal);
+    assert_eq!((dialog.focus, dialog.mode()), (Focus::Picker, Mode::Normal));
     assert_eq!(dialog.search_focused(), None);
+    dialog.handle(action(Action::PrevField));
+    assert_eq!((dialog.focus, dialog.mode()), (Focus::Picker, Mode::Insert));
+    dialog.handle(action(Action::NextField));
+    dialog.handle(action(Action::NextField));
+    assert_eq!(
+        (dialog.focus, dialog.mode()),
+        (Focus::Button(0), Mode::Normal)
+    );
+    // Shift+Tab from the buttons goes to the rows, the stop before them.
+    dialog.handle(action(Action::PrevField));
+    assert_eq!((dialog.focus, dialog.mode()), (Focus::Picker, Mode::Normal));
+    dialog.handle(action(Action::NextField));
     dialog.handle(action(Action::Down));
     assert_eq!(
         dialog.handle(action(Action::Toggle)),
@@ -130,4 +142,41 @@ fn clicks_on_the_rows_of_a_picker_move_its_cursor_and_press_the_buttons() {
         "a click on a row gives the rows the focus"
     );
     assert_eq!(dialog.picker().unwrap().cursor(), 1);
+    // A click on the filter, from a button too, types in it; one on a row takes the keys from
+    // it back to the rows.
+    dialog.pointer(click(find("Cancel")));
+    dialog.pointer(click(find("Filter:")));
+    assert_eq!((dialog.focus, dialog.mode()), (Focus::Picker, Mode::Insert));
+    dialog.pointer(click(find("bravo")));
+    assert_eq!((dialog.focus, dialog.mode()), (Focus::Picker, Mode::Normal));
+    // On its text, at the character clicked on.
+    dialog.pointer(click(find("Filter:")));
+    typed(&mut dialog, "ha");
+    let terminal = draw_picker(&mut dialog);
+    let at = crate::tui::mouse::find(terminal.backend().buffer(), "Filter: ha");
+    dialog.pointer(click(ratatui::layout::Position::new(at.x + 9, at.y)));
+    typed(&mut dialog, "r");
+    assert_eq!(dialog.picker().unwrap().text(), "hra", "before the `a`");
+    // Tab goes past the rows, which show none, and from the last button comes round to the
+    // filter, which still shows.
+    dialog.handle(action(Action::NextField));
+    assert_eq!(
+        (dialog.focus, dialog.mode()),
+        (Focus::Button(0), Mode::Normal)
+    );
+    dialog.handle(action(Action::PrevField));
+    assert_eq!((dialog.focus, dialog.mode()), (Focus::Picker, Mode::Insert));
+    dialog.handle(action(Action::NextField));
+    dialog.handle(action(Action::NextField));
+    assert_eq!(
+        (dialog.focus, dialog.mode()),
+        (Focus::Button(1), Mode::Normal)
+    );
+    dialog.handle(action(Action::NextField));
+    assert_eq!((dialog.focus, dialog.mode()), (Focus::Picker, Mode::Insert));
+    // As g g does, Home on a button goes to the first stop, past the rows too.
+    dialog.handle(action(Action::NextField));
+    dialog.handle(action(Action::NextField));
+    dialog.handle(action(Action::Home));
+    assert_eq!(dialog.focus, Focus::Button(0));
 }

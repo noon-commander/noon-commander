@@ -958,13 +958,13 @@ f / in a panel, or F9 → Search → Find text…: ripgrep searches the files un
 
 ## Search of a whole tree (`find`, Insert mode)
 
-While the filter of the rows takes text. It falls back to `list`, then to `input`, then to `global`: characters and the keys of text fields edit the filter, Up and Down move the cursor of the rows, Enter goes to the row under it, as Go to does, Esc goes back to the rows, with the filter kept while it has text, and Ctrl+c closes the dialog. F3 and F4 still view and edit the file of the row, and Tab and Shift+Tab leave the filter, as in the window of checksums. `search_input` goes before it: Ctrl+s and a letter take the filter as it is or as a regular expression and switch its case.
+While the filter of the rows takes text. It falls back to `list`, then to `input`, then to `global`: characters and the keys of text fields edit the filter, Up and Down move the cursor of the rows, Enter goes to the row under it, as Go to does, Esc goes back to the rows, with the filter kept while it has text, and Ctrl+c closes the dialog. F3 and F4 still view and edit the file of the row, and Tab and Shift+Tab leave the filter for the rows under it and for the field of the files, as in the window of checksums. While it shows, the filter is a stop of the focus of its own, before the rows: Tab and Shift+Tab come to it in Insert mode, and so does a click on it, which puts its cursor at the character clicked on, from anywhere in the dialog; rows that show none are no stop, and Tab goes past them; a click on a row takes the keys back to the rows ([ADR 0153](adr/0153-the-filter-of-a-picker-in-a-dialog-is-a-stop-of-the-focus.md)). `search_input` goes before it: Ctrl+s and a letter take the filter as it is or as a regular expression and switch its case.
 
 | Description | Action | Status | noc | mc | far | yazi | ranger |
 | ----------- | ------ | :----: | --- | -- | --- | ---- | ------ |
 | View the file, from the line | `view` | ⏳ | F3 | F3 | F3 | — | — |
 | Edit the file, at the line | `edit` | ⏳ | F4 | F4 | F4 | — | — |
-| Leave the filter for the buttons | `next_field` | ⏳ | Tab<br>Ctrl+i | — | — | — | — |
+| Leave the filter for the rows under it, or past them while none shows | `next_field` | ⏳ | Tab<br>Ctrl+i | — | — | — | — |
 | Leave the filter for the field of the files | `prev_field` | ⏳ | Shift+Tab | — | — | — | — |
 
 ## Search of a whole tree (`find_input`, Insert and Normal mode)
@@ -981,7 +981,7 @@ A field of the dialog, which opens typing in its text. It falls back as the text
 
 The window that `f #` shows when it ends, for several files: their checksums in a list under a filter, and under them, apart, the whole checksum of the file under the cursor, then the buttons To clipboard, All to clipboard, View, Save…, and OK
 ([ADR 0058](adr/0058-the-window-of-checksums-filters-and-views-them.md),
-[ADR 0061](adr/0061-a-picker-is-a-part-of-a-dialog.md)). It opens on the rows, which have the focus, and falls back to `dialog`: there the motions move the cursor of the rows and stop at the first and the last, and Left, Right, and Tab go on to the buttons; on the buttons the motions go through them and back to the rows. Enter and Space press the button with the focus, or To clipboard on a row; Alt and the letter of a button press it, as in every dialog. `/` types in the filter from anywhere, as in the lists. F3 shows every line in the viewer, as `sha256sum` prints them, and the window comes back when it closes. One file, or two compared, have no list: their window is a dialog, whose motions move the focus of the buttons, as in every dialog. mc and Far have no checksums; yazi and ranger neither.
+[ADR 0061](adr/0061-a-picker-is-a-part-of-a-dialog.md)). It opens on the rows, which have the focus, and falls back to `dialog`: there the motions move the cursor of the rows and stop at the first and the last, and Left, Right, and Tab go on to the buttons, Shift+Tab to the filter over them; on the buttons the motions go through them and back to the rows, and Tab from the last to the filter. Once the filter hides every row, Tab and the motions go past them. Enter and Space press the button with the focus, or To clipboard on a row; Alt and the letter of a button press it, as in every dialog. `/` types in the filter from anywhere, as in the lists, and so does a click on it, at the character clicked on ([ADR 0153](adr/0153-the-filter-of-a-picker-in-a-dialog-is-a-stop-of-the-focus.md)). F3 shows every line in the viewer, as `sha256sum` prints them, and the window comes back when it closes. One file, or two compared, have no list: their window is a dialog, whose motions move the focus of the buttons, as in every dialog. mc and Far have no checksums; yazi and ranger neither.
 
 | Description | Action | Status | noc | mc | far | yazi | ranger |
 | ----------- | ------ | :----: | --- | -- | --- | ---- | ------ |
@@ -992,13 +992,13 @@ The window that `f #` shows when it ends, for several files: their checksums in 
 
 ## Checksums (`checksums`, Insert mode)
 
-While its filter takes text. It falls back to `list`, then to `input`, then to `global`; F3 still views the checksums, and Tab and Shift+Tab leave the filter for the buttons.
+While its filter takes text. It falls back to `list`, then to `input`, then to `global`; F3 still views the checksums, and Tab and Shift+Tab leave the filter for the rows under it, or the first button while it hides them all, and for the last button.
 
 | Description | Action | Status | noc | mc | far | yazi | ranger |
 | ----------- | ------ | :----: | --- | -- | --- | ---- | ------ |
 | View the checksums, every line as sha256sum prints them | `view` | ⏳ | F3 | — | — | — | — |
-| The next button | `next_field` | ⏳ | Tab<br>Ctrl+i | — | — | — | — |
-| The button before | `prev_field` | ⏳ | Shift+Tab | — | — | — | — |
+| Leave the filter for the rows under it, or past them while none shows | `next_field` | ⏳ | Tab<br>Ctrl+i | — | — | — | — |
+| Leave the filter for the last button | `prev_field` | ⏳ | Shift+Tab | — | — | — | — |
 
 ## Key hints list (`key_hints`, Normal and Insert mode)
 

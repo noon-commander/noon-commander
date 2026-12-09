@@ -1,6 +1,6 @@
 # 0152. The search of a tree filters what it found
 
-- Status: Accepted
+- Status: Accepted; amended by [ADR 0153](0153-the-filter-of-a-picker-in-a-dialog-is-a-stop-of-the-focus.md): Tab and a click reach the filter while it shows
 - Date: 2026-12-09
 - Amends: [ADR 0027](0027-search-of-a-whole-tree.md), [ADR 0047](0047-search-fields-remember-their-way-and-case.md), [ADR 0130](0130-the-help-searches-in-a-filter-over-it.md), [ADR 0147](0147-the-search-of-a-tree-counts-on-the-line-over-its-buttons.md)
 

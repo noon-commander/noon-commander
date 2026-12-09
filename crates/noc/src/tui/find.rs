@@ -1328,19 +1328,24 @@ mod tests {
         terminal.backend().to_string()
     }
 
-    /// Where `glyph` ends the field of the text, as `window` draws it, if it does.
-    fn glyph_at(window: &mut FindWindow, glyph: &str) -> Option<Position> {
+    /// Where `text` starts, as `window` draws it 80 cells across, if it shows.
+    fn text_at(window: &mut FindWindow, text: &str) -> Option<Position> {
         let screen = draw(window, 80);
-        let end = format!(" {glyph}  ║");
         screen.lines().enumerate().find_map(|(y, line)| {
-            let at = line.find(&end)?;
-            let x = line[..at].chars().count() + 1;
+            let at = line.find(text)?;
             // The test backend quotes each line.
+            let x = line[..at].chars().count() - 1;
             Some(Position::new(
-                u16::try_from(x - 1).ok()?,
+                u16::try_from(x).ok()?,
                 u16::try_from(y).ok()?,
             ))
         })
+    }
+
+    /// Where `glyph` ends the field of the text, as `window` draws it, if it does.
+    fn glyph_at(window: &mut FindWindow, glyph: &str) -> Option<Position> {
+        let at = text_at(window, &format!(" {glyph}  ║"))?;
+        Some(Position::new(at.x + 1, at.y))
     }
 
     #[test]
@@ -1724,7 +1729,65 @@ mod tests {
     }
 
     #[test]
-    fn tab_leaves_the_filter_and_by_name_it_counts_the_files_and_dirs_it_shows() {
+    fn a_double_click_takes_its_row_though_the_filter_folds_under_it() {
+        let mut window = window();
+        window.restart(1, CancellationToken::new(), Duration::ZERO);
+        window.found(1, hits());
+        to_rows(&mut window);
+        // Clicks twice on `text`, with `later` coming between, as the search goes on.
+        let twice = |window: &mut FindWindow, text: &str, later: Vec<Finding>| {
+            press(window, Action::QuickSearch);
+            let at = text_at(window, text).unwrap();
+            let click = |press| Pointer { press, at };
+            assert_eq!(window.pointer(click(Press::Click)), FindEvent::Pending);
+            window.found(1, later);
+            // The filter, with no text, folds as the click takes the keys to the rows.
+            assert!(!draw(window, 80).contains("Filter:"));
+            window.pointer(click(Press::DoubleClick))
+        };
+        let cargo = || FindEvent::Go {
+            location: Location::Local("/src/noc".into()),
+            name: b"Cargo.toml".to_vec(),
+        };
+        // The row under the second click is the file after it.
+        assert_eq!(twice(&mut window, "handle = 1", Vec::new()), cargo());
+        // The last row: none is under it.
+        assert_eq!(
+            twice(&mut window, "handle_find", Vec::new()),
+            FindEvent::Go {
+                location: Location::Local("/src/noc/crates/noc/src/tui".into()),
+                name: b"app.rs".to_vec()
+            }
+        );
+        // Rows that come before it in between leave its row under the cursor.
+        let before = vec![file("A.md"), line(1, "nothing", &[0..7])];
+        assert_eq!(twice(&mut window, "handle = 1", before), cargo());
+        assert_eq!(shown(&window)[0], ("A.md".to_owned(), None));
+    }
+
+    #[test]
+    fn tab_goes_past_the_rows_while_they_show_none() {
+        let mut window = window();
+        press(&mut window, Action::NextField);
+        press(&mut window, Action::NextField);
+        window.restart(1, CancellationToken::new(), Duration::ZERO);
+        window.found(1, hits());
+        // Back from Go to, where the Tabs went, to the rows that came since.
+        press(&mut window, Action::PrevField);
+        assert_eq!(
+            (window.mode(), window.context()),
+            (Mode::Normal, Context::Find)
+        );
+        press(&mut window, Action::PrevField);
+        assert_eq!(
+            (window.mode(), window.context()),
+            (Mode::Insert, Context::FindInput),
+            "past the filter, folded"
+        );
+    }
+
+    #[test]
+    fn tab_and_a_click_reach_the_filter_where_it_shows_and_by_name_it_counts_what_it_shows() {
         let mut window = window_with(FindMode::Names, Decor::new(false));
         window.restart(1, CancellationToken::new(), Duration::ZERO);
         let found = vec![
@@ -1742,21 +1805,63 @@ mod tests {
             screen.contains("# 1 of 2 files and 1 of 1 dir ─"),
             "{screen}"
         );
-        // Tab goes to Go to, which goes into the directory under the cursor, the first shown.
+        // Tab and Shift+Tab go through the stops as they show: the field of the files, the
+        // filter, the rows under it, then Go to, which goes into the directory under the
+        // cursor, the first shown.
+        let place = |window: &FindWindow| (window.mode(), window.context());
+        press(&mut window, Action::NextField);
+        assert_eq!(place(&window), (Mode::Normal, Context::Find), "the rows");
+        press(&mut window, Action::PrevField);
+        assert_eq!(place(&window), (Mode::Insert, Context::Find), "the filter");
+        press(&mut window, Action::PrevField);
+        assert_eq!(
+            place(&window),
+            (Mode::Insert, Context::FindInput),
+            "the files"
+        );
         press(&mut window, Action::NextField);
         assert_eq!(
-            (window.mode(), window.context()),
-            (Mode::Normal, Context::Find)
+            window.search_focused(),
+            Some(Kind::FOUND),
+            "the filter, with text"
         );
+        press(&mut window, Action::NextField);
+        press(&mut window, Action::NextField);
+        assert_eq!(place(&window), (Mode::Normal, Context::Find), "Go to");
         assert_eq!(
             press(&mut window, Action::Confirm),
             FindEvent::Open {
                 location: Location::Local("/src/noc/src".into())
             }
         );
+        // A click on the filter types in it, at the character clicked on.
+        let at = text_at(&mut window, "Filter: src").unwrap();
+        let click = Pointer {
+            press: Press::Click,
+            at: Position::new(at.x + 9, at.y),
+        };
+        assert_eq!(window.pointer(click), FindEvent::Pending);
+        assert_eq!(place(&window), (Mode::Insert, Context::Find));
+        filtered(&mut window, "/");
+        assert!(draw(&mut window, 60).contains("Filter: s/rc"));
+        // Folded with no text, it is no stop: Tab from the files goes to the rows.
+        press(&mut window, Action::TextEnd);
+        press(&mut window, Action::DeleteToStart);
+        press(&mut window, Action::NormalMode);
+        assert!(!draw(&mut window, 60).contains("Filter:"), "folded");
+        press(&mut window, Action::PrevField);
+        assert_eq!(
+            place(&window),
+            (Mode::Insert, Context::FindInput),
+            "past it"
+        );
+        press(&mut window, Action::NextField);
+        assert_eq!(place(&window), (Mode::Normal, Context::Find), "the rows");
         // `/` types in the filter again from a button, and Ctrl+c closes from there.
+        press(&mut window, Action::NextField);
         press(&mut window, Action::QuickSearch);
         assert_eq!(window.mode(), Mode::Insert);
+        filtered(&mut window, "src");
         assert!(draw(&mut window, 60).contains("Filter: src"));
         // A search that finds nothing counts zero, not zero of zero.
         window.restart(2, CancellationToken::new(), Duration::ZERO);

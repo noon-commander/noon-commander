@@ -892,7 +892,8 @@ pub(super) const PRESET: Preset = &[
     // after it switch how it matches (`search_input`). `/` types in the filter of what it found,
     // as in the lists and the help, wherever the focus is: in a field from Normal mode, or after
     // Ctrl+o, as `/` is text in Insert mode; while the filter takes text, its keys fall back to
-    // the lists' and the text fields', and Tab leaves it, as in the window of checksums.
+    // the lists' and the text fields', and Tab leaves it for the rows, as in the window of
+    // checksums.
     (
         Mode::Normal,
         Context::Find,
@@ -931,7 +932,7 @@ pub(super) const PRESET: Preset = &[
     // The window of the checksums of several files, on top of the dialogs': `/` types in its
     // filter, as in the lists, and F3 views the checksums, as F3 views a file. Ctrl+u and
     // Ctrl+d move half a page, as in the lists. While the filter takes text, its keys fall back
-    // to the lists' and the text fields', and Tab leaves it for the buttons.
+    // to the lists' and the text fields', and Tab leaves it for the rows.
     (
         Mode::Normal,
         Context::Checksums,

@@ -297,6 +297,9 @@ pub(crate) struct Picker {
     bar: Option<Bar>,
     /// Where the last render drew the glyphs of how the filter matches, for the mouse.
     glyphs: Option<GlyphSpots>,
+    /// Where the last render drew the filter, its prompt with it, and the text in it, for the
+    /// mouse; no text where it cut the two as one.
+    filter_drawn: Option<(Rect, Option<Rect>)>,
 }
 
 impl Picker {
@@ -323,11 +326,12 @@ impl Picker {
             drawn: Drawn::default(),
             bar: None,
             glyphs: None,
+            filter_drawn: None,
         }
     }
 
-    /// A picker without rows and without a filter, as the rows of the search of a tree, which
-    /// whoever holds it finds: it shows every row, and its rows take the keys, in Normal mode.
+    /// A picker without rows and without a filter, as the list of jobs, whose rows whoever
+    /// holds it gives it: it shows every row, and its rows take the keys, in Normal mode.
     pub(crate) fn without_filter() -> Self {
         Self {
             over: Over::Line,
@@ -370,6 +374,12 @@ impl Picker {
     /// Whether it has a filter, shown or folded.
     pub(crate) fn has_filter(&self) -> bool {
         self.over == Over::Filter
+    }
+
+    /// Whether the filter shows over the rows: it has one, unless folded with no text while it
+    /// takes no keys.
+    pub(crate) fn filter_shows(&self) -> bool {
+        self.over() == Over::Filter
     }
 
     /// What is over the rows now: a line in place of a folded filter that takes no keys and
@@ -694,10 +704,16 @@ impl Picker {
         self.drawn.row_at(at).is_some()
     }
 
+    /// Whether the filter of the last render is at `at`, its prompt too.
+    pub(crate) fn filter_at(&self, at: Position) -> bool {
+        self.filter_drawn.is_some_and(|(area, _)| area.contains(at))
+    }
+
     /// Takes a press of the mouse, where the window was drawn last: a click puts the cursor on
     /// a row, and returns the key that a double click on one, or a click outside the window,
-    /// stands for: Enter or Esc. A click on a glyph of how the filter matches gives the filter
-    /// the keys and stands for the keys after Ctrl+s that switch it.
+    /// stands for: Enter or Esc. A click on the filter gives it the keys, and one on its text
+    /// puts its cursor there, as in a field; one on a glyph of how it matches stands for the
+    /// keys after Ctrl+s that switch it.
     pub(crate) fn pointer(&mut self, pointer: Pointer) -> Option<Action> {
         if let Some(action) = self.glyphs.and_then(|glyphs| glyphs.action_at(pointer.at)) {
             if pointer.press != Press::Click {
@@ -705,6 +721,18 @@ impl Picker {
             }
             self.filtering = true;
             return Some(action);
+        }
+        if let Some((area, text)) = self.filter_drawn
+            && area.contains(pointer.at)
+        {
+            if matches!(pointer.press, Press::Click | Press::DoubleClick) {
+                self.filtering = true;
+                if let Some(text) = text.filter(|text| text.contains(pointer.at)) {
+                    let column = usize::from(pointer.at.x - text.x);
+                    self.filter.click(column, usize::from(text.width));
+                }
+            }
+            return None;
         }
         self.drawn.menu_press(pointer, &mut self.cursor)
     }
@@ -738,6 +766,7 @@ impl Picker {
         };
         self.bar = None;
         self.glyphs = None;
+        self.filter_drawn = None;
         if !self.has_room(boxed) {
             return;
         }
@@ -795,6 +824,7 @@ impl Picker {
         };
         self.bar = None;
         self.glyphs = None;
+        self.filter_drawn = None;
         if !self.has_room(area) {
             return;
         }
@@ -838,9 +868,7 @@ impl Picker {
         };
         let line = |index: u16| Rect::new(inner.x, inner.y + index, inner.width, 1);
         match self.over() {
-            Over::Filter => {
-                self.glyphs = self.draw_filter(frame, inner, theme, (body.prompt, body.note));
-            }
+            Over::Filter => self.draw_filter(frame, inner, theme, (body.prompt, body.note)),
             Over::Line => draw_separator(frame, inner, inner.y, Colors::plain(theme), theme),
             Over::Nothing => {}
         }
@@ -938,14 +966,14 @@ impl Picker {
     /// The filter, a text field in the colors of those of dialogs after its prompt, which ends
     /// with the glyphs of how it matches, with its cursor while it takes text, and the note at
     /// the right, on the first line of `inner`; a line under them. The line joins the frame, as
-    /// the one over the buttons of a dialog does. Returns where the glyphs are.
+    /// the one over the buttons of a dialog does. Keeps where the filter and the glyphs are.
     fn draw_filter(
-        &self,
+        &mut self,
         frame: &mut Frame<'_>,
         inner: Rect,
         theme: &Theme,
         (prompt, note): (Option<MakePrompt>, Option<Line<'static>>),
-    ) -> Option<GlyphSpots> {
+    ) {
         let width = usize::from(inner.width);
         let line = |index: u16| Rect::new(inner.x, inner.y + index, inner.width, 1);
         let note = note.map(|note| {
@@ -995,7 +1023,13 @@ impl Picker {
             ));
         }
         draw_separator(frame, inner, inner.y + 1, Colors::plain(theme), theme);
-        glyphs
+        // The text goes from the prompt to the glyphs; without them the two are cut as one.
+        let before = u16::try_from(cells::width(&prompt.before)).unwrap_or(u16::MAX);
+        let start = area.x.saturating_add(before);
+        let text =
+            glyphs.map(|glyphs| Rect::new(start, area.y, glyphs.left().saturating_sub(start), 1));
+        self.filter_drawn = Some((area, text));
+        self.glyphs = glyphs;
     }
 }
 
@@ -1261,6 +1295,39 @@ mod tests {
         press(&mut picker, Action::NormalMode);
         press(&mut picker, Action::HalfPageDown);
         assert_eq!(press(&mut picker, Action::Confirm), Pick::Chosen(1));
+    }
+
+    #[test]
+    fn a_click_on_the_filter_types_in_it_at_the_character_clicked_on() {
+        let mut picker = picker(&["one", "two"], SearchMode::Plain);
+        typed(&mut picker, "tw");
+        press(&mut picker, Action::NormalMode);
+        let lines = [MenuLine::Row(0)];
+        let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        terminal
+            .draw(|frame| {
+                let body = Body {
+                    title: "List",
+                    width: 30,
+                    lines: &lines,
+                    ..Body::default()
+                };
+                let theme = Theme::terminal();
+                picker.render(frame, frame.area(), &theme, body, &mut |_| Line::default());
+            })
+            .unwrap();
+        let at = crate::tui::mouse::find(terminal.backend().buffer(), "Filter: tw");
+        let click = |x| Pointer {
+            press: Press::Click,
+            at: Position::new(x, at.y),
+        };
+        assert_eq!(picker.pointer(click(at.x)), None, "on the prompt");
+        assert_eq!(picker.mode(), Mode::Insert);
+        press(&mut picker, Action::NormalMode);
+        picker.pointer(click(at.x + 9));
+        assert_eq!(picker.mode(), Mode::Insert);
+        assert_eq!(picker.handle(Resolved::Insert('o')), Pick::Filtered);
+        assert_eq!(picker.text(), "tow", "before the `w`");
     }
 
     #[test]

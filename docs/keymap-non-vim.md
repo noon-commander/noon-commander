@@ -272,7 +272,7 @@ The panels group keys of noc's own under a first key, as vim groups its own unde
 | Keys | Action | From | Vim-style keys | Without kitty | Why |
 | ---- | ------ | ---- | -------------- | ------------- | --- |
 | F3<br>F4 | `view`<br>`edit` | mc, Far | — | Same | As in Normal mode, while the filter of the rows takes text, whose letters stay text ([ADR 0152](adr/0152-the-search-of-a-tree-filters-what-it-found.md)). |
-| Tab<br>Ctrl+i<br>Shift+Tab | `next_field`<br>`next_field`<br>`prev_field` | noc | — | Same | Leave the filter for the buttons or the field of the files, as Tab goes through the fields of a dialog, and as in the window of checksums. vim's Tab is Ctrl+i, which goes forward through the jump list. |
+| Tab<br>Ctrl+i<br>Shift+Tab | `next_field`<br>`next_field`<br>`prev_field` | noc | — | Same | Leave the filter for the rows under it, or past them while none shows, or the field of the files, as Tab goes through the fields of a dialog in the order they show, and as in the window of checksums ([ADR 0153](adr/0153-the-filter-of-a-picker-in-a-dialog-is-a-stop-of-the-focus.md)). vim's Tab is Ctrl+i, which goes forward through the jump list. |
 
 ## Search of a whole tree (`find_input`, Normal and Insert mode)
 
@@ -285,4 +285,4 @@ The panels group keys of noc's own under a first key, as vim groups its own unde
 | Keys | Action | From | Vim-style keys | Without kitty | Why |
 | ---- | ------ | ---- | -------------- | ------------- | --- |
 | F3 | `view` | mc | — | Same | View the lines of the checksums, as F3 views a file ([ADR 0058](adr/0058-the-window-of-checksums-filters-and-views-them.md)). |
-| Tab<br>Ctrl+i<br>Shift+Tab | `next_field`<br>`next_field`<br>`prev_field` | noc | — | Same | In Insert mode, while the filter takes text: the focus of the buttons, as Tab goes through the fields of a dialog. vim's Tab is Ctrl+i, which goes forward through the jump list. |
+| Tab<br>Ctrl+i<br>Shift+Tab | `next_field`<br>`next_field`<br>`prev_field` | noc | — | Same | In Insert mode, while the filter takes text: the rows under it, or the first button while it hides them all, or the last button, as Tab goes through the fields of a dialog in the order they show ([ADR 0153](adr/0153-the-filter-of-a-picker-in-a-dialog-is-a-stop-of-the-focus.md)). vim's Tab is Ctrl+i, which goes forward through the jump list. |

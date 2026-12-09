@@ -4,7 +4,7 @@ use crate::tui::combo_box::ComboEvent;
 use crate::tui::edit::Registers;
 use crate::tui::keymap::{Action, Extra, Mode, Resolved, Typed};
 use crate::tui::mouse::{Pointer, Press};
-use crate::tui::picker::Pick;
+use crate::tui::picker::{Pick, Picker};
 use crate::tui::search::Switch;
 
 use super::{Dialog, DialogEvent, Focus, LabelledField, Part};
@@ -277,8 +277,9 @@ impl Dialog {
     }
 
     /// A press of the mouse on the picker: a click on a row puts the cursor there, and a double
-    /// click presses the default button too, as Enter does there; a click on a glyph of how its
-    /// filter matches switches it. Either gives its rows the focus.
+    /// click presses the default button too, as Enter does there; a click on its filter types
+    /// in it, at the character clicked on, and one on a glyph of how it matches switches it.
+    /// Each gives what it is on the focus: the rows, from the filter too, or the filter.
     fn press_picker(&mut self, pointer: Pointer) -> DialogEvent {
         if !matches!(pointer.press, Press::Click | Press::DoubleClick) {
             return DialogEvent::Pending;
@@ -286,13 +287,23 @@ impl Dialog {
         let Some(picker) = &mut self.picker else {
             return DialogEvent::Pending;
         };
-        let row = picker.row_at(pointer.at);
+        let (row, filter) = (picker.row_at(pointer.at), picker.filter_at(pointer.at));
+        // A double click takes the row of its first click, under the cursor, which its owner
+        // keeps there as rows come, though leaving a folded filter with no text moved the rows
+        // up a line under it.
+        let first = (self.clicked.take() == Some(pointer.at)
+            && pointer.press == Press::DoubleClick)
+            .then(|| picker.cursor());
         let action = picker.pointer(pointer);
+        if row && pointer.press == Press::Click {
+            self.clicked = Some(pointer.at);
+        }
+        let row = row || first.is_some();
         let switch = action.and_then(Switch::of);
-        if !row && switch.is_none() {
+        if !row && !filter && switch.is_none() {
             return DialogEvent::Pending;
         }
-        if self.focus != Focus::Picker {
+        if row || self.focus != Focus::Picker {
             self.leave_field();
             self.focus = Focus::Picker;
         }
@@ -300,13 +311,16 @@ impl Dialog {
             picker.handle(Resolved::Action(action));
         }
         if row && pointer.press == Press::DoubleClick && !self.buttons.is_empty() {
+            if let (Some(first), Some(picker)) = (first, &mut self.picker) {
+                picker.set_cursor(first);
+            }
             return DialogEvent::Pressed(self.buttons[self.default]);
         }
         DialogEvent::Pending
     }
 
     /// Where the focus can be: the combo boxes, the fields that are not disabled, the check
-    /// boxes, the items, and the rows of the picker, top to bottom, then the buttons.
+    /// boxes, the items, and the picker, top to bottom, then the buttons.
     pub(super) fn stops(&self) -> Vec<Focus> {
         self.parts
             .iter()
@@ -323,20 +337,68 @@ impl Dialog {
     }
 
     /// Moves the focus through the stops, round; a field it comes to is in `mode`, Insert or
-    /// Normal.
+    /// Normal. The picker is two stops, as it is drawn: its filter, while it shows, in Insert
+    /// mode, which it alone has, then its rows, while it shows any.
     fn move_focus(&mut self, forward: bool, mode: Mode) {
-        let stops = self.stops();
-        let current = stops
-            .iter()
-            .position(|stop| *stop == self.focus)
-            .unwrap_or(0);
-        let step = if forward { 1 } else { stops.len() - 1 };
-        self.focus_on(stops[(current + step) % stops.len()], mode);
+        let (filter, rows) = self.picker.as_deref().map_or((false, false), |picker| {
+            (
+                mode == Mode::Insert && picker.filter_shows(),
+                picker.len() > 0,
+            )
+        });
+        let typing = self.picker.as_deref().map(Picker::mode) == Some(Mode::Insert);
+        // Each stop, and whether it is the filter of the picker.
+        let places: Vec<(Focus, bool)> = (self.stops().into_iter())
+            .flat_map(|stop| {
+                let filter = (stop == Focus::Picker).then_some((stop, true));
+                filter.into_iter().chain([(stop, false)])
+            })
+            .collect();
+        let open = |&(stop, on_filter): &(Focus, bool)| {
+            stop != Focus::Picker || if on_filter { filter } else { rows }
+        };
+        let here = (self.focus, self.focus == Focus::Picker && typing);
+        let current = places.iter().position(|&place| place == here).unwrap_or(0);
+        let count = places.len();
+        let next = (1..=count)
+            .map(|step| {
+                let index = if forward {
+                    current + step
+                } else {
+                    current + count - step
+                };
+                places[index % count]
+            })
+            .find(open);
+        let Some((stop, on_filter)) = next else {
+            return;
+        };
+        if stop != self.focus {
+            self.focus_on(stop, mode);
+        }
+        if stop == Focus::Picker
+            && let Some(picker) = &mut self.picker
+            && (picker.mode() == Mode::Insert) != on_filter
+        {
+            let to = if on_filter {
+                Action::QuickSearch
+            } else {
+                Action::NormalMode
+            };
+            picker.handle(Resolved::Action(to));
+        }
     }
 
-    /// Moves the focus to the first stop, or the last; a field it comes to is in Normal mode.
+    /// Moves the focus to the first stop, or the last, past rows that show none; a field it
+    /// comes to is in Normal mode.
     fn focus_end(&mut self, last: bool) {
-        let stops = self.stops();
+        let rows = self
+            .picker
+            .as_deref()
+            .is_some_and(|picker| picker.len() > 0);
+        let stops: Vec<Focus> = (self.stops().into_iter())
+            .filter(|&stop| stop != Focus::Picker || rows)
+            .collect();
         let stop = if last { stops.last() } else { stops.first() };
         if let Some(&stop) = stop
             && stop != self.focus

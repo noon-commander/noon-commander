@@ -609,7 +609,7 @@ mod tests {
         typed(&mut window, "zz");
         assert_eq!(press(&mut window, Action::Confirm), SumsEvent::Pending);
         assert!(draw(&mut window, 80, 18).contains(&fl!("picker-nothing")));
-        // Tab leaves the filter for the buttons.
+        // Tab leaves the filter for the buttons, past the rows, which show none.
         assert_eq!(press(&mut window, Action::NextField), SumsEvent::Pending);
         assert_eq!(window.mode(), Mode::Normal);
         press(&mut window, Action::NextField);

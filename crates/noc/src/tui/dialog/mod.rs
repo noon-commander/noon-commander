@@ -1,8 +1,7 @@
 //! Modal dialogs: prompts from ssh (passwords and passphrases, host keys, confirmations, and
 //! notices), the app's own questions, and the search of a whole tree, whose dialog has rows (a
-//! picker without a filter). As in mc and Far, Alt and the letter that an `&` marks in a label
-//! act on what it labels: press a button, switch a check box, open a combo box, or put the focus
-//! in a field.
+//! picker). As in mc and Far, Alt and the letter that an `&` marks in a label act on what it
+//! labels: press a button, switch a check box, open a combo box, or put the focus in a field.
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -366,10 +365,12 @@ pub(crate) struct Dialog {
     /// The scroll bar of such a message at the last render, on the right of the frame.
     bar: Cell<Option<Bar>>,
     /// While its rows have the focus, the motions move their cursor, which Tab leaves, and what
-    /// is typed goes to its filter after `/`.
+    /// is typed goes to its filter after `/`, or after Tab or a click reaches the filter.
     picker: Option<Box<Picker>>,
     /// Where the picker was drawn last, for the mouse.
     picker_area: Cell<Option<Rect>>,
+    /// Where the last click on a row of the picker was, for a double click there.
+    clicked: Option<Position>,
     /// What the dialog waits for, such as ssh that waits for a touch of a security key: dots
     /// turn in front of its title.
     wait: Option<Wait>,
@@ -639,6 +640,7 @@ impl Dialog {
             bar: Cell::new(None),
             picker: None,
             picker_area: Cell::new(None),
+            clicked: None,
             wait: None,
         }
     }

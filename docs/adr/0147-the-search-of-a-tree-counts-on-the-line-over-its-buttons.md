@@ -6,11 +6,11 @@
 
 ## Context
 
-Under the rows of the search of a tree (`f /`, `f f`), apart from them by a line, a status said how many it found, that it stopped at `[search] max_results`, and the errors ripgrep or fd told of; while it searched, a skeleton stood for the count. It took two lines at least, four with the limit and the errors, from a window whose rows are what it is for. The count came only once the search ended, though the rows came as it went, and with no row it said `0 files`, even by name, under a text that already said nothing was found.
+Under the rows of the search of a tree (`f /`, `f f`), apart from them by a line, a status said how many it found, that it stopped at `[search] max_results`, and the errors ripgrep or fd told of; while it searched, a skeleton stood for the count. It took two lines at least, four with the limit and the errors, from a window whose rows are what it is for. The count came only once the search ended, though the rows came as it went, and with no row it said `0 files`, even by name.
 
 ## Decision
 
-- **How many the rows show is on the line over the buttons, at its left end**, as a title on the frame, in the color of titles, as where it searches is on the line over the rows: `╟─ 3 lines in 2 files ────╢` (`Body.buttons_label`). It counts the rows as they come, while it searches too. The rows of the last search stay until the next one finds something, and their count with them. With no row there is no count, nor while why it cannot search shows in place of the rows, as when a host goes after the first rows came.
+- **How many the rows show is on the line over the buttons, at its left end**, as a title on the frame, in the color of titles, as where it searches is on the line over the rows: `╟─ 3 lines in 2 files ────╢` (`Body.buttons_label`). It counts the rows as they come, while it searches too. The rows of the last search stay until the next one finds something, and their count with them. With no row it counts zero, in the words of what the fields search for, `0 lines in 0 files`, `0 files`, or `0 files and directories`, while why it cannot search shows in place of the rows too, as when a host goes after the first rows came: the count is always there, and does not come and go as the user types.
 - **That it stopped at the limit, and the errors**, are the last lines of the room of the rows, with no line over them (`Body.footer_top`), in the colors of warnings, bold, once the search ends. They do not scroll, and neither the cursor nor the mouse takes them.
 - **What shows in place of the rows stays at their top**: `Nothing found.`, the error of a pattern, or why it cannot search.
 - **The status has no skeleton**: the dots in front of the title and the skeleton of the rows say that it searches.

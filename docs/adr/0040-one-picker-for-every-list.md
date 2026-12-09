@@ -1,6 +1,6 @@
 # 0040. One picker for every list
 
-- Status: Accepted; amended by [ADR 0148](0148-callouts-look-as-marked-rows.md): what a list says in place of its rows is a callout, and [ADR 0149](0149-dots-in-a-title-wait-for-what-the-window-shows.md): no dots turn in the title while the zoxide window asks for its keywords, but a skeleton stands for its rows
+- Status: Accepted; amended by [ADR 0148](0148-callouts-look-as-marked-rows.md): what a list says in place of its rows is a callout, and [ADR 0149](0149-dots-in-a-title-wait-for-what-the-window-shows.md): no dots turn in the title while the zoxide window asks for its keywords, but a skeleton stands for its rows, and [ADR 0155](0155-the-prompt-of-a-filter-is-a-funnel.md): no window gives its own prompt, every filter starts with a funnel
 - Date: 2026-10-19
 - Amends: [ADR 0016](0016-fuzzy-search.md)
 

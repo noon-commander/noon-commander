@@ -393,10 +393,10 @@ fn screen(app: &mut App) -> String {
     screen_of(app, 9)
 }
 
-/// What the prompt of a filter shows: `prompt` and `text`. The glyph of how it matches is at
-/// the end of the field.
-fn prompt(prompt: &str, text: &str) -> String {
-    format!("{prompt}: {text}")
+/// What the filter of a list shows with `text` typed, without icons: fzf's prompt and the text,
+/// after the frame. The glyph of how it matches is at the end of the field.
+fn filter(text: &str) -> String {
+    format!("║ > {text}")
 }
 
 /// Whether the line of the mode shows quick search with `text` typed after `/`, and `glyph`

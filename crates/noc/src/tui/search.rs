@@ -21,7 +21,7 @@ use regex::Regex;
 use super::cells;
 use super::dialog::{self, Field};
 use super::fuzzy::Fuzzy;
-use super::glyphs::{CaseModes, SearchModes};
+use super::glyphs::{CaseModes, Glyphs, SearchModes};
 use super::keymap::Action;
 use super::pattern::Pattern;
 use super::theme::Theme;
@@ -431,8 +431,8 @@ impl Memory {
 /// message puts it: a noncharacter, which no message, glyph, or typed text has.
 const TYPED: &str = "\u{FFFF}";
 
-/// The message of a prompt around what is typed into it, such as `Filter: …`: its text before
-/// and after what is typed, wherever a translation puts it.
+/// The message of a prompt around what is typed into it, such as `/…` of quick search: its text
+/// before and after what is typed, wherever a translation puts it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Prompt {
     pub(crate) before: String,
@@ -453,6 +453,15 @@ impl Prompt {
                 before: text,
                 after: String::new(),
             },
+        }
+    }
+
+    /// The prompt of the filter over the rows of a list, which holds `typed`: a funnel, filled
+    /// once something is typed, or fzf's `>` without icons.
+    pub(crate) fn filter(glyphs: &Glyphs, typed: &str) -> Self {
+        Self {
+            before: glyphs.filter.of(typed).to_owned(),
+            after: String::new(),
         }
     }
 

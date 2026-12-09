@@ -1624,7 +1624,7 @@ mod tests {
         window.restart(1, CancellationToken::new(), Duration::ZERO);
         window.found(1, hits());
         window.finished(1, Ok(FindSummary::default()));
-        assert!(!draw(&mut window, 70).contains("Filter:"), "folded");
+        assert!(!draw(&mut window, 70).contains("║ > "), "folded");
         to_rows(&mut window);
         assert_eq!(press(&mut window, Action::QuickSearch), FindEvent::Pending);
         assert_eq!(
@@ -1636,7 +1636,7 @@ mod tests {
         let app = || "crates/noc/src/tui/app.rs".to_owned();
         assert_eq!(shown(&window), [(app(), None), (app(), Some(3700))]);
         let screen = draw(&mut window, 70);
-        assert!(screen.contains("Filter: find"), "{screen}");
+        assert!(screen.contains("║ > find"), "{screen}");
         assert!(screen.contains("─ / ~/src/noc ─"), "under it: {screen}");
         assert!(
             screen.contains("# 1 of 3 lines in 1 of 2 files ─"),
@@ -1668,7 +1668,7 @@ mod tests {
         // Esc keeps the filter while it has text; with none, it folds.
         press(&mut window, Action::NormalMode);
         assert_eq!(window.mode(), Mode::Normal);
-        assert!(draw(&mut window, 70).contains("Filter: toml"));
+        assert!(draw(&mut window, 70).contains("║ > toml"));
         press(&mut window, Action::QuickSearch);
         filtered(&mut window, "zz");
         assert!(draw(&mut window, 70).contains("Nothing matches"));
@@ -1677,7 +1677,7 @@ mod tests {
         press(&mut window, Action::NormalMode);
         let screen = draw(&mut window, 70);
         assert!(
-            !screen.contains("Filter:") && screen.contains("# 3 lines in 2 files ─"),
+            !screen.contains("║ > ") && screen.contains("# 3 lines in 2 files ─"),
             "{screen}"
         );
     }
@@ -1746,7 +1746,7 @@ mod tests {
             assert_eq!(window.pointer(click(Press::Click)), FindEvent::Pending);
             window.found(1, later);
             // The filter, with no text, folds as the click takes the keys to the rows.
-            assert!(!draw(window, 80).contains("Filter:"));
+            assert!(!draw(window, 80).contains("║ > "));
             window.pointer(click(Press::DoubleClick))
         };
         let cargo = || FindEvent::Go {
@@ -1860,20 +1860,20 @@ mod tests {
             }
         );
         // A click on the filter types in it, at the character clicked on.
-        let at = text_at(&mut window, "Filter: src").unwrap();
+        let at = text_at(&mut window, "> src").unwrap();
         let click = Pointer {
             press: Press::Click,
-            at: Position::new(at.x + 9, at.y),
+            at: Position::new(at.x + 3, at.y),
         };
         assert_eq!(window.pointer(click), FindEvent::Pending);
         assert_eq!(place(&window), (Mode::Insert, Context::Find));
         filtered(&mut window, "/");
-        assert!(draw(&mut window, 60).contains("Filter: s/rc"));
+        assert!(draw(&mut window, 60).contains("║ > s/rc"));
         // Folded with no text, it is no stop: Tab from the files goes to the rows.
         press(&mut window, Action::TextEnd);
         press(&mut window, Action::DeleteToStart);
         press(&mut window, Action::NormalMode);
-        assert!(!draw(&mut window, 60).contains("Filter:"), "folded");
+        assert!(!draw(&mut window, 60).contains("║ > "), "folded");
         press(&mut window, Action::PrevField);
         assert_eq!(
             place(&window),
@@ -1887,13 +1887,13 @@ mod tests {
         press(&mut window, Action::QuickSearch);
         assert_eq!(window.mode(), Mode::Insert);
         filtered(&mut window, "src");
-        assert!(draw(&mut window, 60).contains("Filter: src"));
+        assert!(draw(&mut window, 60).contains("║ > src"));
         // A search that finds nothing counts zero, not zero of zero.
         window.restart(2, CancellationToken::new(), Duration::ZERO);
         window.finished(2, Ok(FindSummary::default()));
         let screen = draw(&mut window, 60);
         assert!(
-            screen.contains("Filter: src") && screen.contains("# 0 files and 0 dirs ─"),
+            screen.contains("║ > src") && screen.contains("# 0 files and 0 dirs ─"),
             "{screen}"
         );
         assert_eq!(press(&mut window, Action::Cancel), FindEvent::Closed);

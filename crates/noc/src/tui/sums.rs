@@ -581,7 +581,7 @@ mod tests {
         let mut window = many();
         assert_eq!(window.mode(), Mode::Normal, "it opens on the rows");
         assert_eq!(window.search(), None);
-        assert!(!draw(&mut window, 80, 18).contains("Filter:"), "folded");
+        assert!(!draw(&mut window, 80, 18).contains("║ > "), "folded");
         assert_eq!(
             window.handle(Typed::from(Resolved::Insert('c'))),
             SumsEvent::Pending
@@ -597,7 +597,7 @@ mod tests {
         typed(&mut window, "sub");
         assert_eq!(press(&mut window, Action::Confirm), SumsEvent::Copy(2));
         let screen = draw(&mut window, 80, 18);
-        assert!(screen.contains("Filter: sub"), "{screen}");
+        assert!(screen.contains("║ > sub"), "{screen}");
         assert!(!screen.contains("dir/a.txt"), "{screen}");
         // By its checksum, which shows shortened.
         press(&mut window, Action::DeleteToStart);
@@ -618,7 +618,7 @@ mod tests {
         // `/` on the buttons types in the filter again.
         press(&mut window, Action::QuickSearch);
         assert_eq!(window.mode(), Mode::Insert);
-        assert!(draw(&mut window, 80, 18).contains("Filter: skippedzz"));
+        assert!(draw(&mut window, 80, 18).contains("║ > skippedzz"));
         press(&mut window, Action::NormalMode);
         assert_eq!(window.mode(), Mode::Normal);
         assert_eq!(press(&mut window, Action::Cancel), SumsEvent::Closed);

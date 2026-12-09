@@ -41,7 +41,7 @@ fn rows_without_a_filter_are_a_stop_whose_motions_move_their_cursor() {
         screen.contains("row 0") && screen.contains("30 rows"),
         "{screen}"
     );
-    assert!(!screen.contains("Filter"), "no filter: {screen}");
+    assert!(!screen.contains("║ > "), "no filter: {screen}");
     let cursor = |dialog: &Dialog| dialog.picker().unwrap().cursor();
     dialog.handle(action(Action::NextField));
     dialog.handle(action(Action::NextField));

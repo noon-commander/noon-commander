@@ -69,6 +69,25 @@ pub(crate) struct CaseModes {
     pub(crate) exact: &'static str,
 }
 
+/// In front of the filter over the rows of a list, with the blank after it: while it is empty,
+/// and once something is typed in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Filter {
+    pub(crate) empty: &'static str,
+    pub(crate) typed: &'static str,
+}
+
+impl Filter {
+    /// The one in front of a filter that holds `text`.
+    pub(crate) fn of(self, text: &str) -> &'static str {
+        if text.is_empty() {
+            self.empty
+        } else {
+            self.typed
+        }
+    }
+}
+
 /// In front of the text of a callout in a window, by its kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Callouts {
@@ -124,6 +143,7 @@ pub(crate) struct Glyphs {
     /// In front of each point of a tip in the help.
     pub(crate) bullet: char,
     pub(crate) callouts: Callouts,
+    pub(crate) filter: Filter,
     pub(crate) search_modes: SearchModes,
     pub(crate) case_modes: CaseModes,
     /// Between a symlink's name and its target on the status line.
@@ -199,6 +219,11 @@ impl Glyphs {
             success: '󰗡',
             warning: '󰀪',
             error: '󰅚',
+        },
+        // nf-md-filter_outline, filled, nf-md-filter, once it filters.
+        filter: Filter {
+            empty: "󰈳 ",
+            typed: "󰈲 ",
         },
         // nf-cod-whole_word, nf-md-approximately_equal, nf-cod-regex, and nf-seti-shell, which
         // is smaller than nf-md-asterisk.
@@ -290,6 +315,11 @@ impl Glyphs {
             success: MATCH,
             warning: '!',
             error: MISMATCH,
+        },
+        // fzf's prompt.
+        filter: Filter {
+            empty: "> ",
+            typed: "> ",
         },
         search_modes: SearchModes {
             plain: "=",
@@ -472,6 +502,26 @@ mod tests {
         // nf-md-magnify.
         assert_eq!(u32::from(Glyphs::NERD.found), 0xf0349);
         assert_eq!(Glyphs::PLAIN.found, '#');
+    }
+
+    #[test]
+    fn a_filter_is_a_funnel_filled_once_typed_in_or_the_prompt_of_fzf() {
+        let code = |text: &str| text.chars().map(u32::from).collect::<Vec<_>>();
+        let nerd = Glyphs::NERD.filter;
+        // nf-md-filter_outline and nf-md-filter, each with its blank.
+        assert_eq!(
+            (code(nerd.of("")), code(nerd.of("a"))),
+            (vec![0xf0233, 0x20], vec![0xf0232, 0x20])
+        );
+        assert_eq!(
+            (Glyphs::PLAIN.filter.of(""), Glyphs::PLAIN.filter.of("a")),
+            ("> ", "> ")
+        );
+        for glyphs in [Glyphs::NERD, Glyphs::PLAIN] {
+            for text in [glyphs.filter.empty, glyphs.filter.typed] {
+                assert_eq!(noc_text::width(text), 2, "{text:?}");
+            }
+        }
     }
 
     #[test]

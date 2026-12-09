@@ -261,7 +261,7 @@ mod tests {
         typed(&mut menu, "www");
         let text = draw(&mut menu, 40, 10);
         assert!(
-            text.contains("Filter: www")
+            text.contains("║ > www")
                 && text.contains(" Aa =  ║")
                 && text.contains("web:/var/www")
                 && !text.contains("~/src"),

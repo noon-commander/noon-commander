@@ -224,7 +224,6 @@ impl JumpMenu {
             width: window::WIDTH,
             lines: &lines,
             max_lines: Some(MAX_ROWS),
-            prompt: Some(|text| fl!("jump-keywords", text = text)),
             message: (self.loading.error()).map(|error| (Callout::Error, error.to_owned())),
             nothing: Some(fl!("jump-nothing")),
             loading: Some((&self.loading, spin)),
@@ -571,10 +570,10 @@ mod tests {
                 .unwrap();
             terminal.get_cursor_position().unwrap()
         };
-        // Two cells free, the frame in column 2, a blank in column 3, and `Jump to: ` 9; the
+        // Two cells free, the frame in column 2, a blank in column 3, and fzf's `> ` 2; the
         // glyph of the mode ends the field.
         let empty = cursor_after(&mut menu, "");
-        assert_eq!(empty.x, 4 + 9);
+        assert_eq!(empty.x, 4 + 2);
         assert_eq!(cursor_after(&mut menu, "src").x, empty.x + 3);
         assert_eq!(
             cursor_after(&mut menu, " ").x,

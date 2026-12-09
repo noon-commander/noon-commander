@@ -168,7 +168,7 @@ fn alt_z_asks_zoxide_and_jumps_in_the_active_panel() {
     app.jumps(*first, found(&["/stale"]));
     app.jumps(*generation, found(&["/home/me/src", "/opt/scripts"]));
     let text = screen_of(&mut app, 12);
-    assert!(text.contains(&prompt("Jump to", "sc")), "{text}");
+    assert!(text.contains(&filter("sc")), "{text}");
     assert!(
         text.contains("~/src") && text.contains("/opt/scripts") && !text.contains("/stale"),
         "{text}"

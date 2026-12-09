@@ -188,7 +188,7 @@ fn f_hash_compares_with_the_file_in_the_other_panel() {
     // A dialog, with both whole: no filter, no View.
     assert_eq!(app.place(), (Mode::Normal, Context::Dialog));
     assert!(
-        !text.contains("Filter:") && !text.contains("View"),
+        !text.contains(&filter("")) && !text.contains("View"),
         "{text}"
     );
     assert_eq!(text.matches(&"01".repeat(32)).count(), 2, "{text}");
@@ -505,12 +505,12 @@ fn the_checksums_filter_finds_a_file_and_f3_views_them_all_then_comes_back() {
     assert_eq!(app.place(), (Mode::Normal, Context::Checksums));
     assert_eq!(mode_of(&mut app), "NORMAL · Dialog");
     let text = screen_of(&mut app, 30);
-    assert!(!text.contains("Filter:"), "folded: {text}");
+    assert!(!text.contains(&filter("")), "folded: {text}");
     assert!(text.contains("[ View ]"), "{text}");
     keys(&mut app, &["/"]);
     assert_eq!(app.place(), (Mode::Insert, Context::Checksums));
     let text = screen_of(&mut app, 30);
-    assert!(text.contains("Filter:"), "{text}");
+    assert!(text.contains(&filter("")), "{text}");
     assert_eq!(app.key_place().search, Some(search::Kind::FILTER));
     keys(&mut app, &["s", "u", "b", "/", "y"]);
     let text = screen_of(&mut app, 30);
@@ -533,12 +533,12 @@ fn the_checksums_filter_finds_a_file_and_f3_views_them_all_then_comes_back() {
         "{text}"
     );
     assert!(text.contains(&format!("{}  a", "02".repeat(32))), "{text}");
-    assert!(!text.contains("Filter:"), "{text}");
+    assert!(!text.contains(&filter("")), "{text}");
     // q closes the viewer, and the window comes back as it was, its filter typing.
     keys(&mut app, &["q"]);
     assert_eq!(app.place(), (Mode::Insert, Context::Checksums));
     let text = screen_of(&mut app, 30);
-    assert!(text.contains("Filter: a"), "{text}");
+    assert!(text.contains(&filter("a")), "{text}");
     keys(&mut app, &["esc", "esc"]);
     assert_eq!(app.context(), Context::Panel);
     let opens = app.search_opens(Slot::Checksums).way();

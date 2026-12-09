@@ -49,16 +49,16 @@ fn slash_searches_the_help_in_insert_mode_and_it_keeps_how_it_matches() {
     assert_eq!(app.place(), (Mode::Insert, Context::Help));
     assert_eq!(mode_of(&mut app), "INSERT · Help");
     let text = screen_of(&mut app, 30);
-    assert!(text.contains("Filter: regex"), "{text}");
+    assert!(text.contains(&filter("regex")), "{text}");
     keys(&mut app, &["ctrl-s", "r", "esc"]);
     assert_eq!(app.place(), (Mode::Normal, Context::Help));
     assert_eq!(app.search_opens(Slot::Help).way(), Way::Regex);
     // An answer of a tool keeps the search, and the next help opens without it.
     app.detected(Tool::Fd, found("fd 10.5.0", "/usr/bin/fd"));
-    assert!(screen_of(&mut app, 30).contains("Filter: regex"));
+    assert!(screen_of(&mut app, 30).contains(&filter("regex")));
     keys(&mut app, &["esc", "g", "?"]);
     assert_eq!(app.context(), Context::Help);
-    assert!(!screen_of(&mut app, 30).contains("Filter:"));
+    assert!(!screen_of(&mut app, 30).contains(&filter("")));
 }
 
 #[test]

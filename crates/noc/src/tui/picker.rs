@@ -82,9 +82,6 @@ pub(crate) fn push_heading(lines: &mut Vec<MenuLine>, text: String, level: usize
     lines.push(MenuLine::Heading { text, level });
 }
 
-/// Makes the words around the filter of its text.
-pub(crate) type MakePrompt = fn(String) -> String;
-
 /// What a window draws in its box.
 #[derive(Debug, Default)]
 pub(crate) struct Body<'a> {
@@ -97,8 +94,6 @@ pub(crate) struct Body<'a> {
     pub(crate) lines: &'a [MenuLine],
     /// Lines the box shows at most; as many as fit without.
     pub(crate) max_lines: Option<u16>,
-    /// The words around the filter; `picker-filter` without.
-    pub(crate) prompt: Option<MakePrompt>,
     /// Right of the filter, in half the line at most, such as which hosts the history shows.
     pub(crate) note: Option<Line<'static>>,
     /// Shown in place of the lines, a callout of its kind, such as why the rows did not load.
@@ -872,7 +867,7 @@ impl Picker {
         };
         let line = |index: u16| Rect::new(inner.x, inner.y + index, inner.width, 1);
         match self.over() {
-            Over::Filter => self.draw_filter(frame, inner, theme, (body.prompt, body.note)),
+            Over::Filter => self.draw_filter(frame, inner, theme, body.note),
             Over::Line => draw_separator(frame, inner, inner.y, Colors::plain(theme), theme),
             Over::Nothing => {}
         }
@@ -976,7 +971,7 @@ impl Picker {
         frame: &mut Frame<'_>,
         inner: Rect,
         theme: &Theme,
-        (prompt, note): (Option<MakePrompt>, Option<Line<'static>>),
+        note: Option<Line<'static>>,
     ) {
         let width = usize::from(inner.width);
         let line = |index: u16| Rect::new(inner.x, inner.y + index, inner.width, 1);
@@ -1006,10 +1001,7 @@ impl Picker {
         let mark = self
             .input
             .mark(self.error.is_some(), theme.dialog_input, theme);
-        let prompt = Prompt::new(|text| match prompt {
-            Some(prompt) => prompt(text),
-            None => fl!("picker-filter", text = text),
-        });
+        let prompt = Prompt::filter(theme.glyphs, self.filter.text());
         if let Some(mut note) = note {
             note.insert(0, Span::raw(" "));
             frame.render_widget(
@@ -1320,7 +1312,7 @@ mod tests {
                 picker.render(frame, frame.area(), &theme, body, &mut |_| Line::default());
             })
             .unwrap();
-        let at = crate::tui::mouse::find(terminal.backend().buffer(), "Filter: tw");
+        let at = crate::tui::mouse::find(terminal.backend().buffer(), "> tw");
         let click = |x| Pointer {
             press: Press::Click,
             at: Position::new(x, at.y),
@@ -1328,7 +1320,7 @@ mod tests {
         assert_eq!(picker.pointer(click(at.x)), None, "on the prompt");
         assert_eq!(picker.mode(), Mode::Insert);
         press(&mut picker, Action::NormalMode);
-        picker.pointer(click(at.x + 9));
+        picker.pointer(click(at.x + 3));
         assert_eq!(picker.mode(), Mode::Insert);
         assert_eq!(picker.handle(Resolved::Insert('o')), Pick::Filtered);
         assert_eq!(picker.text(), "tow", "before the `w`");
@@ -1350,16 +1342,16 @@ mod tests {
             drawn(picker, body)
         };
         assert!(picker.has_filter());
-        assert!(!screen(&mut picker).contains("Filter:"));
+        assert!(!screen(&mut picker).contains("║ > "));
         typed(&mut picker, "o");
-        assert!(screen(&mut picker).contains("Filter: o"));
+        assert!(screen(&mut picker).contains("║ > o"));
         press(&mut picker, Action::NormalMode);
-        assert!(screen(&mut picker).contains("Filter: o"), "it has text");
+        assert!(screen(&mut picker).contains("║ > o"), "it has text");
         press(&mut picker, Action::QuickSearch);
         press(&mut picker, Action::Backspace);
-        assert!(screen(&mut picker).contains("Filter:"), "it takes the keys");
+        assert!(screen(&mut picker).contains("║ > "), "it takes the keys");
         press(&mut picker, Action::NormalMode);
-        assert!(!screen(&mut picker).contains("Filter:"));
+        assert!(!screen(&mut picker).contains("║ > "));
     }
 
     #[test]

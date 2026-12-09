@@ -109,7 +109,7 @@ fn clicks_on_the_rows_of_a_picker_move_its_cursor_and_press_the_buttons() {
     let terminal = draw_picker(&mut dialog);
     let screen = terminal.backend().to_string();
     assert!(
-        screen.contains("Filter:") && screen.contains("{ OK }"),
+        screen.contains("║ > ") && screen.contains("{ OK }"),
         "{screen}"
     );
     let buffer = terminal.backend().buffer();
@@ -145,16 +145,16 @@ fn clicks_on_the_rows_of_a_picker_move_its_cursor_and_press_the_buttons() {
     // A click on the filter, from a button too, types in it; one on a row takes the keys from
     // it back to the rows.
     dialog.pointer(click(find("Cancel")));
-    dialog.pointer(click(find("Filter:")));
+    dialog.pointer(click(find("> ")));
     assert_eq!((dialog.focus, dialog.mode()), (Focus::Picker, Mode::Insert));
     dialog.pointer(click(find("bravo")));
     assert_eq!((dialog.focus, dialog.mode()), (Focus::Picker, Mode::Normal));
     // On its text, at the character clicked on.
-    dialog.pointer(click(find("Filter:")));
+    dialog.pointer(click(find("> ")));
     typed(&mut dialog, "ha");
     let terminal = draw_picker(&mut dialog);
-    let at = crate::tui::mouse::find(terminal.backend().buffer(), "Filter: ha");
-    dialog.pointer(click(ratatui::layout::Position::new(at.x + 9, at.y)));
+    let at = crate::tui::mouse::find(terminal.backend().buffer(), "> ha");
+    dialog.pointer(click(ratatui::layout::Position::new(at.x + 3, at.y)));
     typed(&mut dialog, "r");
     assert_eq!(dialog.picker().unwrap().text(), "hra", "before the `a`");
     // Tab goes past the rows, which show none, and from the last button comes round to the

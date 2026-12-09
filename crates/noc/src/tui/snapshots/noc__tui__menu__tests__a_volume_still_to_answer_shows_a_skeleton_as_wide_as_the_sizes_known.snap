@@ -3,7 +3,7 @@ source: crates/noc/src/tui/menu.rs
 expression: "draw(&mut menu, 12)"
 ---
 "  ╔═════════════════ Location ═════════════════╗  "
-"  ║ Filter:                              Aa =  ║  "
+"  ║ >                                    Aa =  ║  "
 "  ╟────────────────────────────────────────────╢  "
 "  ║ Favorites                                  ║  "
 "  ║ ~ Home                           212G/994G ║  "

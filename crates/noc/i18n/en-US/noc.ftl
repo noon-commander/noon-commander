@@ -219,10 +219,6 @@ error-not-openssh = { $program } is not OpenSSH
 ## the tab menu, the workspaces, the command history, and the list of the key hints. Prefix:
 ## picker-.
 
-# The first line: what was typed to filter the window. The glyphs of whether case counts and how
-# the filter matches (plain, fzf, or regex; the keys after Ctrl+s switch them) show at the end of
-# its field.
-picker-filter = Filter: { $text }
 # When the filter leaves no row.
 picker-nothing = Nothing matches.
 # In the regex mode of the filter (Ctrl+s r), when what is typed is no regular expression: what is
@@ -294,10 +290,6 @@ menu-card-separator = {", "}
 ## keywords typed, as `z` picks them in a shell. Prefix: jump-.
 
 jump-title = zoxide
-# The first line: the keywords typed, separated by spaces. The glyphs of whether case counts and
-# how they match (plain, fzf, or regex; the keys after Ctrl+s switch them) show at the end of
-# their field.
-jump-keywords = Jump to: { $text }
 # When zoxide lists no directory.
 jump-nothing = zoxide knows no directory that matches. It learns the directories you work in.
 # The zoxide program is not there.

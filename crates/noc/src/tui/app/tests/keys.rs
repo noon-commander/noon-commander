@@ -587,10 +587,10 @@ fn pastes_go_to_the_field_as_one_change_and_to_a_list_filter() {
     keys(&mut app, &["\"", "a", "y", "y", "esc", "t", "n", "t", "/"]);
     app.paste("srv");
     assert_eq!(app.place(), (Mode::Insert, Context::TabMenu));
-    assert!(screen_of(&mut app, 16).contains(&prompt("Filter", "srv")));
+    assert!(screen_of(&mut app, 16).contains(&filter("srv")));
     // Ctrl+r types a register there, as in a text field.
     keys(&mut app, &["ctrl-u", "ctrl-r", "a"]);
-    assert!(screen_of(&mut app, 16).contains(&prompt("Filter", "report.pdf")));
+    assert!(screen_of(&mut app, 16).contains(&filter("report.pdf")));
 }
 
 #[test]
@@ -599,7 +599,7 @@ fn lists_open_in_insert_mode_with_the_filter_taking_the_keys() {
     keys(&mut app, &["t", "n", "t", "/"]);
     assert_eq!(app.place(), (Mode::Insert, Context::TabMenu));
     keys(&mut app, &["x"]);
-    assert!(screen_of(&mut app, 16).contains(&prompt("Filter", "x")));
+    assert!(screen_of(&mut app, 16).contains(&filter("x")));
     keys(&mut app, &["backspace", "esc"]);
     assert_eq!(app.place(), (Mode::Normal, Context::TabMenu));
     keys(&mut app, &["/"]);
@@ -678,28 +678,20 @@ fn ctrl_s_and_a_click_on_its_glyph_switch_how_the_field_with_the_focus_matches()
     keys(&mut app, &["t", "n", "t", "/"]);
     keys(&mut app, &["x"]);
     let screen = screen_of(&mut app, 16);
-    let at = glyph_cell(&screen, &prompt("Filter", "x"), glyph(&app));
+    let at = glyph_cell(&screen, &filter("x"), glyph(&app));
     keys(&mut app, &["esc"]);
     assert_eq!(app.key_place().search, None, "the rows have the focus");
     keys(&mut app, &["ctrl-s", "ctrl-s"]);
-    glyph_cell(&screen_of(&mut app, 16), &prompt("Filter", "x"), glyphs.fzf);
+    glyph_cell(&screen_of(&mut app, 16), &filter("x"), glyphs.fzf);
     press(&mut app, Press::Click, at.x, at.y);
     assert_eq!(
         app.place(),
         (Mode::Insert, Context::TabMenu),
         "the filter takes the keys"
     );
-    glyph_cell(
-        &screen_of(&mut app, 16),
-        &prompt("Filter", "x"),
-        glyphs.regex,
-    );
+    glyph_cell(&screen_of(&mut app, 16), &filter("x"), glyphs.regex);
     keys(&mut app, &["ctrl-s", "ctrl-s"]);
-    glyph_cell(
-        &screen_of(&mut app, 16),
-        &prompt("Filter", "x"),
-        glyphs.plain,
-    );
+    glyph_cell(&screen_of(&mut app, 16), &filter("x"), glyphs.plain);
 }
 
 #[test]

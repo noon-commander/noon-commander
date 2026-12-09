@@ -41,7 +41,7 @@ fn ctrl_k_lists_the_keys_to_filter_and_run_where_they_went() {
     assert!(app.hints.is_none(), "no hints under the list");
     let text = screen_of(&mut app, 30);
     assert!(
-        text.contains("g g, Home") && text.contains(&prompt("Filter", "")),
+        text.contains("g g, Home") && text.contains(&filter("")),
         "{text}"
     );
     // What is typed filters, and Enter runs the command in the panel, with the count.

@@ -1256,7 +1256,7 @@ impl Help {
         let area = Rect { height: 1, ..inner };
         let invalid = search.input.invalid(search.field.text());
         let mark = search.input.mark(invalid, theme.dialog_input, theme);
-        let prompt = Prompt::new(|text| fl!("picker-filter", text = text));
+        let prompt = Prompt::filter(theme.glyphs, search.field.text());
         let field = (&prompt, &search.field);
         let (column, glyphs) = mark.render_field(frame, area, field, theme.dialog, theme);
         if search.typing {
@@ -2677,7 +2677,7 @@ mod tests {
         );
         let screen = draw(&mut help, 120, 26);
         assert!(
-            screen.contains("Filter:") && screen.contains(" About "),
+            screen.contains("║ > ") && screen.contains(" About "),
             "the field, over all: {screen}"
         );
         for c in "page up".chars() {
@@ -2854,7 +2854,7 @@ mod tests {
         help.handle(action(Action::Confirm));
         assert_eq!(help.mode(), Mode::Normal);
         assert_eq!(help.kept(help.shown()), None, "the whole text");
-        assert!(!draw(&mut help, 120, 26).contains("Filter:"));
+        assert!(!draw(&mut help, 120, 26).contains("║ > "));
         // n and N go round what it found, from section to section.
         let count = help.search.found.len();
         let mut sections = Vec::new();
@@ -2919,7 +2919,7 @@ mod tests {
         help.handle(action(Action::NormalMode));
         assert_eq!(help.mode(), Mode::Normal);
         assert!(help.filter_shows());
-        assert!(draw(&mut help, 120, 26).contains("Filter: page"));
+        assert!(draw(&mut help, 120, 26).contains("║ > page"));
         // A click on the field gives it the keys; one on a glyph at its end switches it.
         let click = |at| Pointer {
             press: Press::Click,

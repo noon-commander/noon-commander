@@ -349,7 +349,7 @@ fn slash_filters_what_was_found_and_the_filter_opens_as_it_matched_last() {
     assert_eq!(app.key_place().search, Some(search::Kind::FOUND));
     let screen = screen_of(&mut app, 24);
     assert!(
-        screen.contains("Filter: tw") && screen.contains("src/b.rs") && !screen.contains("a.rs"),
+        screen.contains(&filter("tw")) && screen.contains("src/b.rs") && !screen.contains("a.rs"),
         "{screen}"
     );
     assert!(screen.contains("1 of 2 lines in 1 of 2 files"), "{screen}");
@@ -359,7 +359,7 @@ fn slash_filters_what_was_found_and_the_filter_opens_as_it_matched_last() {
     assert_eq!(app.place(), (Mode::Normal, Context::Find));
     app.paste("o");
     assert_eq!(app.place(), (Mode::Insert, Context::Find));
-    assert!(screen_of(&mut app, 24).contains("Filter: two"));
+    assert!(screen_of(&mut app, 24).contains(&filter("two")));
     let effects = keys(&mut app, &["enter"]);
     assert_eq!(app.context(), Context::Panel);
     let [Effect::List { request, .. }] = &effects[..] else {
@@ -386,7 +386,7 @@ fn slash_opens_the_filter_from_a_field_in_normal_mode_or_after_ctrl_o() {
     assert_eq!(app.place(), (Mode::Normal, Context::FindInput));
     keys(&mut app, &["/"]);
     assert_eq!(app.place(), (Mode::Insert, Context::Find));
-    assert!(screen_of(&mut app, 24).contains("Filter: x"));
+    assert!(screen_of(&mut app, 24).contains(&filter("x")));
     // The text field took no `/`, and goes back to Insert mode as Ctrl+o leaves it.
     keys(&mut app, &["alt-t"]);
     let effects = keys(&mut app, &["a"]);

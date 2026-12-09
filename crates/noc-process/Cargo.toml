@@ -1,0 +1,25 @@
+[package]
+# >>> custom package
+name = "noc-process"
+description = "Child processes of Noon Commander, logged as they start and end"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+# <<< custom package
+license.workspace = true
+
+[lints]
+workspace = true
+
+# >>> custom
+[features]
+
+[dependencies]
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tracing-subscriber.workspace = true
+# <<< custom

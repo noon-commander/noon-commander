@@ -12,9 +12,10 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 
 use noc_pattern::Case;
+use noc_process::Child;
 
 use crate::{ToolError, process};
 
@@ -386,18 +387,19 @@ impl Ripgrep {
     ///
     /// [`ToolError::Spawn`] if rg cannot be started.
     pub fn spawn(&self, dir: &Path, query: &Query) -> Result<Child, ToolError> {
-        Command::new(&self.program)
-            .args(query.args())
-            .current_dir(dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|source| ToolError::Spawn {
-                program: self.program.clone(),
-                source,
-            })
+        noc_process::spawn(
+            Command::new(&self.program)
+                .args(query.args())
+                .current_dir(dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true),
+        )
+        .map_err(|source| ToolError::Spawn {
+            program: self.program.clone(),
+            source,
+        })
     }
 }
 

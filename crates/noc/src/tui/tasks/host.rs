@@ -69,7 +69,7 @@ pub(crate) enum HostRequest {
         dir: RemotePath,
         program: &'static str,
         args: Vec<OsString>,
-        reply: oneshot::Sender<Result<tokio::process::Child, String>>,
+        reply: oneshot::Sender<Result<noc_process::Child, String>>,
     },
 }
 
@@ -630,7 +630,7 @@ impl HostTask {
         let (user, group_names) = (spawn("-un"), spawn("-Gn"));
         let (host, connection) = (self.host.clone(), self.connection);
         Box::pin(async move {
-            let printed = |child: Option<tokio::process::Child>| async move {
+            let printed = |child: Option<noc_process::Child>| async move {
                 let output = child?.wait_with_output().await.ok()?;
                 output.status.success().then_some(output.stdout)
             };

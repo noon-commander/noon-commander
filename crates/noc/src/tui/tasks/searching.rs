@@ -209,7 +209,7 @@ impl Named<'_> {
     /// ended: why reading failed, or else how fd ended, or that it stopped at the limit.
     async fn run(
         &self,
-        mut child: tokio::process::Child,
+        mut child: noc_process::Child,
         program: &Path,
         names: &Names,
         batches: &mut Batches,
@@ -307,7 +307,7 @@ pub(super) async fn remote_spawn(
     dir: RemotePath,
     program: &'static str,
     args: Vec<OsString>,
-) -> Result<tokio::process::Child, String> {
+) -> Result<noc_process::Child, String> {
     let (reply, answer) = oneshot::channel();
     let request = HostRequest::Spawn {
         dir,

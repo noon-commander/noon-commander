@@ -1,6 +1,6 @@
 # 0012. External tools in noc-tools, and zoxide
 
-- Status: Accepted; amended by [ADR 0026](0026-open-externally.md), [ADR 0054](0054-shell-run.md)
+- Status: Accepted; amended by [ADR 0026](0026-open-externally.md), [ADR 0054](0054-shell-run.md), [ADR 0146](0146-every-program-starts-through-noc-process-which-logs-it.md)
 - Date: 2026-10-03
 
 ## Context

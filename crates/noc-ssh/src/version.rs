@@ -49,13 +49,14 @@ fn leading_number(text: &str) -> Option<(u32, &str)> {
 /// be started, [`SshError::NotOpenSsh`] if it prints no OpenSSH version, and
 /// [`SshError::TooOld`] if the version is older than [`OpenSshVersion::MINIMUM`].
 pub async fn check_version(settings: &SshSettings) -> Result<OpenSshVersion, SshError> {
-    let output = tokio::time::timeout(Duration::from_secs(10), version_command(settings).output())
-        .await
-        .map_err(|_| SshError::Timeout)?
-        .map_err(|source| SshError::Spawn {
+    let child =
+        noc_process::spawn(&mut version_command(settings)).map_err(|source| SshError::Spawn {
             program: settings.program.clone(),
             source,
         })?;
+    let output = tokio::time::timeout(Duration::from_secs(10), child.wait_with_output())
+        .await
+        .map_err(|_| SshError::Timeout)??;
     // ssh prints its version to stderr.
     let banner = String::from_utf8_lossy(&output.stderr);
     let banner = banner.trim();

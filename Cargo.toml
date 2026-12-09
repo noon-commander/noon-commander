@@ -52,6 +52,7 @@ noc-config = { path = "crates/noc-config" }
 noc-locale = { path = "crates/noc-locale" }
 noc-ops = { path = "crates/noc-ops" }
 noc-pattern = { path = "crates/noc-pattern" }
+noc-process = { path = "crates/noc-process" }
 noc-scroll = { path = "crates/noc-scroll" }
 noc-ssh = { path = "crates/noc-ssh" }
 noc-text = { path = "crates/noc-text" }

@@ -7,10 +7,11 @@ use std::process::ExitStatus;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use noc_process::Child;
 use noc_vars::Template;
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt as _, BufReader};
-use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
+use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -304,12 +305,16 @@ impl Session {
             },
             None => Role::DirectSftp,
         };
-        let mut child = session_command(&self.settings, &self.target, role, self.askpass.as_ref())
-            .spawn()
-            .map_err(|source| SshError::Spawn {
-                program: self.settings.program.clone(),
-                source,
-            })?;
+        let mut child = noc_process::spawn(&mut session_command(
+            &self.settings,
+            &self.target,
+            role,
+            self.askpass.as_ref(),
+        ))
+        .map_err(|source| SshError::Spawn {
+            program: self.settings.program.clone(),
+            source,
+        })?;
         let stdin = child.stdin.take().ok_or_else(missing_pipe)?;
         let stdout = child.stdout.take().ok_or_else(missing_pipe)?;
         let stderr = match child.stderr.take() {
@@ -370,12 +375,16 @@ impl Session {
             control_path,
             command: &remote,
         };
-        session_command(&self.settings, &self.target, role, self.askpass.as_ref())
-            .spawn()
-            .map_err(|source| SshError::Spawn {
-                program: self.settings.program.clone(),
-                source,
-            })
+        noc_process::spawn(&mut session_command(
+            &self.settings,
+            &self.target,
+            role,
+            self.askpass.as_ref(),
+        ))
+        .map_err(|source| SshError::Spawn {
+            program: self.settings.program.clone(),
+            source,
+        })
     }
 
     /// The control socket to multiplex over, if there is a master; an error if it is gone.
@@ -396,7 +405,10 @@ impl Session {
         };
         if !master.exited.is_cancelled() {
             let mut command = control_command(&self.settings, &master.control_path, "exit");
-            let _ = tokio::time::timeout(Duration::from_secs(5), command.output()).await;
+            if let Ok(child) = noc_process::spawn(&mut command) {
+                let _ =
+                    tokio::time::timeout(Duration::from_secs(5), child.wait_with_output()).await;
+            }
             if tokio::time::timeout(EXIT_GRACE, master.exited.cancelled())
                 .await
                 .is_err()
@@ -443,12 +455,12 @@ async fn start_master(
     let role = Role::Master {
         control_path: &control_path,
     };
-    let child = session_command(settings, target, role, askpass)
-        .spawn()
-        .map_err(|source| SshError::Spawn {
+    let child = noc_process::spawn(&mut session_command(settings, target, role, askpass)).map_err(
+        |source| SshError::Spawn {
             program: settings.program.clone(),
             source,
-        })?;
+        },
+    )?;
     // Until the master exits: its stderr and its end are logged in it.
     let span =
         tracing::info_span!("ssh_master", destination = %target.destination, pid = child.id());
@@ -530,9 +542,6 @@ async fn monitor(
         status = child.wait() => status.ok(),
         () = shutdown.cancelled() => terminate(&mut child).await,
     };
-    if let Some(status) = status {
-        tracing::debug!(%status, "ssh master exited");
-    }
     // ssh's last words, which say why it ended, may still be in the pipe.
     if let Some(drain) = drain {
         let _ = tokio::time::timeout(STDERR_GRACE, drain).await;

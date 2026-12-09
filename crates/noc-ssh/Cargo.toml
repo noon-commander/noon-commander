@@ -19,6 +19,7 @@ workspace = true
 [dependencies]
 getrandom.workspace = true
 glob.workspace = true
+noc-process.workspace = true
 noc-vars.workspace = true
 rustix.workspace = true
 secrecy.workspace = true

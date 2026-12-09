@@ -12,11 +12,11 @@ use crossterm::style::{Attribute, Color, Print, SetAttribute, SetForegroundColor
 use crossterm::terminal::{Clear, ClearType};
 use futures_util::StreamExt as _;
 use noc_config::Pause;
+use noc_process::Child;
 use noc_tools::ToolError;
 use noc_tools::job::{Ending, Running, Waited};
 use noc_tools::shell::Shell;
 use rustix::process;
-use tokio::process::Child;
 
 use super::command::{Place, Run, shown};
 use super::describe::Reason;
@@ -80,7 +80,7 @@ pub(super) async fn run_command(
                 let head = fl!("command-error", program = program.clone());
                 Problem::new(head, describe::reason(&error))
             };
-            let mut ssh = ssh.spawn().map_err(cannot_run)?;
+            let mut ssh = noc_process::spawn(&mut ssh).map_err(cannot_run)?;
             tokio::select! {
                 biased;
                 ending = told.came() => pass_on_to_ssh(&mut ssh, ending).await,

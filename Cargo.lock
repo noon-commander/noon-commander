@@ -1723,6 +1723,7 @@ dependencies = [
  "noc-locale",
  "noc-ops",
  "noc-pattern",
+ "noc-process",
  "noc-scroll",
  "noc-ssh",
  "noc-text",
@@ -1807,6 +1808,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "noc-process"
+version = "0.3.2"
+dependencies = [
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "noc-scroll"
 version = "0.3.2"
 dependencies = [
@@ -1819,6 +1829,7 @@ version = "0.3.2"
 dependencies = [
  "getrandom 0.4.3",
  "glob",
+ "noc-process",
  "noc-vars",
  "openssh-sftp-client",
  "rustix",
@@ -1847,6 +1858,7 @@ dependencies = [
  "globset",
  "nix 0.32.0",
  "noc-pattern",
+ "noc-process",
  "noc-vars",
  "regex",
  "rustix",

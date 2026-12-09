@@ -41,6 +41,7 @@ noc-locale.workspace = true
 noc-ssh.workspace = true
 noc-ops.workspace = true
 noc-pattern.workspace = true
+noc-process.workspace = true
 noc-scroll.workspace = true
 noc-text.workspace = true
 noc-tools.workspace = true

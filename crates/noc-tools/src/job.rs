@@ -8,11 +8,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 
 use nix::sys::signal::{SigSet, SigmaskHow, Signal, pthread_sigmask};
+use noc_process::Child;
 use rustix::process::{
     Pid, Signal as ProcessSignal, WaitId, WaitIdOptions, getpgrp, kill_process, kill_process_group,
     waitid,
 };
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::ToolError;
@@ -34,7 +35,7 @@ pub(crate) fn start(mut command: Command, program: &Path) -> Result<Running, Too
     if child_signals.is_some() {
         command.process_group(0);
     }
-    let child = command.spawn().map_err(spawn_error)?;
+    let child = noc_process::spawn(&mut command).map_err(spawn_error)?;
     let pid = child
         .id()
         .and_then(|id| i32::try_from(id).ok())
@@ -235,6 +236,8 @@ impl Drop for Running {
         match &self.job {
             Some(job) => {
                 let _ = kill_process_group(job.pid, ProcessSignal::KILL);
+                // Already killed with its group: only so that the log says so.
+                let _ = self.child.start_kill();
                 let _ = set_foreground(getpgrp());
             }
             None => {

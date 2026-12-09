@@ -1,6 +1,6 @@
 # 0067. A log file for each run
 
-- Status: Accepted
+- Status: Accepted; amended by [ADR 0146](0146-every-program-starts-through-noc-process-which-logs-it.md)
 - Date: 2026-11-05
 
 ## Context

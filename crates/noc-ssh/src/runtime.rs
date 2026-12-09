@@ -82,7 +82,10 @@ pub async fn cleanup_stale(runtime_dir: &Path, settings: &SshSettings) {
         let path = entry.path();
         if prefix == CONTROL_PREFIX {
             let mut command = control_command(settings, &path, "exit");
-            let _ = tokio::time::timeout(Duration::from_secs(5), command.status()).await;
+            if let Ok(child) = noc_process::spawn(&mut command) {
+                let _ =
+                    tokio::time::timeout(Duration::from_secs(5), child.wait_with_output()).await;
+            }
         } else if prefix != ASKPASS_PREFIX {
             continue;
         }

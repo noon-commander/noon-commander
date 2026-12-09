@@ -115,6 +115,7 @@ Two-panel, Midnight Commander-style terminal file manager for macOS and Linux. A
 ## Processes and SSH
 
 - Spawn `ssh` only from `noc-ssh`, other programs only from `noc-tools` (ADR 0012): never through a shell, `--` before destinations and paths, killed on drop, a fake program in tests. Sole exception: at build time, `crates/noc/build.rs` runs `git` for `noc debug version`.
+- Outside tests and `build.rs`, start every child process with `noc_process::spawn`, never `Command::spawn`, `output`, or `status`, so that the log says what ran and how it ended; never log a child's environment (ADR 0146).
 - The sole shell is the command line's `shell.run` (`$SHELL -i -c`), whose command is the user's (ADR 0019, ADR 0054).
 - Not killed on drop: the opener of `g x` (`open`, `xdg-open`), detached, output to `/dev/null`, given an absolute path without `--`, which `xdg-open` refuses (ADR 0026); a command of the command line or the editor still running when a SIGHUP or SIGTERM ends Noon Commander (ADR 0054).
 - Clipboard: write through OSC 52 only, never read it, never call `pbcopy`/`xclip` (ADR 0008).

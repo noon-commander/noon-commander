@@ -104,16 +104,14 @@ pub enum ParseError {
 /// [`SshError::Resolve`] if its output cannot be read.
 pub async fn resolve(settings: &SshSettings, target: &Target) -> Result<ResolvedHost, SshError> {
     target.validate(settings)?;
-    let output = tokio::time::timeout(
-        Duration::from_secs(15),
-        session_command(settings, target, Role::Resolve, None).output(),
-    )
-    .await
-    .map_err(|_| SshError::Timeout)?
-    .map_err(|source| SshError::Spawn {
-        program: settings.program.clone(),
-        source,
-    })?;
+    let child = noc_process::spawn(&mut session_command(settings, target, Role::Resolve, None))
+        .map_err(|source| SshError::Spawn {
+            program: settings.program.clone(),
+            source,
+        })?;
+    let output = tokio::time::timeout(Duration::from_secs(15), child.wait_with_output())
+        .await
+        .map_err(|_| SshError::Timeout)??;
     if !output.status.success() {
         return Err(SshError::Exited {
             status: output.status,

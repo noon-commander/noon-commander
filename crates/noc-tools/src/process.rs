@@ -22,17 +22,18 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let child = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|source| ToolError::Spawn {
-            program: program.to_path_buf(),
-            source,
-        })?;
+    let child = noc_process::spawn(
+        Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true),
+    )
+    .map_err(|source| ToolError::Spawn {
+        program: program.to_path_buf(),
+        source,
+    })?;
     let output = tokio::time::timeout(timeout, child.wait_with_output())
         .await
         .map_err(|_| ToolError::Timeout {
@@ -63,17 +64,18 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let mut child = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .map_err(|source| ToolError::Spawn {
-            program: program.to_path_buf(),
-            source,
-        })?;
+    let mut child = noc_process::spawn(
+        Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0),
+    )
+    .map_err(|source| ToolError::Spawn {
+        program: program.to_path_buf(),
+        source,
+    })?;
     let Ok(status) = tokio::time::timeout(timeout, child.wait()).await else {
         return Ok(());
     };

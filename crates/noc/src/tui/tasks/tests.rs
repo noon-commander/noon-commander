@@ -1314,12 +1314,13 @@ async fn on_a_host_ripgrep_runs_there_through_its_task() {
         assert_eq!(program, "rg");
         assert!(args.iter().any(|arg| arg == "--json"), "{args:?}");
         let json = r#"{"type":"begin","data":{"path":{"text":"./a"}}}"#;
-        let child = tokio::process::Command::new("/bin/sh")
-            .args(["-c", "printf '%s\n' \"$0\"", json])
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|error| error.to_string());
+        let child = noc_process::spawn(
+            tokio::process::Command::new("/bin/sh")
+                .args(["-c", "printf '%s\n' \"$0\"", json])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped()),
+        )
+        .map_err(|error| error.to_string());
         let _ = reply.send(child);
     });
     let query = Query {
@@ -1480,12 +1481,13 @@ async fn on_a_host_without_fd_fdfind_runs_in_its_place() {
             } else {
                 "printf 'src/\\0src/a.rs\\0'"
             };
-            let child = tokio::process::Command::new("/bin/sh")
-                .args(["-c", script])
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .map_err(|error| error.to_string());
+            let child = noc_process::spawn(
+                tokio::process::Command::new("/bin/sh")
+                    .args(["-c", script])
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped()),
+            )
+            .map_err(|error| error.to_string());
             let _ = reply.send(child);
         }
         programs

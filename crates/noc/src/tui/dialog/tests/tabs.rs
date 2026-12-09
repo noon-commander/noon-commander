@@ -91,34 +91,6 @@ fn g_t_and_g_capital_t_go_round_the_tabs_and_a_count_picks_one() {
 }
 
 #[test]
-fn buttons_that_go_with_a_tab_leave_the_focus_on_the_default_rather_than_on_cancel() {
-    let buttons = || vec![Button::GoTo, Button::View, Button::Edit, Button::Cancel];
-    for right in [1, 2] {
-        let mut dialog = Dialog::question("Find", "?", buttons(), 0, Tone::Plain);
-        for _ in 0..right {
-            dialog.handle(action(Action::Right));
-        }
-        dialog.set_buttons(vec![Button::GoTo, Button::Cancel]);
-        assert_eq!(dialog.focus, Focus::Button(0), "{right}");
-        dialog.set_buttons(buttons());
-        assert_eq!(dialog.focus, Focus::Button(0), "Go to stays");
-    }
-    let mut dialog = Dialog::question(
-        "Job",
-        "?",
-        vec![Button::Pause, Button::Abort],
-        0,
-        Tone::Plain,
-    );
-    dialog.set_buttons(vec![Button::Resume, Button::Abort]);
-    assert_eq!(
-        dialog.focus,
-        Focus::Button(0),
-        "Resume in the place of Pause"
-    );
-}
-
-#[test]
 fn a_click_on_a_tab_shows_it_and_the_title_names_the_one_that_shows() {
     let mut dialog = tabbed();
     let terminal = draw(&dialog, 50, 12);

@@ -101,6 +101,8 @@ pub(crate) enum Button {
     View,
     /// Edit the file of the row.
     Edit,
+    /// Search again for what the fields ask.
+    Refresh,
     /// Go to the nearest parent directory that is there.
     Up,
     /// Connect to the host again.
@@ -149,6 +151,7 @@ impl Button {
             Self::GoTo => fl!("dialog-go-to"),
             Self::View => fl!("dialog-view"),
             Self::Edit => fl!("dialog-edit"),
+            Self::Refresh => fl!("dialog-refresh"),
             Self::Up => fl!("dialog-up"),
             Self::Connect => fl!("dialog-connect"),
             Self::Reconnect => fl!("dialog-reconnect"),
@@ -819,20 +822,14 @@ impl Dialog {
 
     /// Puts `buttons` in place of the buttons, the first the default; the focus on one of them
     /// stays on it where it is still there, else on the one in its place, as Resume in that of
-    /// Pause, but on the default rather than on Cancel, which Enter would press unawares.
+    /// Pause.
     pub(crate) fn set_buttons(&mut self, buttons: Vec<Button>) {
         let last = buttons.len().saturating_sub(1);
         if let Focus::Button(index) = &mut self.focus {
             let focused = self.buttons.get(*index).copied();
-            let in_place = (*index).min(last);
-            let in_place = if buttons.get(in_place) == Some(&Button::Cancel) {
-                self.default.min(last)
-            } else {
-                in_place
-            };
             *index = focused
                 .and_then(|focused| buttons.iter().position(|&button| button == focused))
-                .unwrap_or(in_place);
+                .unwrap_or((*index).min(last));
         }
         self.buttons = buttons;
         self.default = self.default.min(last);

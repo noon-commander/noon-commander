@@ -266,6 +266,7 @@ The panels group keys of noc's own under a first key, as vim groups its own unde
 | ---- | ------ | ---- | -------------- | ------------- | --- |
 | F3 | `view` | mc, Far | g f (vim) | Same | View the file of the row from its line, as in the results of mc's and Far's Find file. |
 | e<br>F4 | `edit` | noc, mc, Far | e (noc) | Same | Edit the file of the row at the line, as e edits a file in the panels, and F4 in the results of mc's and Far's Find file. vim's e goes to the end of a word. |
+| R | `reload` | ranger, noc | R (ranger) | Same | Search again for what the fields ask, as Refresh does, as R reads the directory again in the panels and the file in the viewer ([ADR 0158](adr/0158-the-search-of-a-tree-has-the-same-buttons-in-both-tabs-and-refresh.md)). Off the fields alone: in a field it stays the field's. vim's R starts Replace mode, which the rows and the buttons have not. |
 
 ## Search of a whole tree (`find`, Insert mode)
 

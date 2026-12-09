@@ -340,6 +340,23 @@ fn g_f_views_as_f3_does_in_the_search_of_a_tree_off_its_fields() {
 }
 
 #[test]
+fn shift_r_searches_the_tree_again_off_its_fields() {
+    let reload = actions(&[Action::Reload]);
+    assert_eq!(typed((Mode::Normal, Context::Find), &["shift-r"]), reload);
+    assert_ne!(
+        typed((Mode::Normal, Context::FindInput), &["shift-r"]),
+        reload,
+        "a field's"
+    );
+    for place in [
+        (Mode::Insert, Context::FindInput),
+        (Mode::Insert, Context::Find),
+    ] {
+        assert_eq!(typed(place, &["shift-r"]), inserts("R"), "{place:?}");
+    }
+}
+
+#[test]
 fn slash_types_in_the_filter_of_the_search_of_a_tree_wherever_the_focus_is() {
     for place in [
         (Mode::Normal, Context::Find),

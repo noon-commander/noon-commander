@@ -1,6 +1,6 @@
 # 0157. Each tab of the search of a tree keeps what it found
 
-- Status: Accepted
+- Status: Accepted; amended by [ADR 0158](0158-the-search-of-a-tree-has-the-same-buttons-in-both-tabs-and-refresh.md): Refresh searches again
 - Date: 2026-12-09
 - Amends: [ADR 0156](0156-tabs-in-the-title-of-a-window.md)
 

@@ -1785,6 +1785,7 @@ fn describe_find(context: Context, action: Action) -> Option<String> {
         Action::QuickSearch => fl!("help-find-filter"),
         Action::View => fl!("help-find-view"),
         Action::Edit => fl!("help-find-edit"),
+        Action::Reload => fl!("help-find-reload"),
         _ => return None,
     };
     Some(text)

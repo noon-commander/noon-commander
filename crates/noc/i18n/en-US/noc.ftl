@@ -711,10 +711,11 @@ dialog-reason-sftp = { $reason } (SFTP { $code })
 # Fills a field of a form with what a panel shows, such as the directory open on a host.
 dialog-use-current = &Use current
 # Buttons of a list of files found, as in mc's results of Find File: go to the file in the
-# panel, view it, edit it.
+# panel, view it, edit it; search again, as the files may have changed.
 dialog-go-to = &Go to
 dialog-view = &View
 dialog-edit = &Edit
+dialog-refresh = &Refresh
 # Buttons of a directory that could not be read: go to its nearest parent that is there.
 dialog-up = &Up
 # Buttons of a panel on a host that is not connected: connect again, go to a local directory.
@@ -994,6 +995,7 @@ help-jump-open = Jump to a directory that zoxide ranks, in this panel
 help-jump-go = Open the directory in the active panel
 help-find-view = View the file, from the line
 help-find-edit = Edit the file, at the line
+help-find-reload = Search again, as Refresh does
 help-find-filter = Filter what it found, in Insert mode: a line shows with its file
 help-new-tab = A new tab in this panel, on the same directory
 help-close-tab = Close this tab; the last one stays

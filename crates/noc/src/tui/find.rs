@@ -5,11 +5,11 @@
 //! expression, or in the globs whether case counts. The dialog lists each file it found, in the
 //! order of their paths, with the lines that match under it, the matches highlighted; with no
 //! text it lists the files. Its buttons go to the file in the panel, and view and edit it at the
-//! line, as in the results of mc's Find File. Its other mode, Files and dirs, the first tab of
-//! its title, finds files and directories whose names match the text with fd, and goes to them;
-//! `f f` and F9 → Search → Find files and dirs… open the dialog in it. `/` filters what it
-//! found, as the help's search filters the help: a line shows with its file, and a file whose
-//! path matches with all its lines.
+//! line, as in the results of mc's Find File, or search again. Its other mode, Files and dirs,
+//! the first tab of its title, finds files and directories whose names match the text with fd,
+//! and goes to them; `f f` and F9 → Search → Find files and dirs… open the dialog in it. `/`
+//! filters what it found, as the help's search filters the help: a line shows with its file, and
+//! a file whose path matches with all its lines.
 
 use std::ops::Range;
 use std::time::Duration;
@@ -99,7 +99,8 @@ pub(crate) enum Finding {
 pub(crate) enum FindEvent {
     Pending,
     Closed,
-    /// The text, the files, or how the text matches changed: the search starts again.
+    /// The text, the files, or how the text matches changed, or Refresh asks for it again: the
+    /// search starts again.
     Search,
     /// Go to the file `name` in the directory at `location`.
     Go {
@@ -278,7 +279,7 @@ impl FindWindow {
         ];
         let chosen = find.choice();
         let picker = || Picker::new(filter).on_rows().folded();
-        let dialog = Dialog::fields(&title, &[], &[], buttons(chosen))
+        let dialog = Dialog::fields(&title, &[], &[], buttons())
             .with_tabs(&modes, chosen)
             .with_field(&fl!("find-text"), "")
             .with_field(&fl!("find-files"), "")
@@ -780,23 +781,25 @@ impl FindWindow {
 
     /// Takes a key as a dialog does: the fields edit, Tab and the motions move the focus, and
     /// over the rows they move their cursor; Enter presses Go to, the default, and Alt and a
-    /// letter act on what has it. F3 and F4 view and edit the file of the row; in the field of
-    /// the text, the keys after Ctrl+s switch how it matches and whether case counts. `/` types
-    /// in the filter of the rows, from a field in Normal mode too, whose Enter presses Go to.
+    /// letter act on what has it. F3 and F4 view and edit the file of the row, and `R` searches
+    /// again, as Refresh does; in the field of the text, the keys after Ctrl+s switch how it
+    /// matches and whether case counts. `/` types in the filter of the rows, from a field in
+    /// Normal mode too, whose Enter presses Go to.
     pub(crate) fn handle(&mut self, typed: Typed, registers: &mut Registers) -> FindEvent {
         let before = self.settings();
         let (filter, cursor) = (self.filter(), self.rows_cursor());
         let event = match typed.resolved {
             Resolved::Action(Action::View) => return self.press(Button::View),
             Resolved::Action(Action::Edit) => return self.press(Button::Edit),
+            Resolved::Action(Action::Reload) => return FindEvent::Search,
             _ => self.dialog.handle_typed(typed, registers),
         };
         self.follow(filter.as_ref(), Some(cursor));
         self.event(event, &before)
     }
 
-    /// The buttons of the mode chosen now, the case of the globs: fd's, or ripgrep's as it was,
-    /// and what its tab found; whether that still answers the fields, which then need no search.
+    /// The case of the globs of the mode chosen now: fd's, or ripgrep's as it was, and what its
+    /// tab found; whether that still answers the fields, which then need no search.
     fn follow_mode(&mut self, before: &Settings) -> bool {
         let mode = self.dialog.tab();
         if mode == before.0 {
@@ -807,7 +810,6 @@ impl FindWindow {
         {
             self.rg_files = files;
         }
-        self.dialog.set_buttons(buttons(mode));
         self.dialog.set_search(FILES, files_in(mode, self.rg_files));
         self.swap_tabs()
     }
@@ -852,6 +854,8 @@ impl FindWindow {
             DialogEvent::Pending | DialogEvent::Opened(_) if kept => FindEvent::Pending,
             DialogEvent::Pending | DialogEvent::Opened(_) => self.changed(before),
             DialogEvent::Cancelled | DialogEvent::Pressed(Button::Cancel) => FindEvent::Closed,
+            // With the same fields too, as the files may have changed since.
+            DialogEvent::Pressed(Button::Refresh) => FindEvent::Search,
             DialogEvent::Pressed(button) => self.press(button),
         }
     }
@@ -1102,13 +1106,15 @@ fn files_in(mode: usize, rg: Input) -> Input {
     }
 }
 
-/// The buttons of `mode`: by name, nothing to view or edit at a line.
-fn buttons(mode: usize) -> Vec<Button> {
-    if mode == NAMES_MODE {
-        vec![Button::GoTo, Button::Cancel]
-    } else {
-        vec![Button::GoTo, Button::View, Button::Edit, Button::Cancel]
-    }
+/// The buttons, the same in either mode, so that a switch leaves the focus where it is.
+fn buttons() -> Vec<Button> {
+    vec![
+        Button::GoTo,
+        Button::View,
+        Button::Edit,
+        Button::Refresh,
+        Button::Cancel,
+    ]
 }
 
 /// The text of a line that matched, without the blanks it starts with, in parts that are a
@@ -1500,7 +1506,11 @@ mod tests {
     fn alt_and_the_numbers_choose_the_mode_and_the_letters_reach_the_fields() {
         let mut window = window();
         let letters = window.dialog.letters();
-        assert_eq!(letters, ['1', '2', 't', 'f', 'g', 'v', 'e'], "each its own");
+        assert_eq!(
+            letters,
+            ['1', '2', 't', 'f', 'g', 'v', 'e', 'r'],
+            "each its own"
+        );
         let hotkey = |window: &mut FindWindow, c| {
             window.handle(Typed::from(Resolved::Hotkey(c)), &mut Registers::default())
         };
@@ -1528,15 +1538,17 @@ mod tests {
             FindEvent::Pending,
             "the tab that shows"
         );
-        assert_eq!(
-            window.dialog.letters(),
-            ['1', '2', 't', 'f', 'g'],
-            "Go to alone"
-        );
+        assert_eq!(window.dialog.letters(), letters, "the same buttons");
         assert_eq!(
             hotkey(&mut window, 'v'),
             FindEvent::Pending,
-            "no View there"
+            "nothing found to view"
+        );
+        // Alt+r searches again while typing, the focus staying in the field.
+        assert_eq!(hotkey(&mut window, 'r'), FindEvent::Search);
+        assert_eq!(
+            (window.mode(), window.search_focused()),
+            (Mode::Insert, Some(Kind::FILES_FD))
         );
         hotkey(&mut window, 't');
         assert_eq!(window.context(), Context::FindInput);
@@ -1648,11 +1660,14 @@ mod tests {
         window.finished(4, Ok(FindSummary::default()));
         assert!(window.rows.is_empty() && window.wait().is_none());
         assert_eq!(press(&mut window, Action::Confirm), FindEvent::Pending);
-        // Tab leaves the rows for the buttons, where Cancel closes.
+        // Tab leaves the rows for the buttons, where Refresh searches again, with no rows too,
+        // and Cancel closes.
         press(&mut window, Action::NextField);
         for _ in 0..3 {
             press(&mut window, Action::Right);
         }
+        assert_eq!(press(&mut window, Action::Confirm), FindEvent::Search);
+        press(&mut window, Action::Right);
         assert_eq!(press(&mut window, Action::Confirm), FindEvent::Closed);
     }
 
@@ -1984,8 +1999,8 @@ mod tests {
         );
         assert!(screen.contains("# 2 files and 1 dir ─"), "{screen}");
         assert!(
-            screen.contains("Go to") && !screen.contains("View"),
-            "{screen}"
+            screen.contains("{ Go to } [ View ] [ Edit ] [ Refresh ] [ Cancel ]"),
+            "the buttons of Text too: {screen}"
         );
         to_rows(&mut window);
         // Find.md first, then src/find, a directory, which Go to goes into, and F3 views none.
@@ -2013,11 +2028,10 @@ mod tests {
                 line: None
             }
         );
-        // g T, from the rows too, goes back to the text, round: its buttons come back.
+        // g T, from the rows too, goes back to the text, round.
         assert_eq!(press(&mut window, Action::PrevTab), FindEvent::Search);
         assert_eq!(window.context(), Context::Find);
         assert_matches!(window.query(), FindQuery::Lines(_));
-        assert!(draw(&mut window, 70).contains("View"));
         assert_eq!(
             press(&mut window, Action::PrevTab),
             FindEvent::Pending,
@@ -2039,24 +2053,29 @@ mod tests {
     }
 
     #[test]
-    fn another_tab_from_view_or_edit_leaves_the_focus_on_go_to_not_cancel() {
-        for stops in [3, 4] {
-            let mut window = window();
-            // Past the files, and the rows that show none, to Go to, then View or Edit.
-            for _ in 0..stops {
-                press(&mut window, Action::NextField);
-            }
-            let hotkey = Typed::from(Resolved::Hotkey('1'));
-            assert_eq!(
-                window.handle(hotkey, &mut Registers::default()),
-                FindEvent::Search
-            );
-            assert_eq!(
-                press(&mut window, Action::Confirm),
-                FindEvent::Pending,
-                "{stops}"
-            );
+    fn another_tab_leaves_the_focus_on_the_button_it_is_on() {
+        let mut window = window();
+        // Past the files, the rows that show none, and Go to, to View.
+        for _ in 0..3 {
+            press(&mut window, Action::NextField);
         }
+        let hotkey = Typed::from(Resolved::Hotkey('1'));
+        assert_eq!(
+            window.handle(hotkey, &mut Registers::default()),
+            FindEvent::Search
+        );
+        window.restart(1, CancellationToken::new(), Duration::ZERO);
+        window.found(1, vec![entry("Find.md", false, &[0..4])]);
+        window.finished(1, Ok(FindSummary::default()));
+        assert_eq!(
+            press(&mut window, Action::Confirm),
+            FindEvent::View {
+                location: Location::Local("/src/noc".into()),
+                name: b"Find.md".to_vec(),
+                line: None
+            },
+            "View, by name too"
+        );
     }
 
     #[test]
@@ -2100,24 +2119,31 @@ mod tests {
                 ..
             }
         );
-        // So it starts again by name, and once it ended, it stays.
-        assert_eq!(hotkey(&mut window, '1'), FindEvent::Search);
+        // R searches again all the same, as the files may have changed since.
+        assert_eq!(press(&mut window, Action::Reload), FindEvent::Search);
         window.restart(3, CancellationToken::new(), Duration::ZERO);
-        window.found(3, vec![entry("src", true, &[])]);
-        window.finished(3, Ok(FindSummary::default()));
-        assert_eq!(hotkey(&mut window, '2'), FindEvent::Pending);
+        // By name, its search stopped before it ended: it starts again.
+        assert_eq!(hotkey(&mut window, '1'), FindEvent::Search);
+        window.restart(4, CancellationToken::new(), Duration::ZERO);
+        window.found(4, vec![entry("src", true, &[])]);
+        window.finished(4, Ok(FindSummary::default()));
+        // So does the text, left before its new search ended; once it ended, each stays.
+        assert_eq!(hotkey(&mut window, '2'), FindEvent::Search);
+        window.restart(5, CancellationToken::new(), Duration::ZERO);
+        window.finished(5, Ok(FindSummary::default()));
         assert_eq!(hotkey(&mut window, '1'), FindEvent::Pending);
+        assert_eq!(hotkey(&mut window, '2'), FindEvent::Pending);
         // The text changed since, the other tab searches again.
         hotkey(&mut window, 't');
         typed(&mut window, "x");
-        assert_eq!(hotkey(&mut window, '2'), FindEvent::Search);
+        assert_eq!(hotkey(&mut window, '1'), FindEvent::Search);
         // Left before its search found anything, a tab shows the rows of the one before, which
         // answer other fields: it searches again.
-        window.restart(4, CancellationToken::new(), Duration::ZERO);
-        assert_eq!(hotkey(&mut window, '1'), FindEvent::Search);
-        window.restart(5, CancellationToken::new(), Duration::ZERO);
-        window.finished(5, Ok(FindSummary::default()));
+        window.restart(6, CancellationToken::new(), Duration::ZERO);
         assert_eq!(hotkey(&mut window, '2'), FindEvent::Search);
+        window.restart(7, CancellationToken::new(), Duration::ZERO);
+        window.finished(7, Ok(FindSummary::default()));
+        assert_eq!(hotkey(&mut window, '1'), FindEvent::Search);
     }
 
     #[test]
@@ -2139,11 +2165,6 @@ mod tests {
             panic!("expected a search by name");
         };
         assert_eq!(query.pattern, "main");
-        let screen = draw(&mut window, 70);
-        assert!(
-            screen.contains("Go to") && !screen.contains("View"),
-            "{screen}"
-        );
         // A click on the tab of Text shows it, the focus staying in the field, typing.
         let tab = text_at(&mut window, "│ 2 rg ╞").expect("the tab in the title");
         let click = |at: Position| Pointer {
@@ -2159,13 +2180,14 @@ mod tests {
             (window.mode(), window.context()),
             (Mode::Insert, Context::FindInput)
         );
-        assert!(draw(&mut window, 70).contains("View"));
         let title = text_at(&mut window, "Find · Text · rg").expect("the title names it");
         assert_eq!(
             window.pointer(click(title)),
             FindEvent::Pending,
             "the title is no tab"
         );
+        let refresh = text_at(&mut window, "[ Refresh ]").expect("the button");
+        assert_eq!(window.pointer(click(refresh)), FindEvent::Search);
     }
 
     #[test]

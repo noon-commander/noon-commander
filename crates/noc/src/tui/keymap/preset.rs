@@ -902,6 +902,7 @@ pub(super) const PRESET: Preset = &[
     // Ctrl+o, as `/` is text in Insert mode; while the filter takes text, its keys fall back to
     // the lists' and the text fields', and Tab leaves it for the rows, as in the window of
     // checksums. Ctrl+PgDn and Ctrl+PgUp switch the tabs of the title there too, as in a field.
+    // Off the fields, R searches again, as it reads the directory again in the panels.
     (
         Mode::Normal,
         Context::Find,
@@ -909,6 +910,7 @@ pub(super) const PRESET: Preset = &[
             (Action::QuickSearch, &["/"]),
             (Action::View, &["g f", "f3"]),
             (Action::Edit, &["e", "f4"]),
+            (Action::Reload, &["shift-r"]),
             (Action::HalfPageUp, &["ctrl-u"]),
             (Action::HalfPageDown, &["ctrl-d"]),
         ]),

@@ -317,3 +317,20 @@ fn lines_of_text_are_cut_short_or_broken_even_and_the_verdict_stands_apart() {
     );
     assert_eq!(row("✓ Same.") + 2, row("{ OK }"), "{screen}");
 }
+
+#[test]
+fn a_button_in_the_place_of_the_one_with_the_focus_takes_it() {
+    let mut dialog = Dialog::question(
+        "Job",
+        "?",
+        vec![Button::Pause, Button::Abort],
+        0,
+        Tone::Plain,
+    );
+    dialog.set_buttons(vec![Button::Resume, Button::Abort]);
+    assert_eq!(
+        dialog.focus,
+        Focus::Button(0),
+        "Resume in the place of Pause"
+    );
+}

@@ -348,8 +348,8 @@ find-not-installed = ripgrep is not installed: cannot run { $program }. Get it f
 find-fd-not-installed = fd is not installed: cannot run { $program }. Get it from https://github.com/sharkdp/fd, or set its path in Tools → Configuration.
 # At the bottom of the rows: it stopped at [search] max_results.
 find-limit = { $count ->
-        [one] Stopped after { $count } result: Configuration → Search.
-       *[other] Stopped after { $count } results: Configuration → Search.
+        [one] Stopped at the limit of { $count } result.
+       *[other] Stopped at the limit of { $count } results.
     }
 # At the bottom of the rows: what ripgrep could not do, such as read a file, and the last of it.
 find-errors = { $count ->

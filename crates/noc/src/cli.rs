@@ -17,7 +17,7 @@ pub(crate) struct Cli {
     /// read, by this many seconds, so spinners stay long enough to watch.
     #[cfg(debug_assertions)]
     #[arg(long, value_name = "SECONDS", value_parser = seconds)]
-    pub(crate) slow_spinners: Option<Duration>,
+    pub(crate) slow_tasks: Option<Duration>,
 
     /// Debug builds only: hold back a connection made or ended by this many seconds more, so
     /// its spinners stay long enough to watch, while other results come as they are.
@@ -137,12 +137,9 @@ mod tests {
     fn slow_modes_take_seconds() {
         use clap::Parser as _;
 
-        let cli = Cli::try_parse_from(["noc", "--slow-spinners", "1.5"]).unwrap();
-        assert_eq!(
-            cli.slow_spinners,
-            Some(std::time::Duration::from_millis(1500))
-        );
-        assert!(Cli::try_parse_from(["noc", "--slow-spinners", "-1"]).is_err());
+        let cli = Cli::try_parse_from(["noc", "--slow-tasks", "1.5"]).unwrap();
+        assert_eq!(cli.slow_tasks, Some(std::time::Duration::from_millis(1500)));
+        assert!(Cli::try_parse_from(["noc", "--slow-tasks", "-1"]).is_err());
         let cli = Cli::try_parse_from(["noc", "--slow-connections", "5"]).unwrap();
         assert_eq!(
             cli.slow_connections,

@@ -244,8 +244,8 @@ async fn region(context: &Context) -> Result<TimeZone> {
 #[cfg(debug_assertions)]
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DebugOptions {
-    /// Every result (`--slow-spinners`).
-    pub(crate) slow_spinners: Option<Duration>,
+    /// Every result (`--slow-tasks`).
+    pub(crate) slow_tasks: Option<Duration>,
     /// A connection made or ended, on top of that (`--slow-connections`).
     pub(crate) slow_connections: Option<Duration>,
     /// The answer of every volume in the location menu, as if none answered in time
@@ -286,8 +286,8 @@ fn slow_down(
     done: mpsc::UnboundedSender<Done>,
     debug: &DebugOptions,
 ) -> mpsc::UnboundedSender<Done> {
-    let (slow_spinners, slow_connections) = (debug.slow_spinners, debug.slow_connections);
-    if slow_spinners.is_none() && slow_connections.is_none() {
+    let (slow_tasks, slow_connections) = (debug.slow_tasks, debug.slow_connections);
+    if slow_tasks.is_none() && slow_connections.is_none() {
         return done;
     }
     let (sender, mut results) = mpsc::unbounded_channel::<Done>();
@@ -295,7 +295,7 @@ fn slow_down(
     let connections = release(done);
     tokio::spawn(async move {
         while let Some(result) = results.recv().await {
-            let mut delay = slow_spinners.unwrap_or_default();
+            let mut delay = slow_tasks.unwrap_or_default();
             let queue = if matches!(
                 result,
                 // The home directory comes after the connection, not ahead of it.

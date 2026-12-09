@@ -26,6 +26,6 @@ Quitting gives the terminal back first, so that a slow shutdown does not look li
 - A change that failed before the event loop ended had its dialog; one sent and failed after it, or failed while its dialog had not shown yet, is told on the terminal.
 - A save that waited for another to its file is made while quitting without its question: one after Overwrite goes over the file, and one whose name is taken is told, not asked about.
 - A save to a host that says nothing holds only the saves that wait for its file, as while Noon Commander runs; once the five seconds run out, they are named as not saved.
-- In debug builds, `--slow-spinners`, `--slow-connections`, and `--space` pass the reports through tasks of their own, so a failure may come too late to be told.
+- In debug builds, `--slow-tasks`, `--slow-connections`, and `--space` pass the reports through tasks of their own, so a failure may come too late to be told.
 - The reports held while another program has the terminal, as the editor or a command of the command line, are not told if a signal ends Noon Commander then: they go with the wait for that program.
 - The lines stay in the shell's scrollback after Noon Commander has ended.

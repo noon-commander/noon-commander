@@ -22,6 +22,8 @@ const SHINE_REST: Duration = Duration::from_millis(400);
 #[derive(Debug, Default)]
 pub(crate) struct Wait {
     since: Cell<Option<Instant>>,
+    /// How much later than [`DELAY`] its spinner shows.
+    later: Duration,
     shone: Shone,
 }
 
@@ -29,6 +31,15 @@ pub(crate) struct Wait {
 type Shone = Cell<Option<(Instant, Instant)>>;
 
 impl Wait {
+    /// A wait whose spinner shows `later` than others, as that of a search that starts that long
+    /// after what was typed: quick work after it shows nothing either.
+    pub(crate) fn later(later: Duration) -> Self {
+        Self {
+            later,
+            ..Self::default()
+        }
+    }
+
     /// When it began, `at` if this is its first frame.
     pub(crate) fn since(&self, at: Instant) -> Instant {
         if let Some(since) = self.since.get() {
@@ -40,7 +51,15 @@ impl Wait {
 
     /// When its spinner shows, if a frame drew it.
     pub(crate) fn shows(&self) -> Option<Instant> {
-        self.since.get().map(|since| since + DELAY)
+        self.since.get().map(|since| since + DELAY + self.later)
+    }
+
+    /// How long its spinner has shown at `at`, which begins it if no frame drew it before;
+    /// `None` before it shows.
+    fn shown(&self, at: Instant) -> Option<Duration> {
+        let since = self.since(at);
+        at.checked_duration_since(since)?
+            .checked_sub(DELAY + self.later)
     }
 
     /// When its spinner moves next after the frame drawn at `drawn`: a frame of the dots, or
@@ -149,9 +168,7 @@ impl Spin {
     /// The dots of `wait` in one cell, from when they show; `None` while the wait is too young
     /// to show.
     pub(crate) fn wait_dots(&self, wait: &Wait) -> Option<char> {
-        let since = wait.since(self.at);
-        let shown = self.at.checked_duration_since(since)?.checked_sub(DELAY)?;
-        Some(self.dots_after(shown))
+        Some(self.dots_after(wait.shown(self.at)?))
     }
 
     /// The dots in one cell, at their frame now, or the still mark.
@@ -162,8 +179,7 @@ impl Spin {
     /// The shine of `wait`, which sweeps from when its dots show on; none before, or without
     /// `animations.spinners`.
     pub(crate) fn shine<'a>(&self, wait: &'a Wait) -> Option<Shine<'a>> {
-        let since = wait.since(self.at);
-        let elapsed = self.at.checked_duration_since(since)?.checked_sub(DELAY)?;
+        let elapsed = wait.shown(self.at)?;
         if !self.turns {
             return None;
         }
@@ -230,6 +246,22 @@ mod tests {
         let next = start + DELAY + DOTS_FRAME;
         assert_eq!(spin(next, true).wait_dots(&wait), Some('⠙'));
         assert_eq!(spin(next, false).wait_dots(&wait), Some('⋯'));
+    }
+
+    #[test]
+    fn a_later_wait_shows_its_spinner_that_much_later() {
+        let start = Instant::now();
+        let later = Duration::from_millis(100);
+        let wait = Wait::later(later);
+        assert_eq!(spin(start, true).wait_dots(&wait), None);
+        assert_eq!(wait.shows(), Some(start + DELAY + later));
+        assert_eq!(spin(start + DELAY, true).wait_dots(&wait), None);
+        let shows = start + DELAY + later;
+        assert_eq!(spin(shows, true).wait_dots(&wait), Some('⠋'));
+        assert!(
+            spin(shows, true).shine(&wait).is_some(),
+            "the shine with it"
+        );
     }
 
     #[test]

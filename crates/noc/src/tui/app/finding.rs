@@ -123,7 +123,7 @@ impl App {
         let Some(window) = &mut self.find else {
             return Vec::new();
         };
-        window.restart(generation, cancel.clone());
+        window.restart(generation, cancel.clone(), delay);
         vec![Effect::Find(FindRequest {
             generation,
             location,

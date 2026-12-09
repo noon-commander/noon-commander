@@ -1,6 +1,6 @@
 # 0037. Spinners
 
-- Status: Accepted; amended by [ADR 0039](0039-errors-of-panels-in-dialogs.md), [ADR 0068](0068-a-panel-hides-the-rows-it-leaves.md), [ADR 0069](0069-a-frame-for-time-alone.md), [ADR 0074](0074-the-location-menu-shows-its-rows-before-the-volumes-answer.md), and [ADR 0147](0147-the-search-of-a-tree-counts-on-the-line-over-its-buttons.md), whose status has no skeleton and whose skeleton has no bar on the right unless it searches text
+- Status: Accepted; amended by [ADR 0039](0039-errors-of-panels-in-dialogs.md), [ADR 0068](0068-a-panel-hides-the-rows-it-leaves.md), [ADR 0069](0069-a-frame-for-time-alone.md), [ADR 0074](0074-the-location-menu-shows-its-rows-before-the-volumes-answer.md), [ADR 0147](0147-the-search-of-a-tree-counts-on-the-line-over-its-buttons.md), whose status has no skeleton and whose skeleton has no bar on the right unless it searches text, and [ADR 0149](0149-dots-in-a-title-wait-for-what-the-window-shows.md): the dots in a title wait for what the window shows, and what answers input waits in a skeleton in place of the rows
 - Date: 2026-10-18
 - Amends: [ADR 0034](0034-animated-windows.md)
 

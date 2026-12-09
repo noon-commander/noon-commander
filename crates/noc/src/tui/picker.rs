@@ -107,7 +107,8 @@ pub(crate) struct Body<'a> {
     /// without.
     pub(crate) nothing: Option<String>,
     /// Rows that come from a task, and the frame of the spinner: until they come, a skeleton
-    /// stands in their place, and dots turn in front of the title while the window waits.
+    /// stands in their place, and dots turn in front of the title while the window waits for
+    /// them; while it waits for those of what was typed, a skeleton stands for the last ones.
     pub(crate) loading: Option<(&'a Loading, &'a Spin)>,
     /// Callouts at the bottom of the room of the rows, a line each, cut at its end, such as that
     /// the search of a tree stopped at its limit.
@@ -139,12 +140,11 @@ pub(crate) struct Body<'a> {
     pub(crate) waiting: Option<Waiting<'a>>,
 }
 
-/// What a window that waits for its rows without [`Loading`] shows meanwhile.
+/// What a window that waits for its rows without [`Loading`] shows meanwhile: what its fields
+/// find, so that its title stays still.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Waiting<'a> {
-    /// The dots that turn in front of the title, if they show yet.
-    pub(crate) dots: Option<char>,
-    /// The lines of the skeleton in place of the first rows, if they are still to come.
+    /// The lines of the skeleton in place of the rows, if they are still to come.
     pub(crate) skeleton: Option<u16>,
     /// The shine that crosses the skeleton.
     pub(crate) shine: Option<Shine<'a>>,
@@ -177,13 +177,18 @@ impl<'a> Body<'a> {
         self.loading.is_some() || self.waiting.is_none_or(|waiting| waiting.right_bar)
     }
 
-    /// The dots that turn in front of the title while the window waits.
+    /// The dots that turn in front of the title while the window waits for its list.
     pub(crate) fn dots(&self) -> Option<char> {
-        match (self.loading, self.waiting) {
-            (Some((loading, spin)), _) => spin.wait_dots(loading.wait()?),
-            (None, Some(waiting)) => waiting.dots,
-            (None, None) => None,
-        }
+        let (loading, spin) = self.loading?;
+        spin.wait_dots(loading.title_wait()?)
+    }
+
+    /// Whether a skeleton stands for the rows of the last answer, once the wait for those of
+    /// what was typed shows.
+    fn veiled(&self) -> bool {
+        self.loading.is_some_and(|(loading, spin)| {
+            (loading.typed()).is_some_and(|wait| spin.wait_dots(wait).is_some())
+        })
     }
 
     /// The shine that crosses the skeleton.
@@ -796,6 +801,7 @@ impl Picker {
         let message = self.message_lines(&body, width);
         let lines = body.lines;
         let skeleton = body.skeleton();
+        let veiled = body.veiled();
         let shine = body.shine();
         let right_bar = body.right_bar();
         let below = body.below();
@@ -835,6 +841,13 @@ impl Picker {
             if body.fill {
                 draw_below(frame, inner, below, parts, theme);
             }
+            return;
+        }
+        if veiled {
+            // In place of all that the last answer showed under the filter, so the box keeps its
+            // size.
+            let area = Rect::new(inner.x, inner.y + top, inner.width, inner.height - top);
+            draw_skeleton(frame, area, (theme, theme.dialog), shine, right_bar);
             return;
         }
         if let Some((kind, message)) = message {

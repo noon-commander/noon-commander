@@ -15,14 +15,24 @@ pub(crate) struct Loading {
     loaded: bool,
     /// For the first rows.
     wait: Wait,
-    /// For rows asked for again, while those that came last show.
-    again: Option<Wait>,
+    /// For rows asked for again, while those that came last show, and what asked for them.
+    again: Option<(Wait, Again)>,
     /// Lines of the skeleton until the first rows come, as many as the last list had, if known.
     skeleton: Option<u16>,
     /// Lines of the last rows that came while the filter was empty.
     listed: Option<u16>,
     /// Why the last answer brought no rows.
     error: Option<String>,
+}
+
+/// What asked for the rows again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Again {
+    /// The list whole, as R in the location menu: the title waits.
+    Whole,
+    /// What was typed, as the keywords of the zoxide window: the rows wait, the title stays
+    /// still.
+    Typed,
 }
 
 impl Loading {
@@ -46,21 +56,33 @@ impl Loading {
         self
     }
 
-    /// Waits for the answer `generation` instead. What the list shows stays until it comes.
+    /// Waits for the answer `generation` to what was typed instead. What the list shows stays
+    /// until it comes, and once the wait, from the first key not answered, shows a skeleton
+    /// stands in its place.
     pub(crate) fn ask(&mut self, generation: u64) {
+        self.wait_for(generation, Again::Typed);
+    }
+
+    /// Asks for the whole list again, and forgets why the last answer brought no rows, so that
+    /// the list waits rather than say it. The rows that came stay until the answer.
+    pub(crate) fn reload(&mut self, generation: u64) {
+        self.error = None;
+        self.wait_for(generation, Again::Whole);
+    }
+
+    fn wait_for(&mut self, generation: u64, again: Again) {
         self.generation = generation;
+        // A wait for what was typed goes on from its first key, as the rows are as old: a new
+        // wait on each key would show them again between skeletons.
+        let goes_on = again == Again::Typed && matches!(self.again, Some((_, Again::Typed)));
+        if goes_on {
+            return;
+        }
         if self.loaded {
-            self.again = Some(Wait::default());
+            self.again = Some((Wait::default(), again));
         } else {
             self.wait = Wait::default();
         }
-    }
-
-    /// Asks again, and forgets why the last answer brought no rows, so that the list waits
-    /// rather than say it.
-    pub(crate) fn reload(&mut self, generation: u64) {
-        self.error = None;
-        self.ask(generation);
     }
 
     /// Whether the answer `generation` is the one the list waits for, which ends the wait.
@@ -102,13 +124,31 @@ impl Loading {
         self.listed
     }
 
-    /// The wait for rows, the first or those asked for again, whose dots turn in front of the
-    /// title.
+    /// The wait for rows, the first or those asked for again.
     pub(crate) fn wait(&self) -> Option<&Wait> {
         if self.loaded {
-            self.again.as_ref()
+            self.again.as_ref().map(|(wait, _)| wait)
         } else {
             self.error.is_none().then_some(&self.wait)
+        }
+    }
+
+    /// The wait whose dots turn in front of the title: for the first rows, or for the whole
+    /// list again; not for what was typed.
+    pub(crate) fn title_wait(&self) -> Option<&Wait> {
+        if self.typed().is_some() {
+            None
+        } else {
+            self.wait()
+        }
+    }
+
+    /// The wait for the answer to what was typed, while the rows of the last one show: they
+    /// take no Enter, and a skeleton stands for them once it shows.
+    pub(crate) fn typed(&self) -> Option<&Wait> {
+        match &self.again {
+            Some((wait, Again::Typed)) => Some(wait),
+            Some((_, Again::Whole)) | None => None,
         }
     }
 
@@ -127,7 +167,10 @@ impl Loading {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
+    use crate::tui::spinner::DELAY;
 
     #[test]
     fn waits_for_its_answer_and_drops_older_ones() {
@@ -146,6 +189,35 @@ mod tests {
         loading.came(None);
         assert_eq!(loading.listed(), Some(7), "the filter had text");
         assert!(loading.wait().is_none());
+    }
+
+    #[test]
+    fn the_title_waits_for_the_list_and_the_rows_for_what_was_typed() {
+        let mut loading = Loading::new(1);
+        assert!(
+            loading.title_wait().is_some() && loading.typed().is_none(),
+            "the first rows"
+        );
+        assert!(loading.answers(1));
+        loading.came(Some(3));
+        loading.ask(2);
+        assert!(loading.title_wait().is_none(), "what was typed");
+        assert!(loading.typed().is_some() && loading.wait().is_some());
+        // Drawn once, then asked again: the same wait goes on.
+        let start = Instant::now();
+        let shows = |loading: &Loading| loading.typed().and_then(Wait::shows);
+        assert_eq!(loading.typed().map(|wait| wait.since(start)), Some(start));
+        loading.ask(3);
+        assert_eq!(shows(&loading), Some(start + DELAY));
+        assert!(!loading.answers(2) && loading.answers(3));
+        loading.came(None);
+        loading.ask(4);
+        assert_eq!(shows(&loading), None, "a new wait, not drawn yet");
+        loading.reload(5);
+        assert!(loading.title_wait().is_some(), "the whole list again");
+        assert!(loading.typed().is_none());
+        assert!(loading.answers(5));
+        assert!(loading.title_wait().is_none() && loading.typed().is_none());
     }
 
     #[test]

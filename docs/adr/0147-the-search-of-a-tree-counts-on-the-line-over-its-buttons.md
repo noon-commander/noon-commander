@@ -1,6 +1,6 @@
 # 0147. The search of a tree counts on the line over its buttons
 
-- Status: Accepted; amended by [ADR 0148](0148-callouts-look-as-marked-rows.md): the limit and the errors are callouts
+- Status: Accepted; amended by [ADR 0148](0148-callouts-look-as-marked-rows.md): the limit and the errors are callouts, and [ADR 0149](0149-dots-in-a-title-wait-for-what-the-window-shows.md): no dots turn in the title, but in front of the count while the search goes on, and a skeleton stands for the rows of the last search once the next one has taken a while
 - Date: 2026-12-09
 - Amends: [ADR 0027](0027-search-of-a-whole-tree.md), [ADR 0029](0029-files-and-directories-with-fd.md), [ADR 0037](0037-spinners.md)
 

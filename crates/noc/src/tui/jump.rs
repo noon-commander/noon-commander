@@ -103,12 +103,14 @@ impl JumpMenu {
         self.exclude.as_deref()
     }
 
-    /// Waits for the query `generation` instead. The rows stay until its answer comes.
+    /// Waits for the query `generation` instead. The rows stay until its answer comes, taking
+    /// no Enter, and a skeleton stands for them once the wait shows.
     pub(crate) fn ask(&mut self, generation: u64) {
         self.loading.ask(generation);
     }
 
-    /// The wait for an answer, whose dots turn in front of the title.
+    /// The wait for an answer: the first, whose dots turn in front of the title, or one to the
+    /// keywords, whose skeleton stands for the rows.
     pub(crate) fn wait(&self) -> Option<&Wait> {
         self.loading.wait()
     }
@@ -158,10 +160,11 @@ impl JumpMenu {
     }
 
     /// Takes a key: the picker's, whose filter is the keywords. Enter opens the directory under
-    /// the cursor.
+    /// the cursor, unless the rows wait for the answer to other keywords.
     pub(crate) fn handle(&mut self, input: Resolved) -> JumpEvent {
         let filtered = self.picker.filters();
         match self.picker.handle(input) {
+            Pick::Chosen(_) if self.loading.typed().is_some() => JumpEvent::Pending,
             Pick::Chosen(row) => match self.picker.shown(&self.found).get(row) {
                 Some(scored) => JumpEvent::Open(scored.path.clone()),
                 None => JumpEvent::Pending,
@@ -503,6 +506,42 @@ mod tests {
         let rows = draw(&mut next, 20);
         let lines = |text: &str| text.lines().filter(|line| !line.trim().is_empty()).count();
         assert_eq!(lines(&rows), lines(&text), "the box stays as tall: {rows}");
+    }
+
+    #[test]
+    fn rows_asked_for_by_keywords_wait_in_a_skeleton_as_tall_under_a_still_title() {
+        let mut menu = menu();
+        let rows = draw(&mut menu, 20);
+        assert_eq!(menu.handle(Resolved::Insert('s')), JumpEvent::Query);
+        menu.ask(2);
+        assert_eq!(
+            press(&mut menu, Action::Confirm),
+            JumpEvent::Pending,
+            "not a row of the last answer"
+        );
+        let text = draw(&mut menu, 20);
+        assert!(text.contains("═ zoxide ═"), "no dots in the title: {text}");
+        let bars = text.lines().filter(|line| line.contains("---")).count();
+        assert_eq!(bars, 4, "as many as the rows: {text}");
+        let size = crate::tui::window::frame_size;
+        assert_eq!(size(&text), size(&rows), "the box stays as tall: {text}");
+        // A key more leaves them veiled on its first frame: they are as old.
+        menu.handle(Resolved::Insert('r'));
+        menu.ask(3);
+        let mut terminal = Terminal::new(TestBackend::new(70, 20)).unwrap();
+        let now = Instant::now() + spinner::DELAY;
+        let spin = Spin::new(now, now, false, Glyphs::PLAIN.spinners);
+        terminal
+            .draw(|frame| menu.render(frame, frame.area(), &Theme::terminal(), &spin))
+            .unwrap();
+        let text = terminal.backend().to_string();
+        assert_eq!(text.lines().filter(|line| line.contains("---")).count(), 4);
+        menu.found(3, Ok(found()[1..].to_vec()));
+        assert!(!draw(&mut menu, 20).contains("---"));
+        assert_eq!(
+            press(&mut menu, Action::Confirm),
+            JumpEvent::Open(PathBuf::from("/srv/www"))
+        );
     }
 
     #[test]

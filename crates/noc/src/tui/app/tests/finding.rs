@@ -37,7 +37,11 @@ fn f_slash_lists_the_files_then_searches_as_the_text_is_typed() {
         (Mode::Insert, Context::FindInput),
         "typing in its text"
     );
-    assert!(screen_of(&mut app, 24).contains("═ … Find ═"));
+    let screen = screen_of(&mut app, 24);
+    assert!(
+        screen.contains("═ Find ═"),
+        "no dots in the title: {screen}"
+    );
     let effects = keys(&mut app, &["r"]);
     let request = find_request(&effects);
     assert_eq!(request.query.lines().pattern, "r");

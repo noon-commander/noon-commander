@@ -380,8 +380,9 @@ impl FindWindow {
             Ok(at) => at,
             Err(at) => {
                 let dir = entry.as_ref().is_some_and(|&(dir, _)| dir);
+                let name = path.rsplit(|&byte| byte == b'/').next().unwrap_or(&path);
                 let entry_of = DirEntry {
-                    name: Vec::new(),
+                    name: name.to_vec(),
                     metadata: Metadata {
                         kind: if dir { FileKind::Dir } else { FileKind::File },
                         size: None,
@@ -1058,13 +1059,17 @@ mod tests {
     }
 
     fn window() -> FindWindow {
+        window_with(FindMode::Text, Decor::new(false))
+    }
+
+    fn window_with(find: FindMode, decor: Decor) -> FindWindow {
         FindWindow::new(
             (Location::Local("/src/noc".into()), "~/src/noc".to_owned()),
-            FindMode::Text,
+            find,
             (50, 2),
             true,
             opens(SearchMode::Fzf),
-            Decor::new(false),
+            decor,
         )
     }
 
@@ -1513,6 +1518,36 @@ mod tests {
         window.finished(1, Ok(FindSummary::default()));
         let screen = draw(&mut window, 60);
         assert!(screen.contains("needle.txt"), "{screen}");
+    }
+
+    #[test]
+    fn what_it_finds_has_the_icon_of_its_name() {
+        let decor = Decor::new(true);
+        let mut window = window_with(FindMode::Names, decor);
+        window.restart(1, CancellationToken::new());
+        let found = vec![
+            entry("Cargo.toml", false, &[]),
+            entry("src", true, &[]),
+            entry("src/main.rs", false, &[]),
+        ];
+        window.found(1, found);
+        let prefixes: Vec<_> = (window.rows.iter())
+            .map(|row| row.entry.as_ref().map(|entry| entry.prefix.clone()))
+            .collect();
+        let icon = |glyph| Some(format!("{glyph} "));
+        let expected = [
+            icon(decor.file(b"Cargo.toml")),
+            icon(decor.directory()),
+            icon(decor.file(b"main.rs")),
+        ];
+        assert_eq!(prefixes, expected);
+        assert_ne!(expected[0], icon(decor.file(b"")), "not the icon of files");
+
+        let mut window = window_with(FindMode::Text, decor);
+        window.restart(1, CancellationToken::new());
+        window.found(1, vec![file("src/main.rs")]);
+        let main = format!("{} src/main.rs", decor.file(b"main.rs"));
+        assert_eq!(window.rows[0].shown, main, "and by text");
     }
 
     #[test]

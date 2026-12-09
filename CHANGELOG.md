@@ -78,6 +78,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- With icons, the files that `f /` and `f f` find have the icon of their name, as in the panels; each had the icon of files.
 - Reading a directory again, with `R`, after a command, or once its host is back, keeps the rows on screen where they were; the rows could move up a row or more, under the cursor still on its entry.
 - The question about a taken name shows a size a file does not tell, as from a server that does not, as `-`, where `bytes` stood alone ([ADR 0145](docs/adr/0145-the-question-about-a-taken-name-shows-seconds.md)).
 - F5 and F6 with Overwrite on a host, or between two, with `transfer.atomic_upload` off, no longer leave both names empty where the file they replace is the source under another name, which SFTP does not show: a hard link of it, or the file itself through another alias of the host. Nor do they between a host and the local file system where that reaches the host's files, as on this machine through `localhost`, a home on NFS that both share, or an sshfs mount. A file that may be its source goes through a hidden temporary name, as with `atomic_upload` on: between hosts always, and between a host and the local file system where the two agree in size and time. Other uploads and downloads, and new files, are still written directly ([ADR 0140](docs/adr/0140-a-copy-between-hosts-replaces-through-a-temporary-name.md)).

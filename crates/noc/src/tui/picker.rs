@@ -24,8 +24,8 @@ use super::search::{Case, GlyphSpots, Input, Kind, Prompt, Switch, Way};
 use super::spinner::{Shine, Spin};
 use super::theme::Theme;
 use super::window::{
-    self, Colors, draw_box, draw_separator, draw_skeleton, draw_title_dots, frame_around,
-    heading_line, inner_width, right_frame,
+    self, Callout, Colors, callout_width, draw_box, draw_callout, draw_separator, draw_skeleton,
+    draw_title_dots, frame_around, heading_line, inner_width, right_frame,
 };
 use crate::i18n::fl;
 
@@ -101,14 +101,17 @@ pub(crate) struct Body<'a> {
     pub(crate) prompt: Option<MakePrompt>,
     /// Right of the filter, in half the line at most, such as which hosts the history shows.
     pub(crate) note: Option<Line<'static>>,
-    /// Shown in place of the lines, such as why the rows did not load.
-    pub(crate) message: Option<String>,
+    /// Shown in place of the lines, a callout of its kind, such as why the rows did not load.
+    pub(crate) message: Option<(Callout, String)>,
     /// Shown once no row shows, unless the filter is no regular expression; `picker-nothing`
     /// without.
     pub(crate) nothing: Option<String>,
     /// Rows that come from a task, and the frame of the spinner: until they come, a skeleton
     /// stands in their place, and dots turn in front of the title while the window waits.
     pub(crate) loading: Option<(&'a Loading, &'a Spin)>,
+    /// Callouts at the bottom of the room of the rows, a line each, cut at its end, such as that
+    /// the search of a tree stopped at its limit.
+    pub(crate) callouts: Vec<(Callout, String)>,
     /// Lines under the rows, apart from them, such as where the command under the cursor ran.
     pub(crate) footer: Vec<Line<'static>>,
     /// Where a line parts the footer in two columns, in cells from the left of the room inside
@@ -117,8 +120,6 @@ pub(crate) struct Body<'a> {
     /// On the line over the footer, at its right end, as a title on the frame: such as when the
     /// command under the cursor ran.
     pub(crate) footer_label: Option<Line<'static>>,
-    /// What is over the footer.
-    pub(crate) footer_top: FooterTop,
     /// In a dialog, on the line over its buttons, at its left end, as a title on the frame:
     /// such as how many the search of a tree found.
     pub(crate) buttons_label: Option<Line<'static>>,
@@ -136,17 +137,6 @@ pub(crate) struct Body<'a> {
     pub(crate) fill: bool,
     /// Rows still to come, for a window that waits for them without `loading`.
     pub(crate) waiting: Option<Waiting<'a>>,
-}
-
-/// What is over the footer of a window.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FooterTop {
-    /// A line across, which joins the frame.
-    #[default]
-    Line,
-    /// Nothing: the footer is the last lines of the room of the rows, as the limit and the
-    /// errors of the search of a tree.
-    Bare,
 }
 
 /// What a window that waits for its rows without [`Loading`] shows meanwhile.
@@ -225,17 +215,15 @@ impl<'a> Body<'a> {
         })
     }
 
-    /// Lines under the rows: a line, then the footer or the whole row under the cursor; a bare
-    /// footer alone.
+    /// Lines under the rows: the callouts, then a line and the footer or the whole row under
+    /// the cursor.
     fn below(&self) -> u16 {
-        match (self.footer.len(), self.full()) {
-            (0, Some(_)) => FULL_ROWS + 1,
+        let footer = match (self.footer.len(), self.full()) {
+            (0, Some(_)) => usize::from(FULL_ROWS) + 1,
             (0, None) => 0,
-            (footer, _) => {
-                let line = usize::from(self.footer_top == FooterTop::Line);
-                u16::try_from(footer + line).unwrap_or(u16::MAX)
-            }
-        }
+            (footer, _) => footer + 1,
+        };
+        u16::try_from(self.callouts.len() + footer).unwrap_or(u16::MAX)
     }
 }
 
@@ -735,20 +723,22 @@ impl Picker {
     /// their place, and what is under them; or the skeleton, in place of the rows and of the
     /// whole row under them.
     pub(crate) fn height(&self, body: &Body<'_>, width: usize) -> u16 {
-        let message = self.message_lines(body, width).map(|lines| lines.len());
+        let message = self
+            .message_lines(body, width)
+            .map(|(_, lines)| lines.len());
         (body.shown(message).saturating_add(self.top()))
             .saturating_add(body.below())
             .saturating_add(body.waiting_full())
     }
 
-    /// The lines, `width` cells across, of what shows in place of the rows: the message of
-    /// `body`, or what [`nothing`](Self::nothing) says, or none once no row shows; `None` while
-    /// rows show.
-    fn message_lines(&self, body: &Body<'_>, width: usize) -> Option<Vec<String>> {
+    /// The kind and the lines of the callout, `width` cells across, of what shows in place of
+    /// the rows: the message of `body`, or what [`nothing`](Self::nothing) says, or none once no
+    /// row shows; `None` while rows show.
+    fn message_lines(&self, body: &Body<'_>, width: usize) -> Option<(Callout, Vec<String>)> {
         let message = (body.message.clone()).or_else(|| self.nothing(body.nothing.clone()));
         match message {
-            Some(message) => Some(cells::wrap(&message, width)),
-            None => (self.len() == 0).then(Vec::new),
+            Some((kind, message)) => Some((kind, cells::wrap(&message, callout_width(width)))),
+            None => (self.len() == 0).then(|| (Callout::Info, Vec::new())),
         }
     }
 
@@ -814,8 +804,8 @@ impl Picker {
             .filter(|_| skeleton.is_none() && body.footer.is_empty() && !lines.is_empty());
         let parts = Below {
             full,
+            callouts: body.callouts,
             footer: body.footer,
-            top: body.footer_top,
             column: body.footer_column,
             label: body.footer_label,
         };
@@ -847,11 +837,10 @@ impl Picker {
             }
             return;
         }
-        if let Some(message) = message {
-            let room = top..inner.height.saturating_sub(below);
-            for (index, text) in room.zip(message) {
-                frame.render_widget(Line::styled(text, theme.dialog), line(index));
-            }
+        if let Some((kind, message)) = message {
+            let area = Rect::new(inner.x, inner.y + top, inner.width, room);
+            let styles = (theme.dialog, theme.truncated_dialog);
+            draw_callout(frame, area, kind, &message, styles, theme);
             draw_below(frame, inner, below, parts, theme);
             return;
         }
@@ -896,13 +885,19 @@ impl Picker {
 
     /// What shows in place of the rows once none shows: why the filter is no regular
     /// expression, or `nothing`, that nothing matches.
-    fn nothing(&self, nothing: Option<String>) -> Option<String> {
+    fn nothing(&self, nothing: Option<String>) -> Option<(Callout, String)> {
         (self.has_filter() && self.len() == 0).then(|| match &self.error {
-            Some(reason) => fl!(
-                "picker-not-regex",
-                reason = cells::sanitize(reason.as_bytes())
+            Some(reason) => (
+                Callout::Error,
+                fl!(
+                    "picker-not-regex",
+                    reason = cells::sanitize(reason.as_bytes())
+                ),
             ),
-            None => nothing.unwrap_or_else(|| fl!("picker-nothing")),
+            None => (
+                Callout::Info,
+                nothing.unwrap_or_else(|| fl!("picker-nothing")),
+            ),
         })
     }
 
@@ -974,21 +969,31 @@ impl Picker {
 struct Below<'a> {
     /// The whole text of the row under the cursor, which shows in place of the rest.
     full: Option<&'a str>,
+    /// Over the rest.
+    callouts: Vec<(Callout, String)>,
     footer: Vec<Line<'static>>,
-    top: FooterTop,
     /// Where a line parts the footer in two columns.
     column: Option<u16>,
     /// On the line over the footer, at its right end.
     label: Option<Line<'static>>,
 }
 
-/// What goes in the last `below` lines of `inner`, if any: the whole text of the row under the
-/// cursor, if there is one, else the footer, in two columns if it says, and its label.
+/// What goes in the last `below` lines of `inner`, if any: the callouts, then the whole text of
+/// the row under the cursor, if there is one, else the footer, in two columns if it says, and its
+/// label.
 fn draw_below(frame: &mut Frame<'_>, inner: Rect, below: u16, parts: Below<'_>, theme: &Theme) {
+    let top = inner.height.saturating_sub(below);
+    let styles = (theme.dialog, theme.truncated_dialog);
+    for ((kind, text), y) in parts.callouts.iter().zip(top..inner.height) {
+        let row = Rect::new(inner.x, inner.y + y, inner.width, 1);
+        draw_callout(frame, row, *kind, std::slice::from_ref(text), styles, theme);
+    }
+    let callouts = u16::try_from(parts.callouts.len()).unwrap_or(u16::MAX);
+    let below = below.saturating_sub(callouts);
     if below == 0 {
         return;
     }
-    let (footer, label, top) = match parts.full {
+    let (footer, label) = match parts.full {
         Some(full) => {
             let lines = cells::whole(
                 full,
@@ -997,11 +1002,11 @@ fn draw_below(frame: &mut Frame<'_>, inner: Rect, below: u16, parts: Below<'_>, 
                 (theme.dialog, theme.truncated_dialog),
                 theme.glyphs.marks,
             );
-            (lines, None, FooterTop::Line)
+            (lines, None)
         }
-        None => (parts.footer, parts.label, parts.top),
+        None => (parts.footer, parts.label),
     };
-    draw_footer(frame, inner, (below, footer, parts.column, top), theme);
+    draw_footer(frame, inner, (below, footer, parts.column), theme);
     if let Some(label) = label {
         let top = inner.height.saturating_sub(below);
         draw_label(frame, inner, inner.y + top, label, cells::Align::Right);
@@ -1035,23 +1040,17 @@ pub(crate) fn draw_label(
 }
 
 /// The `footer`, in the last `below` lines of `inner` but the first, a line across it that joins
-/// the frame, or in all of them if it is [`FooterTop::Bare`]; down the cells of `column`, if any,
-/// a line that joins that line and the bottom of the frame.
+/// the frame; down the cells of `column`, if any, a line that joins that line and the bottom of
+/// the frame.
 fn draw_footer(
     frame: &mut Frame<'_>,
     inner: Rect,
-    (below, footer, column, over): (u16, Vec<Line<'static>>, Option<u16>, FooterTop),
+    (below, footer, column): (u16, Vec<Line<'static>>, Option<u16>),
     theme: &Theme,
 ) {
     let top = inner.height.saturating_sub(below);
-    let first = match over {
-        FooterTop::Bare => top,
-        FooterTop::Line => {
-            draw_separator(frame, inner, inner.y + top, Colors::plain(theme), theme);
-            top + 1
-        }
-    };
-    for (index, text) in (first..inner.height).zip(footer) {
+    draw_separator(frame, inner, inner.y + top, Colors::plain(theme), theme);
+    for (index, text) in (top + 1..inner.height).zip(footer) {
         frame.render_widget(text, Rect::new(inner.x, inner.y + index, inner.width, 1));
     }
     let Some(column) = column.filter(|column| *column < inner.width) else {
@@ -1114,7 +1113,7 @@ mod tests {
             (
                 message,
                 Body {
-                    message: Some(message.to_owned()),
+                    message: Some((Callout::Info, message.to_owned())),
                     ..Body::default()
                 },
             ),
@@ -1134,7 +1133,7 @@ mod tests {
                 ..body
             };
             let screen = drawn(&mut picker(&[], SearchMode::Plain), body);
-            let lines = cells::wrap(text, 26);
+            let lines = cells::wrap(text, callout_width(26));
             assert!(lines.len() > 1, "{lines:?}");
             for line in lines {
                 assert!(screen.contains(&line), "{line:?}: {screen}");

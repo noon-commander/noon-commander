@@ -999,12 +999,15 @@ fn a_host_that_says_nothing_shows_with_its_time_in_place_of_what_the_job_does() 
         (summary.state.as_str(), summary.shade),
         ("no answer", Shade::Warning)
     );
-    // It stands out, in bold and the color of what warns; the rest does not.
-    let warning = mc_colors().dialog_warning_text.fg;
+    // It stands out in a warning, beside its bar and after its icon in the color of warnings,
+    // and keeps the colors of the dialog, as the rest does.
+    let warning = mc_colors().callout(Callout::Warning).0.fg;
+    let dialog = mc_colors().dialog.fg;
+    assert_eq!(style_of(&mut view, at(25_700), "▌ ! web").fg, warning);
+    assert_eq!(style_of(&mut view, at(25_700), "! web").fg, warning);
     let style = style_of(&mut view, at(25_700), "web has not answered");
-    assert_eq!(style.fg, warning);
-    assert!(style.add_modifier.contains(Modifier::BOLD));
-    assert_ne!(style_of(&mut view, at(25_700), "/srv/a").fg, warning);
+    assert_eq!(style.fg, dialog);
+    assert_eq!(style_of(&mut view, at(25_700), "/srv/a").fg, dialog);
     // Its time draws again at its own seconds, before those of the job's time; and while the
     // job's time stands, as a question is open.
     assert_eq!(view.next_tick(at(1_000)), Some(at(1_200)));
@@ -1014,7 +1017,7 @@ fn a_host_that_says_nothing_shows_with_its_time_in_place_of_what_the_job_does() 
     // A host that is lost says more, and Aborting more still.
     view.away(Some("web".to_owned()));
     assert!(draw_at(&mut view, at(9_000)).contains("Waiting for web to connect…"));
-    let style = style_of(&mut view, at(9_000), "Waiting for web");
+    let style = style_of(&mut view, at(9_000), "▌ ! Waiting for web");
     assert_eq!(style.fg, warning, "a lost host stands out too");
     let summary = view.summary(at(9_000));
     assert_eq!(
@@ -2490,10 +2493,9 @@ fn pause_holds_the_clock_and_says_so_until_resume() {
         text.contains("Paused for 1:00") && !text.contains("Copying"),
         "{text}"
     );
-    // It stands out, as what is wrong with a host does, and its gauge is faint.
-    let style = style_of(&mut view, start + secs(65), "Paused");
-    assert_eq!(style.fg, mc_colors().dialog_warning_text.fg);
-    assert!(style.add_modifier.contains(Modifier::BOLD));
+    // It stands out, in a callout of its own, and its gauge is faint.
+    let style = style_of(&mut view, start + secs(65), "▌ i Paused");
+    assert_eq!(style.fg, mc_colors().callout(Callout::Info).0.fg);
     let faint = mc_colors().disabled.fg;
     assert_eq!(style_of(&mut view, start + secs(65), "█").fg, faint);
     assert_eq!(style_of(&mut view, start + secs(65), " 6.0%").fg, faint);

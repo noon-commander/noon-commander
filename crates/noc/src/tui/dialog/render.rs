@@ -7,14 +7,13 @@ use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 
 use crate::tui::cells;
-use crate::tui::glyphs;
 use crate::tui::label::{self, Label};
 use crate::tui::picker::{Body, ShownRow, draw_label};
 use crate::tui::spinner::{Shine, Spin};
 use crate::tui::theme::Theme;
 use crate::tui::window::{
-    self, Colors, Tone, button_line, button_spots, draw_box, draw_separator, draw_title_dots,
-    gauge, ratio, right_frame, still_gauge, unknown_gauge,
+    self, Colors, Tone, button_line, button_spots, callout_lines, draw_box, draw_separator,
+    draw_title_dots, gauge, mark_callout, ratio, right_frame, still_gauge, unknown_gauge,
 };
 
 use super::{
@@ -233,10 +232,9 @@ impl Dialog {
                     u16::try_from(cells::wrap(text, width).len()).unwrap_or(u16::MAX)
                 }
                 Text::Line(_)
-                | Text::Warning(_)
+                | Text::Callout(..)
                 | Text::Faint(_)
                 | Text::Spans { .. }
-                | Text::Verdict { .. }
                 | Text::Gauge { .. } => 1,
             },
             Part::Picker => picker,
@@ -265,7 +263,13 @@ impl Dialog {
         };
         match &self.texts[index] {
             Text::Line(text) => line(text, body),
-            Text::Warning(text) => line(text, body.patch(theme.dialog_warning_text).bold()),
+            Text::Callout(kind, text) => callout_lines(
+                *kind,
+                std::slice::from_ref(text),
+                width,
+                (body, mark),
+                theme,
+            ),
             Text::Faint(text) => line(text, body.patch(theme.disabled)),
             Text::Spans {
                 parts,
@@ -298,17 +302,6 @@ impl Dialog {
                 .map(|line| Line::styled(line, colors.body))
                 .collect(),
             Text::Even(text) => even_lines(text, width).into_iter().map(Line::raw).collect(),
-            Text::Verdict { text, good } => {
-                let (style, sign) = if *good {
-                    (theme.dialog_title, glyphs::MATCH)
-                } else {
-                    (theme.error_title, glyphs::MISMATCH)
-                };
-                vec![Line::from(Span::styled(
-                    format!("{sign} {text}"),
-                    style.bold(),
-                ))]
-            }
             Text::Gauge { fill, still } => vec![match *fill {
                 Some((done, total)) if *still => still_gauge(ratio(done, total), width, theme),
                 Some((done, total)) => gauge(ratio(done, total), width, theme),
@@ -364,6 +357,7 @@ impl Dialog {
                     index += 1;
                 }
                 Part::Text(number) => {
+                    let first = index;
                     for line in self.text_lines(number, room, style, shine) {
                         if index >= inner.height {
                             return None;
@@ -371,6 +365,10 @@ impl Dialog {
                         let row = Rect::new(inner.x, inner.y + index, inner.width, 1);
                         frame.render_widget(line, row);
                         index += 1;
+                    }
+                    if let Text::Callout(kind, _) = &self.texts[number] {
+                        let rows = Rect::new(inner.x, inner.y + first, inner.width, index - first);
+                        mark_callout(frame, rows, *kind, style.1);
                     }
                 }
                 Part::Picker => {

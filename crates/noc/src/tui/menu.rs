@@ -31,7 +31,7 @@ use super::places::{KnownHost, Places, volume_name, volume_of};
 use super::search::{Input, Kind};
 use super::spinner::{Shine, Spin, Wait};
 use super::theme::Theme;
-use super::window::{self, Colors};
+use super::window::{self, Callout, Colors};
 use crate::i18n::fl;
 
 /// Places of a group that show while the filter is empty, besides those always shown.
@@ -490,7 +490,7 @@ impl LocationMenu {
         let title = fl!("menu-title");
         let message = (self.loading.error())
             .filter(|_| !self.loading.loaded())
-            .map(str::to_owned);
+            .map(|error| (Callout::Error, error.to_owned()));
         let note = self.note(theme);
         let now = spin.at();
         let Places {

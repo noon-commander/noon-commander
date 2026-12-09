@@ -69,6 +69,15 @@ pub(crate) struct CaseModes {
     pub(crate) exact: &'static str,
 }
 
+/// In front of the text of a callout in a window, by its kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Callouts {
+    pub(crate) info: char,
+    pub(crate) success: char,
+    pub(crate) warning: char,
+    pub(crate) error: char,
+}
+
 /// The characters that differ with icons and without.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Glyphs {
@@ -111,6 +120,7 @@ pub(crate) struct Glyphs {
     pub(crate) choice: char,
     /// In front of each point of a tip in the help.
     pub(crate) bullet: char,
+    pub(crate) callouts: Callouts,
     pub(crate) search_modes: SearchModes,
     pub(crate) case_modes: CaseModes,
     /// Between a symlink's name and its target on the status line.
@@ -177,6 +187,14 @@ impl Glyphs {
         // nf-md-circle_medium.
         choice: '󰧞',
         bullet: '•',
+        // nf-md-information_outline, nf-md-check_circle_outline, nf-md-alert_outline, and
+        // nf-md-close_circle_outline.
+        callouts: Callouts {
+            info: '󰋽',
+            success: '󰗡',
+            warning: '󰀪',
+            error: '󰅚',
+        },
         // nf-cod-whole_word, nf-md-approximately_equal, nf-cod-regex, and nf-seti-shell, which
         // is smaller than nf-md-asterisk.
         search_modes: SearchModes {
@@ -259,6 +277,13 @@ impl Glyphs {
         // As Far's radio buttons, `(•)`.
         choice: '•',
         bullet: '-',
+        // The checks of checksums for good news and a failure.
+        callouts: Callouts {
+            info: 'i',
+            success: MATCH,
+            warning: '!',
+            error: MISMATCH,
+        },
         search_modes: SearchModes {
             plain: "=",
             fzf: "~",
@@ -317,8 +342,12 @@ pub(crate) const SKIPPED: char = '-';
 /// nf-md-pound, as `f #`.
 pub(crate) const CHECKSUM: char = '󰐣';
 
-/// In the frame of a panel, beside a marked row.
+/// In the frame of a panel, beside a marked row; in the margin inside the frame of a window,
+/// left of a callout.
 pub(crate) const MARKED_ROW: char = '▌';
+/// In the margin inside the frame of a window, right of a callout: [`MARKED_ROW`] mirrored, so
+/// that both lie against the frame.
+pub(crate) const CALLOUT_END: char = '▐';
 
 /// The done and the rest of a progress bar.
 pub(crate) const GAUGE_DONE: &str = "█";
@@ -439,6 +468,19 @@ mod tests {
     }
 
     #[test]
+    fn callouts_have_material_design_icons_or_what_every_font_has() {
+        let code = |icons: Callouts| {
+            [icons.info, icons.success, icons.warning, icons.error].map(u32::from)
+        };
+        // nf-md-information_outline, nf-md-check_circle_outline, nf-md-alert_outline, and
+        // nf-md-close_circle_outline.
+        assert_eq!(
+            code(Glyphs::NERD.callouts),
+            [0xf02fd, 0xf05e1, 0xf002a, 0xf015a]
+        );
+    }
+
+    #[test]
     fn the_arrow_of_a_link_is_nerd_fonts_or_ascii() {
         let code = |text: &str| text.chars().map(u32::from).collect::<Vec<_>>();
         // nf-md-arrow_right, in one cell.
@@ -462,6 +504,15 @@ mod tests {
             assert_eq!(noc_text::width(&glyphs.active.to_string()), 1);
             assert_eq!(noc_text::width(&glyphs.check.to_string()), 1);
             assert_eq!(noc_text::width(&glyphs.choice.to_string()), 1);
+            let callouts = glyphs.callouts;
+            for glyph in [
+                callouts.info,
+                callouts.success,
+                callouts.warning,
+                callouts.error,
+            ] {
+                assert_eq!(noc_text::width(&glyph.to_string()), 1, "{glyph:?}");
+            }
             let ran = glyphs.ran;
             for glyph in [ran.host, ran.here, ran.dir] {
                 assert_eq!(noc_text::width(&glyph.to_string()), 1, "{glyph:?}");
@@ -476,6 +527,7 @@ mod tests {
             assert_eq!(noc_text::width(text), 1, "{text:?}");
         }
         assert_eq!(noc_text::width(&MARKED_ROW.to_string()), 1);
+        assert_eq!(noc_text::width(&CALLOUT_END.to_string()), 1);
         assert_eq!(noc_text::width(&HEADING.to_string()), 1);
     }
 }

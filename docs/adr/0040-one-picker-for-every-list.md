@@ -1,6 +1,6 @@
 # 0040. One picker for every list
 
-- Status: Accepted
+- Status: Accepted; amended by [ADR 0148](0148-callouts-look-as-marked-rows.md): what a list says in place of its rows is a callout
 - Date: 2026-10-19
 - Amends: [ADR 0016](0016-fuzzy-search.md)
 

@@ -1,6 +1,6 @@
 # 0061. A picker is a part of a dialog
 
-- Status: Accepted; amended by [ADR 0073](0073-a-window-with-buttons-is-a-dialog.md) and [ADR 0088](0088-large-windows.md)
+- Status: Accepted; amended by [ADR 0073](0073-a-window-with-buttons-is-a-dialog.md), [ADR 0088](0088-large-windows.md), and [ADR 0148](0148-callouts-look-as-marked-rows.md): the verdict is a callout
 - Date: 2026-10-31
 - Amends: [ADR 0027](0027-search-of-a-whole-tree.md), [ADR 0040](0040-one-picker-for-every-list.md), [ADR 0058](0058-the-window-of-checksums-filters-and-views-them.md)
 

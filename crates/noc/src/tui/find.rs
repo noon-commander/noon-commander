@@ -28,11 +28,11 @@ use super::edit::Registers;
 use super::keymap::{Action, Context, Mode, Resolved, Typed};
 use super::mouse::Pointer;
 use super::panel::child;
-use super::picker::{Body, FooterTop, MenuLine, Picker, Waiting};
+use super::picker::{Body, MenuLine, Picker, Waiting};
 use super::search::{Case, Input, Kind, Way};
 use super::spinner::{Spin, Wait};
 use super::theme::Theme;
-use super::window::Colors;
+use super::window::{Callout, Colors};
 use crate::i18n::fl;
 
 /// Cells of text kept before the first match of a line that is too long to show whole.
@@ -717,41 +717,46 @@ impl FindWindow {
         self.event(event, &before)
     }
 
-    /// The lines at the bottom of the rows once it ends: that it stopped at the limit, and what
+    /// The callouts at the bottom of the rows once it ends: that it stopped at the limit, and what
     /// went wrong.
-    fn notes(&self) -> Vec<String> {
+    fn notes(&self) -> Vec<(Callout, String)> {
         let State::Over(summary) = &self.state else {
             return Vec::new();
         };
         let mut notes = Vec::new();
         if summary.limit {
-            notes.push(fl!("find-limit", count = self.max_results));
+            notes.push((
+                Callout::Warning,
+                fl!("find-limit", count = self.max_results),
+            ));
         }
         if summary.errors > 0 && !self.rows.is_empty() {
             let last = summary.last_error.clone().unwrap_or_default();
-            notes.push(fl!(
+            let text = fl!(
                 "find-errors",
                 count = summary.errors,
                 last = cells::sanitize(last.as_bytes())
-            ));
+            );
+            notes.push((Callout::Error, text));
         }
         notes
     }
 
     /// What shows in place of the rows: that nothing was found, or why.
-    fn message(&self) -> Option<String> {
+    fn message(&self) -> Option<(Callout, String)> {
         match &self.state {
-            State::Failed(reason) => {
-                Some(fl!("find-failed", reason = cells::sanitize_lines(reason)))
-            }
+            State::Failed(reason) => Some((
+                Callout::Error,
+                fl!("find-failed", reason = cells::sanitize_lines(reason)),
+            )),
             // The skeleton stands in their place.
             State::Searching => None,
             _ if !self.rows.is_empty() => None,
             State::Over(FindSummary {
                 last_error: Some(error),
                 ..
-            }) => Some(cells::sanitize(error.as_bytes())),
-            State::Over(_) => Some(fl!("find-none")),
+            }) => Some((Callout::Error, cells::sanitize(error.as_bytes()))),
+            State::Over(_) => Some((Callout::Info, fl!("find-none"))),
         }
     }
 
@@ -790,8 +795,7 @@ impl FindWindow {
     /// Draws the dialog centered over `area`, the panels, as tall as they are: the rows in its
     /// picker, scrolled to the cursor, under the line that says where it searches, with a
     /// skeleton crossed by the shine of `spin` until the first come; at their bottom what kept
-    /// it from finding all, in the colors of warnings; and how many they are on the line over
-    /// the buttons.
+    /// it from finding all, in callouts; and how many they are on the line over the buttons.
     pub(crate) fn render(&mut self, frame: &mut Frame<'_>, area: Rect, theme: &Theme, spin: &Spin) {
         let items = self.items();
         let colors = Colors::plain(theme);
@@ -800,14 +804,6 @@ impl FindWindow {
         let shine = wait.and_then(|wait| spin.shine(wait));
         let width = self.dialog.text_width(area);
         let cut = (Align::Left, cells::Cut::End);
-        let (body_style, mark) = colors.body_styles();
-        let warning = body_style.patch(theme.dialog_warning_text).bold();
-        let footer = (self.notes().iter())
-            .map(|text| {
-                let line = cells::fitted(text, width, cut, (warning, mark), theme.glyphs.marks);
-                line.style(warning)
-            })
-            .collect();
         let count = self.count().map(|count| {
             // The blanks around a label on the frame.
             let room = width.saturating_sub(2).min(cells::width(&count));
@@ -826,8 +822,7 @@ impl FindWindow {
         let body = Body {
             lines: &lines,
             message: self.message(),
-            footer,
-            footer_top: FooterTop::Bare,
+            callouts: self.notes(),
             buttons_label: count,
             header_label: Some(self.root_label(width, colors, theme)),
             fill: true,

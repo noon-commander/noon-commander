@@ -22,7 +22,7 @@ use super::panel::home_text;
 use super::picker::{Body, MenuLine, Pick, Picker};
 use super::search::{Input, Kind};
 use super::theme::Theme;
-use super::window::{self, Colors, inner_width};
+use super::window::{self, Callout, Colors, inner_width};
 use crate::i18n::fl;
 
 /// Rows of commands the window shows at most.
@@ -246,13 +246,7 @@ impl HistoryWindow {
                 host = Self::host_name(self.here.as_deref())
             )
         };
-        let message = if self.entries.is_empty() {
-            Some(fl!("history-none"))
-        } else if shown.is_empty() {
-            Some(fl!("history-nothing"))
-        } else {
-            None
-        };
+        let message = (self.entries.is_empty()).then(|| (Callout::Info, fl!("history-none")));
         let title = fl!("history-title");
         let body = Body {
             title: &title,
@@ -261,6 +255,7 @@ impl HistoryWindow {
             max_lines: Some(MAX_ROWS),
             note: Some(Line::raw(scope)),
             message,
+            nothing: Some(fl!("history-nothing")),
             footer,
             footer_label,
             ..Body::default()
@@ -566,6 +561,22 @@ mod tests {
         let lines: Vec<&str> = drawn.lines().filter(|line| line.contains('╟')).collect();
         assert_eq!(lines.len(), 2, "{drawn}");
         assert!(!lines[1].contains(|c: char| c.is_ascii_digit()), "{drawn}");
+    }
+
+    #[test]
+    fn a_filter_that_matches_nothing_says_why_in_a_callout() {
+        let shown = |typed: &str| {
+            let input = Input::new(Kind::FILTER, SearchMode::Regex);
+            let mut window = HistoryWindow::new(&history(), None, PathBuf::from("/home/me"), input);
+            for c in typed.chars() {
+                window.handle(Resolved::Insert(c));
+            }
+            draw(&mut window, &Glyphs::PLAIN)
+        };
+        let broken = shown("[");
+        assert!(broken.contains("▌ ✗ Not a regular expression"), "{broken}");
+        let none = shown("zzz");
+        assert!(none.contains("▌ i No command matches."), "{none}");
     }
 
     #[test]

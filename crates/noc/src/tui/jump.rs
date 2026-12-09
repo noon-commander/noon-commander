@@ -23,7 +23,7 @@ use super::picker::{Body, MenuLine, Pick, Picker, ShownRow};
 use super::search::{Input, Kind};
 use super::spinner::{Spin, Wait};
 use super::theme::Theme;
-use super::window::{self, Colors};
+use super::window::{self, Callout, Colors};
 use crate::i18n::fl;
 
 /// Rows the window shows at most.
@@ -222,7 +222,7 @@ impl JumpMenu {
             lines: &lines,
             max_lines: Some(MAX_ROWS),
             prompt: Some(|text| fl!("jump-keywords", text = text)),
-            message: self.loading.error().map(str::to_owned),
+            message: (self.loading.error()).map(|error| (Callout::Error, error.to_owned())),
             nothing: Some(fl!("jump-nothing")),
             loading: Some((&self.loading, spin)),
             ..Body::default()

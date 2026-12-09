@@ -22,7 +22,7 @@ use super::mouse::{Pointer, Scroll};
 use super::picker::{Body, MenuLine, Picker};
 use super::search::{Input, Kind};
 use super::theme::Theme;
-use super::window::{Colors, Tone};
+use super::window::{Callout, Colors, Tone};
 use crate::i18n::fl;
 
 /// Most rows the list shows at once; it scrolls.
@@ -115,7 +115,12 @@ impl SumsWindow {
                     .with_text(hex);
             }
             if let Some(Verdict { text, good }) = verdict {
-                dialog = dialog.with_line().with_text(Text::Verdict { text, good });
+                let kind = if good {
+                    Callout::Success
+                } else {
+                    Callout::Error
+                };
+                dialog = dialog.with_line().with_text(Text::Callout(kind, text));
             }
         }
         Self { rows, view, dialog }

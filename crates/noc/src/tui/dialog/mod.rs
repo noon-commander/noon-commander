@@ -26,7 +26,7 @@ use super::mouse::Scroll;
 use super::picker::{Body, Picker, ShownRow};
 use super::search::{GlyphSpots, Input, Kind, Switch};
 use super::spinner::Wait;
-use super::window::{self, Tone, box_width};
+use super::window::{self, Callout, Tone, box_width};
 use crate::i18n::fl;
 
 mod field;
@@ -203,9 +203,9 @@ struct Item {
 pub(crate) enum Text {
     /// A line that loses its middle where too long, such as the name of a file.
     Line(String),
-    /// A line as [`Text::Line`], in bold and the color of what warns, such as that a host does
-    /// not answer.
-    Warning(String),
+    /// A line in a callout of its kind, cut at its end where too long, such as that a host does
+    /// not answer, or what the dialog comes to, as that two files are the same.
+    Callout(Callout, String),
     /// A line as [`Text::Line`], faint, for what does nothing and asks nothing, such as that a
     /// job waits its turn.
     Faint(String),
@@ -224,9 +224,6 @@ pub(crate) enum Text {
     Wrap(String),
     /// Text without blanks, such as a checksum, in as few lines of equal length as it takes.
     Even(String),
-    /// What the dialog comes to, after ✓ if `good` and ✗ if not, bold, in the color of titles
-    /// if good and of errors if not.
-    Verdict { text: String, good: bool },
     /// How far something is. With `fill`, `done` of `total`: a bar filled for it and its
     /// percentage. Without, while that is not known yet: a faint bar with no percentage across
     /// the whole width, which the shine its owner gives crosses ([`Dialog::render_shining`]). A

@@ -21,7 +21,7 @@ use super::panel::{Destination, Panel, SortKey, name_key};
 use super::picker::{Body, MenuLine, Pick, Picker};
 use super::search::{Input, Kind};
 use super::theme::Theme;
-use super::window::{self, Colors, inner_width};
+use super::window::{self, Callout, Colors, inner_width};
 use crate::i18n::fl;
 
 /// Rows the window shows at most.
@@ -284,7 +284,7 @@ impl WorkspacesWindow {
             width: window::WIDTH,
             lines: &lines,
             max_lines: Some(MAX_ROWS),
-            message: self.rows.is_empty().then(|| fl!("workspaces-none")),
+            message: (self.rows.is_empty()).then(|| (Callout::Info, fl!("workspaces-none"))),
             footer,
             footer_column,
             ..Body::default()

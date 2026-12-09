@@ -19,7 +19,7 @@ fn draw_rows(dialog: &mut Dialog, message: Option<&str>) -> Terminal<TestBackend
             let lines: Vec<_> = (0..len).map(MenuLine::Row).collect();
             let body = Body {
                 lines: &lines,
-                message: message.map(str::to_owned),
+                message: message.map(|message| (Callout::Info, message.to_owned())),
                 footer: vec![Line::raw("30 rows")],
                 fill: true,
                 ..Body::default()
@@ -96,7 +96,7 @@ fn a_message_in_place_of_the_rows_takes_the_lines_it_wraps_into() {
     terminal
         .draw(|frame| {
             let body = Body {
-                message: Some(message.to_owned()),
+                message: Some((Callout::Info, message.to_owned())),
                 ..Body::default()
             };
             let theme = Theme::terminal();
@@ -104,7 +104,8 @@ fn a_message_in_place_of_the_rows_takes_the_lines_it_wraps_into() {
         })
         .unwrap();
     let screen = terminal.backend().to_string();
-    let lines = cells::wrap(message, dialog.text_width(Rect::new(0, 0, 40, 16)));
+    let width = dialog.text_width(Rect::new(0, 0, 40, 16));
+    let lines = cells::wrap(message, crate::tui::window::callout_width(width));
     assert!(lines.len() > 1, "{lines:?}");
     for line in lines {
         assert!(screen.contains(&line), "{line:?}: {screen}");

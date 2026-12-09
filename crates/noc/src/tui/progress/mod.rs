@@ -15,7 +15,7 @@ use super::mouse::Pointer;
 use super::panel::short_size;
 use super::spinner::{Spin, Wait};
 use super::theme::Theme;
-use super::window::{Tone, in_percent, ratio, tenths};
+use super::window::{Callout, Tone, in_percent, ratio, tenths};
 use crate::i18n::fl;
 
 /// Work the speed needs behind it before it means anything.
@@ -1839,18 +1839,21 @@ impl JobView {
                 (Text::Line(self.doing.clone()), count)
             }
         };
-        // What is wrong with a host stands out, and so does a pause; what does nothing and
-        // asks nothing is faint, as in the list of jobs.
+        // What is wrong with a host stands out in a warning, and a pause in a callout of its
+        // own; what does nothing and asks nothing is faint, as in the list of jobs.
         let doing = match (&look.away, &look.quiet, look.paused) {
             _ if look.aborting => Text::Faint(fl!("job-aborting")),
-            (Some(host), ..) => Text::Warning(fl!("job-away", host = host.as_str())),
+            (Some(host), ..) => {
+                Text::Callout(Callout::Warning, fl!("job-away", host = host.as_str()))
+            }
             (None, Some((host, seconds)), _) => {
                 let time = duration(Duration::from_secs(*seconds));
-                Text::Warning(fl!("job-quiet", host = host.as_str(), time = time))
+                let text = fl!("job-quiet", host = host.as_str(), time = time);
+                Text::Callout(Callout::Warning, text)
             }
             (None, None, Some(seconds)) => {
                 let time = duration(Duration::from_secs(seconds));
-                Text::Warning(fl!("job-paused", time = time))
+                Text::Callout(Callout::Info, fl!("job-paused", time = time))
             }
             (None, None, None) => doing,
         };

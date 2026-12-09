@@ -7,6 +7,7 @@ use ratatui::widgets::BorderType;
 
 use super::glyphs::{Glyphs, Lines};
 use super::panel::HostStatus;
+use super::window::Callout;
 
 /// Styles for every part of the UI. Entry and host styles carry a foreground color only; they
 /// are drawn over `panel`.
@@ -98,6 +99,9 @@ pub(crate) struct Theme {
     /// out, as what is typed wrong is ([`Theme::invalid`]).
     pub(crate) dialog_warning_text: Style,
     pub(crate) dialog_error_text: Style,
+    /// Callouts in windows, by kind as [`Theme::callout`] takes them: info, success, warning, and
+    /// error. The bars on either side of one and its icon, in a color of its kind, over `dialog`.
+    pub(crate) callout_bars: [Style; 4],
     /// F-key bar: the key numbers.
     pub(crate) fkey_number: Style,
     /// F-key bar: the labels.
@@ -324,6 +328,8 @@ impl Theme {
             ],
             dialog_warning_text: fg(Color::Yellow),
             dialog_error_text: fg(Color::Red),
+            // Dark, as mc draws on gray, info blue as titles; no color of the 16 is between them.
+            callout_bars: [Color::Blue, Color::Green, Color::Yellow, Color::Red].map(fg),
             fkey_number: on(Color::White, Color::Black),
             fkey_label: on(Color::Black, Color::Cyan),
             // mc's `[menu]` colors.
@@ -439,6 +445,8 @@ impl Theme {
             // As the messages on the line of the mode.
             dialog_warning_text: plain.bold(),
             dialog_error_text: plain.bold(),
+            // Without colors, the bars and the icon alone, which tells the kinds apart.
+            callout_bars: [plain.bold(); 4],
             fkey_number: plain,
             fkey_label: reversed,
             menu_bar: reversed,
@@ -539,6 +547,7 @@ impl Theme {
             dialog_host: [fg(p.subtext0), fg(p.yellow), fg(p.green), fg(p.red)],
             dialog_warning_text: fg(p.peach),
             dialog_error_text: fg(p.red),
+            callout_bars: [p.blue, p.green, p.peach, p.red].map(fg),
             fkey_number: on(p.text, p.crust),
             fkey_label: on(p.text, p.surface0),
             menu_bar: on(p.text, p.surface0),
@@ -651,6 +660,7 @@ impl Theme {
             // titles and of hosts that connect.
             dialog_warning_text: fg(p.warning_focus),
             dialog_error_text: fg(p.red),
+            callout_bars: [p.teal, p.green, p.warning_focus, p.red].map(fg),
             fkey_number: on(p.accent, p.deep).bold(),
             fkey_label: on(p.text, p.deep),
             menu_bar: bar,
@@ -839,6 +849,30 @@ impl Theme {
             HostStatus::Connecting => self.host_connecting,
             HostStatus::Connected => self.host_connected,
             HostStatus::Failed | HostStatus::Stalled => self.host_failed,
+        }
+    }
+
+    /// The styles of a callout of `kind`: of its bar and its icon, and of its background, as of
+    /// a marked row, which keeps the colors of its text: the color of the bar faint over `dialog`,
+    /// as [`tint`] lays a mark over a panel. No background where the theme has no color between
+    /// them, or where it would be that of text fields, which a callout must not look like, as in
+    /// 256 colors on the dark themes, whose grays lie close together: the bars alone.
+    pub(crate) fn callout(&self, kind: Callout) -> (Style, Style) {
+        let index = match kind {
+            Callout::Info => 0,
+            Callout::Success => 1,
+            Callout::Warning => 2,
+            Callout::Error => 3,
+        };
+        let bar = self.callout_bars[index];
+        let background = match (bar.fg, self.dialog.bg) {
+            (Some(color), Some(dialog)) => tint(color, dialog),
+            _ => Style::new(),
+        };
+        if background.bg == self.dialog_input.bg {
+            (bar, Style::new())
+        } else {
+            (bar, background)
         }
     }
 
@@ -1599,6 +1633,60 @@ mod tests {
                     theme.cursor_inactive.fg, None,
                     "{name}: keeps the names' colors"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn callouts_keep_the_colors_of_their_text_beside_a_bar_of_their_kind() {
+        let kinds = [
+            Callout::Info,
+            Callout::Success,
+            Callout::Warning,
+            Callout::Error,
+        ];
+        for name in Theme::NAMES {
+            for depth in [ColorDepth::TrueColor, ColorDepth::Indexed] {
+                let theme = Theme::by_name(name, depth).unwrap();
+                for kind in kinds {
+                    let (bar, tint) = theme.callout(kind);
+                    assert_eq!(tint.fg, None, "{name} {kind:?}: keeps the text's colors");
+                    assert!(tint.add_modifier.is_empty(), "{name} {kind:?}");
+                    let bar = theme.dialog.patch(bar).patch(tint);
+                    assert!(
+                        bar.fg.is_none() || bar.fg != bar.bg,
+                        "{name} {depth:?} {kind:?}: the bar"
+                    );
+                    let Some(background) = tint.bg else {
+                        let tinted = name.starts_with("noon") || name.starts_with("catppuccin");
+                        assert!(
+                            !(tinted && depth == ColorDepth::TrueColor),
+                            "{name} {kind:?}: tinted in 24-bit color"
+                        );
+                        continue;
+                    };
+                    let others = [
+                        ("dialog", theme.dialog),
+                        ("field", theme.dialog_input),
+                        ("focus", theme.dialog_button_focused),
+                    ];
+                    for (other, style) in others {
+                        assert_ne!(
+                            style.bg,
+                            Some(background),
+                            "{name} {depth:?} {kind:?}: {other}"
+                        );
+                    }
+                    if depth == ColorDepth::Indexed {
+                        assert_matches!(background, Color::Indexed(16..), "{name}: {background:?}");
+                    }
+                }
+                let bars = kinds.map(|kind| theme.callout(kind).0.fg);
+                if bars[0].is_some() {
+                    for (index, bar) in bars.iter().enumerate() {
+                        assert!(!bars[..index].contains(bar), "{name} {depth:?}: {bars:?}");
+                    }
+                }
             }
         }
     }

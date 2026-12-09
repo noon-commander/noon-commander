@@ -1,6 +1,6 @@
 # 0104. Pause holds a job between its steps
 
-- Status: Accepted
+- Status: Accepted; amended by [ADR 0148](0148-callouts-look-as-marked-rows.md): a pause is an info callout
 - Date: 2026-11-26
 - Amends: [ADR 0073](0073-a-window-with-buttons-is-a-dialog.md)
 

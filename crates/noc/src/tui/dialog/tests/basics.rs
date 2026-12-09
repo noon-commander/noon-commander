@@ -302,10 +302,7 @@ fn lines_of_text_are_cut_short_or_broken_even_and_the_verdict_stands_apart() {
         .with_text(Text::Line("a name far too long for the dialog".to_owned()))
         .with_text(Text::Even(hex.clone()))
         .with_line()
-        .with_text(Text::Verdict {
-            text: "Same.".to_owned(),
-            good: true,
-        });
+        .with_text(Text::Callout(Callout::Success, "Same.".to_owned()));
     let screen = draw(&dialog, 40, 14).backend().to_string();
     let lines: Vec<&str> = screen.lines().collect();
     let row = |text: &str| lines.iter().position(|line| line.contains(text)).unwrap();

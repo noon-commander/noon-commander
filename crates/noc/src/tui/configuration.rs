@@ -28,7 +28,9 @@ use super::label::{self, Label};
 use super::mouse::{Pointer, Press, Scroll};
 use super::sidebar::{self, Sidebar};
 use super::theme::Theme;
-use super::window::{self, Colors, draw_box, draw_separator, right_frame};
+use super::window::{
+    self, Callout, Colors, callout_width, draw_box, draw_callout, draw_separator, right_frame,
+};
 use crate::i18n::fl;
 
 /// Cells between a setting's name and its value.
@@ -1128,23 +1130,30 @@ impl Configuration {
         );
 
         let hint_style = (theme.dialog.patch(theme.disabled), theme.truncated_dialog);
-        let (hint, styles) = match (&self.error, self.settings().get(self.row)) {
-            (Some(error), _) => (error.clone(), (theme.error_dialog, theme.truncated_error)),
+        let plain = (theme.dialog, theme.truncated_dialog);
+        let (hint, styles, callout) = match (&self.error, self.settings().get(self.row)) {
+            (Some(error), _) => (error.clone(), plain, Some(Callout::Error)),
             (None, Some(setting)) if self.focus == Focus::Settings && setting.restart => (
                 format!("{} {}", setting.hint, fl!("config-restart")),
                 hint_style,
+                Some(Callout::Info),
             ),
             (None, Some(setting)) if self.focus == Focus::Settings => {
-                (setting.hint.clone(), hint_style)
+                (setting.hint.clone(), hint_style, None)
             }
-            _ => (String::new(), (theme.dialog, theme.truncated_dialog)),
+            _ => (String::new(), plain, None),
         };
         let width = usize::from(inner.width);
-        let lines = cells::wrap(&hint, width);
-        for (row, line) in (0..HINT_ROWS).zip(lines) {
-            let line = cells::fit(&line, width, Align::Left, styles, theme.glyphs.marks);
-            let area = Rect::new(inner.x, body.bottom() + 1 + row, inner.width, 1);
-            frame.render_widget(Line::from(line).style(styles.0), area);
+        if let Some(kind) = callout {
+            let lines = cells::wrap(&hint, callout_width(width));
+            let hint_area = Rect::new(inner.x, body.bottom() + 1, inner.width, HINT_ROWS);
+            draw_callout(frame, hint_area, kind, &lines, styles, theme);
+        } else {
+            for (row, line) in (0..HINT_ROWS).zip(cells::wrap(&hint, width)) {
+                let line = cells::fit(&line, width, Align::Left, styles, theme.glyphs.marks);
+                let area = Rect::new(inner.x, body.bottom() + 1 + row, inner.width, 1);
+                frame.render_widget(Line::from(line).style(styles.0), area);
+            }
         }
         if let Some(combo) = self.open_combo_box() {
             combo.render_list(frame, area, colors, theme);
@@ -2145,7 +2154,13 @@ mod tests {
             }
             let error = dialog.error.clone().unwrap();
             assert!(error.contains(message), "{error}");
-            assert!(draw(&mut dialog, 76, 20).contains(message), "{message}");
+            let screen = draw(&mut dialog, 76, 20);
+            assert!(screen.contains(message), "{message}");
+            // In an error, beside its bar, under the line over the hint.
+            let lines: Vec<&str> = screen.lines().collect();
+            let hint = lines.iter().position(|line| line.contains("║▌ ✗ "));
+            let hint = hint.unwrap_or_else(|| panic!("{screen}"));
+            assert!(lines[hint - 1].contains('┴'), "{screen}");
             // Esc puts back what was there and closes.
             let event = dialog.handle(action(Action::Cancel));
             assert_eq!(event.change, None);

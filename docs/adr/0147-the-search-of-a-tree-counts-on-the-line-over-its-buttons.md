@@ -1,6 +1,6 @@
 # 0147. The search of a tree counts on the line over its buttons
 
-- Status: Accepted
+- Status: Accepted; amended by [ADR 0148](0148-callouts-look-as-marked-rows.md): the limit and the errors are callouts
 - Date: 2026-12-09
 - Amends: [ADR 0027](0027-search-of-a-whole-tree.md), [ADR 0029](0029-files-and-directories-with-fd.md), [ADR 0037](0037-spinners.md)
 

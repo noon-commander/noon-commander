@@ -16,7 +16,7 @@ use super::mouse::{Pointer, Scroll};
 use super::picker::{Body, MenuLine, Picker};
 use super::progress::{Shade, speed_room};
 use super::theme::Theme;
-use super::window::{Colors, Tone};
+use super::window::{Callout, Colors, Tone};
 use crate::i18n::fl;
 
 /// Columns for what a job does, how far it is, and the time it has left, unless the words in
@@ -219,7 +219,7 @@ impl JobsList {
         let lines: Vec<MenuLine> = (0..rows.len()).map(MenuLine::Row).collect();
         let body = Body {
             lines: &lines,
-            message: rows.is_empty().then(|| fl!("jobs-none")),
+            message: (rows.is_empty()).then(|| (Callout::Info, fl!("jobs-none"))),
             ..Body::default()
         };
         let speed = speed_room();

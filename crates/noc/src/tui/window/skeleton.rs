@@ -55,14 +55,15 @@ pub(crate) const SKELETON_ROWS: u16 = 1;
 const SKELETON_BARS: [(u16, u16); 4] = [(6, 3), (4, 3), (7, 2), (5, 3)];
 
 /// Draws a skeleton on every line of `area`, where rows are still to come, in the colors of
-/// `style`, the dialog's or the panel's: a faint bar on the left for a name and one on the right
-/// for what is known of it. A `shine`, if any, crosses every bar at once, lighting them where it
-/// passes.
+/// `style`, the dialog's or the panel's: a faint bar on the left for a name and, with
+/// `right_bar`, one on the right for what is known of it. A `shine`, if any, crosses every bar at
+/// once, lighting them where it passes.
 pub(crate) fn draw_skeleton(
     frame: &mut Frame<'_>,
     area: Rect,
     (theme, style): (&Theme, Style),
     shine: Option<Shine<'_>>,
+    right_bar: bool,
 ) {
     if area.width < 8 {
         return;
@@ -72,7 +73,14 @@ pub(crate) fn draw_skeleton(
         .iter()
         .cycle()
         .take(usize::from(area.height))
-        .map(|(left, right)| (area.width * left / 12, area.width * right / 12));
+        .map(|&(left, right)| {
+            let right = if right_bar {
+                area.width * right / 12
+            } else {
+                0
+            };
+            (area.width * left / 12, right)
+        });
     let longest = bars
         .clone()
         .map(|(left, right)| left.max(right))
@@ -181,7 +189,7 @@ mod tests {
             .bg(Color::Rgb(0, 0, 0));
         let mut terminal = Terminal::new(TestBackend::new(30, 1)).unwrap();
         terminal
-            .draw(|frame| draw_skeleton(frame, frame.area(), (&theme, theme.dialog), shine))
+            .draw(|frame| draw_skeleton(frame, frame.area(), (&theme, theme.dialog), shine, true))
             .unwrap();
         let buffer = terminal.backend().buffer();
         (0..30).map(|x| buffer[(x, 0)].style().fg).collect()
@@ -239,19 +247,25 @@ mod tests {
         assert_eq!((shining[0], shining[10]), (still[0], still[10]));
     }
 
-    #[test]
-    fn a_skeleton_fills_its_area_with_rows_of_bars_of_their_own_lengths() {
+    fn skeleton_lines(right_bar: bool) -> Vec<String> {
         let theme = Theme::terminal();
         let mut terminal = Terminal::new(TestBackend::new(24, 5)).unwrap();
         terminal
-            .draw(|frame| draw_skeleton(frame, frame.area(), (&theme, theme.dialog), None))
+            .draw(|frame| {
+                let style = (&theme, theme.dialog);
+                draw_skeleton(frame, frame.area(), style, None, right_bar);
+            })
             .unwrap();
         let buffer = terminal.backend().buffer();
-        let lines: Vec<String> = (0..5)
+        (0..5)
             .map(|y| (0..24).map(|x| buffer[(x, y)].symbol()).collect())
-            .collect();
+            .collect()
+    }
+
+    #[test]
+    fn a_skeleton_fills_its_area_with_rows_of_bars_of_their_own_lengths() {
         assert_eq!(
-            lines,
+            skeleton_lines(true),
             [
                 "------------      ------",
                 "--------          ------",
@@ -259,6 +273,17 @@ mod tests {
                 "----------        ------",
                 "------------      ------",
             ]
+        );
+        assert_eq!(
+            skeleton_lines(false),
+            [
+                "------------            ",
+                "--------                ",
+                "--------------          ",
+                "----------              ",
+                "------------            ",
+            ],
+            "the bar on the left alone"
         );
     }
 }

@@ -9,7 +9,7 @@ use ratatui::text::{Line, Span};
 use crate::tui::cells;
 use crate::tui::glyphs;
 use crate::tui::label::{self, Label};
-use crate::tui::picker::{Body, ShownRow};
+use crate::tui::picker::{Body, ShownRow, draw_label};
 use crate::tui::spinner::{Shine, Spin};
 use crate::tui::theme::Theme;
 use crate::tui::window::{
@@ -166,6 +166,8 @@ impl Dialog {
             height.saturating_add(self.part_rows(part, text_width, picker_rows))
         });
         let colors = Colors::of(theme, self.tone);
+        let buttons_label =
+            (picker.as_mut()).and_then(|draw| draw.body.as_mut()?.buttons_label.take());
         // A large dialog keeps its size; rows that fill the room make another as tall as the
         // screen.
         let size = if self.large {
@@ -197,6 +199,9 @@ impl Dialog {
         index = after;
         if index + 1 < inner.height {
             draw_separator(frame, inner, inner.y + index, colors, theme);
+            if let Some(label) = buttons_label {
+                draw_label(frame, inner, inner.y + index, label, cells::Align::Left);
+            }
             let labels: Vec<Label> = self.buttons.iter().map(|button| button.label()).collect();
             let focus = match self.focus {
                 Focus::Button(index) => Some(index),

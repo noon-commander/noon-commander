@@ -1,6 +1,6 @@
 # 0027. Searching a whole tree with ripgrep
 
-- Status: Accepted; amended by [ADR 0029](0029-files-and-directories-with-fd.md), which adds a mode that finds files and directories by name with fd
+- Status: Accepted; amended by [ADR 0029](0029-files-and-directories-with-fd.md), which adds a mode that finds files and directories by name with fd, and [ADR 0147](0147-the-search-of-a-tree-counts-on-the-line-over-its-buttons.md): the count is on the line over the buttons, the limit and the errors at the bottom of the rows
 - Date: 2026-10-15
 - Amends: [ADR 0012](0012-external-tools-and-zoxide.md), [ADR 0022](0022-vim-modes.md)
 

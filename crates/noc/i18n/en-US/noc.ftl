@@ -317,7 +317,7 @@ find-mode-names = Files and &dirs
 # shell patterns.
 find-text = &Text:
 find-files = &Files:
-# Under the rows: how many lines matched, in how many files.
+# On the line over the buttons, at its left end: how many lines matched, in how many files.
 find-count = { $lines ->
         [one] { $lines } line
        *[other] { $lines } lines
@@ -328,12 +328,12 @@ find-count = { $lines ->
 # Right of a file: how many of its lines matched, once they are [search] max_per_file, after
 # which the search takes no more of them.
 find-file-count-more = { $count }+
-# The same with no text, which lists the files.
+# On the line over the buttons, with no text, which lists the files: how many files.
 find-count-files = { $files ->
         [one] { $files } file
        *[other] { $files } files
     }
-# Under the rows, by name: how many files and directories it found.
+# On the line over the buttons, by name: how many files and directories it found.
 find-count-entries = { $count ->
         [one] { $count } file or directory
        *[other] { $count } files and directories
@@ -346,12 +346,12 @@ find-failed = Cannot search here: { $reason }
 find-not-installed = ripgrep is not installed: cannot run { $program }. Get it from https://github.com/BurntSushi/ripgrep, or set its path in Tools → Configuration.
 # fd is not installed where it searches; on a host, neither fd nor fdfind.
 find-fd-not-installed = fd is not installed: cannot run { $program }. Get it from https://github.com/sharkdp/fd, or set its path in Tools → Configuration.
-# Under the rows: it stopped at [search] max_results.
+# At the bottom of the rows: it stopped at [search] max_results.
 find-limit = { $count ->
         [one] Stopped after { $count } result: Configuration → Search.
        *[other] Stopped after { $count } results: Configuration → Search.
     }
-# Under the rows: what ripgrep could not do, such as read a file, and the last of it.
+# At the bottom of the rows: what ripgrep could not do, such as read a file, and the last of it.
 find-errors = { $count ->
         [one] { $count } error
        *[other] { $count } errors

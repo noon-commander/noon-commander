@@ -117,6 +117,11 @@ pub(crate) struct Body<'a> {
     /// On the line over the footer, at its right end, as a title on the frame: such as when the
     /// command under the cursor ran.
     pub(crate) footer_label: Option<Line<'static>>,
+    /// What is over the footer.
+    pub(crate) footer_top: FooterTop,
+    /// In a dialog, on the line over its buttons, at its left end, as a title on the frame:
+    /// such as how many the search of a tree found.
+    pub(crate) buttons_label: Option<Line<'static>>,
     /// On the line over the rows, at its left end, as a title on the frame: such as where the
     /// search of a tree searches, which the paths of its rows start from.
     pub(crate) header_label: Option<Line<'static>>,
@@ -133,6 +138,17 @@ pub(crate) struct Body<'a> {
     pub(crate) waiting: Option<Waiting<'a>>,
 }
 
+/// What is over the footer of a window.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FooterTop {
+    /// A line across, which joins the frame.
+    #[default]
+    Line,
+    /// Nothing: the footer is the last lines of the room of the rows, as the limit and the
+    /// errors of the search of a tree.
+    Bare,
+}
+
 /// What a window that waits for its rows without [`Loading`] shows meanwhile.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Waiting<'a> {
@@ -142,6 +158,8 @@ pub(crate) struct Waiting<'a> {
     pub(crate) skeleton: Option<u16>,
     /// The shine that crosses the skeleton.
     pub(crate) shine: Option<Shine<'a>>,
+    /// The rows of the skeleton have a bar on the right too, for what the rows show there.
+    pub(crate) right_bar: bool,
 }
 
 impl<'a> Body<'a> {
@@ -162,6 +180,11 @@ impl<'a> Body<'a> {
             (None, Some(waiting)) => waiting.skeleton,
             (None, None) => None,
         }
+    }
+
+    /// Whether the rows of the skeleton have a bar on the right.
+    fn right_bar(&self) -> bool {
+        self.loading.is_some() || self.waiting.is_none_or(|waiting| waiting.right_bar)
     }
 
     /// The dots that turn in front of the title while the window waits.
@@ -202,12 +225,16 @@ impl<'a> Body<'a> {
         })
     }
 
-    /// Lines under the rows: a line, then the footer or the whole row under the cursor.
+    /// Lines under the rows: a line, then the footer or the whole row under the cursor; a bare
+    /// footer alone.
     fn below(&self) -> u16 {
         match (self.footer.len(), self.full()) {
             (0, Some(_)) => FULL_ROWS + 1,
             (0, None) => 0,
-            (footer, _) => u16::try_from(footer + 1).unwrap_or(u16::MAX),
+            (footer, _) => {
+                let line = usize::from(self.footer_top == FooterTop::Line);
+                u16::try_from(footer + line).unwrap_or(u16::MAX)
+            }
         }
     }
 }
@@ -780,6 +807,7 @@ impl Picker {
         let lines = body.lines;
         let skeleton = body.skeleton();
         let shine = body.shine();
+        let right_bar = body.right_bar();
         let below = body.below();
         let top = self.top();
         let full = (body.full.as_deref())
@@ -787,6 +815,7 @@ impl Picker {
         let parts = Below {
             full,
             footer: body.footer,
+            top: body.footer_top,
             column: body.footer_column,
             label: body.footer_label,
         };
@@ -812,7 +841,7 @@ impl Picker {
             if body.fill {
                 area.height = area.height.min(skeleton);
             }
-            draw_skeleton(frame, area, (theme, theme.dialog), shine);
+            draw_skeleton(frame, area, (theme, theme.dialog), shine, right_bar);
             if body.fill {
                 draw_below(frame, inner, below, parts, theme);
             }
@@ -946,6 +975,7 @@ struct Below<'a> {
     /// The whole text of the row under the cursor, which shows in place of the rest.
     full: Option<&'a str>,
     footer: Vec<Line<'static>>,
+    top: FooterTop,
     /// Where a line parts the footer in two columns.
     column: Option<u16>,
     /// On the line over the footer, at its right end.
@@ -958,7 +988,7 @@ fn draw_below(frame: &mut Frame<'_>, inner: Rect, below: u16, parts: Below<'_>, 
     if below == 0 {
         return;
     }
-    let (footer, label) = match parts.full {
+    let (footer, label, top) = match parts.full {
         Some(full) => {
             let lines = cells::whole(
                 full,
@@ -967,11 +997,11 @@ fn draw_below(frame: &mut Frame<'_>, inner: Rect, below: u16, parts: Below<'_>, 
                 (theme.dialog, theme.truncated_dialog),
                 theme.glyphs.marks,
             );
-            (lines, None)
+            (lines, None, FooterTop::Line)
         }
-        None => (parts.footer, parts.label),
+        None => (parts.footer, parts.label, parts.top),
     };
-    draw_footer(frame, inner, (below, footer, parts.column), theme);
+    draw_footer(frame, inner, (below, footer, parts.column, top), theme);
     if let Some(label) = label {
         let top = inner.height.saturating_sub(below);
         draw_label(frame, inner, inner.y + top, label, cells::Align::Right);
@@ -981,7 +1011,7 @@ fn draw_below(frame: &mut Frame<'_>, inner: Rect, below: u16, parts: Below<'_>, 
 /// `label` on the line across `inner` on its row `y`, as a title on the frame: a blank cell on
 /// either side, against the end of the room inside that `align` says, where the text under it
 /// starts or ends.
-fn draw_label(
+pub(crate) fn draw_label(
     frame: &mut Frame<'_>,
     inner: Rect,
     y: u16,
@@ -1005,17 +1035,23 @@ fn draw_label(
 }
 
 /// The `footer`, in the last `below` lines of `inner` but the first, a line across it that joins
-/// the frame; down the cells of `column`, if any, a line that joins that line and the bottom of
-/// the frame.
+/// the frame, or in all of them if it is [`FooterTop::Bare`]; down the cells of `column`, if any,
+/// a line that joins that line and the bottom of the frame.
 fn draw_footer(
     frame: &mut Frame<'_>,
     inner: Rect,
-    (below, footer, column): (u16, Vec<Line<'static>>, Option<u16>),
+    (below, footer, column, over): (u16, Vec<Line<'static>>, Option<u16>, FooterTop),
     theme: &Theme,
 ) {
     let top = inner.height.saturating_sub(below);
-    draw_separator(frame, inner, inner.y + top, Colors::plain(theme), theme);
-    for (index, text) in (top + 1..inner.height).zip(footer) {
+    let first = match over {
+        FooterTop::Bare => top,
+        FooterTop::Line => {
+            draw_separator(frame, inner, inner.y + top, Colors::plain(theme), theme);
+            top + 1
+        }
+    };
+    for (index, text) in (first..inner.height).zip(footer) {
         frame.render_widget(text, Rect::new(inner.x, inner.y + index, inner.width, 1));
     }
     let Some(column) = column.filter(|column| *column < inner.width) else {

@@ -28,11 +28,11 @@ use super::edit::Registers;
 use super::keymap::{Action, Context, Mode, Resolved, Typed};
 use super::mouse::Pointer;
 use super::panel::child;
-use super::picker::{Body, MenuLine, Picker, Waiting};
+use super::picker::{Body, FooterTop, MenuLine, Picker, Waiting};
 use super::search::{Case, Input, Kind, Way};
 use super::spinner::{Spin, Wait};
 use super::theme::Theme;
-use super::window::{Colors, status_skeleton};
+use super::window::Colors;
 use crate::i18n::fl;
 
 /// Cells of text kept before the first match of a line that is too long to show whole.
@@ -211,7 +211,7 @@ pub(crate) struct FindWindow {
     decor: Decor,
     /// Stops the search, which the dialog does when it goes or a new one starts.
     cancel: CancellationToken,
-    /// For the end of the search, while a skeleton stands for how many it found.
+    /// The wait for the end of the search, which turns the dots in front of the title.
     wait: Wait,
 }
 
@@ -717,28 +717,25 @@ impl FindWindow {
         self.event(event, &before)
     }
 
-    /// The lines under the rows: how many it found; that it stopped at the limit; and what
-    /// went wrong. While it searches, a line for the skeleton that stands for them.
-    fn status(&self) -> Vec<String> {
-        let summary = match &self.state {
-            // The skeleton stands in its place.
-            State::Searching => return vec![String::new()],
-            State::Over(summary) => summary,
-            State::Failed(_) => return vec![self.count()],
+    /// The lines at the bottom of the rows once it ends: that it stopped at the limit, and what
+    /// went wrong.
+    fn notes(&self) -> Vec<String> {
+        let State::Over(summary) = &self.state else {
+            return Vec::new();
         };
-        let mut status = vec![self.count()];
+        let mut notes = Vec::new();
         if summary.limit {
-            status.push(fl!("find-limit", count = self.max_results));
+            notes.push(fl!("find-limit", count = self.max_results));
         }
         if summary.errors > 0 && !self.rows.is_empty() {
             let last = summary.last_error.clone().unwrap_or_default();
-            status.push(fl!(
+            notes.push(fl!(
                 "find-errors",
                 count = summary.errors,
                 last = cells::sanitize(last.as_bytes())
             ));
         }
-        status
+        notes
     }
 
     /// What shows in place of the rows: that nothing was found, or why.
@@ -758,16 +755,21 @@ impl FindWindow {
         }
     }
 
-    /// How many it found: lines in files, files, or files and directories by name.
-    fn count(&self) -> String {
+    /// How many the rows show, as they come: lines in files, files, or files and directories by
+    /// name; `None` without rows, or while why it cannot search shows in their place.
+    fn count(&self) -> Option<String> {
+        if matches!(self.state, State::Failed(_)) {
+            return None;
+        }
+        let first = self.rows.first()?;
         let lines: usize = self.rows.iter().map(|row| row.lines.len()).sum();
-        if self.rows.first().is_some_and(|row| row.entry.is_some()) {
+        Some(if first.entry.is_some() {
             fl!("find-count-entries", count = self.rows.len())
         } else if lines == 0 {
             fl!("find-count-files", files = self.rows.len())
         } else {
             fl!("find-count", lines = lines, files = self.rows.len())
-        }
+        })
     }
 
     /// Where it searches, for the line over the rows `width` cells across: after the icon of a
@@ -786,9 +788,10 @@ impl FindWindow {
     }
 
     /// Draws the dialog centered over `area`, the panels, as tall as they are: the rows in its
-    /// picker, scrolled to the cursor, under the line that says where it searches, and under
-    /// them how many it found, a skeleton crossed by the shine of `spin` while it searches, and
-    /// what kept it from finding all.
+    /// picker, scrolled to the cursor, under the line that says where it searches, with a
+    /// skeleton crossed by the shine of `spin` until the first come; at their bottom what kept
+    /// it from finding all, in the colors of warnings; and how many they are on the line over
+    /// the buttons.
     pub(crate) fn render(&mut self, frame: &mut Frame<'_>, area: Rect, theme: &Theme, spin: &Spin) {
         let items = self.items();
         let colors = Colors::plain(theme);
@@ -797,28 +800,35 @@ impl FindWindow {
         let shine = wait.and_then(|wait| spin.shine(wait));
         let width = self.dialog.text_width(area);
         let cut = (Align::Left, cells::Cut::End);
-        let footer = (self.status().iter().enumerate())
-            .map(|(number, text)| {
-                let line = if number == 0 && wait.is_some() {
-                    let cells = u16::try_from(width).unwrap_or(u16::MAX);
-                    status_skeleton(cells, colors.body_styles().0, theme, shine)
-                } else {
-                    let styles = colors.body_styles();
-                    cells::fitted(text, width, cut, styles, theme.glyphs.marks)
-                };
-                line.style(colors.body_styles().0)
+        let (body_style, mark) = colors.body_styles();
+        let warning = body_style.patch(theme.dialog_warning_text).bold();
+        let footer = (self.notes().iter())
+            .map(|text| {
+                let line = cells::fitted(text, width, cut, (warning, mark), theme.glyphs.marks);
+                line.style(warning)
             })
             .collect();
+        let count = self.count().map(|count| {
+            // The blanks around a label on the frame.
+            let room = width.saturating_sub(2).min(cells::width(&count));
+            let styles = (colors.title, theme.truncated_dialog);
+            cells::fitted(&count, room, cut, styles, theme.glyphs.marks).style(colors.title)
+        });
         let waiting = wait.map(|wait| Waiting {
             dots: spin.wait_dots(wait),
             skeleton: self.rows.is_empty().then_some(1),
             shine,
+            // By name, or listing the files with no text, a row has nothing on the right.
+            right_bar: self.dialog.chosen(MODE) == TEXT_MODE
+                && !self.dialog.text_of(TEXT).is_empty(),
         });
         let lines: Vec<MenuLine> = (0..items.len()).map(MenuLine::Row).collect();
         let body = Body {
             lines: &lines,
             message: self.message(),
             footer,
+            footer_top: FooterTop::Bare,
+            buttons_label: count,
             header_label: Some(self.root_label(width, colors, theme)),
             fill: true,
             waiting,
@@ -1677,6 +1687,37 @@ mod tests {
         assert!(screen.contains("needle"), "{screen}");
     }
 
+    /// How many bars each row of the skeleton on `screen` has.
+    fn skeleton_bars(screen: &str) -> Vec<usize> {
+        (screen.lines().filter(|line| line.contains("---")))
+            .map(|line| {
+                line.split_whitespace()
+                    .filter(|word| word.starts_with('-'))
+                    .count()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_skeleton_has_a_bar_on_the_right_only_for_lines() {
+        let mut names = window_with(FindMode::Names, Decor::new(false));
+        names.restart(1, CancellationToken::new());
+        let screen = draw(&mut names, 60);
+        assert_eq!(skeleton_bars(&screen), [1], "by name: {screen}");
+        let mut window = window();
+        window.restart(1, CancellationToken::new());
+        let screen = draw(&mut window, 60);
+        assert_eq!(
+            skeleton_bars(&screen),
+            [1],
+            "the files, with no text: {screen}"
+        );
+        typed(&mut window, "handle");
+        window.restart(2, CancellationToken::new());
+        let screen = draw(&mut window, 60);
+        assert_eq!(skeleton_bars(&screen), [2], "lines: {screen}");
+    }
+
     #[test]
     fn says_why_it_found_nothing() {
         let mut window = window();
@@ -1690,17 +1731,7 @@ mod tests {
             screen.contains("─ / ~/src/noc ─"),
             "where it searches over the skeleton: {screen}"
         );
-        let bars: Vec<&str> = screen.lines().filter(|line| line.contains("---")).collect();
-        assert_eq!(
-            bars.len(),
-            2,
-            "skeletons of the rows and the status: {screen}"
-        );
-        assert!(bars[0].contains("-  "), "a row of two bars: {screen}");
-        assert!(
-            bars[1].trim_end_matches(['║', ' ', '"']).ends_with('-'),
-            "{screen}"
-        );
+        assert_eq!(skeleton_bars(&screen).len(), 1, "a skeleton row: {screen}");
         assert!(!screen.contains("0 lines"), "{screen}");
         window.finished(
             1,
@@ -1716,6 +1747,46 @@ mod tests {
         assert!(draw(&mut window, 60).contains("Cannot search here: rg: command not found"));
         window.restart(3, CancellationToken::new());
         window.finished(3, Ok(FindSummary::default()));
-        assert!(draw(&mut window, 60).contains("Nothing found"));
+        let screen = draw(&mut window, 60);
+        assert!(screen.contains("Nothing found"), "{screen}");
+        assert!(
+            !screen.contains("0 files"),
+            "no count without rows: {screen}"
+        );
+    }
+
+    #[test]
+    fn counts_the_rows_over_the_buttons_as_they_come() {
+        let mut window = window();
+        typed(&mut window, "handle");
+        window.restart(1, CancellationToken::new());
+        window.found(1, vec![file("a.rs"), line(1, "handle", &[0..6])]);
+        let over_buttons = |screen: &str| {
+            let lines: Vec<&str> = screen.lines().collect();
+            let buttons = lines
+                .iter()
+                .position(|line| line.contains("Cancel ]"))
+                .unwrap();
+            lines[buttons - 1].to_owned()
+        };
+        let screen = draw(&mut window, 60);
+        assert!(
+            over_buttons(&screen).contains("╟─ 1 line in 1 file ─"),
+            "while it searches: {screen}"
+        );
+        window.found(1, vec![file("b.rs"), line(2, "handle", &[0..6])]);
+        window.finished(1, Ok(FindSummary::default()));
+        let screen = draw(&mut window, 60);
+        assert!(
+            over_buttons(&screen).contains("╟─ 2 lines in 2 files ─"),
+            "{screen}"
+        );
+        // A host lost after the first rows came: why shows in their place, with no count.
+        window.restart(2, CancellationToken::new());
+        window.found(2, vec![file("c.rs"), line(3, "handle", &[0..6])]);
+        window.finished(2, Err("connection lost".to_owned()));
+        let screen = draw(&mut window, 60);
+        assert!(screen.contains("Cannot search here"), "{screen}");
+        assert!(!over_buttons(&screen).contains("file"), "{screen}");
     }
 }

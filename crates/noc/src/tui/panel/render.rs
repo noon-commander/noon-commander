@@ -96,7 +96,7 @@ impl Panel {
                 height: rows,
                 ..self.list
             };
-            window::draw_skeleton(frame, skeleton, (theme, theme.panel), shine);
+            window::draw_skeleton(frame, skeleton, (theme, theme.panel), shine, true);
             self.render_separator(frame, area, separator, (0, 0), theme);
             let skeleton = window::status_skeleton(inner.width, theme.panel, theme, shine);
             frame.render_widget(skeleton, line(status.y));

@@ -129,8 +129,8 @@ impl Place {
             .chain(self.context.chain(self.mode).iter().copied())
     }
 
-    /// Whether `action` works here, for the hints: of the ways to match, only those the field
-    /// that searches has.
+    /// Whether `action` works here, for the hints: of the ways to match and the cases, only
+    /// those the field that searches has, and none it has alone.
     pub(crate) fn allows(self, action: Action) -> bool {
         self.search.is_none_or(|kind| kind.allows(action))
     }

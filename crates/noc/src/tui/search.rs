@@ -219,13 +219,13 @@ impl Kind {
     }
 
     /// Whether `action` does something in a field of this kind: going to a way or a case it
-    /// has, or to the next if it has more than one; every other action does.
+    /// has, or to the next, if it has more than one; every other action does.
     pub(crate) fn allows(self, action: Action) -> bool {
         match Switch::of(action) {
             Some(Switch::NextWay) => self.ways.len() > 1,
-            Some(Switch::Way(way)) => self.ways.contains(&way),
+            Some(Switch::Way(way)) => self.ways.len() > 1 && self.ways.contains(&way),
             Some(Switch::NextCase) => self.cases.len() > 1,
-            Some(Switch::Case(case)) => self.cases.contains(&case),
+            Some(Switch::Case(case)) => self.cases.len() > 1 && self.cases.contains(&case),
             None => true,
         }
     }
@@ -913,12 +913,15 @@ mod tests {
             Action::CaseMode,
             Action::CaseSmart,
             Action::CaseIgnore,
+            Action::CaseMatch,
             Action::SearchMode,
+            Action::SearchGlob,
         ] {
             assert!(!Kind::FILES_FD.allows(action), "{action:?}");
         }
         assert!(Kind::FILES.allows(Action::CaseIgnore));
         assert!(!Kind::FILES.allows(Action::SearchMode), "one way");
+        assert!(!Kind::FILES.allows(Action::SearchGlob), "already in it");
     }
 
     #[test]
@@ -967,6 +970,7 @@ mod tests {
             ..Kind::MARK
         };
         assert!(!one.allows(Action::SearchMode), "no next way");
+        assert!(!one.allows(Action::SearchGlob), "no other way");
         for action in [
             Action::SearchMode,
             Action::CaseMode,

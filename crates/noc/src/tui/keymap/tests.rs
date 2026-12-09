@@ -1708,6 +1708,18 @@ fn hints_wait_for_the_next_key_which_runs_as_it_would_have() {
 }
 
 #[test]
+fn a_sequence_after_which_nothing_works_times_out_without_hints() {
+    let keymap = Keymap::default();
+    let mut state = KeyState::default();
+    let start = Instant::now();
+    let fd = searching((Mode::Insert, Context::FindInput), Kind::FILES_FD);
+    assert_eq!(keymap.feed(&mut state, fd, key("ctrl-s"), start), []);
+    assert_eq!(keymap.hints(fd, &[KeyCombination::from(key("ctrl-s"))]), []);
+    assert_eq!(keymap.hints_due(&state, Duration::from_millis(500)), None);
+    assert_eq!(state.deadline(), Some(start + SEQUENCE_TIMEOUT));
+}
+
+#[test]
 fn esc_closes_the_hints_and_backspace_takes_back_a_key() {
     let keymap = Keymap::default();
     let mut state = KeyState::default();

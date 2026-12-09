@@ -119,6 +119,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The viewer no longer reads a file again from its start when scrolled back up to it, where the file was empty when it opened and grew since, as a log followed with `F`.
 - The search of a tree with ripgrep or fd no longer loses what it finds, without a word, in a tree with many files it cannot read: past 64 KiB of errors, ripgrep or fd here ended at its next one, and on a host the search could stop for good. The last error it tells of is no longer a line cut short.
 - ssh that writes to stderr without line ends, as a host's SFTP server may make it, no longer makes Noon Commander take more and more memory: of each line it keeps the first 1,024 bytes, as why a connection ended already showed, and the log now cuts such lines there too.
+- The key hints after Ctrl+s no longer show a way or a case that a field has alone, which changes nothing: `g` in the Files field of the search of a tree, which takes shell patterns only, and by name `m` too, where fd always tells case apart.
 
 ## [0.3.2] - 2026-11-16
 

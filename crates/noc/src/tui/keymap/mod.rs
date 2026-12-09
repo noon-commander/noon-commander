@@ -824,7 +824,8 @@ impl Keymap {
 
     /// When the hints of the pending sequence are due, `delay` after its last key, or of every
     /// key, after Ctrl+x; `None` if they show already, or for a sequence that does something
-    /// alone, which has none. Until then the sequence does not time out.
+    /// alone, or after which nothing works there, which has none. Until then the sequence does
+    /// not time out.
     pub(crate) fn hints_due(&self, state: &KeyState, delay: Duration) -> Option<Instant> {
         let place = state.place()?;
         let since = state.since?;
@@ -833,6 +834,7 @@ impl Keymap {
                 state.other.is_some()
             } else {
                 self.lookup(place, &state.keys) == Lookup::Prefix(None)
+                    && !self.hints(place, &state.keys).is_empty()
             };
         hinted.then_some(since + delay)
     }
@@ -1005,8 +1007,8 @@ impl Keymap {
     }
 
     /// The bindings of `place`'s chain that work there, most specific first: a key after
-    /// Ctrl+s for a way the field has not still does its nothing, rather than type, but no
-    /// hints show it.
+    /// Ctrl+s for a way or a case the field has not, or has alone, still does its nothing,
+    /// rather than type, but no hints show it.
     fn chain_bindings(&self, place: Place) -> impl Iterator<Item = &(Sequence, Action)> {
         self.chain_bound(place).map(|(_, binding)| binding)
     }

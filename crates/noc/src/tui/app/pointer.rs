@@ -22,7 +22,7 @@ use crate::tui::pulldown::PullDown;
 use crate::tui::tab_menu::TabMenu;
 use crate::tui::workspaces::WorkspacesWindow;
 
-use super::{App, Completes, Effect, Front, Scrolled, Side, Viewing, choices_for};
+use super::{App, Completes, Completing, Effect, Front, Scrolled, Side, Viewing, choices_for};
 
 impl App {
     /// Takes a press of the mouse at a cell, as the last render drew the screen. What is in
@@ -669,9 +669,11 @@ impl App {
     /// Gives a press of the mouse to the list of completions for `target`, if it shows and the
     /// press is on it: the wheel moves in it as Ctrl+p and Ctrl+n do, a click puts a match in,
     /// and a double click keeps it, as Ctrl+y; a click on a glyph of how it matches does what
-    /// the keys after Ctrl+s do. `None` for a press elsewhere.
+    /// the keys after Ctrl+s do. While its names are on their way, its rows take no press.
+    /// `None` for a press elsewhere.
     fn pointer_choices(&mut self, target: Completes, pointer: Pointer) -> Option<Vec<Effect>> {
         let wheel = self.wheel_keys(pointer.press);
+        let waits = self.completion.as_ref().is_some_and(Completing::waits);
         let choices = choices_for(&mut self.completion, target)?;
         if !choices.contains(pointer.at) {
             return None;
@@ -683,6 +685,9 @@ impl App {
             if pointer.press == Press::Click {
                 self.switch_completion(target, Resolved::Action(action));
             }
+            return Some(Vec::new());
+        }
+        if waits {
             return Some(Vec::new());
         }
         if let Some(event) = choices.pointer(pointer) {

@@ -76,7 +76,8 @@ impl App {
         }
     }
 
-    /// Whether the list of completions for `target` shows.
+    /// Whether the list of completions for `target` shows, or waits for its names: its keys are
+    /// the list's from the Tab on, before its skeleton shows.
     pub(super) fn lists(&self, target: Completes) -> bool {
         self.completion
             .as_ref()

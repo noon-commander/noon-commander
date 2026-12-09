@@ -27,13 +27,14 @@ use crate::tui::pulldown::{self};
 use crate::tui::reading::Reading;
 use crate::tui::spinner::{self, Spin, Wait};
 use crate::tui::tabs::{self, Bar, Tabs};
+use crate::tui::theme::Theme;
 use crate::tui::which_key;
 use crate::tui::window::{self, Colors};
 use crate::tui::zoom::{self, Grows, Stage};
 
 use super::{
-    App, Completes, Host, Job, Message, Purpose, SHOWCMD_WIDTH, Side, Sight, Spots, Whole,
-    fkey_label, waits_for,
+    App, Completes, Completing, Host, Job, Message, Purpose, SHOWCMD_WIDTH, Side, Sight, Spots,
+    Whole, fkey_label, waits_for,
 };
 
 impl App {
@@ -109,6 +110,13 @@ impl App {
     /// What waits on screen, each with a spinner.
     fn waits(&self) -> Vec<&Wait> {
         let dialog = self.dialog_in_front().and_then(|open| open.dialog.wait());
+        let completion = (self.completion.as_ref())
+            .filter(|completing| completing.waits())
+            .filter(|completing| match completing.target {
+                Completes::Field => self.dialog_in_front().is_some(),
+                Completes::CommandLine => self.typing_command(),
+            })
+            .map(|completing| &completing.wait);
         if let Some(viewing) = &self.viewing {
             return viewing
                 .viewer
@@ -117,6 +125,7 @@ impl App {
                 .into_iter()
                 .chain(viewing.reading.as_ref().and_then(Reading::wait))
                 .chain(dialog)
+                .chain(completion)
                 .collect();
         }
         let panels = [Side::Left, Side::Right].map(|side| {
@@ -131,6 +140,7 @@ impl App {
             .chain(self.find.as_ref().and_then(FindWindow::wait))
             .chain(self.in_front().and_then(|job| job.view.shining()))
             .chain(dialog)
+            .chain(completion)
             .collect()
     }
 
@@ -225,7 +235,7 @@ impl App {
             self.render_menus(frame, panels, (&hosts, &spin), &mut stage);
         }
         self.render_windows(frame, panels, &spin, &mut stage);
-        self.render_command_choices(frame, command_line, &prompt_text);
+        self.render_command_choices(frame, command_line, &prompt_text, &spin);
         if let Some(window) = &mut self.key_hints {
             stage.show(
                 frame,
@@ -417,18 +427,23 @@ impl App {
             );
             if let Some(completing) = &self.completion
                 && completing.target == Completes::Field
-                && let Some(choices) = &completing.choices
                 && let Some(field) = open.dialog.field_area()
             {
                 let colors = Colors::of(theme, open.dialog.tone());
-                choices.render(frame, (field, panels), completing.input, colors, theme);
+                render_choices(frame, completing, (field, panels), (colors, theme), spin);
             }
         }
     }
 
     /// The list of completions over the command line in `line`, after `prompt`, if it shows:
     /// its names start where the names completed start on the line.
-    fn render_command_choices(&mut self, frame: &mut Frame<'_>, line: Rect, prompt: &str) {
+    fn render_command_choices(
+        &mut self,
+        frame: &mut Frame<'_>,
+        line: Rect,
+        prompt: &str,
+        spin: &Spin,
+    ) {
         if !self.typing_command() {
             return;
         }
@@ -460,13 +475,8 @@ impl App {
         // Above the first row of the line.
         let screen = frame.area();
         let above = Rect::new(screen.x, screen.y, screen.width, field.bottom() - screen.y);
-        choices.render(
-            frame,
-            (field, above),
-            completing.input,
-            Colors::plain(&self.theme),
-            &self.theme,
-        );
+        let looks = (Colors::plain(&self.theme), &self.theme);
+        render_choices(frame, completing, (field, above), looks, spin);
     }
 
     /// Where the panels go in `area`, left side first, each with the line of its tabs if
@@ -742,6 +752,27 @@ impl App {
             frame.render_widget(line, *slot);
         }
         slots.to_vec()
+    }
+}
+
+/// The list of completions of `completing`, if it has one, from `field` within `area`: once the
+/// wait for its names shows, a skeleton in place of its rows (ADR 0150).
+fn render_choices(
+    frame: &mut Frame<'_>,
+    completing: &Completing,
+    place: (Rect, Rect),
+    (colors, theme): (Colors, &Theme),
+    spin: &Spin,
+) {
+    let Some(choices) = &completing.choices else {
+        return;
+    };
+    let input = completing.input;
+    if completing.waits() && spin.wait_dots(&completing.wait).is_some() {
+        let shine = spin.shine(&completing.wait);
+        choices.render_skeleton(frame, place, input, (colors, theme), shine);
+    } else {
+        choices.render(frame, place, input, colors, theme);
     }
 }
 

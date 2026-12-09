@@ -1,6 +1,6 @@
 # 0126. One pop-up list for combo boxes and completions
 
-- Status: Accepted
+- Status: Accepted; amended by [ADR 0150](0150-the-list-of-completions-waits-in-a-skeleton.md): the list of completions draws a skeleton in its frame while its names are on their way
 - Date: 2026-12-06
 
 ## Context

@@ -65,13 +65,13 @@ impl App {
     }
 
     /// Takes the completion for `target` away, as any key that is not the list's and starts
-    /// none does; with the text of `target` now, if its list shows, or is on its way after
-    /// Ctrl+d or an edit, for an edit to filter it.
+    /// none does; with the text of `target` now, if its list shows, or its names are on their
+    /// way, for an edit to filter it.
     pub(super) fn take_completion(&mut self, target: Completes) -> Option<(Completing, String)> {
-        let completing = self.completion.take().filter(|completing| {
-            completing.target == target
-                && (completing.choices.is_some() || completing.pick == Pick::None)
-        })?;
+        let completing = self
+            .completion
+            .take()
+            .filter(|completing| completing.target == target && completing.choices.is_some())?;
         let text = match target {
             Completes::Field => self.dialogs.front()?.dialog.text(),
             Completes::CommandLine => self.command_line.as_ref()?.text(),
@@ -80,12 +80,22 @@ impl App {
     }
 
     /// Gives a key to the list of completions for `target`, if it shows; whether the key was
-    /// the list's. Any other key goes on to the field.
+    /// the list's. Any other key goes on to the field. While its names are on their way, the
+    /// keys that move in it or keep a match do nothing.
     pub(super) fn choose(&mut self, target: Completes, input: Resolved) -> bool {
+        let waits = self.completion.as_ref().is_some_and(Completing::waits);
         let Some(choices) = choices_for(&mut self.completion, target) else {
             return false;
         };
         let event = match input {
+            Resolved::Action(
+                Action::Complete
+                | Action::Down
+                | Action::Up
+                | Action::PageDown
+                | Action::PageUp
+                | Action::AcceptCompletion,
+            ) if waits => return true,
             Resolved::Action(action) => choices.handle(action),
             Resolved::Insert(_) | Resolved::Hotkey(_) => ChoicesEvent::Passed,
         };
@@ -151,11 +161,12 @@ impl App {
             });
         };
         let before = format!("{lead}{word}");
-        self.completion = None;
+        // It stays until the names of the directory come.
+        let old = self.completion.take();
         self.put_before_cursor(target, &before);
         Some(match target {
-            Completes::Field => self.complete(Pick::Common, None),
-            Completes::CommandLine => self.complete_command(Pick::Common, None),
+            Completes::Field => self.complete(Pick::Common, old),
+            Completes::CommandLine => self.complete_command(Pick::Common, old),
         })
     }
 

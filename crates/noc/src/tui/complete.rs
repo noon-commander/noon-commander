@@ -24,6 +24,7 @@ use super::keymap::Action;
 use super::mouse::{Pointer, Press};
 use super::pop_up_list::PopUpList;
 use super::search::{self, GlyphSpots, Input, Way};
+use super::spinner::Shine;
 use super::theme::Theme;
 use super::window::Colors;
 
@@ -411,6 +412,20 @@ impl Choices {
         }
     }
 
+    /// A list whose names are still to come, of none yet: nothing shows until the skeleton of
+    /// its `rows` rows does.
+    pub(crate) fn to_come(rows: usize) -> Self {
+        Self {
+            rows: PopUpList::new(rows),
+            ..Self::new(Vec::new(), Quote::Plain, 0)
+        }
+    }
+
+    /// How many matches it has: none while its names are to come.
+    pub(crate) fn matches(&self) -> usize {
+        self.items.len()
+    }
+
     /// The text of the match in the field; `None` while none is chosen.
     pub(crate) fn current(&self) -> Option<String> {
         let item = self.items.get(self.chosen?)?;
@@ -547,11 +562,11 @@ impl Choices {
         colors: Colors,
         theme: &Theme,
     ) {
-        let around = Rect {
-            x: field.x.saturating_sub(1),
-            width: field.width.saturating_add(2),
-            ..field
-        };
+        // Its names still to come, before its skeleton shows.
+        if self.items.is_empty() {
+            return;
+        }
+        let around = around(field);
         let row = |row: usize, width: usize, style: Style| {
             let Some(item) = self.items.get(row) else {
                 return Vec::new();
@@ -586,6 +601,30 @@ impl Choices {
             (colors, theme),
             row,
         );
+        self.render_mark(frame, input, colors, theme);
+    }
+
+    /// Draws the list as [`render`](Self::render) places it, with the skeleton of its rows in
+    /// place of them, which `shine`, if any, crosses, while its names are on their way: as many
+    /// rows as it has, or as its names to come had the last time.
+    pub(crate) fn render_skeleton(
+        &self,
+        frame: &mut Frame<'_>,
+        (field, area): (Rect, Rect),
+        input: Input,
+        (colors, theme): (Colors, &Theme),
+        shine: Option<Shine<'_>>,
+    ) {
+        let around = around(field);
+        let looks = (colors, theme);
+        self.rows
+            .render_skeleton(frame, (around, area), around.width, looks, shine);
+        self.render_mark(frame, input, colors, theme);
+    }
+
+    /// Draws the glyphs of how `input` matches at the right end of the bottom line of the frame
+    /// last drawn, where they fit.
+    fn render_mark(&self, frame: &mut Frame<'_>, input: Input, colors: Colors, theme: &Theme) {
         self.glyphs.set(None);
         let outer = self.rows.frame();
         let mark = input.mark(false, colors.input_style(), theme);
@@ -596,6 +635,15 @@ impl Choices {
             frame.render_widget(Line::from(mark.spans()), at);
             self.glyphs.set(Some(mark.drawn_at(at.x, at.y)));
         }
+    }
+}
+
+/// The columns of `field` with the frame of the list on either side.
+fn around(field: Rect) -> Rect {
+    Rect {
+        x: field.x.saturating_sub(1),
+        width: field.width.saturating_add(2),
+        ..field
     }
 }
 

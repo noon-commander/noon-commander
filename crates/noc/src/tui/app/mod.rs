@@ -835,7 +835,8 @@ enum Pick {
     /// The only match, or the start that several share: Tab, Shift+Tab, and Left and Right in
     /// the list (ADR 0129).
     Common,
-    /// None, the list only showing them: Ctrl+d, or an edit while a list showed.
+    /// None, the list only showing them: Ctrl+d, or an edit while a list showed or its names
+    /// were on their way.
     None,
 }
 
@@ -877,12 +878,24 @@ struct Completing {
     /// The names listed, hosts too, once they came: an edit in the same directory filters
     /// them without listing it again.
     names: Option<Vec<Candidate>>,
+    /// The list that shows; while the names are on their way, the one that showed before, or
+    /// one of none yet, whose rows take no keys, as they may not be those to come.
     choices: Option<Choices>,
     /// How the list matches the part completed, which the keys after Ctrl+s in it switch.
     input: Input,
+    /// For the names, from the first key whose names have not come: a skeleton stands for the
+    /// rows once it shows (ADR 0150).
+    wait: Wait,
 }
 
-/// The list of completions of `completion` for `target`, if it shows.
+impl Completing {
+    /// Whether its names are on their way.
+    fn waits(&self) -> bool {
+        self.names.is_none()
+    }
+}
+
+/// The list of completions of `completion` for `target`, if it shows or waits for its names.
 fn choices_for(completion: &mut Option<Completing>, target: Completes) -> Option<&mut Choices> {
     completion
         .as_mut()
@@ -1091,6 +1104,8 @@ struct Sizes {
     menu: Option<u16>,
     /// Of the zoxide window.
     jump: Option<u16>,
+    /// Of the list of completions, as its names came.
+    completion: Option<usize>,
 }
 
 /// What the viewer shows.

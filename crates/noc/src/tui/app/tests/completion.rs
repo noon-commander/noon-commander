@@ -96,15 +96,28 @@ fn tab_completes_go_to_dir_from_the_directory_typed() {
     keys(&mut app, &["down"]);
     let (_, dir, ..) = names_request(&app.handle(Resolved::Insert('z')));
     assert_eq!(dir, local("/srv/left/x"));
-    assert_eq!(app.context(), Context::PathInput, "until the names come");
+    assert_eq!(app.context(), Context::Completion, "waiting for the names");
     assert_eq!(field(&app), "left/x/z|");
+    // The list stays meanwhile, then a skeleton of its size stands for its rows.
+    let now = Instant::now();
+    assert!(screen_at(&mut app, 20, now).contains("y/"));
+    let veiled = screen_at(&mut app, 20, now + spinner::DELAY);
+    assert!(!veiled.contains("y/"), "{veiled}");
+    assert_eq!(skeleton_rows(&veiled), 2, "{veiled}");
+    keys(&mut app, &["ctrl-e"]);
 
-    // A reply to text that changed since is dropped.
+    // An edit while the names are on their way filters them once they come, as in the list.
     let (generation, ..) = names_request(&app.handle(action(Action::Complete)));
-    app.handle(action(Action::Backspace));
+    assert!(
+        app.handle(action(Action::Backspace)).is_empty(),
+        "the same directory"
+    );
     app.names(generation, Ok(names_of(&[("xyz", true)])), &[]);
-    assert_eq!(field(&app), "left/x/|");
-    // So is one that nothing matches: names that start with a dot, where the panels hide them.
+    assert_eq!(field(&app), "left/x/|", "none put in, as after an edit");
+    assert_eq!(app.context(), Context::Completion);
+    keys(&mut app, &["ctrl-e"]);
+    // A reply that nothing matches is dropped: names that start with a dot, where the panels
+    // hide them.
     app.config.ui.show_hidden = false;
     let (generation, ..) = names_request(&app.handle(action(Action::Complete)));
     app.names(generation, Ok(names_of(&[(".git", true)])), &[]);
@@ -138,6 +151,15 @@ fn left_and_right_in_the_list_complete_as_tab_in_the_directory_above_and_the_one
         (field(&app), dir),
         ("left/project-b/|".to_owned(), local("/srv/left/project-b"))
     );
+    // The list stays until the names come, its rows taking no keys, then a skeleton of its
+    // size stands for them.
+    let now = Instant::now();
+    let young = screen_at(&mut app, 20, now);
+    assert!(young.contains("report-2/"), "{young}");
+    keys(&mut app, &["down", "ctrl-y"]);
+    assert_eq!(field(&app), "left/project-b/|");
+    let veiled = screen_at(&mut app, 20, now + spinner::DELAY);
+    assert_eq!(skeleton_rows(&veiled), 2, "{veiled}");
     app.names(generation, Ok(two), &[]);
     assert_eq!(field(&app), "left/project-b/|");
     keys(&mut app, &["down", "down", "ctrl-e"]);
@@ -291,7 +313,7 @@ fn ctrl_d_lists_the_matches_and_typing_filters_them() {
 }
 
 #[test]
-fn ctrl_d_in_the_list_lists_what_was_typed_again_and_the_list_stays_meanwhile() {
+fn ctrl_d_in_the_list_lists_what_was_typed_again_and_its_rows_take_nothing_meanwhile() {
     let mut app = loaded();
     app.handle(action(Action::GoToDir));
     type_text(&mut app, "left/p");
@@ -304,38 +326,132 @@ fn ctrl_d_in_the_list_lists_what_was_typed_again_and_the_list_stays_meanwhile() 
     keys(&mut app, &["tab"]);
     assert_eq!(field(&app), "left/pear/|");
     // Ctrl+d puts back what was typed and lists its directory again, not the one chosen; the
-    // list stays until the names come, so that it does not blink.
-    let (generation, dir, ..) = names_request(&keys(&mut app, &["ctrl-d"]));
+    // list stays until the names come, so that it does not blink, and once the wait shows, a
+    // skeleton of its rows stands for them.
+    let (_, dir, ..) = names_request(&keys(&mut app, &["ctrl-d"]));
     assert_eq!(dir, local("/srv/left"));
     assert_eq!(field(&app), "left/p|");
     assert_eq!(app.context(), Context::Completion);
-    assert!(screen_of(&mut app, 20).contains("plum/"));
+    // Its rows take no keys and no clicks meanwhile, as they may not be those to come.
+    let (x, y) = find(&mut app, "plum/");
+    press(&mut app, Press::DoubleClick, x, y);
+    keys(&mut app, &["down", "tab", "pagedown", "ctrl-y"]);
+    assert_eq!(field(&app), "left/p|");
+    assert_eq!(app.context(), Context::Completion);
+    let veiled = screen_at(&mut app, 20, Instant::now() + spinner::DELAY);
+    assert!(!veiled.contains("plum/"), "{veiled}");
+    assert_eq!(skeleton_rows(&veiled), 2, "as many as it had: {veiled}");
+    // Ctrl+d again lists them again, the wait going on, so that the rows do not come back.
+    let shows = |app: &App| app.completion.as_ref().and_then(|now| now.wait.shows());
+    let before = shows(&app);
+    let (generation, ..) = names_request(&keys(&mut app, &["ctrl-d"]));
+    assert!(before.is_some());
+    assert_eq!(shows(&app), before);
     let three = names_of(&[("plum", true), ("pear", true), ("peach", true)]);
     app.names(generation, Ok(three), &[]);
     assert!(screen_of(&mut app, 20).contains("peach/"));
     assert_eq!(field(&app), "left/p|", "none put in");
-    // Moved in it meanwhile, it stays, and its next edit filters the names that came.
-    let (generation, ..) = names_request(&keys(&mut app, &["ctrl-d"]));
     keys(&mut app, &["down"]);
-    assert_eq!(field(&app), "left/peach/|");
-    let four = names_of(&[
-        ("plum", true),
-        ("pear", true),
-        ("peach", true),
-        ("pea", true),
-    ]);
-    app.names(generation, Ok(four), &[]);
-    assert_eq!(field(&app), "left/peach/|");
-    assert_eq!(app.context(), Context::Completion);
-    assert!(keys(&mut app, &["backspace", "backspace", "backspace"]).is_empty());
-    assert_eq!(field(&app), "left/pea|");
-    let text = screen_of(&mut app, 20);
-    assert!(text.contains("pea/") && !text.contains("plum/"), "{text}");
+    assert_eq!(field(&app), "left/peach/|", "the rows that came take them");
     // Nothing matching now closes it.
     let (generation, ..) = names_request(&keys(&mut app, &["ctrl-d"]));
-    app.names(generation, Ok(names_of(&[("apple", true)])), &[]);
+    app.names(generation, Ok(names_of(&[("kiwi", true)])), &[]);
     assert!(app.completion.is_none());
-    assert_eq!(field(&app), "left/pea|");
+    assert_eq!(field(&app), "left/p|");
+}
+
+#[test]
+fn while_the_names_come_a_skeleton_as_long_as_the_last_list_stands_for_it() {
+    let mut app = loaded();
+    app.handle(action(Action::GoToDir));
+    type_text(&mut app, "left/");
+    let (generation, ..) = names_request(&keys(&mut app, &["tab"]));
+    // The list is open from the Tab on, but shows only once the wait does: one row the first
+    // time.
+    assert_eq!(app.place(), (Mode::Insert, Context::Completion));
+    let start = Instant::now();
+    let young = screen_at(&mut app, 20, start);
+    assert_eq!(skeleton_rows(&young), 0, "{young}");
+    assert_eq!(app.spin_due(start), Some(start + spinner::DELAY));
+    let waiting = screen_at(&mut app, 20, start + spinner::DELAY);
+    assert_eq!(skeleton_rows(&waiting), 1, "{waiting}");
+    keys(&mut app, &["down", "tab", "ctrl-y"]);
+    assert_eq!(field(&app), "left/|", "no rows to take");
+    let three = names_of(&[("alpha", true), ("beta", true), ("bravo", true)]);
+    app.names(generation, Ok(three.clone()), &[]);
+    assert!(screen_of(&mut app, 20).contains("alpha/"));
+
+    // Then as many as that list had; typing filters what comes, as in the list.
+    keys(&mut app, &["ctrl-e"]);
+    let (generation, ..) = names_request(&keys(&mut app, &["tab"]));
+    assert_eq!(skeleton_rows(&screen_of(&mut app, 20)), 3);
+    assert!(keys(&mut app, &["b"]).is_empty(), "the same directory");
+    app.names(generation, Ok(three.clone()), &[]);
+    assert_eq!(field(&app), "left/b|", "none put in, as after an edit");
+    let text = screen_of(&mut app, 20);
+    assert!(
+        text.contains("beta/") && text.contains("bravo/") && !text.contains("alpha/"),
+        "{text}"
+    );
+
+    // Esc, Ctrl+e, and Enter close it, the names coming too late.
+    keys(&mut app, &["ctrl-e"]);
+    for key in ["esc", "ctrl-e", "enter"] {
+        let (generation, ..) = names_request(&keys(&mut app, &["tab"]));
+        keys(&mut app, &[key]);
+        assert_eq!(app.place(), (Mode::Insert, Context::PathInput), "{key}");
+        app.names(generation, Ok(three.clone()), &[]);
+        assert!(app.completion.is_none(), "{key}");
+        assert_eq!(field(&app), "left/b|", "{key}");
+    }
+    assert_eq!(app.dialogs.len(), 1, "Enter closed the list alone");
+
+    // Over the command line too, as many rows as the last list had as its names came.
+    app.handle(action(Action::Cancel));
+    app.handle(action(Action::Shell));
+    type_text(&mut app, "cat ");
+    let (generation, ..) = names_request(&keys(&mut app, &["tab"]));
+    assert_eq!(app.context(), Context::CommandCompletion);
+    let text = screen_of(&mut app, 20);
+    assert_eq!(skeleton_rows(&text), 2, "{text}");
+    app.names(generation, Ok(three), &[]);
+    assert!(screen_of(&mut app, 20).contains("alpha/"));
+}
+
+#[test]
+fn the_skeleton_of_the_list_of_completions_stands_where_its_rows_will() {
+    let mut app = loaded();
+    app.handle(action(Action::GoToDir));
+    type_text(&mut app, "left/");
+    let (generation, ..) = names_request(&keys(&mut app, &["tab"]));
+    let three = names_of(&[("alpha", true), ("beta", true), ("bravo", true)]);
+    app.names(generation, Ok(three), &[]);
+    let names = screen_of_size(&mut app, (60, 14));
+    keys(&mut app, &["ctrl-d"]);
+    let field = screen_of_size(&mut app, (60, 14));
+    app.handle(action(Action::Cancel));
+    app.handle(action(Action::Shell));
+    type_text(&mut app, "cat ");
+    keys(&mut app, &["tab"]);
+    let line = screen_of_size(&mut app, (60, 14));
+    insta::assert_snapshot!(format!("{names}\n{field}\n{line}"));
+}
+
+/// The lines of the screen `text` with a skeleton in the list of completions.
+fn skeleton_rows(text: &str) -> usize {
+    text.lines().filter(|line| line.contains("│ ---")).count()
+}
+
+/// The screen `width` by `height`, once spinners that start now show.
+fn screen_of_size(app: &mut App, (width, height): (u16, u16)) -> String {
+    let now = Instant::now();
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    for at in [now, now + spinner::DELAY] {
+        terminal
+            .draw(|frame| app.render(frame, at, &TimeZone::UTC))
+            .unwrap();
+    }
+    terminal.backend().to_string()
 }
 
 #[test]
@@ -810,6 +926,9 @@ fn tab_on_the_command_line_completes_a_command_then_files_escaped_for_the_shell(
     type_text(&mut app, " /usr/b");
     let (_, dir, ..) = names_request(&keys(&mut app, &["tab"]));
     assert_eq!(dir, local("/usr"));
+    // Enter while the names are on their way closes the list, as in it; the next one runs.
+    app.handle(action(Action::Confirm));
+    assert!(app.take_run().is_none());
     app.handle(action(Action::Confirm));
     let run = app.take_run().expect("a command");
     assert_eq!(run.command, "mytool src\\ dir/a\\$b ~/ /usr/b");
@@ -831,7 +950,8 @@ fn tab_on_the_command_line_completes_a_command_then_files_escaped_for_the_shell(
         (&[PathBuf::from("/srv")][..], true)
     );
     // Ctrl+c closes the line, from the list too.
-    let (generation, ..) = names_request(&keys(&mut app, &["ctrl-u", "c", "a", "t", " ", "tab"]));
+    let typed = ["ctrl-e", "ctrl-u", "c", "a", "t", " ", "tab"];
+    let (generation, ..) = names_request(&keys(&mut app, &typed));
     app.names(generation, Ok(names_of(&[("a", false), ("b", false)])), &[]);
     assert_eq!(app.context(), Context::CommandCompletion);
     keys(&mut app, &["ctrl-c"]);

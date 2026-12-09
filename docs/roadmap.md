@@ -79,6 +79,7 @@
 - [x] Tab completion of paths in Go to directory, F5, F6, and F7, with a list of choices
 - [x] The list of completions filtered as it is typed, Enter and Esc staying in the field; Ctrl+d and Ctrl+Space list the matches ([ADR 0125](adr/0125-the-list-of-completions-filters-as-it-is-typed.md))
 - [x] The list of completions matches by the start of the names or as fzf does, with smart case, case ignored, or case, switched by Ctrl+s or a click on its glyphs ([ADR 0128](adr/0128-the-list-of-completions-matches-as-a-field-that-searches.md))
+- [x] The list of completions open from the Tab on, a skeleton standing for its rows while its names are on their way ([ADR 0150](adr/0150-the-list-of-completions-waits-in-a-skeleton.md))
 - [x] Tab and Shift+Tab put in the start the matches share and list them, none chosen, as vim's `wildmode=longest:full,full` ([ADR 0129](adr/0129-tab-puts-in-the-start-the-matches-share.md))
 - [x] Shift+F6 renames the entry under the cursor in its row, in Insert mode with the cursor before the last extension
 - [x] Shift+F5 (`y p`) copies the entry under the cursor, not the marked ones, in the dialog of F5 opening with its name, as mc does; a copy never goes over its source under a name in another case, where the file system ignores case

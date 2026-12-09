@@ -9,6 +9,8 @@ use crate::tui::cd;
 use crate::tui::complete::{self, Candidate, Choices, Kind, Offer, Outcome, Quote};
 use crate::tui::panel::{Destination, Panel};
 use crate::tui::search::Slot;
+use crate::tui::spinner::Wait;
+use crate::tui::window::SKELETON_ROWS;
 
 use super::{App, Completes, Completing, Effect, FieldCompletion, FieldHosts, Host, Pick, Purpose};
 
@@ -68,8 +70,8 @@ impl App {
 
     /// Completes the path before the cursor in the field of the dialog in front: lists the
     /// directory it is in, read as that dialog reads its text, and the hosts it may name. `pick`
-    /// says what goes in, if anything; after an edit, `old` is the completion whose list showed,
-    /// or was on its way.
+    /// says what goes in, if anything; after an edit, Left, or Right, `old` is the completion
+    /// whose list showed, or whose names were on their way.
     pub(super) fn complete(&mut self, pick: Pick, old: Option<Completing>) -> Vec<Effect> {
         let Some(open) = self.dialogs.front() else {
             return Vec::new();
@@ -139,6 +141,7 @@ impl App {
             names: None,
             choices: None,
             input: self.search_opens(Slot::Completion),
+            wait: Wait::default(),
         };
         let Some(generation) = self.begin(completing, old) else {
             return Vec::new();
@@ -152,29 +155,38 @@ impl App {
     }
 
     /// Starts `completing` under a new generation, which it returns for the listing of its
-    /// names; or, after an edit that leaves the directory as `old` had it, with the names of
-    /// `old`, which it filters at once or still waits for, with no listing. The list that shows
-    /// for the same directory, as Ctrl+d lists it again, stays until the names come, so that it
-    /// does not blink.
+    /// names; or, where `old`, the completion before an edit, Left, or Right, has the same
+    /// directory, with its names, which it filters at once, or its wait for them, with no
+    /// listing. The list before, `old`'s or the one in front as Ctrl+d lists it again, stays
+    /// until the names come, its rows taking no keys, so that it does not blink; with none, a
+    /// list of no rows stands for it, as long as the last one was. A wait that goes on keeps
+    /// its time, so that the rows do not show again between skeletons (ADR 0150).
     fn begin(&mut self, completing: Completing, old: Option<Completing>) -> Option<u64> {
-        if let Some(old) = old.filter(|old| old.keep == completing.keep) {
-            self.completion = Some(Completing {
-                generation: old.generation,
-                names: old.names,
-                ..completing
-            });
-            self.offer();
-            return None;
-        }
-        let shown = self
-            .completion
-            .take()
-            .filter(|now| now.target == completing.target && now.keep == completing.keep)
-            .and_then(|now| now.choices);
+        let old = match old {
+            Some(old) if old.keep == completing.keep => {
+                self.completion = Some(Completing {
+                    generation: old.generation,
+                    names: old.names,
+                    choices: old.choices,
+                    wait: old.wait,
+                    ..completing
+                });
+                self.offer();
+                return None;
+            }
+            old => old.or_else(|| self.completion.take()),
+        };
+        let (choices, wait) = match old.filter(|old| old.target == completing.target) {
+            Some(old) if old.waits() => (old.choices, old.wait),
+            Some(old) => (old.choices, Wait::default()),
+            None => (None, Wait::default()),
+        };
+        let rows = self.sizes.completion.unwrap_or(usize::from(SKELETON_ROWS));
         self.completions += 1;
         self.completion = Some(Completing {
             generation: self.completions,
-            choices: shown,
+            choices: Some(choices.unwrap_or_else(|| Choices::to_come(rows))),
+            wait,
             ..completing
         });
         Some(self.completions)
@@ -230,6 +242,7 @@ impl App {
             names: None,
             choices: None,
             input: self.search_opens(Slot::Completion),
+            wait: Wait::default(),
         };
         let Some(generation) = self.begin(completing, old) else {
             return Vec::new();
@@ -262,7 +275,7 @@ impl App {
     }
 
     /// Takes the result of an [`Effect::ListNames`] or [`Effect::ListCommands`], and offers
-    /// the names that match.
+    /// the names that match, unless the text before the cursor changed meanwhile.
     pub(crate) fn names(
         &mut self,
         generation: u64,
@@ -275,10 +288,7 @@ impl App {
         if completing.generation != generation || completing.names.is_some() {
             return;
         }
-        // A list that stayed while it was listed again keeps what was chosen in it meanwhile,
-        // and its next edit filters these names.
-        let moved = self.before_cursor(completing.target) != Some(completing.before.as_str());
-        if moved && completing.choices.is_none() {
+        if self.before_cursor(completing.target) != Some(completing.before.as_str()) {
             self.completion = None;
             return;
         }
@@ -303,8 +313,9 @@ impl App {
         if let Some(completing) = &mut self.completion {
             completing.names = Some(candidates);
         }
-        if !moved {
-            self.offer();
+        self.offer();
+        if let Some(choices) = (self.completion.as_ref()).and_then(|now| now.choices.as_ref()) {
+            self.sizes.completion = Some(choices.matches());
         }
     }
 
@@ -328,7 +339,10 @@ impl App {
                 completing.choices = None;
                 None
             }
-            Outcome::One(candidate) if pick == Pick::Common => Some(candidate.typed(quote)),
+            Outcome::One(candidate) if pick == Pick::Common => {
+                completing.choices = None;
+                Some(candidate.typed(quote))
+            }
             Outcome::One(candidate) => {
                 completing.choices = Some(Choices::new(vec![candidate], quote, 0));
                 None

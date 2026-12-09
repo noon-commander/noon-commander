@@ -1,6 +1,6 @@
 # 0127. Tab goes round a combo box, and Ctrl+d lists in place
 
-- Status: Accepted
+- Status: Accepted; amended by [ADR 0150](0150-the-list-of-completions-waits-in-a-skeleton.md): while the names come again, the rows of the list take no keys, and a skeleton of its size stands for them once the wait shows
 - Date: 2026-12-06
 - Amends: [ADR 0057](0057-combo-boxes.md), [ADR 0125](0125-the-list-of-completions-filters-as-it-is-typed.md)
 

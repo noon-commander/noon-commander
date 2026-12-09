@@ -239,6 +239,10 @@ fn the_dialog_of_saving_takes_a_path_from_its_directory_and_completes_it_there()
     let (_, dir, host, hosts) = names_request(&app.handle(action(Action::Complete)));
     assert_eq!((dir, host, hosts), (local("/data/sub"), false, false));
     type_text(&mut app, "n");
+    assert!(
+        app.handle(action(Action::Confirm)).is_empty(),
+        "the list of the names to come closed"
+    );
     let (location, ..) = written(app.handle(action(Action::Confirm)));
     assert_eq!(location, local("/data/sub/n"));
     for (typed, location) in [("~/n", "/home/me/n"), ("/tmp/n", "/tmp/n")] {

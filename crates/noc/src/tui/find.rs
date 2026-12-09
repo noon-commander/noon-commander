@@ -437,7 +437,12 @@ impl FindWindow {
         }
         self.state = match result {
             Ok(summary) => State::Over(summary),
-            Err(reason) => State::Failed(reason),
+            Err(reason) => {
+                // Why shows in their place: no key may reach rows it hides.
+                self.rows.clear();
+                self.current = None;
+                State::Failed(reason)
+            }
         };
         self.put_cursor();
     }
@@ -781,14 +786,10 @@ impl FindWindow {
     }
 
     /// How many the rows show, as they come: lines in files, files, or files and directories by
-    /// name; zero, in the words of the fields, without rows, while a skeleton is `veiled` over
-    /// them, or while why it cannot search shows in their place.
+    /// name; zero, in the words of the fields, without rows or while a skeleton is `veiled` over
+    /// them.
     fn count(&self, veiled: bool) -> String {
-        let rows: &[FileRow] = if veiled || matches!(self.state, State::Failed(_)) {
-            &[]
-        } else {
-            &self.rows
-        };
+        let rows: &[FileRow] = if veiled { &[] } else { &self.rows };
         let lines: usize = rows.iter().map(|row| row.lines.len()).sum();
         // Without rows, the fields say what it counts.
         let (names, files) = match rows.first() {
@@ -1829,7 +1830,7 @@ mod tests {
             over_buttons(&screen).contains("╟─ 2 lines in 2 files ─"),
             "{screen}"
         );
-        // A host lost after the first rows came: why shows in their place, and they count none.
+        // A host lost after the first rows came: why shows in their place, and they go.
         window.restart(2, CancellationToken::new(), Duration::ZERO);
         window.found(2, vec![file("c.rs"), line(3, "handle", &[0..6])]);
         window.finished(2, Err("connection lost".to_owned()));
@@ -1839,6 +1840,9 @@ mod tests {
             over_buttons(&screen).contains("╟─ 0 lines in 0 files ─"),
             "{screen}"
         );
+        assert_eq!(press(&mut window, Action::View), FindEvent::Pending);
+        to_rows(&mut window);
+        assert_eq!(press(&mut window, Action::Confirm), FindEvent::Pending);
     }
 
     #[test]

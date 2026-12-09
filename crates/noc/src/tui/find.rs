@@ -647,10 +647,11 @@ impl FindWindow {
         }
     }
 
-    /// Keeps the row that the cursor of the rows is on, if it moved from `before`.
-    fn take_cursor(&mut self, before: usize) {
+    /// Keeps the row that the cursor of the rows is on, if it moved from `before`, or wherever it
+    /// is without it.
+    fn take_cursor(&mut self, before: Option<usize>) {
         let index = self.rows_cursor();
-        if index == before {
+        if before == Some(index) {
             return;
         }
         let shown = self.shown_items();
@@ -661,9 +662,9 @@ impl FindWindow {
 
     /// After a key or a press: if the filter changed from `filter`, the rows it shows now, with
     /// the cursor on the first, as in the lists; else the row that the cursor of the rows is
-    /// on, if it moved from `before`. The picker matched them already, but with no texts if the
-    /// filter had none.
-    fn follow(&mut self, filter: Option<&(String, Input)>, before: usize) {
+    /// on, if it moved from `before`, or wherever it is without it. The picker matched them
+    /// already, but with no texts if the filter had none.
+    fn follow(&mut self, filter: Option<&(String, Input)>, before: Option<usize>) {
         let now = self.filter();
         if now.as_ref() == filter {
             self.take_cursor(before);
@@ -767,7 +768,7 @@ impl FindWindow {
             Resolved::Action(Action::Edit) => return self.press(Button::Edit),
             _ => self.dialog.handle_typed(typed, registers),
         };
-        self.follow(filter.as_ref(), cursor);
+        self.follow(filter.as_ref(), Some(cursor));
         self.event(event, &before)
     }
 
@@ -808,7 +809,7 @@ impl FindWindow {
         if let Some(picker) = self.dialog.picker_mut() {
             picker.scroll_to(top);
         }
-        self.take_cursor(cursor);
+        self.take_cursor(Some(cursor));
     }
 
     /// A step of the wheel, as `action` `count` times: it scrolls the rows.
@@ -817,15 +818,18 @@ impl FindWindow {
         if let Some(picker) = self.dialog.picker_mut() {
             picker.wheel(action, count);
         }
-        self.take_cursor(cursor);
+        self.take_cursor(Some(cursor));
     }
 
-    /// Takes a press of the mouse, as a dialog does: a double click on a row goes to its file.
+    /// Takes a press of the mouse, as a dialog does: a double click on a row goes to its file. A
+    /// click on a row chooses it, the one under the cursor too, whose cursor then stays on it as
+    /// more rows come before it.
     pub(crate) fn pointer(&mut self, pointer: Pointer) -> FindEvent {
         let before = self.settings();
+        let row = (self.dialog.picker()).is_some_and(|picker| picker.row_at(pointer.at));
         let (filter, cursor) = (self.filter(), self.rows_cursor());
         let event = self.dialog.pointer(pointer);
-        self.follow(filter.as_ref(), cursor);
+        self.follow(filter.as_ref(), (!row).then_some(cursor));
         self.event(event, &before)
     }
 
@@ -1763,6 +1767,27 @@ mod tests {
         let before = vec![file("A.md"), line(1, "nothing", &[0..7])];
         assert_eq!(twice(&mut window, "handle = 1", before), cargo());
         assert_eq!(shown(&window)[0], ("A.md".to_owned(), None));
+    }
+
+    #[test]
+    fn a_click_on_the_row_under_the_cursor_keeps_it_there_as_rows_come_before_it() {
+        let mut window = window();
+        window.restart(1, CancellationToken::new(), Duration::ZERO);
+        window.found(1, hits());
+        to_rows(&mut window);
+        // On the first row, where the cursor has stayed since the search started.
+        let at = text_at(&mut window, "Cargo.toml").unwrap();
+        let click = |press| Pointer { press, at };
+        assert_eq!(window.pointer(click(Press::Click)), FindEvent::Pending);
+        window.found(1, vec![file("A.md"), line(1, "nothing", &[0..7])]);
+        draw(&mut window, 80);
+        assert_eq!(
+            window.pointer(click(Press::DoubleClick)),
+            FindEvent::Go {
+                location: Location::Local("/src/noc".into()),
+                name: b"Cargo.toml".to_vec()
+            }
+        );
     }
 
     #[test]

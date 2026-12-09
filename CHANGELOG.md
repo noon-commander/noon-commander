@@ -85,6 +85,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- A click on the row under the cursor of the search of a tree (`f /`, `f f`), the first one as it opened too, keeps the cursor on that row while the search finds more before it, so that a double click goes to the row clicked on rather than to the one found first.
 - The help (F1) lists the keys that only the key hints (Ctrl+k) showed: those of the filter of the window of checksums while it takes text, F3, Tab, and Shift+Tab, which say there that they leave the filter; F3 and F4 in the fields of the search of a tree in Normal mode; and `j` and `k` on the command line in Visual mode.
 - With icons, the files that `f /` and `f f` find have the icon of their name, as in the panels; each had the icon of files.
 - The hint of `animations.spinners` in the Configuration dialog, and its comment in `noc config init`, say that it stops the shine over what is still to come too, not the dots alone.

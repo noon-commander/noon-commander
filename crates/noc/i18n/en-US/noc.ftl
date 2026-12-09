@@ -342,6 +342,9 @@ find-count-entries = { $files ->
         [one] { $dirs } dir
        *[other] { $dirs } dirs
     }
+# On the line over the buttons in place of the count, while a skeleton stands for the rows:
+# before the first come, or over those of the search before.
+find-searching = Searching…
 # Nothing matches.
 find-none = Nothing found.
 # It cannot search: no ripgrep, or a host that is not connected.

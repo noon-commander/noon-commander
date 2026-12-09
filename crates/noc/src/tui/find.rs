@@ -787,10 +787,9 @@ impl FindWindow {
     }
 
     /// How many the rows show, as they come: lines in files, files, or files and directories by
-    /// name; zero, in the words of the fields, without rows or while a skeleton is `veiled` over
-    /// them.
-    fn count(&self, veiled: bool) -> String {
-        let rows: &[FileRow] = if veiled { &[] } else { &self.rows };
+    /// name; zero, in the words of the fields, without rows.
+    fn count(&self) -> String {
+        let rows = &self.rows;
         let lines: usize = rows.iter().map(|row| row.lines.len()).sum();
         // Without rows, the fields say what it counts.
         let (names, files) = match rows.first() {
@@ -832,9 +831,9 @@ impl FindWindow {
     /// picker, scrolled to the cursor, under the line that says where it searches, with a
     /// skeleton crossed by the shine of `spin` until the first come, or in place of those of the
     /// last search once the wait for the next shows; at their bottom what kept it from finding
-    /// all, in callouts; and how many they are on the line over the buttons, after an icon, in
-    /// whose place the dots turn while it searches on. Its title stays still: what it waits for
-    /// answers its fields.
+    /// all, in callouts; and how many they are on the line over the buttons, or that it searches
+    /// while the skeleton stands for them, after an icon, in whose place the dots turn while it
+    /// searches on. Its title stays still: what it waits for answers its fields.
     pub(crate) fn render(&mut self, frame: &mut Frame<'_>, area: Rect, theme: &Theme, spin: &Spin) {
         let items = self.items();
         let colors = Colors::plain(theme);
@@ -846,7 +845,17 @@ impl FindWindow {
         let veiled = outdated && dots.is_some();
         let width = self.dialog.text_width(area);
         let cut = (Align::Left, cells::Cut::End);
-        let count = self.count(veiled);
+        let skeleton = if veiled {
+            // As many lines as the rows it stands for took.
+            Some(u16::try_from(items.len()).unwrap_or(u16::MAX).max(1))
+        } else {
+            (self.rows.is_empty() && self.state == State::Searching).then_some(1)
+        };
+        // Zero would say it found nothing before it knows.
+        let count = match skeleton {
+            Some(_) => fl!("find-searching"),
+            None => self.count(),
+        };
         // The blanks around a label on the frame, and the icon with a blank after it.
         let room = width.saturating_sub(4).min(cells::width(&count));
         let styles = (colors.title, theme.truncated_dialog);
@@ -858,12 +867,6 @@ impl FindWindow {
             None => Span::raw(theme.glyphs.found.to_string()),
         };
         count.spans.splice(0..0, [icon, Span::raw(" ")]);
-        let skeleton = if veiled {
-            // As many lines as the rows it stands for took.
-            Some(u16::try_from(items.len()).unwrap_or(u16::MAX).max(1))
-        } else {
-            (self.rows.is_empty() && self.state == State::Searching).then_some(1)
-        };
         let waiting = wait.map(|_| Waiting {
             skeleton,
             shine,
@@ -1748,7 +1751,6 @@ mod tests {
         names.restart(1, CancellationToken::new(), Duration::ZERO);
         let screen = draw(&mut names, 60);
         assert_eq!(skeleton_bars(&screen), [1], "by name: {screen}");
-        assert!(screen.contains("╟─ … 0 files and 0 dirs ─"), "{screen}");
         let mut window = window();
         window.restart(1, CancellationToken::new(), Duration::ZERO);
         let screen = draw(&mut window, 60);
@@ -1761,7 +1763,6 @@ mod tests {
         window.restart(2, CancellationToken::new(), Duration::ZERO);
         let screen = draw(&mut window, 60);
         assert_eq!(skeleton_bars(&screen), [2], "lines: {screen}");
-        assert!(screen.contains("╟─ … 0 lines in 0 files ─"), "{screen}");
     }
 
     #[test]
@@ -1778,7 +1779,7 @@ mod tests {
             "where it searches over the skeleton: {screen}"
         );
         assert_eq!(skeleton_bars(&screen).len(), 1, "a skeleton row: {screen}");
-        assert!(screen.contains("╟─ … 0 files ─"), "{screen}");
+        assert!(screen.contains("╟─ … Searching… ─"), "{screen}");
         window.finished(
             1,
             Ok(FindSummary {
@@ -1798,6 +1799,13 @@ mod tests {
         let screen = draw(&mut window, 60);
         assert!(screen.contains("Nothing found"), "{screen}");
         assert!(screen.contains("╟─ # 0 files ─"), "{screen}");
+        // Until the wait of the next search shows, the last answer stays whole.
+        window.restart(4, CancellationToken::new(), Duration::from_millis(150));
+        let screen = draw(&mut window, 60);
+        assert!(
+            screen.contains("Nothing found") && screen.contains("╟─ # 0 files ─"),
+            "{screen}"
+        );
     }
 
     #[test]
@@ -1842,12 +1850,16 @@ mod tests {
     }
 
     #[test]
-    fn under_the_skeleton_the_fields_say_what_it_counts() {
+    fn without_rows_the_fields_say_what_it_counts() {
         let mut window = window_with(FindMode::Names, Decor::new(false));
         window.restart(1, CancellationToken::new(), Duration::ZERO);
-        let found = vec![entry("src", true, &[]), entry("src/a.rs", false, &[])];
-        window.found(1, found);
         window.finished(1, Ok(FindSummary::default()));
+        let screen = draw(&mut window, 60);
+        assert!(screen.contains("╟─ # 0 files and 0 dirs ─"), "{screen}");
+        window.restart(2, CancellationToken::new(), Duration::ZERO);
+        let found = vec![entry("src", true, &[]), entry("src/a.rs", false, &[])];
+        window.found(2, found);
+        window.finished(2, Ok(FindSummary::default()));
         let screen = draw(&mut window, 60);
         assert!(screen.contains("╟─ # 1 file and 1 dir ─"), "{screen}");
         let hotkey = |window: &mut FindWindow, c| {
@@ -1855,10 +1867,16 @@ mod tests {
         };
         hotkey(&mut window, 'm');
         assert_eq!(hotkey(&mut window, 'x'), FindEvent::Search, "Text");
-        window.restart(2, CancellationToken::new(), Duration::ZERO);
+        window.restart(3, CancellationToken::new(), Duration::ZERO);
         let screen = draw(&mut window, 60);
         assert!(
-            screen.contains("╟─ … 0 files ─"),
+            screen.contains("╟─ … Searching… ─"),
+            "under the skeleton: {screen}"
+        );
+        window.finished(3, Ok(FindSummary::default()));
+        let screen = draw(&mut window, 60);
+        assert!(
+            screen.contains("╟─ # 0 files ─"),
             "the files, with no text: {screen}"
         );
     }
@@ -1908,8 +1926,8 @@ mod tests {
         assert!(!screen.contains("Cargo.toml"), "{screen}");
         assert_eq!(skeleton_bars(&screen).len(), 5, "a row each: {screen}");
         assert!(
-            screen.contains("╟─ … 0 lines in 0 files ─") && !screen.contains("limit"),
-            "what the next search found, no callout: {screen}"
+            screen.contains("╟─ … Searching… ─") && !screen.contains("limit"),
+            "no count or callout of the rows it veils: {screen}"
         );
         // A key more leaves them veiled: they are as old.
         typed(&mut window, "x");

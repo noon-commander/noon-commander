@@ -5,7 +5,7 @@
 //! while it is open the list has the keys, as a menu does, in a context of its own,
 //! `combo_box`: moving its cursor does not change the choice until Enter takes the row, and Esc
 //! keeps the choice it had. A box of marks checks any of its items rather than choosing one, as
-//! the check boxes of a menu do, and shows those checked (ADR 0162).
+//! the check boxes of a dialog do, and shows those checked (ADR 0162).
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -22,12 +22,10 @@ use super::label::Label;
 use super::mouse::{Pointer, Press};
 use super::pop_up_list::{PAD, PopUpList};
 use super::theme::Theme;
-use super::window::Colors;
+use super::window::{Colors, check_box};
 
 /// Cells of the box around the choice: `[`, and a blank, the arrow, and `]` after it.
 const BOX_CELLS: usize = 4;
-/// Cells of a row of the list before the choice: the mark of the one chosen and a blank.
-const ROW_CELLS: usize = 2;
 /// Cells of a row of the list between the column of the items and that of their details: a
 /// blank, the line between columns, and a blank.
 const DETAIL_GAP: usize = 3;
@@ -333,6 +331,12 @@ impl ComboBox {
             .unwrap_or(0)
     }
 
+    /// Cells of a row of the list before its item: the dot of the choice, or in a box of marks
+    /// a check box, `[✓]`, and a blank.
+    fn row_cells(&self) -> usize {
+        if self.marks.is_some() { 4 } else { 2 }
+    }
+
     /// Cells the box takes where it has room: as wide for every choice, the widest's.
     #[cfg(test)]
     pub(crate) fn width(&self) -> usize {
@@ -387,9 +391,9 @@ impl ComboBox {
     /// of the dialog's `colors`, which a dialog has not, with a scroll bar on its right when the
     /// rows do not all fit. The row under the cursor is as a box with the focus (see
     /// [`Colors::selected_style`]), the choice has the mark of a radio button, or in a box of
-    /// marks each item checked the check of a check box, in the color of titles but under the
-    /// cursor, and the letters stand apart. The details follow the items, past a line between
-    /// columns that meets the frame.
+    /// marks each item a check box, as a dialog's but in the colors of fields, its mark in the
+    /// color of titles but under the cursor, and the letters stand apart. The details follow the
+    /// items, past a line between columns that meets the frame.
     pub(crate) fn render_list(
         &self,
         frame: &mut Frame<'_>,
@@ -401,37 +405,39 @@ impl ComboBox {
             return;
         };
         let widest = self.widest();
+        let row_cells = self.row_cells();
         // The details widen no list, which is as wide as the box: they take the room it leaves.
-        let cells = widest + ROW_CELLS + 2 * usize::from(PAD) + 2;
+        let cells = widest + row_cells + 2 * usize::from(PAD) + 2;
         let width = u16::try_from(cells).unwrap_or(u16::MAX);
         let details = self.details.iter().any(|detail| !detail.is_empty());
         let cursor = list.cursor;
-        let (_, symbol) = colors.input_marks();
         let place = (anchor, area);
         // In a row, past the mark, the items' column and the line after it, where they fit.
         let column = |width: usize| {
-            let room = width.saturating_sub(ROW_CELLS);
+            let room = width.saturating_sub(row_cells);
             (details && room >= widest + DETAIL_GAP).then_some(room)
         };
         let row = |row: usize, width: usize, style| {
-            let (hotkey, symbol) = if row == cursor {
-                (colors.selected_hotkey_style(theme), style)
+            let (hotkey, marks) = if row == cursor {
+                (colors.selected_hotkey_style(theme), (style, style))
             } else {
-                (colors.input_hotkey_style(), symbol)
+                (colors.input_hotkey_style(), colors.input_marks())
             };
-            let mark = match &self.marks {
-                None if row == self.chosen => theme.glyphs.choice,
-                Some(_) if list.marks.get(row) == Some(&true) => theme.glyphs.check,
-                _ => ' ',
+            let mut spans = if self.marks.is_some() {
+                check_box(list.marks.get(row) == Some(&true), marks, theme)
+            } else {
+                let mark = if row == self.chosen {
+                    theme.glyphs.choice
+                } else {
+                    ' '
+                };
+                vec![Span::styled(mark.to_string(), marks.1)]
             };
-            let mut spans = vec![
-                Span::styled(mark.to_string(), symbol),
-                Span::styled(" ", style),
-            ];
+            spans.push(Span::styled(" ", style));
             let styles = (style, theme.truncated_cursor);
             let Some(room) = column(width) else {
                 if let Some(item) = self.items.get(row) {
-                    let room = width.saturating_sub(ROW_CELLS);
+                    let room = width.saturating_sub(row_cells);
                     spans.extend(item.fit(room, styles, hotkey, theme.glyphs.marks));
                 }
                 return spans;
@@ -453,7 +459,7 @@ impl ComboBox {
         let outer = list.rows.frame();
         let inner = usize::from(outer.width.saturating_sub(2 + 2 * PAD));
         if column(inner).is_some() {
-            let offset = u16::try_from(ROW_CELLS + widest + 1).unwrap_or(u16::MAX);
+            let offset = u16::try_from(row_cells + widest + 1).unwrap_or(u16::MAX);
             let x = outer.x + 1 + PAD + offset;
             let buffer = frame.buffer_mut();
             buffer[(x, outer.y)].set_char(glyphs::COLUMN_HEAD);
@@ -664,7 +670,7 @@ mod tests {
         combo.open();
         key(&mut combo, Action::Down);
         key(&mut combo, Action::Toggle);
-        let terminal = draw(&combo, (24, 7), Position::new(2, 0));
+        let terminal = draw(&combo, (26, 7), Position::new(2, 0));
         insta::assert_snapshot!(terminal.backend());
         let buffer = terminal.backend().buffer();
         let dim = |text: &str| {
@@ -672,10 +678,30 @@ mod tests {
             buffer[(at.x, at.y)].modifier.contains(Modifier::DIM)
         };
         assert!(!dim("Dot"), "as the item");
+        // A check box, as a dialog's, in the colors of fields.
+        let theme = Theme::mc_classic();
+        let terminal = draw_themed(&combo, (26, 7), Position::new(2, 0), &theme);
+        let buffer = terminal.backend().buffer();
+        let colors = |x: u16, y: u16| (Some(buffer[(x, y)].fg), Some(buffer[(x, y)].bg));
+        let (bracket, check) = Colors::plain(&theme).input_marks();
+        let at = super::super::mouse::find(buffer, &format!("[{}] --h", theme.glyphs.check));
+        assert_eq!(colors(at.x, at.y), (bracket.fg, bracket.bg));
+        assert_eq!(colors(at.x + 1, at.y), (check.fg, check.bg));
+        let want = Colors::plain(&theme).selected_style();
+        assert_eq!(
+            colors(at.x, at.y + 1),
+            (want.fg, want.bg),
+            "under the cursor, as its row"
+        );
+        assert!(
+            buffer[(at.x, at.y + 1)]
+                .modifier
+                .contains(want.add_modifier)
+        );
         // Without room for the details, the items alone, whole, and no line between columns.
-        let terminal = draw(&combo, (16, 7), Position::new(2, 0));
+        let terminal = draw(&combo, (18, 7), Position::new(2, 0));
         let screen = terminal.backend().to_string();
-        assert!(screen.contains("│ ✓ --follow │"), "{screen}");
+        assert!(screen.contains("│ [✓] --follow │"), "{screen}");
         assert!(!screen.contains(glyphs::COLUMN_HEAD) && !screen.contains("Dot"));
     }
 

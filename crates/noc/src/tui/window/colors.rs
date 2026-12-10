@@ -5,6 +5,21 @@ use ratatui::text::Span;
 
 use crate::tui::theme::Theme;
 
+/// A check box, `[✓]` while `on` and `[ ]` else, its brackets in the first of `styles` and its
+/// check in the second: as every check box, in a dialog and in the list of a combo box.
+pub(crate) fn check_box(
+    on: bool,
+    (bracket, check): (Style, Style),
+    theme: &Theme,
+) -> Vec<Span<'static>> {
+    let mark = if on { theme.glyphs.check } else { ' ' };
+    vec![
+        Span::styled("[", bracket),
+        Span::styled(mark.to_string(), check),
+        Span::styled("]", bracket),
+    ]
+}
+
 /// The colors of a window: a dialog, a list, or any other.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Colors {
@@ -109,17 +124,12 @@ impl Colors {
     /// A check box, `[✓]` while `on` and `[ ]` else, in the body's colors, its brackets faint
     /// and its check in the color of titles; or, `focused`, in the colors of the focus alone.
     pub(crate) fn check_box(self, on: bool, focused: bool, theme: &Theme) -> Vec<Span<'static>> {
-        let (bracket, symbol) = if focused {
+        let styles = if focused {
             (self.focused, self.focused)
         } else {
             (self.faint_style(), self.body.patch(self.symbol))
         };
-        let check = if on { theme.glyphs.check } else { ' ' };
-        vec![
-            Span::styled("[", bracket),
-            Span::styled(check.to_string(), symbol),
-            Span::styled("]", bracket),
-        ]
+        check_box(on, styles, theme)
     }
 
     /// The colors of a window in plain tone, as every list has them.

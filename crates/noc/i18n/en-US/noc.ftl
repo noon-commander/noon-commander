@@ -343,7 +343,7 @@ find-flag-hidden-detail = Hidden files and directories too
 find-flag-no-ignore-detail = What ignore files hide
 find-flag-follow-detail = Into directories behind symlinks
 find-flag-full-path-detail = Pattern matches the whole path
-find-flag-one-file-system-detail = Not into other mounted file systems
+find-flag-one-file-system-detail = Not into other file systems
 # On the line over the buttons, at its left end: how many lines matched, in how many files.
 find-count = { $lines ->
         [one] { $lines } line

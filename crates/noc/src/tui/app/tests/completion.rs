@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::fl;
 use crate::tui::search::Case;
 
 #[test]
@@ -685,7 +686,7 @@ fn ctrl_s_in_the_list_matches_what_was_typed_again_its_way_and_case_kept() {
 }
 
 #[test]
-fn on_the_command_line_fzf_matches_any_command_and_a_switch_to_none_closes_the_list() {
+fn on_the_command_line_fzf_matches_any_command_and_a_switch_to_none_says_so() {
     let mut app = loaded();
     app.set_command_dirs(vec![PathBuf::from("/usr/bin")]);
     app.handle(action(Action::Shell));
@@ -699,15 +700,66 @@ fn on_the_command_line_fzf_matches_any_command_and_a_switch_to_none_closes_the_l
         text.contains("mytool") && text.contains("mount") && !text.contains("zsh"),
         "{text}"
     );
+    // No command starts with it: the list stays, and says so, for the next switch.
     assert!(keys(&mut app, &["ctrl-s", "p"]).is_empty());
-    assert!(app.completion.is_none(), "no command starts with it");
     assert_eq!(line_text(&app), "mt|");
-    assert_eq!(app.context(), Context::CommandLine);
-    assert_eq!(
-        app.search_opens(Slot::Completion).way(),
-        Way::Plain,
-        "kept though the list closed"
+    assert_eq!(app.context(), Context::CommandCompletion);
+    let text = screen_of(&mut app, 20);
+    assert!(
+        text.contains(&fl!("picker-nothing")) && !text.contains("mount"),
+        "{text}"
     );
+    assert_eq!(app.search_opens(Slot::Completion).way(), Way::Plain);
+    keys(&mut app, &["ctrl-s", "f"]);
+    let text = screen_of(&mut app, 20);
+    assert!(text.contains("mytool") && text.contains("mount"), "{text}");
+}
+
+#[test]
+fn a_switch_that_nothing_matches_keeps_the_list_and_the_dialog_until_an_edit() {
+    let mut app = loaded();
+    app.handle(action(Action::GoToDir));
+    type_text(&mut app, "left/d");
+    let (generation, ..) = names_request(&keys(&mut app, &["ctrl-d"]));
+    let entries = names_of(&[("Documents", true), ("Desktop", true)]);
+    app.names(generation, Ok(entries.clone()), &[]);
+    assert!(screen_of(&mut app, 20).contains("Documents/"));
+    // Case ignored, then case, which nothing matches: the list stays and says so, and takes the
+    // next Ctrl+s Ctrl+c, which goes back to smart case rather than close the dialog.
+    keys(&mut app, &["ctrl-s", "ctrl-c", "ctrl-s", "ctrl-c"]);
+    assert_eq!(app.context(), Context::Completion);
+    let text = screen_of(&mut app, 20);
+    assert!(
+        text.contains(&fl!("picker-nothing")) && !text.contains("Documents/"),
+        "{text}"
+    );
+    // Its moves put back what was typed, which it is.
+    keys(&mut app, &["tab", "down", "up"]);
+    assert_eq!(field(&app), "left/d|");
+    assert_eq!(app.context(), Context::Completion);
+    keys(&mut app, &["ctrl-s", "ctrl-c"]);
+    assert!(!app.dialogs.is_empty());
+    assert_eq!(field(&app), "left/d|");
+    let opens = app.search_opens(Slot::Completion);
+    assert_eq!(opens.case(), Case::Smart);
+    assert!(screen_of(&mut app, 20).contains("Documents/"));
+    // Ctrl+y keeps what was typed, closing it.
+    keys(&mut app, &["ctrl-s", "m"]);
+    assert_eq!(app.context(), Context::Completion);
+    keys(&mut app, &["ctrl-y"]);
+    assert!(app.completion.is_none());
+    assert_eq!(field(&app), "left/d|");
+    // An edit that nothing matches closes it, as ever.
+    app.dialogs[0].dialog.set_text(0, "left/o");
+    let (generation, ..) = names_request(&keys(&mut app, &["ctrl-d"]));
+    app.names(generation, Ok(entries), &[]);
+    assert!(screen_of(&mut app, 20).contains("Documents/"), "as fzf");
+    keys(&mut app, &["ctrl-s", "p"]);
+    assert!(screen_of(&mut app, 20).contains(&fl!("picker-nothing")));
+    type_text(&mut app, "x");
+    assert!(app.completion.is_none());
+    assert_eq!(field(&app), "left/ox|");
+    assert_eq!(app.context(), Context::PathInput);
 }
 
 #[test]
@@ -732,6 +784,17 @@ fn a_switch_while_the_names_come_again_matches_them_once_they_come() {
     assert_eq!(app.context(), Context::Completion);
     let text = screen_of(&mut app, 20);
     assert!(text.contains("apple/") && text.contains("Aa ~"), "{text}");
+    // Where nothing matches the names that come, it says so, and the next wait is as long as
+    // the last list that had rows.
+    let (generation, ..) = names_request(&keys(&mut app, &["ctrl-d"]));
+    keys(&mut app, &["ctrl-s", "p"]);
+    app.names(generation, Ok(names_of(&[("kiwi", true)])), &[]);
+    assert_eq!(app.context(), Context::Completion);
+    assert!(screen_of(&mut app, 20).contains(&fl!("picker-nothing")));
+    keys(&mut app, &["esc"]);
+    names_request(&keys(&mut app, &["tab"]));
+    let veiled = screen_of(&mut app, 20);
+    assert_eq!(skeleton_rows(&veiled), 3, "{veiled}");
 }
 
 #[test]

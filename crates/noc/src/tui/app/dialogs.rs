@@ -104,8 +104,8 @@ impl App {
 
     /// The keys after Ctrl+s in the list of completions for `target`, if it shows: they switch
     /// how it matches, or its case, and it matches again what was typed, which goes back in the
-    /// field, with none chosen, as after Ctrl+d; nothing matching closes it. Whether the key was
-    /// one of them.
+    /// field, with none chosen, as after Ctrl+d; where nothing matches, it stays and says so, for
+    /// the next switch (ADR 0161). Whether the key was one of them.
     pub(super) fn switch_completion(&mut self, target: Completes, input: Resolved) -> bool {
         let Resolved::Action(action) = input else {
             return false;
@@ -122,8 +122,8 @@ impl App {
         };
         if completing.input.switch(switch) {
             completing.pick = Pick::None;
+            completing.switched = true;
             let before = completing.before.clone();
-            // Kept now: a list that nothing matches closes, and keeps it no more.
             self.searches.keep(Slot::Completion, completing.input);
             self.put_before_cursor(target, &before);
             self.offer();

@@ -17,7 +17,7 @@ use super::mouse::Drawn;
 use super::scroll::Window;
 use super::spinner::Shine;
 use super::theme::Theme;
-use super::window::{self, Colors, pop_up};
+use super::window::{self, Callout, Colors, pop_up};
 
 /// Rows the list shows at most.
 const MAX_ROWS: usize = 10;
@@ -173,12 +173,25 @@ impl PopUpList {
         let Some(inner) = self.draw_frame(frame, place, width, colors) else {
             return;
         };
-        let rows = Rect {
-            x: inner.x + PAD,
-            width: inner.width.saturating_sub(2 * PAD),
-            ..inner
+        let looks = (theme, colors.input_style());
+        window::draw_skeleton(frame, padded(inner), looks, shine, false);
+    }
+
+    /// Draws the list as [`render`](Self::render) places it, with a callout of `kind` that says
+    /// `text` in place of its rows, its bars in the blanks on either side (ADR 0148).
+    pub(crate) fn render_callout(
+        &self,
+        frame: &mut Frame<'_>,
+        place: (Rect, Rect),
+        width: u16,
+        (kind, text): (Callout, String),
+        (colors, theme): (Colors, &Theme),
+    ) {
+        let Some(inner) = self.draw_frame(frame, place, width, colors) else {
+            return;
         };
-        window::draw_skeleton(frame, rows, (theme, colors.input_style()), shine, false);
+        let styles = (colors.input_style(), colors.mark);
+        window::draw_callout(frame, padded(inner), kind, &[text], styles, theme);
     }
 
     /// Draws the frame of the list from `anchor` within `area`, as [`render`](Self::render) says,
@@ -210,5 +223,14 @@ impl PopUpList {
         let inner = block.inner(outer);
         frame.render_widget(block, outer);
         Some(inner)
+    }
+}
+
+/// The room of the rows inside the frame, without the blank on either side.
+fn padded(inner: Rect) -> Rect {
+    Rect {
+        x: inner.x + PAD,
+        width: inner.width.saturating_sub(2 * PAD),
+        ..inner
     }
 }

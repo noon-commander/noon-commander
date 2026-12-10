@@ -1,6 +1,6 @@
 # 0128. The list of completions matches as a field that searches
 
-- Status: Accepted
+- Status: Accepted; amended by [ADR 0161](0161-a-switch-that-nothing-matches-keeps-the-list-of-completions.md): a switch that nothing matches keeps the list, which says so
 - Date: 2026-12-07
 - Amends: [ADR 0046](0046-case-and-the-keys-of-search-fields.md), [ADR 0047](0047-search-fields-remember-their-way-and-case.md), [ADR 0125](0125-the-list-of-completions-filters-as-it-is-typed.md)
 

@@ -883,6 +883,9 @@ struct Completing {
     choices: Option<Choices>,
     /// How the list matches the part completed, which the keys after Ctrl+s in it switch.
     input: Input,
+    /// The keys after Ctrl+s switched how it matches: where nothing matches then, the list stays
+    /// and says so, for the next switch, until an edit (ADR 0161).
+    switched: bool,
     /// For the names, from the first key whose names have not come: a skeleton stands for the
     /// rows once it shows (ADR 0150).
     wait: Wait,

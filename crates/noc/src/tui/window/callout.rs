@@ -47,6 +47,11 @@ pub(crate) fn callout_width(width: usize) -> usize {
     width.saturating_sub(LEAD)
 }
 
+/// The cells across the room inside a window that a callout needs to show `text` whole.
+pub(crate) fn callout_cells(text: &str) -> usize {
+    LEAD + cells::width(text)
+}
+
 /// The lines of a callout of `kind` in `width` cells of the room inside a window, one for each of
 /// `lines`, which are cut at their end where too long: its icon in front of the first, in the
 /// color of its kind, and blanks in front of the others, which line up under it. The text in

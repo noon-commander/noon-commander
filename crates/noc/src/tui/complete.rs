@@ -26,7 +26,8 @@ use super::pop_up_list::PopUpList;
 use super::search::{self, GlyphSpots, Input, Way};
 use super::spinner::Shine;
 use super::theme::Theme;
-use super::window::Colors;
+use super::window::{Callout, Colors, callout_cells};
+use crate::i18n::fl;
 
 /// What sh reads as more than a character of a name, which a backslash goes before.
 const SHELL_SPECIAL: &str = " \t\\'\"$`&;|<>()*?[]#!{}";
@@ -382,6 +383,8 @@ pub(crate) struct Choices {
     rows: PopUpList,
     /// Where the last render drew the glyphs of how it matches, for the mouse.
     glyphs: Cell<Option<GlyphSpots>>,
+    /// Nothing matches since a switch of how it matches, and it says so in place of its rows.
+    nothing: bool,
 }
 
 /// What a key or a press did to the list.
@@ -409,6 +412,7 @@ impl Choices {
             chosen: None,
             first,
             glyphs: Cell::default(),
+            nothing: false,
         }
     }
 
@@ -421,7 +425,17 @@ impl Choices {
         }
     }
 
-    /// How many matches it has: none while its names are to come.
+    /// The list that nothing matches after a switch of how it matches: it stays, and says so in
+    /// place of its rows, so that the keys after Ctrl+s still reach it (ADR 0161).
+    pub(crate) fn nothing() -> Self {
+        Self {
+            rows: PopUpList::new(1),
+            nothing: true,
+            ..Self::new(Vec::new(), Quote::Plain, 0)
+        }
+    }
+
+    /// How many matches it has: none while its names are to come, or where nothing matches.
     pub(crate) fn matches(&self) -> usize {
         self.items.len()
     }
@@ -533,13 +547,19 @@ impl Choices {
         Some(self.show(close))
     }
 
-    /// The widest row, in cells, its icon too, and at least [`MIN_WIDTH`].
+    /// The widest row, in cells, its icon too, or what it says where nothing matches, and at
+    /// least [`MIN_WIDTH`].
     pub(crate) fn width(&self) -> u16 {
+        let least = if self.nothing {
+            callout_cells(&fl!("picker-nothing")).max(MIN_WIDTH)
+        } else {
+            MIN_WIDTH
+        };
         let widest = self
             .items
             .iter()
             .map(|item| icon_cells(item) + row_text(item).1)
-            .fold(MIN_WIDTH, usize::max);
+            .fold(least, usize::max);
         u16::try_from(widest).unwrap_or(u16::MAX)
     }
 
@@ -562,11 +582,19 @@ impl Choices {
         colors: Colors,
         theme: &Theme,
     ) {
+        let around = around(field);
+        if self.nothing {
+            let says = (Callout::Info, fl!("picker-nothing"));
+            let looks = (colors, theme);
+            self.rows
+                .render_callout(frame, (around, area), around.width, says, looks);
+            self.render_mark(frame, input, colors, theme);
+            return;
+        }
         // Its names still to come, before its skeleton shows.
         if self.items.is_empty() {
             return;
         }
-        let around = around(field);
         let row = |row: usize, width: usize, style: Style| {
             let Some(item) = self.items.get(row) else {
                 return Vec::new();
@@ -1262,6 +1290,33 @@ mod tests {
         let narrow = draw_matching(&choices, Rect::new(2, 1, 4, 1), &theme, input(Way::Plain));
         assert!(!narrow.backend().to_string().contains("Aa"));
         assert_eq!(choices.glyph_at(case), None);
+    }
+
+    #[test]
+    fn a_list_that_nothing_matches_says_so_in_a_callout_over_its_glyphs() {
+        let choices = Choices::nothing();
+        let nothing = fl!("picker-nothing");
+        let width = usize::from(choices.width());
+        assert_eq!(width, callout_cells(&nothing), "the text whole");
+        let theme = Theme::terminal();
+        let pad = crate::tui::pop_up_list::PAD;
+        let field = Rect::new(2, 1, choices.width() + 2 * pad, 1);
+        let mut terminal = Terminal::new(TestBackend::new(30, 6)).unwrap();
+        let colors = Colors::plain(&theme);
+        let input = input(Way::Fzf);
+        terminal
+            .draw(|frame| choices.render(frame, (field, frame.area()), input, colors, &theme))
+            .unwrap();
+        let text = terminal.backend().to_string();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(
+            lines[3].contains('▌') && lines[3].contains(&format!(" {nothing}▐│")),
+            "{text}"
+        );
+        assert!(lines[4].contains("Aa ~ ┘"), "{text}");
+        let case = crate::tui::mouse::find(terminal.backend().buffer(), "Aa");
+        assert_eq!(choices.glyph_at(case), Some(Action::CaseMode));
+        assert_eq!(choices.matches(), 0);
     }
 
     #[test]

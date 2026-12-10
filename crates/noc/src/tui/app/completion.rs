@@ -141,6 +141,7 @@ impl App {
             names: None,
             choices: None,
             input: self.search_opens(Slot::Completion),
+            switched: false,
             wait: Wait::default(),
         };
         let Some(generation) = self.begin(completing, old) else {
@@ -242,6 +243,7 @@ impl App {
             names: None,
             choices: None,
             input: self.search_opens(Slot::Completion),
+            switched: false,
             wait: Wait::default(),
         };
         let Some(generation) = self.begin(completing, old) else {
@@ -314,7 +316,9 @@ impl App {
             completing.names = Some(candidates);
         }
         self.offer();
-        if let Some(choices) = (self.completion.as_ref()).and_then(|now| now.choices.as_ref()) {
+        if let Some(choices) = (self.completion.as_ref()).and_then(|now| now.choices.as_ref())
+            && choices.matches() > 0
+        {
             self.sizes.completion = Some(choices.matches());
         }
     }
@@ -323,7 +327,7 @@ impl App {
     /// field; of several, a list of them shows, with none chosen, and with `Pick::Common` the
     /// start they share goes in, though what was typed stays what the list puts back, as in
     /// vim (ADR 0129). With `Pick::None`, a list shows even one, with none put in. With none,
-    /// it closes.
+    /// it closes, or after a switch of how it matches says so (ADR 0161).
     pub(super) fn offer(&mut self) {
         let hidden = self.config.ui.show_hidden;
         let Some(completing) = &mut self.completion else {
@@ -336,7 +340,7 @@ impl App {
         let keep = completing.keep.clone();
         let text = match complete::complete(&completing.prefix, names, hidden, completing.input) {
             Outcome::Nothing => {
-                completing.choices = None;
+                completing.choices = completing.switched.then(Choices::nothing);
                 None
             }
             Outcome::One(candidate) if pick == Pick::Common => {

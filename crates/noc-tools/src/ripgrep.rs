@@ -36,11 +36,11 @@ const MAX_RECORD: usize = 16 * 1024 * 1024;
 pub struct Query {
     /// The text to search for; empty lists the files instead (`--files`).
     pub pattern: String,
-    /// The globs of the Files field, split at whitespace by the caller; `!` excludes. Each is
-    /// a `--glob`, or an `--iglob` where case does not count for it.
+    /// The globs of the Glob field, split at whitespace by the caller; `!` excludes. Each is
+    /// a `--glob`, or an `--iglob` where case does not count for them ([`Query::glob_flag`]).
     pub globs: Vec<String>,
-    /// Whether case counts in each glob: smart case, once the glob has a capital letter; never;
-    /// or always.
+    /// Whether case counts in the globs, all alike: smart case, once one of them has a capital
+    /// letter; never; or always.
     pub globs_case: Case,
     /// A regular expression; else `--fixed-strings`.
     pub regex: bool,
@@ -56,6 +56,28 @@ impl Query {
     /// Whether it lists files rather than lines (pattern empty).
     pub fn lists_files(&self) -> bool {
         self.pattern.is_empty()
+    }
+
+    /// The arguments that say how rg takes the pattern, in the order [`Query::args`] gives
+    /// them: `--fixed-strings` unless a regular expression, rg's default, then its case.
+    pub fn pattern_flags(&self) -> impl Iterator<Item = &'static str> {
+        let fixed = (!self.regex).then_some("--fixed-strings");
+        let case = match self.case {
+            Case::Smart => "--smart-case",
+            Case::Ignore => "--ignore-case",
+            Case::Match => "--case-sensitive",
+        };
+        fixed.into_iter().chain([case])
+    }
+
+    /// The argument every glob takes: `--glob` where case counts for them, else `--iglob`. With
+    /// smart case, a capital letter in one of them counts for all.
+    pub fn glob_flag(&self) -> &'static str {
+        if self.globs_case.counts(&self.globs.concat(), false) {
+            "--glob"
+        } else {
+            "--iglob"
+        }
     }
 
     /// rg's arguments, program excluded, searching `.` (the working directory).
@@ -74,21 +96,11 @@ impl Query {
         }
         args.extend(self.walk.args().map(OsString::from));
         if !files {
-            if !self.regex {
-                args.push("--fixed-strings".into());
-            }
-            args.push(
-                match self.case {
-                    Case::Smart => "--smart-case",
-                    Case::Ignore => "--ignore-case",
-                    Case::Match => "--case-sensitive",
-                }
-                .into(),
-            );
+            args.extend(self.pattern_flags().map(OsString::from));
         }
+        let flag = self.glob_flag();
         for glob in &self.globs {
-            let counts = self.globs_case.counts(glob, false);
-            args.push(if counts { "--glob" } else { "--iglob" }.into());
+            args.push(flag.into());
             args.push(glob.into());
         }
         if !files {
@@ -553,20 +565,51 @@ mod tests {
     }
 
     #[test]
-    fn each_glob_tells_case_apart_as_the_case_of_the_globs_says() {
-        let query = |globs_case| Query {
-            globs: vec!["*.rs".to_owned(), "!Target".to_owned()],
+    fn the_globs_tell_case_apart_all_alike_as_their_case_says() {
+        let with = |last: &str, globs_case| Query {
+            globs: vec!["*.rs".to_owned(), last.to_owned()],
             globs_case,
             ..query("")
         };
-        let globs = |globs_case| strings(&query(globs_case).args())[3..7].join(" ");
+        let globs = |last, globs_case| strings(&with(last, globs_case).args())[3..7].join(" ");
         assert_eq!(
-            globs(Case::Smart),
-            "--iglob *.rs --glob !Target",
-            "smart case, glob by glob"
+            globs("!Target", Case::Smart),
+            "--glob *.rs --glob !Target",
+            "a capital in one counts for all"
         );
-        assert_eq!(globs(Case::Ignore), "--iglob *.rs --iglob !Target");
-        assert_eq!(globs(Case::Match), "--glob *.rs --glob !Target");
+        assert_eq!(
+            globs("!target", Case::Smart),
+            "--iglob *.rs --iglob !target"
+        );
+        assert_eq!(
+            globs("!Target", Case::Ignore),
+            "--iglob *.rs --iglob !Target"
+        );
+        assert_eq!(globs("!target", Case::Match), "--glob *.rs --glob !target");
+        let empty = |globs_case| {
+            Query {
+                globs_case,
+                ..query("")
+            }
+            .glob_flag()
+        };
+        assert_eq!(empty(Case::Smart), "--iglob");
+        assert_eq!(empty(Case::Match), "--glob");
+    }
+
+    #[test]
+    fn the_flags_of_the_pattern_say_its_case_always() {
+        let flags = |regex, case| {
+            let query = Query {
+                regex,
+                case,
+                ..query("x")
+            };
+            query.pattern_flags().collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(flags(true, Case::Match), "--case-sensitive");
+        assert_eq!(flags(true, Case::Ignore), "--ignore-case");
+        assert_eq!(flags(false, Case::Smart), "--fixed-strings --smart-case");
     }
 
     #[test]

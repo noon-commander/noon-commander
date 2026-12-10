@@ -70,7 +70,7 @@ fn f_slash_lists_the_files_then_searches_as_the_text_is_typed() {
     let text = screen_of(&mut app, 24);
     assert!(
         text.contains(&format!("─ {} /srv ─", app.theme.glyphs.kinds.dir))
-            && text.contains("Text:")
+            && text.contains("Pattern (--smart-case):")
             && text.contains(&format!(" {}  ║", app.theme.glyphs.search_modes.regex))
             && text.contains("1 line"),
         "{text}"
@@ -470,14 +470,14 @@ fn slash_opens_the_filter_from_a_field_in_normal_mode_or_after_ctrl_o() {
     assert_eq!(app.place(), (Mode::Insert, Context::Find));
     keys(&mut app, &["x", "esc"]);
     assert_eq!(app.place(), (Mode::Normal, Context::Find));
-    // Alt+t goes back to the text, in Insert mode; after Esc, `/` opens the filter again.
-    keys(&mut app, &["alt-t", "esc"]);
+    // Alt+p goes back to the text, in Insert mode; after Esc, `/` opens the filter again.
+    keys(&mut app, &["alt-p", "esc"]);
     assert_eq!(app.place(), (Mode::Normal, Context::FindInput));
     keys(&mut app, &["/"]);
     assert_eq!(app.place(), (Mode::Insert, Context::Find));
     assert!(screen_of(&mut app, 24).contains(&filter("x")));
     // The text field took no `/`, and goes back to Insert mode as Ctrl+o leaves it.
-    keys(&mut app, &["alt-t"]);
+    keys(&mut app, &["alt-p"]);
     let effects = keys(&mut app, &["a"]);
     assert_eq!(find_request(&effects).query.lines().pattern, "a");
 }

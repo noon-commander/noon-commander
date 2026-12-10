@@ -380,6 +380,7 @@ impl FindWindow {
             .with_tabs(&modes, chosen)
             .with_field("", "")
             .with_field("", "")
+            .with_placeholder(FILES, &fl!("find-globs-placeholder"))
             .with_combo(&fl!("find-options"), options(chosen, &flags[chosen]))
             .with_picker(picker())
             .large()
@@ -722,6 +723,7 @@ impl FindWindow {
     pub(crate) fn paste(&mut self, text: &str, registers: &mut Registers) -> FindEvent {
         let before = self.settings();
         self.dialog.paste(text, registers);
+        self.relabel();
         self.changed(&before)
     }
 
@@ -969,20 +971,16 @@ impl FindWindow {
         self.swap_tabs()
     }
 
-    /// Labels the fields of the tab that shows: fd's pattern, with the arguments that say how
-    /// fd takes it, and the globs it leaves out; or ripgrep's text and the globs of its files.
+    /// Labels the fields of the tab that shows: the pattern, with the arguments that say how fd
+    /// or ripgrep takes it, then the globs fd leaves out, or those of ripgrep's files, with the
+    /// argument ripgrep takes them with.
     fn relabel(&mut self) {
         let labels = match self.query() {
-            FindQuery::Names(query) => {
-                let flags: Vec<&str> = query.pattern_flags().collect();
-                let pattern = if flags.is_empty() {
-                    fl!("find-pattern")
-                } else {
-                    fl!("find-pattern-flags", flags = flags.join(" "))
-                };
-                [pattern, fl!("find-exclude")]
-            }
-            FindQuery::Lines(_) => [fl!("find-text"), fl!("find-files")],
+            FindQuery::Names(query) => [pattern_label(query.pattern_flags()), fl!("find-exclude")],
+            FindQuery::Lines(query) => [
+                pattern_label(query.pattern_flags()),
+                fl!("find-glob", flag = query.glob_flag()),
+            ],
         };
         for (index, label) in labels.iter().enumerate() {
             self.dialog.set_label(index, label);
@@ -1278,6 +1276,17 @@ impl FindWindow {
                 };
                 Line::from(spans).style(style)
             });
+    }
+}
+
+/// The label of the pattern, which names `flags`, the arguments its program takes it with, if
+/// there are any.
+fn pattern_label<'a>(flags: impl Iterator<Item = &'a str>) -> String {
+    let flags: Vec<&str> = flags.collect();
+    if flags.is_empty() {
+        fl!("find-pattern")
+    } else {
+        fl!("find-pattern-flags", flags = flags.join(" "))
     }
 }
 
@@ -1615,7 +1624,7 @@ mod tests {
             window.query().lines().regex,
             "fzf has no meaning here: regex"
         );
-        assert!(draw(&mut window, 80).contains("Text:"));
+        assert!(draw(&mut window, 80).contains("Pattern (--smart-case):"));
         assert!(
             glyph_at(&mut window, glyphs.regex).is_some(),
             "at the end of its field"
@@ -1666,7 +1675,7 @@ mod tests {
     fn the_globs_keep_their_case_as_ripgrep_takes_them_and_fd_tells_case_apart() {
         let mut window = window();
         let glob = Glyphs::of(window.decor.icons()).search_modes.glob;
-        let at = glyph_at(&mut window, glob).expect("the glyph of globs ends Files");
+        let at = glyph_at(&mut window, glob).expect("the glyph of globs ends Glob");
         let click = |at| Pointer {
             press: Press::Click,
             at,
@@ -1705,10 +1714,11 @@ mod tests {
         assert_eq!(hotkey(&mut window, '1'), FindEvent::Search);
         let screen = draw(&mut window, 80);
         assert!(
-            screen.contains("Pattern:") && screen.contains("Exclude (separated by spaces):"),
+            screen.contains("Pattern:") && screen.contains("║ Exclude: "),
             "{screen}"
         );
-        assert!(!screen.contains("Text:"), "{screen}");
+        assert!(!screen.contains("Glob"), "{screen}");
+        assert!(screen.contains("║ Separated by spaces "), "{screen}");
         assert_eq!(window.dialog.text_of(FILES), "", "globs of its own");
         assert_eq!(window.mode(), Mode::Insert, "typing still");
         typed(&mut window, "target  !x");
@@ -1729,14 +1739,16 @@ mod tests {
         let query = query.lines();
         assert_eq!((query.pattern.as_str(), query.regex), ("main", true));
         assert_eq!(query.globs, ["*.rs"]);
-        assert!(draw(&mut window, 80).contains("Files:"));
+        let screen = draw(&mut window, 80);
+        assert!(screen.contains("║ Glob (--iglob): "), "{screen}");
+        assert!(!screen.contains("Separated by spaces"), "{screen}");
         assert_eq!(window.pattern_input().way(), Way::Glob, "fd's is kept");
         hotkey(&mut window, '1');
         assert_eq!(window.dialog.text_of(FILES), "target  !x", "and its globs");
     }
 
     #[test]
-    fn the_label_of_the_pattern_says_the_arguments_fd_takes_it_with() {
+    fn the_labels_say_the_arguments_fd_and_ripgrep_take_the_fields_with() {
         let mut window = window_with(FindMode::Names, Decor::new(false));
         let shows = |window: &mut FindWindow, label: &str| {
             let screen = draw(window, 80);
@@ -1753,9 +1765,21 @@ mod tests {
             window.handle(Typed::from(Resolved::Hotkey(c)), &mut Registers::default())
         };
         hotkey(&mut window, '2');
-        shows(&mut window, "Text:");
+        shows(&mut window, "Pattern (--smart-case):");
+        shows(&mut window, "Glob (--iglob):");
+        press(&mut window, Action::CaseMatch);
+        shows(&mut window, "Pattern (--case-sensitive):");
+        // A capital letter in one glob tells case apart in all, with smart case.
+        hotkey(&mut window, 'l');
+        typed(&mut window, "*.rs ");
+        shows(&mut window, "Glob (--iglob):");
+        window.paste("!Target", &mut Registers::default());
+        shows(&mut window, "Glob (--glob):");
+        press(&mut window, Action::CaseIgnore);
+        shows(&mut window, "Glob (--iglob):");
         hotkey(&mut window, '1');
         shows(&mut window, "Pattern (--fixed-strings --case-sensitive):");
+        hotkey(&mut window, 'p');
         press(&mut window, Action::SearchRegex);
         press(&mut window, Action::CaseSmart);
         shows(&mut window, "Pattern:");
@@ -1834,14 +1858,14 @@ mod tests {
         let letters = window.dialog.letters();
         assert_eq!(
             letters,
-            ['1', '2', 't', 'f', 'o', 'g', 'v', 'e', 'r'],
+            ['1', '2', 'p', 'l', 'o', 'g', 'v', 'e', 'r'],
             "each its own"
         );
         let hotkey = |window: &mut FindWindow, c| {
             window.handle(Typed::from(Resolved::Hotkey(c)), &mut Registers::default())
         };
         typed(&mut window, "fn");
-        assert_eq!(hotkey(&mut window, 'f'), FindEvent::Pending);
+        assert_eq!(hotkey(&mut window, 'l'), FindEvent::Pending);
         assert_eq!(
             (window.mode(), window.context()),
             (Mode::Insert, Context::FindInput)
@@ -1869,7 +1893,7 @@ mod tests {
             ['1', '2', 'p', 'x', 'o', 'g', 'v', 'e', 'r'],
             "the fields of fd, the same buttons"
         );
-        assert_eq!(hotkey(&mut window, 'f'), FindEvent::Pending, "no Files");
+        assert_eq!(hotkey(&mut window, 'l'), FindEvent::Pending, "no Glob");
         assert_eq!(
             hotkey(&mut window, 'v'),
             FindEvent::Pending,
@@ -2477,7 +2501,7 @@ mod tests {
         assert_eq!(hotkey(&mut window, '1'), FindEvent::Pending);
         assert_eq!(hotkey(&mut window, '2'), FindEvent::Pending);
         // The text changed since, the other tab searches again.
-        hotkey(&mut window, 't');
+        hotkey(&mut window, 'p');
         typed(&mut window, "x");
         assert_eq!(hotkey(&mut window, '1'), FindEvent::Search);
         // Left before its search found anything, a tab shows the rows of the one before, which

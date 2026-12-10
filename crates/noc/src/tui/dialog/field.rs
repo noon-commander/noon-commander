@@ -230,7 +230,7 @@ pub(super) struct LabelledField {
     /// after Ctrl+s or a click on a glyph switch them while it has the focus (ADR 0045).
     pub(super) search: Option<Input>,
     /// What shows, faint, while the field is empty, such as the value that then counts; it is
-    /// never the field's text. Terminal-safe. Fields that search show none.
+    /// never the field's text. Terminal-safe.
     pub(super) placeholder: Option<String>,
     /// Shown where it cannot be used: its label faint, the field faint and empty but for its
     /// placeholder; the focus, the mouse, and its letter pass it by.
@@ -278,6 +278,15 @@ pub(super) fn draw_field(
         width: right.saturating_sub(area.x),
         ..area
     };
+    if let Some(placeholder) = &labelled.placeholder
+        && field.text().is_empty()
+    {
+        let room = usize::from(text.width);
+        frame.render_widget(
+            placeholder_line(placeholder, room, colors.input, theme),
+            text,
+        );
+    }
     (usize::from(column), text, drawn)
 }
 

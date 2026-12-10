@@ -161,8 +161,8 @@ impl Kind {
         ways: &[Way::Plain, Way::Regex, Way::Glob],
         ..Self::TREE
     };
-    /// The globs of the files of the search of a tree, which ripgrep matches, each with smart
-    /// case, case ignored, or case (`--iglob` or `--glob`).
+    /// The globs of the files of the search of a tree, which ripgrep matches, all alike with
+    /// smart case, case ignored, or case (`--iglob` or `--glob`).
     pub(crate) const FILES: Self = Self {
         ways: &[Way::Glob],
         instead: Way::Glob,

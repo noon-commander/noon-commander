@@ -1,4 +1,4 @@
-//! The globs of the search of a tree, split at whitespace: those of the Files field, which
+//! The globs of the search of a tree, split at whitespace: those of the Glob field, which
 //! ripgrep takes, `!` before one that leaves out what it matches, and those of the Exclude field,
 //! which fd leaves out. As in a `.gitignore`, a glob with a `/` matches the path, others the name.
 //! Both programs read them with globset, as this module does.

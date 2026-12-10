@@ -312,12 +312,20 @@ find-mode-names = Files and dirs
 find-mode-text = Text
 find-tool-names = fd
 find-tool-text = rg
-# The labels of the fields: the text to find, whose field ends with the glyphs of whether case
-# counts and how it matches, as it is or as a regular expression (the keys after Ctrl+s), and the
-# globs of the files to search, whose field ends with the glyphs of whether case counts and of
-# shell patterns.
+# The labels of the fields in the Text mode: the text to find, whose field ends with the glyphs of
+# whether case counts and how it matches, as it is or as a regular expression (the keys after
+# Ctrl+s), and the globs of the files to search, whose field ends with the glyphs of whether case
+# counts and of shell patterns.
 find-text = &Text:
 find-files = &Files:
+# The labels of the fields in the Files and dirs mode: what the names must match, as it is, as a
+# regular expression, or as a shell pattern, and the shell patterns of what fd leaves out, parted
+# by spaces. Their letters differ from those of the buttons.
+find-pattern = &Pattern:
+find-exclude = E&xclude (separated by spaces):
+# The label of the pattern once fd takes it with arguments other than its defaults: $flags is
+# those arguments, parted by spaces, as --glob --ignore-case, which stay as they are.
+find-pattern-flags = &Pattern ({ $flags }):
 # On the line over the buttons, at its left end: how many lines matched, in how many files.
 find-count = { $lines ->
         [one] { $lines } line
@@ -1147,12 +1155,12 @@ help-tip-lists = Lists
 help-tip-lists-open = The lists open in Insert mode, typing in the filter: Esc goes to the rows, in Normal mode, / types in the filter again, and Esc there closes the list.
 help-tip-lists-jump = In the zoxide window, what is typed filters its directories, or, in the plain search mode, is keywords, as z takes them in a shell.
 help-tip-search = Search modes
-help-tip-search-where = Quick search, the filters of the lists (the location menu, the tab menu, the zoxide window, the workspaces, the command history, and the key hints), the Text field of f / and its filter of what it found (/), the pattern of g +, and the search of this help (/) open in the default search mode of Configuration the first time, or in their own way if they have not that one; then each opens as it was last, until Noon Commander quits. The last glyph at the end of each field says which; Ctrl+s Ctrl+s in the field, or a click on the glyph, goes to the next for that field alone, and Ctrl+s p, f, r, or g to plain text, fzf, a regular expression, or a shell pattern, of those it has.
-help-tip-search-case = Every field starts with smart case: case counts only once what is typed has a capital letter. The glyph before the mode says whether case counts; Ctrl+s c, or a click on it, goes round smart case, case ignored, and case, and Ctrl+s a, i, or m goes to one. The Files field of f / tells case apart in each glob alike; by name, fd always does.
+help-tip-search-where = Quick search, the filters of the lists (the location menu, the tab menu, the zoxide window, the workspaces, the command history, and the key hints), the Text field of f /, the Pattern field of f f, and the filter of what they found (/), the pattern of g +, and the search of this help (/) open in the default search mode of Configuration the first time, or in their own way if they have not that one; then each opens as it was last, until Noon Commander quits. The last glyph at the end of each field says which; Ctrl+s Ctrl+s in the field, or a click on the glyph, goes to the next for that field alone, and Ctrl+s p, f, r, or g to plain text, fzf, a regular expression, or a shell pattern, of those it has.
+help-tip-search-case = Every field starts with smart case: case counts only once what is typed has a capital letter. The glyph before the mode says whether case counts; Ctrl+s c, or a click on it, goes round smart case, case ignored, and case, and Ctrl+s a, i, or m goes to one. The Files field of f / tells case apart in each glob alike; the Exclude field of f f always does, as fd does.
 help-tip-search-plain = Plain: the text anywhere.
 help-tip-search-fzf = fzf: the letters typed in order, not necessarily together, best match first. Words separated by spaces must all match; 'word matches as it is, ^word at the start, word$ at the end, and !word where it is not.
 help-tip-search-regex = Regular expression: a glyph crossed out says it is none.
-help-tip-search-glob = Shell pattern, in g + and g - and the Files field of f /: *, ?, [a-z], and { "{" }a,b{ "}" }, which the whole name must match.
+help-tip-search-glob = Shell pattern, in g + and g -, the Files field of f /, and the Pattern and Exclude fields of f f: *, ?, [a-z], and { "{" }a,b{ "}" }, which the whole name must match.
 help-tip-workspaces = Workspaces
 help-tip-workspaces-what = A workspace holds the tabs of both panels: where each is, its sort order, and the row under its cursor.
 help-tip-workspaces-list = t w and F9 → Window → Workspace list… list them; restoring one replaces every tab.

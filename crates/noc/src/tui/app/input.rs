@@ -97,6 +97,7 @@ impl App {
                 Slot::KeyHints => self.key_hints.as_ref().map(KeyHintsWindow::input),
                 Slot::Jump => self.jump.as_ref().map(JumpMenu::input),
                 Slot::FindText => self.find.as_ref().map(FindWindow::text_input),
+                Slot::FindPattern => self.find.as_ref().map(FindWindow::pattern_input),
                 Slot::FindFiles => self.find.as_ref().map(FindWindow::files_input),
                 Slot::FindFilter => self.find.as_ref().and_then(FindWindow::filter_input),
                 Slot::Checksums => self

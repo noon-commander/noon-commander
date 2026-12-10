@@ -1,16 +1,17 @@
-//! The globs of the Files field of the search of a tree, which ripgrep and fd take: split at
-//! whitespace, `!` before one that leaves out what it matches. As in a `.gitignore`, a glob with
-//! a `/` matches the path, others the name. Both programs read them with globset, as this module
-//! does.
+//! The globs of the search of a tree, split at whitespace: those of the Files field, which
+//! ripgrep takes, `!` before one that leaves out what it matches, and those of the Exclude field,
+//! which fd leaves out. As in a `.gitignore`, a glob with a `/` matches the path, others the name.
+//! Both programs read them with globset, as this module does.
 
 use globset::{Glob, GlobBuilder};
 
-/// `glob`, without its `!`, built as ripgrep and fd read it.
+/// `glob` built as ripgrep and fd read it; a `!` before it, ripgrep's exclusion, is dropped, as
+/// it changes nothing in whether the glob is one.
 ///
 /// # Errors
 ///
 /// A [`globset::Error`] if `glob` is not one, such as `[` or `a{b`.
-pub fn build(glob: &str) -> Result<Glob, globset::Error> {
+fn build(glob: &str) -> Result<Glob, globset::Error> {
     let glob = glob.strip_prefix('!').unwrap_or(glob);
     if glob.contains('/') {
         GlobBuilder::new(glob.trim_start_matches('/'))

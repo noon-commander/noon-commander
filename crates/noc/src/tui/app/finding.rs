@@ -101,6 +101,7 @@ impl App {
             self.config.ui.show_hidden,
             (
                 self.search_opens(Slot::FindText),
+                self.search_opens(Slot::FindPattern),
                 self.search_opens(Slot::FindFiles),
                 self.search_opens(Slot::FindFilter),
             ),

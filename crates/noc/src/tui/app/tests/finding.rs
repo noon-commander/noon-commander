@@ -333,6 +333,26 @@ fn f_f_opens_the_search_by_name_typing_in_its_text() {
 }
 
 #[test]
+fn the_pattern_by_name_opens_as_it_matched_last_apart_from_the_text() {
+    let mut app = with_files(&["a1"]);
+    let syntax = |effects: &[Effect]| match &find_request(effects).query {
+        FindQuery::Names(query) => query.syntax,
+        FindQuery::Lines(query) => panic!("expected a search by name, got {query:?}"),
+    };
+    keys(&mut app, &["f", "f"]);
+    let glob = noc_tools::fd::Syntax::Glob;
+    assert_eq!(syntax(&keys(&mut app, &["ctrl-s", "g"])), glob);
+    keys(&mut app, &["esc", "esc"]);
+    assert_eq!(app.context(), Context::Panel);
+    assert_eq!(syntax(&keys(&mut app, &["f", "f"])), glob, "as it was last");
+    let effects = keys(&mut app, &["alt-2"]);
+    assert!(
+        find_request(&effects).query.lines().regex,
+        "ripgrep's text keeps its own way"
+    );
+}
+
+#[test]
 fn ctrl_pgdn_and_ctrl_pgup_switch_the_modes_while_typing_too() {
     let mut app = with_files(&["a1", "b2"]);
     keys(&mut app, &["f", "/", "m"]);

@@ -905,6 +905,22 @@ impl Dialog {
         self.focus = Focus::Field(index);
     }
 
+    /// Labels field `index` `label`.
+    pub(crate) fn set_label(&mut self, index: usize, label: &str) {
+        if let Some(field) = self.fields.get_mut(index) {
+            field.label = Label::parse(&cells::sanitize(label.as_bytes()));
+        }
+    }
+
+    /// Swaps field `index` for `field`, with its text, cursor, and changes; it takes the mode of
+    /// the one it replaces, as the focus stays where it is.
+    pub(crate) fn swap_field(&mut self, index: usize, field: &mut Field) {
+        if let Some(LabelledField { field: shown, .. }) = self.fields.get_mut(index) {
+            field.set_mode(shown.mode());
+            std::mem::swap(shown, field);
+        }
+    }
+
     /// The same dialog, whose field `index` shows `text`, faint, while it is empty.
     pub(crate) fn with_placeholder(mut self, index: usize, text: &str) -> Self {
         if let Some(field) = self.fields.get_mut(index) {

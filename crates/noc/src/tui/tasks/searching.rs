@@ -237,8 +237,8 @@ impl Named<'_> {
         )
     }
 
-    /// Reads what fd prints into `batches`, the entries that `names` keeps, with where their
-    /// names match, reporting them at least every [`FIND_REPORTS`] while it is slow; `true`
+    /// Reads what fd prints into `batches`, the entries with where `names` says their names
+    /// match, reporting them at least every [`FIND_REPORTS`] while it is slow; `true`
     /// once it found `max_results`.
     async fn read(
         &self,
@@ -257,9 +257,6 @@ impl Named<'_> {
             let Some(entry) = next.map_err(|error| describe::chain(&error))? else {
                 return Ok(false);
             };
-            if !names.keeps(&entry.path) {
-                continue;
-            }
             let name = entry
                 .path
                 .iter()

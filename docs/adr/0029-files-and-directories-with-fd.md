@@ -1,6 +1,6 @@
 # 0029. Files and directories with fd
 
-- Status: Accepted; amended by [ADR 0057](0057-combo-boxes.md): the modes are in a combo box, [ADR 0147](0147-the-search-of-a-tree-counts-on-the-line-over-its-buttons.md): the count is on the line over the buttons, [ADR 0156](0156-tabs-in-the-title-of-a-window.md): the modes are tabs in the title, and [ADR 0158](0158-the-search-of-a-tree-has-the-same-buttons-in-both-tabs-and-refresh.md): View and Edit by name too, and Refresh
+- Status: Accepted; amended by [ADR 0057](0057-combo-boxes.md): the modes are in a combo box, [ADR 0147](0147-the-search-of-a-tree-counts-on-the-line-over-its-buttons.md): the count is on the line over the buttons, [ADR 0156](0156-tabs-in-the-title-of-a-window.md): the modes are tabs in the title, and [ADR 0158](0158-the-search-of-a-tree-has-the-same-buttons-in-both-tabs-and-refresh.md): View and Edit by name too, and Refresh, and [ADR 0160](0160-by-name-the-search-of-a-tree-takes-fds-pattern-and-excludes.md): by name the fields are Pattern, which can be a glob, and Exclude
 - Date: 2026-10-16
 - Amends: [ADR 0027](0027-search-of-a-whole-tree.md), [ADR 0028](0028-programs-on-hosts-without-a-terminal.md)
 

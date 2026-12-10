@@ -1,6 +1,6 @@
 # 0157. Each tab of the search of a tree keeps what it found
 
-- Status: Accepted; amended by [ADR 0158](0158-the-search-of-a-tree-has-the-same-buttons-in-both-tabs-and-refresh.md): Refresh searches again
+- Status: Accepted; amended by [ADR 0158](0158-the-search-of-a-tree-has-the-same-buttons-in-both-tabs-and-refresh.md): Refresh searches again, and [ADR 0160](0160-by-name-the-search-of-a-tree-takes-fds-pattern-and-excludes.md): each tab keeps its globs
 - Date: 2026-12-09
 - Amends: [ADR 0156](0156-tabs-in-the-title-of-a-window.md)
 

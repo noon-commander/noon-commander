@@ -1,6 +1,6 @@
 # 0047. Fields that search remember their way and case
 
-- Status: Accepted; amended by [ADR 0128](0128-the-list-of-completions-matches-as-a-field-that-searches.md), a slot for the list of completions; by [ADR 0130](0130-the-help-searches-in-a-filter-over-it.md), a slot for the search of the help
+- Status: Accepted; amended by [ADR 0128](0128-the-list-of-completions-matches-as-a-field-that-searches.md), a slot for the list of completions; by [ADR 0130](0130-the-help-searches-in-a-filter-over-it.md), a slot for the search of the help; by [ADR 0160](0160-by-name-the-search-of-a-tree-takes-fds-pattern-and-excludes.md), a slot for the pattern of fd apart from the text of ripgrep
 - Date: 2026-10-25
 - Amends: [ADR 0030](0030-search-modes.md), [ADR 0044](0044-one-base-for-search-fields.md), [ADR 0046](0046-case-and-the-keys-of-search-fields.md)
 

@@ -73,8 +73,8 @@ pub(crate) fn case_glyph(case: Case, glyphs: CaseModes) -> &'static str {
 /// Whether case counts in the order Ctrl+s c goes round them.
 const CASES: [Case; 3] = [Case::Smart, Case::Ignore, Case::Match];
 
-/// What is matched: names, or paths, where fzf has a word start after a `/`; or the files that
-/// ripgrep or fd search, by globs that they match.
+/// What is matched: names, or paths, where fzf has a word start after a `/`; or files, by the
+/// globs that ripgrep searches or those that fd leaves out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Target {
     Names,
@@ -147,13 +147,19 @@ impl Kind {
         target: Target::Paths,
         ..Self::FILTER
     };
-    /// The text of the search of a tree, `f /` and `f f`: ripgrep and fd match a pattern rather
-    /// than rank names, so fzf is a regular expression there.
+    /// The text of the search of a tree, `f /`: ripgrep matches a pattern rather than rank
+    /// lines, so fzf is a regular expression there.
     pub(crate) const TREE: Self = Self {
         ways: &[Way::Plain, Way::Regex],
         instead: Way::Regex,
         target: Target::Names,
         cases: &CASES,
+    };
+    /// The pattern of its search by name, `f f`, which fd matches as the text does, or as a
+    /// glob (`--glob`).
+    pub(crate) const PATTERN_FD: Self = Self {
+        ways: &[Way::Plain, Way::Regex, Way::Glob],
+        ..Self::TREE
     };
     /// The globs of the files of the search of a tree, which ripgrep matches, each with smart
     /// case, case ignored, or case (`--iglob` or `--glob`).
@@ -163,7 +169,8 @@ impl Kind {
         target: Target::Files,
         cases: &CASES,
     };
-    /// The same globs when fd searches names, whose `--exclude` always tells case apart.
+    /// The globs that fd leaves out when it searches names, whose `--exclude` always tells case
+    /// apart.
     pub(crate) const FILES_FD: Self = Self {
         cases: &[Case::Match],
         ..Self::FILES
@@ -348,8 +355,10 @@ pub(crate) enum Slot {
     KeyHints,
     /// The zoxide window.
     Jump,
-    /// The text of the search of a tree, in either of its modes.
+    /// The text of the search of a tree, as ripgrep takes it.
     FindText,
+    /// The same text, as fd takes it.
+    FindPattern,
     /// Its globs, as ripgrep takes them.
     FindFiles,
     /// The filter of what it found.
@@ -366,7 +375,7 @@ pub(crate) enum Slot {
 
 impl Slot {
     /// Every slot.
-    pub(crate) const ALL: [Self; 14] = [
+    pub(crate) const ALL: [Self; 15] = [
         Self::QuickSearch,
         Self::LocationMenu,
         Self::TabMenu,
@@ -375,6 +384,7 @@ impl Slot {
         Self::KeyHints,
         Self::Jump,
         Self::FindText,
+        Self::FindPattern,
         Self::FindFiles,
         Self::FindFilter,
         Self::Mark,
@@ -395,6 +405,7 @@ impl Slot {
             | Self::Checksums => Kind::FILTER,
             Self::Jump => Kind::FILTER_PATHS,
             Self::FindText => Kind::TREE,
+            Self::FindPattern => Kind::PATTERN_FD,
             Self::FindFiles => Kind::FILES,
             Self::FindFilter => Kind::FOUND,
             Self::Mark => Kind::MARK,
@@ -810,6 +821,12 @@ mod tests {
                 "search of a tree",
                 Kind::TREE,
                 &[Plain, Regex],
+                [Plain, Regex, Regex],
+            ),
+            (
+                "the pattern for fd",
+                Kind::PATTERN_FD,
+                &[Plain, Regex, Glob],
                 [Plain, Regex, Regex],
             ),
             (

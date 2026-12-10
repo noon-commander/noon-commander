@@ -7,7 +7,9 @@
 //! text it lists the files. Its buttons go to the file in the panel, and view and edit it at the
 //! line, as in the results of mc's Find File, or search again. Its other mode, Files and dirs,
 //! the first tab of its title, finds files and directories whose names match the text with fd,
-//! and goes to them; `f f` and F9 → Search → Find files and dirs… open the dialog in it. `/`
+//! as it is, as a regular expression, or as a glob, leaving out what the globs of its second
+//! field match, and goes to them; `f f` and F9 → Search → Find files and dirs… open the dialog
+//! in it. The tabs share the text, but each has its own globs, and its own way and case. `/`
 //! filters what it found, as the help's search filters the help: a line shows with its file, and
 //! a file whose path matches with all its lines.
 
@@ -201,12 +203,9 @@ pub(crate) struct FindWindow {
     /// shows.
     root: Location,
     shown_root: String,
-    /// The text and the globs of the files in its fields, the rows in its picker, and its
-    /// buttons.
+    /// The text and the globs of the tab that shows in its fields, the rows in its picker, and
+    /// its buttons.
     dialog: Dialog,
-    /// The globs as ripgrep takes them, whose case the field shows in the text mode: fd tells
-    /// case apart in them always.
-    rg_files: Input,
     /// Hidden files too, as the panels show them, and how much it finds: in all, and in a
     /// file.
     hidden: bool,
@@ -251,6 +250,10 @@ struct OtherTab {
     wait: Wait,
     searched: Option<FindQuery>,
     picker: Picker,
+    /// How its fields match, by their indexes, and the field of its globs: the text is the
+    /// same in both tabs.
+    inputs: [Input; 2],
+    files: Field,
 }
 
 impl Drop for FindWindow {
@@ -262,14 +265,15 @@ impl Drop for FindWindow {
 impl FindWindow {
     /// The dialog of the search in `root`, shown as `shown_root`, in `find` mode, typing in its
     /// text, which takes as many results as `[search]` says, in all and in a file; hidden files
-    /// too if `hidden`. The text, the globs, and the filter of what it found match as `text`,
-    /// `files`, and `filter` say, as they were last; fd tells case apart in the globs.
+    /// too if `hidden`. The text as ripgrep and as fd take it, ripgrep's globs, and the filter
+    /// of what it found match as `text`, `pattern`, `files`, and `filter` say, as they were
+    /// last; fd tells case apart in the globs it leaves out.
     pub(crate) fn new(
         (root, shown_root): (Location, String),
         find: FindMode,
         (max_results, max_per_file): (usize, usize),
         hidden: bool,
-        (text, files, filter): (Input, Input, Input),
+        (text, pattern, files, filter): (Input, Input, Input, Input),
         decor: Decor,
     ) -> Self {
         let title = fl!("find-title");
@@ -279,19 +283,24 @@ impl FindWindow {
         ];
         let chosen = find.choice();
         let picker = || Picker::new(filter).on_rows().folded().lined();
+        let names = [pattern, Input::new(Kind::FILES_FD, Way::Glob)];
+        let (shown, other) = match find {
+            FindMode::Names => (names, [text, files]),
+            FindMode::Text => ([text, files], names),
+        };
+        // Labelled by `relabel`, as the tab and the way of its text say.
         let dialog = Dialog::fields(&title, &[], &[], buttons())
             .with_tabs(&modes, chosen)
-            .with_field(&fl!("find-text"), "")
-            .with_field(&fl!("find-files"), "")
+            .with_field("", "")
+            .with_field("", "")
             .with_picker(picker())
             .large()
-            .with_search(TEXT, text)
-            .with_search(FILES, files_in(chosen, files));
-        Self {
+            .with_search(TEXT, shown[TEXT])
+            .with_search(FILES, shown[FILES]);
+        let mut window = Self {
             root,
             shown_root,
             dialog,
-            rg_files: files,
             hidden,
             max_results,
             max_per_file,
@@ -315,8 +324,12 @@ impl FindWindow {
                 wait: Wait::default(),
                 searched: None,
                 picker: picker(),
+                inputs: other,
+                files: Field::plain(""),
             },
-        }
+        };
+        window.relabel();
+        window
     }
 
     /// Where it searches.
@@ -325,7 +338,7 @@ impl FindWindow {
     }
 
     /// What it searches for, by its mode: lines with ripgrep, or names with fd; the text, how
-    /// it matches, and the globs of the files, split at blanks.
+    /// it matches, and the globs, split at blanks: of the files, or of what fd leaves out.
     pub(crate) fn query(&self) -> FindQuery {
         let pattern = self.dialog.text_of(TEXT).to_owned();
         let globs = self
@@ -334,14 +347,18 @@ impl FindWindow {
             .split_whitespace()
             .map(str::to_owned)
             .collect();
-        let input = self.text_input();
-        let regex = input.way() == Way::Regex;
+        let input = self.shown_input(TEXT);
         let case = input.case();
         if self.dialog.tab() == NAMES_MODE {
+            let syntax = match input.way() {
+                Way::Regex => fd::Syntax::Regex,
+                Way::Glob => fd::Syntax::Glob,
+                Way::Plain | Way::Fzf => fd::Syntax::Fixed,
+            };
             return FindQuery::Names(fd::Query {
                 pattern,
-                globs,
-                regex,
+                syntax,
+                exclude: globs,
                 case,
                 hidden: self.hidden,
             });
@@ -350,7 +367,7 @@ impl FindWindow {
             pattern,
             globs,
             globs_case: self.files_input().case(),
-            regex,
+            regex: input.way() == Way::Regex,
             case,
             hidden: self.hidden,
             max_per_file: self.max_per_file,
@@ -500,19 +517,38 @@ impl FindWindow {
         self.put_cursor();
     }
 
-    /// How the text matches: as a regular expression or as it is, and whether case counts, as
-    /// they were last until the keys after Ctrl+s in its field switch them.
+    /// How field `index` matches in the tab `mode`, and whether case counts: as the field does
+    /// where the tab shows, else as the tab was left.
+    fn input(&self, mode: usize, index: usize) -> Input {
+        let input = if self.dialog.tab() == mode {
+            self.dialog.search(index)
+        } else {
+            self.other.inputs.get(index).copied()
+        };
+        input.unwrap_or_else(|| Input::new(Kind::TREE, Way::Plain))
+    }
+
+    /// How field `index` matches in the tab that shows.
+    fn shown_input(&self, index: usize) -> Input {
+        self.input(self.dialog.tab(), index)
+    }
+
+    /// How the text matches as ripgrep takes it: as a regular expression or as it is, and
+    /// whether case counts, as they were last until the keys after Ctrl+s in its field switch
+    /// them.
     pub(crate) fn text_input(&self) -> Input {
-        (self.dialog.search(TEXT)).unwrap_or_else(|| Input::new(Kind::TREE, Way::Plain))
+        self.input(TEXT_MODE, TEXT)
+    }
+
+    /// How the text matches as fd takes it, which may be a glob too, likewise.
+    pub(crate) fn pattern_input(&self) -> Input {
+        self.input(NAMES_MODE, TEXT)
     }
 
     /// Whether case counts in the globs as ripgrep takes them, which the field shows in the
     /// text mode.
     pub(crate) fn files_input(&self) -> Input {
-        match self.dialog.search(FILES) {
-            Some(files) if self.dialog.tab() == TEXT_MODE => files,
-            _ => self.rg_files,
-        }
+        self.input(TEXT_MODE, FILES)
     }
 
     /// How the filter of what it found matches, and whether case counts.
@@ -561,9 +597,9 @@ impl FindWindow {
             self.dialog.tab(),
             self.dialog.text_of(TEXT).to_owned(),
             self.dialog.text_of(FILES).to_owned(),
-            self.text_input().way(),
-            self.text_input().case(),
-            self.dialog.search(FILES).map_or(Case::Match, Input::case),
+            self.shown_input(TEXT).way(),
+            self.shown_input(TEXT).case(),
+            self.shown_input(FILES).case(),
         )
     }
 
@@ -798,20 +834,43 @@ impl FindWindow {
         self.event(event, &before)
     }
 
-    /// The case of the globs of the mode chosen now: fd's, or ripgrep's as it was, and what its
-    /// tab found; whether that still answers the fields, which then need no search.
+    /// The fields of the mode chosen now, as its tab left them: how they match, and the globs,
+    /// whose text each tab keeps apart; and what its tab found. Whether that still answers the
+    /// fields, which then need no search.
     fn follow_mode(&mut self, before: &Settings) -> bool {
         let mode = self.dialog.tab();
         if mode == before.0 {
             return false;
         }
-        if before.0 == TEXT_MODE
-            && let Some(files) = self.dialog.search(FILES)
-        {
-            self.rg_files = files;
+        for index in [TEXT, FILES] {
+            let left = self.dialog.search(index);
+            self.dialog.set_search(index, self.other.inputs[index]);
+            if let Some(left) = left {
+                self.other.inputs[index] = left;
+            }
         }
-        self.dialog.set_search(FILES, files_in(mode, self.rg_files));
+        self.dialog.swap_field(FILES, &mut self.other.files);
         self.swap_tabs()
+    }
+
+    /// Labels the fields of the tab that shows: fd's pattern, with the arguments that say how
+    /// fd takes it, and the globs it leaves out; or ripgrep's text and the globs of its files.
+    fn relabel(&mut self) {
+        let labels = match self.query() {
+            FindQuery::Names(query) => {
+                let flags: Vec<&str> = query.pattern_flags().collect();
+                let pattern = if flags.is_empty() {
+                    fl!("find-pattern")
+                } else {
+                    fl!("find-pattern-flags", flags = flags.join(" "))
+                };
+                [pattern, fl!("find-exclude")]
+            }
+            FindQuery::Lines(_) => [fl!("find-text"), fl!("find-files")],
+        };
+        for (index, label) in labels.iter().enumerate() {
+            self.dialog.set_label(index, label);
+        }
     }
 
     /// Stops the search of the tab left and keeps what it found, and shows what the other found
@@ -849,6 +908,7 @@ impl FindWindow {
     /// What `event` of the dialog does, its settings `before` it.
     fn event(&mut self, event: DialogEvent, before: &Settings) -> FindEvent {
         let kept = self.follow_mode(before);
+        self.relabel();
         match event {
             // It has no items.
             DialogEvent::Pending | DialogEvent::Opened(_) if kept => FindEvent::Pending,
@@ -1097,15 +1157,6 @@ impl FindWindow {
     }
 }
 
-/// How the globs match in `mode`, `rg` as ripgrep takes them: fd tells case apart in them.
-fn files_in(mode: usize, rg: Input) -> Input {
-    if mode == NAMES_MODE {
-        Input::new(Kind::FILES_FD, Way::Glob)
-    } else {
-        rg
-    }
-}
-
 /// The buttons, the same in either mode, so that a switch leaves the focus where it is.
 fn buttons() -> Vec<Button> {
     vec![
@@ -1303,11 +1354,12 @@ mod tests {
     use crate::tui::mouse::Press;
     use crate::tui::spinner;
 
-    /// The text, the globs, and the filter as they open the first time, the text and the
-    /// filter in `mode`.
-    fn opens(mode: SearchMode) -> (Input, Input, Input) {
+    /// The text for ripgrep and for fd, the globs, and the filter as they open the first time,
+    /// the texts and the filter in `mode`.
+    fn opens(mode: SearchMode) -> (Input, Input, Input, Input) {
         (
             Input::new(Kind::TREE, mode),
+            Input::new(Kind::PATTERN_FD, mode),
             Input::new(Kind::FILES, Way::Glob),
             Input::new(Kind::FOUND, mode),
         )
@@ -1503,6 +1555,74 @@ mod tests {
     }
 
     #[test]
+    fn by_name_the_fields_are_fds_and_each_tab_keeps_its_globs() {
+        let mut window = window();
+        let hotkey = |window: &mut FindWindow, c| {
+            window.handle(Typed::from(Resolved::Hotkey(c)), &mut Registers::default())
+        };
+        typed(&mut window, "main");
+        press(&mut window, Action::Down);
+        typed(&mut window, "*.rs");
+        assert_eq!(hotkey(&mut window, '1'), FindEvent::Search);
+        let screen = draw(&mut window, 80);
+        assert!(
+            screen.contains("Pattern:") && screen.contains("Exclude (separated by spaces):"),
+            "{screen}"
+        );
+        assert!(!screen.contains("Text:"), "{screen}");
+        assert_eq!(window.dialog.text_of(FILES), "", "globs of its own");
+        assert_eq!(window.mode(), Mode::Insert, "typing still");
+        typed(&mut window, "target  !x");
+        let names = |window: &FindWindow| match window.query() {
+            FindQuery::Names(query) => query,
+            FindQuery::Lines(query) => panic!("expected names, got {query:?}"),
+        };
+        assert_eq!(names(&window).pattern, "main", "the same text");
+        assert_eq!(names(&window).exclude, ["target", "!x"]);
+        // Ctrl+s g takes the pattern as a glob, which ripgrep has not.
+        hotkey(&mut window, 'p');
+        assert_eq!(press(&mut window, Action::SearchGlob), FindEvent::Search);
+        assert_eq!(names(&window).syntax, fd::Syntax::Glob);
+        assert_eq!(window.text_input().way(), Way::Regex, "ripgrep's way stays");
+        // Back to the text: its globs, and its way.
+        assert_eq!(hotkey(&mut window, '2'), FindEvent::Search);
+        let query = window.query();
+        let query = query.lines();
+        assert_eq!((query.pattern.as_str(), query.regex), ("main", true));
+        assert_eq!(query.globs, ["*.rs"]);
+        assert!(draw(&mut window, 80).contains("Files:"));
+        assert_eq!(window.pattern_input().way(), Way::Glob, "fd's is kept");
+        hotkey(&mut window, '1');
+        assert_eq!(window.dialog.text_of(FILES), "target  !x", "and its globs");
+    }
+
+    #[test]
+    fn the_label_of_the_pattern_says_the_arguments_fd_takes_it_with() {
+        let mut window = window_with(FindMode::Names, Decor::new(false));
+        let shows = |window: &mut FindWindow, label: &str| {
+            let screen = draw(window, 80);
+            assert!(screen.contains(&format!("║ {label} ")), "{label}: {screen}");
+        };
+        shows(&mut window, "Pattern:");
+        assert_eq!(press(&mut window, Action::SearchGlob), FindEvent::Search);
+        assert_eq!(press(&mut window, Action::CaseIgnore), FindEvent::Search);
+        shows(&mut window, "Pattern (--glob --ignore-case):");
+        press(&mut window, Action::SearchPlain);
+        press(&mut window, Action::CaseMatch);
+        shows(&mut window, "Pattern (--fixed-strings --case-sensitive):");
+        let hotkey = |window: &mut FindWindow, c| {
+            window.handle(Typed::from(Resolved::Hotkey(c)), &mut Registers::default())
+        };
+        hotkey(&mut window, '2');
+        shows(&mut window, "Text:");
+        hotkey(&mut window, '1');
+        shows(&mut window, "Pattern (--fixed-strings --case-sensitive):");
+        press(&mut window, Action::SearchRegex);
+        press(&mut window, Action::CaseSmart);
+        shows(&mut window, "Pattern:");
+    }
+
+    #[test]
     fn alt_and_the_numbers_choose_the_mode_and_the_letters_reach_the_fields() {
         let mut window = window();
         let letters = window.dialog.letters();
@@ -1538,7 +1658,12 @@ mod tests {
             FindEvent::Pending,
             "the tab that shows"
         );
-        assert_eq!(window.dialog.letters(), letters, "the same buttons");
+        assert_eq!(
+            window.dialog.letters(),
+            ['1', '2', 'p', 'x', 'g', 'v', 'e', 'r'],
+            "the fields of fd, the same buttons"
+        );
+        assert_eq!(hotkey(&mut window, 'f'), FindEvent::Pending, "no Files");
         assert_eq!(
             hotkey(&mut window, 'v'),
             FindEvent::Pending,
@@ -1550,7 +1675,7 @@ mod tests {
             (window.mode(), window.search_focused()),
             (Mode::Insert, Some(Kind::FILES_FD))
         );
-        hotkey(&mut window, 't');
+        hotkey(&mut window, 'p');
         assert_eq!(window.context(), Context::FindInput);
         typed(&mut window, "!");
         let FindQuery::Names(query) = window.query() else {
@@ -1990,7 +2115,8 @@ mod tests {
         let FindQuery::Names(query) = window.query() else {
             panic!("expected a search by name");
         };
-        assert!(query.pattern.is_empty() && query.regex && query.hidden);
+        assert!(query.pattern.is_empty() && query.hidden);
+        assert_eq!(query.syntax, fd::Syntax::Regex, "fzf has no meaning here");
         window.restart(1, CancellationToken::new(), Duration::ZERO);
         window.found(
             1,

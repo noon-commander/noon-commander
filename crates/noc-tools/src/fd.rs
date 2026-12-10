@@ -4,29 +4,27 @@
 //! ssh. Ignore files (`.gitignore` in a git repository, `.ignore`, `.fdignore`) apply as they do
 //! in a shell.
 //!
-//! fd matches its pattern against the name of each entry, and leaves out the globs of the Files
-//! field that start with `!` (`--exclude`); it cannot take the others with a pattern, so
-//! [`Names`] keeps what they let through. Case always counts in the globs, as fd has no
-//! `--exclude` that ignores it. [`Names`] also shows where a name matches, with the
-//! regex engine fd uses.
+//! fd matches its pattern against the name of each entry: as it is, as a regular expression, or
+//! as a glob that the whole name matches; and leaves out what each glob of the Exclude field
+//! matches (`--exclude`), a directory with all below it. Case always counts in those, as fd has
+//! no `--exclude` that ignores it. [`Names`] shows where a name matches, with the regex engine
+//! fd uses.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::ops::Range;
-use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
-use globset::{GlobSet, GlobSetBuilder};
 use regex::bytes::Regex;
 use tokio::io::AsyncRead;
 use tokio::process::Command;
 
-use noc_pattern::Case;
+use noc_pattern::{Case, PatternError};
 use noc_process::Child;
 
 use crate::ripgrep::{Ended, Hit, Hits};
-use crate::{ToolError, globs, process};
+use crate::{ToolError, process};
 
 /// How long `fd --version` may take.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -36,11 +34,10 @@ const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct Query {
     /// What a name must match; empty matches every name.
     pub pattern: String,
-    /// The globs of the Files field, split at whitespace by the caller: `!` before one leaves
-    /// out what it matches (`--exclude`); a name must match one of the others.
-    pub globs: Vec<String>,
-    /// A regular expression; else `--fixed-strings`.
-    pub regex: bool,
+    /// How the pattern matches.
+    pub syntax: Syntax,
+    /// The globs of the Exclude field, split at whitespace by the caller: each an `--exclude`.
+    pub exclude: Vec<String>,
     /// Smart case, fd's default: case counts only once the pattern has a capital letter;
     /// `--ignore-case`; or `--case-sensitive`.
     pub case: Case,
@@ -48,7 +45,34 @@ pub struct Query {
     pub hidden: bool,
 }
 
+/// How fd takes the pattern.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Syntax {
+    /// As it is, anywhere in the name: `--fixed-strings`.
+    Fixed,
+    /// A regular expression, fd's default.
+    Regex,
+    /// A glob that the whole name matches: `--glob`.
+    Glob,
+}
+
 impl Query {
+    /// The arguments that say how fd takes the pattern, in the order [`Query::args`] gives
+    /// them: none for a regular expression with smart case, fd's defaults.
+    pub fn pattern_flags(&self) -> impl Iterator<Item = &'static str> {
+        let syntax = match self.syntax {
+            Syntax::Fixed => Some("--fixed-strings"),
+            Syntax::Regex => None,
+            Syntax::Glob => Some("--glob"),
+        };
+        let case = match self.case {
+            Case::Smart => None,
+            Case::Ignore => Some("--ignore-case"),
+            Case::Match => Some("--case-sensitive"),
+        };
+        syntax.into_iter().chain(case)
+    }
+
     /// fd's arguments, program excluded, searching `.` (the working directory): every kind of
     /// entry, each ended by NUL, unreadable directories reported on stderr.
     pub fn args(&self) -> Vec<OsString> {
@@ -58,15 +82,8 @@ impl Query {
         if self.hidden {
             args.push("--hidden".into());
         }
-        if !self.regex {
-            args.push("--fixed-strings".into());
-        }
-        match self.case {
-            Case::Smart => {}
-            Case::Ignore => args.push("--ignore-case".into()),
-            Case::Match => args.push("--case-sensitive".into()),
-        }
-        for glob in self.globs.iter().filter_map(|glob| glob.strip_prefix('!')) {
+        args.extend(self.pattern_flags().map(OsString::from));
+        for glob in &self.exclude {
             args.push("--exclude".into());
             args.push(glob.into());
         }
@@ -76,90 +93,37 @@ impl Query {
         args
     }
 
-    /// What decides which names the globs that are not exclusions let through, and where a
-    /// name matches the pattern; or why a glob, or the pattern, is not one.
+    /// What finds where a name matches the pattern, or why the pattern is not a regular
+    /// expression. A glob, which the whole name matches, marks no place; fd says what is wrong
+    /// with one.
     ///
     /// # Errors
     ///
-    /// [`PatternError::Glob`] if a glob that is not an exclusion is not one;
-    /// [`PatternError::Regex`] if the regex engine refuses the pattern.
+    /// [`PatternError`] if the regex engine refuses the pattern.
     pub fn names(&self) -> Result<Names, PatternError> {
-        let mut names = GlobSetBuilder::new();
-        let mut paths = GlobSetBuilder::new();
-        let (mut any_name, mut any_path) = (false, false);
-        for glob in self.globs.iter().filter(|glob| !glob.starts_with('!')) {
-            let built =
-                globs::build(glob).map_err(|error| PatternError::Glob(error.to_string()))?;
-            if glob.contains('/') {
-                paths.add(built);
-                any_path = true;
-            } else {
-                names.add(built);
-                any_name = true;
-            }
+        if self.pattern.is_empty() || self.syntax == Syntax::Glob {
+            return Ok(Names { pattern: None });
         }
-        let set = |builder: GlobSetBuilder, any: bool| {
-            any.then(|| builder.build())
-                .transpose()
-                .map_err(|error| PatternError::Glob(error.to_string()))
+        let options = noc_pattern::Options {
+            regex: self.syntax == Syntax::Regex,
+            case: self.case,
         };
-        let pattern = if self.pattern.is_empty() {
-            None
-        } else {
-            let options = noc_pattern::Options {
-                regex: self.regex,
-                case: self.case,
-            };
-            let built = noc_pattern::bytes(&self.pattern, options)
-                .map_err(|error| PatternError::Regex(error.to_string()))?;
-            Some(built)
-        };
+        let pattern = noc_pattern::bytes(&self.pattern, options)?;
         Ok(Names {
-            by_name: set(names, any_name)?,
-            by_path: set(paths, any_path)?,
-            pattern,
+            pattern: Some(pattern),
         })
     }
 }
 
-/// Why the search cannot start.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum PatternError {
-    /// A glob of the Files field is not one.
-    #[error("{0}")]
-    Glob(String),
-    /// The text is not a regular expression.
-    #[error("{0}")]
-    Regex(String),
-}
-
-/// Which names a query keeps, and where they match: [`Query::names`].
+/// Where names match a query: [`Query::names`].
 #[derive(Debug, Clone)]
 pub struct Names {
-    /// The globs without a `/`, that the name of an entry must match one of.
-    by_name: Option<GlobSet>,
-    /// The globs with a `/`, that its path must match one of instead.
-    by_path: Option<GlobSet>,
     pattern: Option<Regex>,
 }
 
 impl Names {
-    /// Whether the entry at `path`, relative to where fd searched, is one that the globs let
-    /// through: every entry without globs that are not exclusions.
-    pub fn keeps(&self, path: &[u8]) -> bool {
-        if self.by_name.is_none() && self.by_path.is_none() {
-            return true;
-        }
-        let name = path.rsplit(|&byte| byte == b'/').next().unwrap_or(path);
-        let matches = |set: &Option<GlobSet>, text: &[u8]| {
-            set.as_ref()
-                .is_some_and(|set| set.is_match(Path::new(OsStr::from_bytes(text))))
-        };
-        matches(&self.by_name, name) || matches(&self.by_path, path)
-    }
-
     /// Where `name` matches the pattern, as byte ranges, each place it does; none without a
-    /// pattern.
+    /// pattern, or with a glob.
     pub fn found(&self, name: &[u8]) -> Vec<Range<usize>> {
         self.pattern.as_ref().map_or_else(Vec::new, |pattern| {
             pattern
@@ -324,8 +288,8 @@ mod tests {
     fn query(pattern: &str) -> Query {
         Query {
             pattern: pattern.to_owned(),
-            globs: Vec::new(),
-            regex: false,
+            syntax: Syntax::Fixed,
+            exclude: Vec::new(),
             case: Case::Smart,
             hidden: false,
         }
@@ -360,10 +324,10 @@ mod tests {
     }
 
     #[test]
-    fn looks_with_every_option_and_leaves_out_the_excluded_globs() {
+    fn looks_with_every_option_and_leaves_out_each_excluded_glob() {
         let every = Query {
-            globs: vec!["*.rs".to_owned(), "!target".to_owned()],
-            regex: true,
+            exclude: vec!["target".to_owned(), "!x".to_owned()],
+            syntax: Syntax::Regex,
             case: Case::Match,
             hidden: true,
             ..query("^ma.n$")
@@ -379,6 +343,8 @@ mod tests {
                 "--case-sensitive",
                 "--exclude",
                 "target",
+                "--exclude",
+                "!x",
                 "--",
                 "^ma.n$",
                 "."
@@ -394,35 +360,16 @@ mod tests {
             ..query("x")
         };
         assert_eq!(strings(&ignore.args())[5], "--ignore-case");
-    }
-
-    #[test]
-    fn the_other_globs_keep_names_or_paths_that_match_one() {
-        let names = Query {
-            globs: vec![
-                "*.rs".to_owned(),
-                "!target".to_owned(),
-                "src/*/mod.rs".to_owned(),
-            ],
-            ..query("")
-        }
-        .names()
-        .unwrap();
-        assert!(names.keeps(b"main.rs"));
-        assert!(names.keeps(b"crates/noc/src/main.rs"), "a name anywhere");
-        assert!(!names.keeps(b"Cargo.toml"));
-        assert!(!names.keeps(b"crates/noc"), "a directory too");
-        assert!(names.keeps(b"src/tui/mod.rs"));
-        let every = query("").names().unwrap();
-        assert!(every.keeps(b"anything") && every.keeps(b"a/b"));
-        let excluded = Query {
-            globs: vec!["!target".to_owned()],
-            ..query("")
+        let glob = Query {
+            syntax: Syntax::Glob,
+            ..query("*.rs")
         };
-        assert!(
-            excluded.names().unwrap().keeps(b"src"),
-            "fd leaves them out"
-        );
+        assert_eq!(strings(&glob.args())[4..], ["--glob", "--", "*.rs", "."]);
+        let defaults = Query {
+            syntax: Syntax::Regex,
+            ..query("x")
+        };
+        assert_eq!(defaults.pattern_flags().count(), 0, "fd's defaults");
     }
 
     #[test]
@@ -441,41 +388,36 @@ mod tests {
         };
         assert_eq!(found(ignore, "cAb-ab"), [1..3, 4..6], "case ignored");
         assert_eq!(found(query("a.b"), "axb a.b"), [4..7], "as it is");
-        let regex = Query {
-            regex: true,
-            ..query("a.b")
+        let regex = |pattern| Query {
+            syntax: Syntax::Regex,
+            ..query(pattern)
         };
-        assert_eq!(found(regex.clone(), "axb a.b"), [0..3, 4..7]);
-        let class = Query {
-            regex: true,
-            ..query(r"\Sb")
-        };
-        assert_eq!(found(class, "AB"), [0..2], "\\S is no capital");
+        assert_eq!(found(regex("a.b"), "axb a.b"), [0..3, 4..7]);
+        assert_eq!(found(regex(r"\Sb"), "AB"), [0..2], "\\S is no capital");
         let none: Vec<Range<usize>> = Vec::new();
         assert_eq!(found(query(""), "anything"), none);
-        let anchors = Query {
-            regex: true,
-            ..query("^")
+        assert_eq!(found(regex("^"), "a"), none, "nothing to show");
+        let glob = Query {
+            syntax: Syntax::Glob,
+            ..query("a*")
         };
-        assert_eq!(found(anchors, "a"), none, "nothing to show");
+        assert_eq!(found(glob, "ab"), none, "the whole name");
     }
 
     #[test]
-    fn says_what_is_wrong_with_a_glob_or_a_pattern() {
-        let glob = Query {
-            globs: vec!["[".to_owned()],
-            ..query("")
-        };
-        assert_matches!(glob.names(), Err(PatternError::Glob(_)));
+    fn says_what_is_wrong_with_a_pattern() {
         let regex = Query {
-            regex: true,
+            syntax: Syntax::Regex,
             ..query("(")
         };
-        let Err(PatternError::Regex(message)) = regex.names() else {
-            panic!("expected an error");
-        };
-        assert_eq!(message, "error: unclosed group");
+        let error = regex.names().unwrap_err();
+        assert_eq!(error.to_string(), "error: unclosed group");
         assert!(query("(").names().is_ok(), "as it is");
+        let glob = Query {
+            syntax: Syntax::Glob,
+            ..query("[")
+        };
+        assert!(glob.names().is_ok(), "fd says what is wrong with a glob");
     }
 
     #[tokio::test]
@@ -592,7 +534,7 @@ mod tests {
         let exact = Query {
             case: Case::Match,
             hidden: true,
-            globs: vec!["!deep".to_owned()],
+            exclude: vec!["deep".to_owned()],
             ..query("main")
         };
         let (all, _) = run(root, &exact).await.unwrap();
@@ -605,12 +547,27 @@ mod tests {
         let (all, _) = run(root, &hidden).await.unwrap();
         assert_eq!(all, [entry(".hidden", false)]);
 
+        let glob = |pattern: &str| Query {
+            syntax: Syntax::Glob,
+            ..query(pattern)
+        };
+        let (all, _) = run(root, &glob("*.rs")).await.unwrap();
+        assert_eq!(all, [entry("src/main.rs", false)]);
+        let (all, _) = run(root, &glob("ain*")).await.unwrap();
+        assert_eq!(all, [], "the whole name");
+
         let bad = Query {
-            regex: true,
+            syntax: Syntax::Regex,
             ..query("(")
         };
         let (all, end) = run(root, &bad).await.unwrap();
         assert_eq!(all, []);
         assert_eq!(end.last_error.as_deref(), Some("error: unclosed group"));
+        let (all, end) = run(root, &glob("[")).await.unwrap();
+        assert_eq!(all, []);
+        assert!(
+            end.last_error.is_some_and(|error| error.contains("glob")),
+            "fd says what is wrong"
+        );
     }
 }

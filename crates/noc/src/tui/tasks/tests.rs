@@ -1386,8 +1386,8 @@ async fn fd_in(
 fn names(pattern: &str) -> fd::Query {
     fd::Query {
         pattern: pattern.to_owned(),
-        globs: Vec::new(),
-        regex: false,
+        syntax: fd::Syntax::Fixed,
+        exclude: Vec::new(),
         case: noc_pattern::Case::Smart,
         hidden: false,
     }
@@ -1415,7 +1415,7 @@ fn sorted(mut found: Vec<Finding>) -> Vec<Finding> {
     clippy::single_range_in_vec_init,
     reason = "matches are ranges; one is common"
 )]
-async fn fd_finds_names_keeps_what_the_globs_let_through_and_stops_at_the_limit() {
+async fn fd_finds_names_leaves_out_what_is_excluded_and_stops_at_the_limit() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     std::fs::create_dir_all(root.join("src/find")).unwrap();
@@ -1441,22 +1441,24 @@ async fn fd_finds_names_keeps_what_the_globs_let_through_and_stops_at_the_limit(
         ]
     );
     let files = fd::Query {
-        globs: vec!["*.rs".to_owned()],
-        ..names("")
+        syntax: fd::Syntax::Glob,
+        exclude: vec!["main.rs".to_owned(), "Find.*".to_owned()],
+        ..names("*")
     };
     let (found, _) = fd_in((&fd, local(), None), &files, 100).await;
     assert_eq!(
         sorted(found),
         [
+            entry("src", true, &[]),
+            entry("src/find", true, &[]),
             entry("src/find.rs", false, &[]),
-            entry("src/main.rs", false, &[])
         ]
     );
     let (found, result) = fd_in((&fd, local(), None), &names(""), 2).await;
     assert_eq!(found.len(), 2);
     assert!(result.unwrap().limit);
     let bad = fd::Query {
-        regex: true,
+        syntax: fd::Syntax::Regex,
         ..names("(")
     };
     let (found, result) = fd_in((&fd, local(), None), &bad, 10).await;

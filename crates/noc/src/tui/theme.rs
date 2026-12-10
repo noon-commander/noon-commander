@@ -640,7 +640,8 @@ impl Theme {
             panel_title_active: cursor,
             header: on(p.accent, p.panel).bold(),
             cursor,
-            cursor_inactive: Style::new().bg(p.cursor_inactive),
+            // The line of tabs', as if the row showed through to it.
+            cursor_inactive: Style::new().bg(p.deep),
             marked: tint(p.mark, p.panel),
             mark: on(p.mark, p.panel),
             root_cursor: on(p.ink, p.danger),
@@ -1044,7 +1045,8 @@ impl Palette {
 /// The colors of the Noon themes, from the logo (`assets/icons/logo.svg`), by role.
 #[derive(Debug, Clone, Copy)]
 struct Noon {
-    /// Behind the others: the F-key bar, the line of tabs, the shadow.
+    /// Behind the others: the F-key bar, the line of tabs, the shadow; and the row under the
+    /// cursor in the inactive panel.
     deep: Color,
     /// Panels; and the cursor of a list in a dialog without the focus.
     panel: Color,
@@ -1052,8 +1054,6 @@ struct Noon {
     surface: Color,
     /// Text fields.
     field: Color,
-    /// Behind the row under the cursor in the inactive panel.
-    cursor_inactive: Color,
     /// Panel frames.
     line: Color,
     faint: Color,
@@ -1103,8 +1103,6 @@ impl Noon {
         panel: Color::from_u32(0x001a_2b4e),
         surface: Color::from_u32(0x0022_3860),
         field: Color::from_u32(0x002d_4672),
-        // `surface` is a single step of gray above `panel` in 256 colors.
-        cursor_inactive: Color::from_u32(0x002d_4672),
         line: Color::from_u32(0x005a_72a0),
         faint: Color::from_u32(0x0070_84ab),
         muted: Color::from_u32(0x00a3_b0c8),
@@ -1135,7 +1133,6 @@ impl Noon {
         panel: Color::from_u32(0x00ff_fbea),
         surface: Color::from_u32(0x00e8_ecf4),
         field: Color::from_u32(0x00ff_ffff),
-        cursor_inactive: Color::from_u32(0x00e8_ecf4),
         line: Color::from_u32(0x008c_9bbb),
         faint: Color::from_u32(0x006f_7c99),
         muted: Color::from_u32(0x004f_5e80),
@@ -1167,7 +1164,6 @@ impl Noon {
             panel: indexed(self.panel),
             surface: indexed(self.surface),
             field: indexed(self.field),
-            cursor_inactive: indexed(self.cursor_inactive),
             line: indexed(self.line),
             faint: indexed(self.faint),
             muted: indexed(self.muted),

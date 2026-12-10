@@ -325,7 +325,7 @@ impl Dialog {
         let (row, filter) = (picker.row_at(pointer.at), picker.filter_at(pointer.at));
         // A double click takes the row of its first click, under the cursor, which its owner
         // keeps there as rows come, though leaving a folded filter with no text moved the rows
-        // up a line under it.
+        // up its lines under it.
         let first = (self.clicked.take() == Some(pointer.at)
             && pointer.press == Press::DoubleClick)
             .then(|| picker.cursor());

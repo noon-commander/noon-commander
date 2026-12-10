@@ -278,7 +278,7 @@ impl FindWindow {
             (fl!("find-mode-text"), fl!("find-tool-text")),
         ];
         let chosen = find.choice();
-        let picker = || Picker::new(filter).on_rows().folded();
+        let picker = || Picker::new(filter).on_rows().folded().lined();
         let dialog = Dialog::fields(&title, &[], &[], buttons())
             .with_tabs(&modes, chosen)
             .with_field(&fl!("find-text"), "")
@@ -1709,8 +1709,17 @@ mod tests {
         let app = || "crates/noc/src/tui/app.rs".to_owned();
         assert_eq!(shown(&window), [(app(), None), (app(), Some(3700))]);
         let screen = draw(&mut window, 70);
-        assert!(screen.contains("║ > find"), "{screen}");
-        assert!(screen.contains("─ / ~/src/noc ─"), "under it: {screen}");
+        let lines: Vec<&str> = screen.lines().collect();
+        let filter = lines.iter().position(|line| line.contains("║ > find"));
+        let filter = filter.unwrap_or_else(|| panic!("{screen}"));
+        assert!(
+            lines[filter - 1].contains("╟────"),
+            "apart from the files: {screen}"
+        );
+        assert!(
+            lines[filter + 1].contains("─ / ~/src/noc ─"),
+            "under it: {screen}"
+        );
         assert!(
             screen.contains("# 1 of 3 lines in 1 of 2 files ─"),
             "{screen}"

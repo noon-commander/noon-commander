@@ -264,6 +264,8 @@ pub(crate) struct Picker {
     /// What shows in place of the filter while it takes nothing typed and has no text, if it
     /// folds, as the help's search: a line, or nothing.
     folded: Option<Over>,
+    /// A line over the filter too, which sets it apart from the fields over it in a dialog.
+    lined: bool,
     /// How the filter matches, and whether case counts, as they were last until the keys after
     /// Ctrl+s switch them.
     input: Input,
@@ -308,6 +310,7 @@ impl Picker {
             filter: Field::plain(""),
             over: Over::Filter,
             folded: None,
+            lined: false,
             input,
             plain_keywords: false,
             error: None,
@@ -368,6 +371,13 @@ impl Picker {
     /// once [`bare`](Self::bare).
     pub(crate) fn folded(mut self) -> Self {
         self.folded = Some(Over::Line);
+        self
+    }
+
+    /// The same picker, whose filter, while it shows, has a line over it too, as the line in
+    /// its place sets the rows apart from the fields over them in the search of a tree.
+    pub(crate) fn lined(mut self) -> Self {
+        self.lined = true;
         self
     }
 
@@ -773,7 +783,7 @@ impl Picker {
     }
 
     /// Lines it takes inside a frame `width` cells across for `body`: the filter and the line
-    /// under it, or a line alone without a filter; the rows, or the lines of the message in
+    /// under it, and over it if lined, or a line alone without a filter; the rows, or the lines of the message in
     /// their place, and what is under them; or the skeleton, in place of the rows and of the
     /// whole row under them.
     pub(crate) fn height(&self, body: &Body<'_>, width: usize) -> u16 {
@@ -796,10 +806,11 @@ impl Picker {
         }
     }
 
-    /// Lines over the rows: the filter and the line under it, or the line alone, or none.
+    /// Lines over the rows: the filter and the line under it, and over it if lined, or the line
+    /// alone, or none.
     fn top(&self) -> u16 {
         match self.over() {
-            Over::Filter => 2,
+            Over::Filter => 2 + u16::from(self.lined),
             Over::Line => 1,
             Over::Nothing => 0,
         }
@@ -836,9 +847,9 @@ impl Picker {
         inner.height > self.top() && inner.width >= 4
     }
 
-    /// Draws the filter at the top of `inner`, or a line without one, then the lines of
-    /// `body`, or the skeleton, its message, or a note that nothing matches, then what goes
-    /// under them.
+    /// Draws the filter at the top of `inner`, under a line if lined, or a line without one,
+    /// then the lines of `body`, or the skeleton, its message, or a note that nothing matches,
+    /// then what goes under them.
     fn draw_inside(
         &mut self,
         frame: &mut Frame<'_>,
@@ -867,6 +878,11 @@ impl Picker {
         };
         let line = |index: u16| Rect::new(inner.x, inner.y + index, inner.width, 1);
         match self.over() {
+            Over::Filter if self.lined => {
+                draw_separator(frame, inner, inner.y, Colors::plain(theme), theme);
+                let under = Rect::new(inner.x, inner.y + 1, inner.width, inner.height - 1);
+                self.draw_filter(frame, under, theme, body.note);
+            }
             Over::Filter => self.draw_filter(frame, inner, theme, body.note),
             Over::Line => draw_separator(frame, inner, inner.y, Colors::plain(theme), theme),
             Over::Nothing => {}

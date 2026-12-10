@@ -693,8 +693,8 @@ impl Theme {
             dialog: on(p.text, p.surface),
             dialog_title: on(p.accent, p.surface).bold(),
             keys: on(p.teal, p.surface),
-            // Darker than the dialogs, away from the fields, where the text and the brackets read.
-            dialog_cursor_inactive: Style::new().bg(p.deep),
+            // The panels', darker than the dialogs in noon-dark and lighter in noon-light.
+            dialog_cursor_inactive: Style::new().bg(p.panel),
             dialog_button: on(p.text, p.surface),
             dialog_button_focused: cursor,
             // In the gold of titles, quieter than bold; underlined on the gold cursor, where it
@@ -1044,9 +1044,9 @@ impl Palette {
 /// The colors of the Noon themes, from the logo (`assets/icons/logo.svg`), by role.
 #[derive(Debug, Clone, Copy)]
 struct Noon {
-    /// Behind the others: the F-key bar, the line of tabs, the shadow; and the cursor of a list
-    /// in a dialog without the focus.
+    /// Behind the others: the F-key bar, the line of tabs, the shadow.
     deep: Color,
+    /// Panels; and the cursor of a list in a dialog without the focus.
     panel: Color,
     /// Dialogs and menus.
     surface: Color,

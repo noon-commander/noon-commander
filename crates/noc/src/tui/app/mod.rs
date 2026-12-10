@@ -25,7 +25,7 @@ use super::configuration::Configuration;
 use super::decor::Decor;
 use super::dialog::{Button, Dialog, DialogEvent, Reply};
 use super::edit::Registers;
-use super::find::{FindEvent, FindQuery, FindWindow};
+use super::find::{FindEvent, FindFlags, FindQuery, FindWindow};
 use super::glyphs::{self, Glyphs};
 use super::help::{About, Help, Spot};
 use super::history::HistoryWindow;
@@ -1334,6 +1334,9 @@ pub(crate) struct App {
     pattern_options: PatternOptions,
     /// How each field that searches was last, which it opens with again.
     searches: search::Memory,
+    /// The Options box of each tab of the search of a tree as it was last; nothing before it
+    /// opens.
+    find_flags: Option<FindFlags>,
     copy_choices: CopyChoices,
     /// The algorithm the checksum dialog chose last.
     algorithm: Algorithm,
@@ -1533,13 +1536,8 @@ impl App {
     /// location menu opens `home`, which `~` in dialogs stands for too.
     pub(crate) fn new(start: &Path, home: &Path, config: &Config) -> (Self, Vec<Effect>) {
         let (ui, transfer) = (&config.ui, &config.transfer);
-        let panel = || {
-            let start = Location::Local(start.to_path_buf());
-            let (mut panel, request) = Panel::new(start, home.to_path_buf(), ui.show_hidden);
-            panel.set_natural_sort(ui.natural_sort);
-            (panel, request)
-        };
-        let [(left, left_request), (right, right_request)] = [panel(), panel()];
+        let (left, left_request) = start_panel(start, home, ui);
+        let (right, right_request) = start_panel(start, home, ui);
         let [left_id, right_id] =
             [(Side::Left, 1), (Side::Right, 2)].map(|(side, tab)| PanelId { side, tab });
         let mut app = Self {
@@ -1567,6 +1565,7 @@ impl App {
             dialogs: VecDeque::new(),
             pattern_options: PatternOptions::default(),
             searches: search::Memory::default(),
+            find_flags: None,
             copy_choices: CopyChoices {
                 preserve: true,
                 atomic: transfer.atomic_upload,
@@ -1994,6 +1993,15 @@ fn viewer_command(action: Action) -> Option<ViewerCommand> {
         Action::ToggleWrap => ViewerCommand::ToggleWrap,
         _ => return None,
     })
+}
+
+/// A panel on the local directory `start`, sorted and showing hidden files as `ui` says, and the
+/// request for its first listing; `~` in dialogs stands for `home`.
+fn start_panel(start: &Path, home: &Path, ui: &UiConfig) -> (Panel, ListRequest) {
+    let start = Location::Local(start.to_path_buf());
+    let (mut panel, request) = Panel::new(start, home.to_path_buf(), ui.show_hidden);
+    panel.set_natural_sort(ui.natural_sort);
+    (panel, request)
 }
 
 /// The theme that `ui` picks, in the colors of `depth`, with its frames and the glyphs of its

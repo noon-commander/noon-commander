@@ -537,6 +537,15 @@ fn tab_and_shift_tab_go_round_the_list_of_a_combo_box() {
 }
 
 #[test]
+fn space_in_the_list_of_a_combo_box_is_apart_from_enter_for_a_box_of_marks() {
+    let list = (Mode::Normal, Context::ComboBox);
+    assert_eq!(
+        typed(list, &["enter", "space"]),
+        actions(&[Action::Confirm, Action::Toggle])
+    );
+}
+
+#[test]
 fn the_list_of_completions_is_vims_pop_up_menu_and_passes_other_keys_to_the_field() {
     let list = (Mode::Insert, Context::Completion);
     assert_eq!(

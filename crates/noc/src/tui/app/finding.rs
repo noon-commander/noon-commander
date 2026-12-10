@@ -7,7 +7,7 @@ use noc_tools::zoxide::Scored;
 use noc_vfs::Location;
 use tokio_util::sync::CancellationToken;
 
-use crate::tui::find::{FindEvent, FindMode, FindSummary, FindWindow, Finding};
+use crate::tui::find::{FindEvent, FindFlags, FindMode, FindSummary, FindWindow, Finding};
 use crate::tui::jump::{JumpEvent, JumpMenu};
 use crate::tui::keymap::{Resolved, Typed};
 use crate::tui::panel::{Destination, child, home_text, location_text};
@@ -85,8 +85,8 @@ impl App {
 
     /// Opens the dialog of the search of the files under the active panel's directory in `mode`
     /// (`f /` and F9 → Search → Find text… for text, `f f` and Find files and dirs… for
-    /// names), as far as `[search]` lets it go, with the hidden files if the panels show them,
-    /// and lists the files at once.
+    /// names), as far as `[search]` lets it go, with its Options as they were last, or the first
+    /// time with the hidden files if the panels show them, and lists the files at once.
     pub(super) fn open_find(&mut self, mode: FindMode) -> Vec<Effect> {
         let location = self.panel(self.active).location().clone();
         let shown = match &location {
@@ -94,11 +94,13 @@ impl App {
             Location::Remote { .. } => location_text(&location),
         };
         let search = &self.config.search;
+        let flags =
+            (self.find_flags.clone()).unwrap_or_else(|| FindFlags::new(self.config.ui.show_hidden));
         self.find = Some(FindWindow::new(
             (location, shown),
             mode,
             (search.max_results.get(), search.max_per_file.get()),
-            self.config.ui.show_hidden,
+            flags,
             (
                 self.search_opens(Slot::FindText),
                 self.search_opens(Slot::FindPattern),

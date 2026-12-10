@@ -2,7 +2,8 @@
 //! for a pattern, or lists them. The search window builds its arguments here and reads what it
 //! prints with [`Hits`], whether `rg` runs here ([`Ripgrep::spawn`]) or on a remote host
 //! through ssh. `--no-config` keeps `RIPGREP_CONFIG_PATH` from changing what it prints; ignore
-//! files (`.gitignore` in a git repository, `.ignore`, `.rgignore`) apply as they do in a shell.
+//! files (`.gitignore` in a git repository, `.ignore`, `.rgignore`) apply as they do in a shell,
+//! but with `--no-ignore`.
 
 use std::ffi::OsString;
 use std::ops::Range;
@@ -17,6 +18,7 @@ use tokio::process::Command;
 use noc_pattern::Case;
 use noc_process::Child;
 
+use crate::walk::Walk;
 use crate::{ToolError, process};
 
 /// The most bytes of a matching line that a [`Hit::Line`] keeps.
@@ -44,8 +46,8 @@ pub struct Query {
     pub regex: bool,
     /// `--smart-case`, `--ignore-case`, or `--case-sensitive`.
     pub case: Case,
-    /// `--hidden`.
-    pub hidden: bool,
+    /// How it walks the tree.
+    pub walk: Walk,
     /// `--max-count`: the most lines it finds in one file, at least 1.
     pub max_per_file: usize,
 }
@@ -70,9 +72,7 @@ impl Query {
             args.push("--max-count".into());
             args.push(self.max_per_file.max(1).to_string().into());
         }
-        if self.hidden {
-            args.push("--hidden".into());
-        }
+        args.extend(self.walk.args().map(OsString::from));
         if !files {
             if !self.regex {
                 args.push("--fixed-strings".into());
@@ -457,7 +457,7 @@ mod tests {
             globs_case: Case::Smart,
             regex: false,
             case: Case::Smart,
-            hidden: false,
+            walk: Walk::default(),
             max_per_file: 3,
         }
     }
@@ -519,7 +519,12 @@ mod tests {
             globs: vec!["*.rs".to_owned(), "!target".to_owned()],
             regex: true,
             case: Case::Match,
-            hidden: true,
+            walk: Walk {
+                hidden: true,
+                no_ignore: true,
+                follow: true,
+                one_file_system: true,
+            },
             max_per_file: 0,
             ..query("fn \\w+")
         };
@@ -531,6 +536,9 @@ mod tests {
                 "--max-count",
                 "1",
                 "--hidden",
+                "--no-ignore",
+                "--follow",
+                "--one-file-system",
                 "--case-sensitive",
                 "--iglob",
                 "*.rs",
@@ -574,7 +582,10 @@ mod tests {
             globs_case: Case::Match,
             regex: true,
             case: Case::Match,
-            hidden: true,
+            walk: Walk {
+                hidden: true,
+                ..Walk::default()
+            },
             max_per_file: 7,
             ..plain
         };
@@ -841,9 +852,13 @@ mod tests {
             "one line of a file"
         );
 
+        let hidden = Walk {
+            hidden: true,
+            ..Walk::default()
+        };
         let exact = Query {
             case: Case::Match,
-            hidden: true,
+            walk: hidden,
             globs: vec!["!*.md".to_owned()],
             ..search.clone()
         };
@@ -872,7 +887,7 @@ mod tests {
 
         let list = Query {
             pattern: String::new(),
-            hidden: true,
+            walk: hidden,
             ..search.clone()
         };
         let (files, end) = run(root, &list).await.unwrap();
@@ -898,5 +913,29 @@ mod tests {
         assert_eq!(hits, []);
         assert!(end.errors > 0);
         assert!(end.last_error.is_some());
+    }
+
+    #[tokio::test]
+    async fn no_ignore_searches_what_ignore_files_leave_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("ignored.txt"), "hello\n").unwrap();
+        std::fs::write(root.join(".ignore"), "ignored.txt\n").unwrap();
+        let Some((hits, _)) = run(root, &query("hello")).await else {
+            return;
+        };
+        assert_eq!(hits, []);
+        let no_ignore = Query {
+            walk: Walk {
+                no_ignore: true,
+                ..Walk::default()
+            },
+            ..query("hello")
+        };
+        let (hits, _) = run(root, &no_ignore).await.unwrap();
+        assert_eq!(
+            by_file(hits),
+            [(b"ignored.txt".to_vec(), vec![hit(1, "hello", &[0..5])])]
+        );
     }
 }

@@ -326,6 +326,17 @@ find-exclude = E&xclude (separated by spaces):
 # The label of the pattern once fd takes it with arguments other than its defaults: $flags is
 # those arguments, parted by spaces, as --glob --ignore-case, which stay as they are.
 find-pattern-flags = &Pattern ({ $flags }):
+# The box of marks under the fields, whose list checks the arguments that change how fd or
+# ripgrep walks the tree, and what it shows when none is checked. The arguments are those of fd
+# and ripgrep, which stay as they are: only the & that marks the letter of each, which Alt and it
+# check in the open list, may move, to another letter that differs from the others'.
+find-options = &Options:
+find-options-none = none
+find-flag-hidden = --&hidden
+find-flag-no-ignore = --no-&ignore
+find-flag-follow = --fo&llow
+find-flag-full-path = --full-&path
+find-flag-one-file-system = --&one-file-system
 # On the line over the buttons, at its left end: how many lines matched, in how many files.
 find-count = { $lines ->
         [one] { $lines } line
@@ -882,8 +893,9 @@ help-dialogs = Dialogs and help
 help-combo-box = The list of a combo box
 help-combo-box-next = One row down, from the last to the first
 help-combo-box-prev = One row up, from the first to the last
-help-combo-box-take = Take the choice under the cursor, and close the list
-help-combo-box-close = Close the list, keeping the choice it had
+help-combo-box-take = Take the choice under the cursor, or the marks checked, and close the list
+help-combo-box-check = Take the choice under the cursor; or check it, or take its check
+help-combo-box-close = Close the list, keeping the choice or the marks it had
 help-this-help = This help
 help-this-help-top = The top
 help-this-help-end = The end
@@ -1160,7 +1172,7 @@ help-tip-search-case = Every field starts with smart case: case counts only once
 help-tip-search-plain = Plain: the text anywhere.
 help-tip-search-fzf = fzf: the letters typed in order, not necessarily together, best match first. Words separated by spaces must all match; 'word matches as it is, ^word at the start, word$ at the end, and !word where it is not.
 help-tip-search-regex = Regular expression: a glyph crossed out says it is none.
-help-tip-search-glob = Shell pattern, in g + and g -, the Files field of f /, and the Pattern and Exclude fields of f f: *, ?, [a-z], and { "{" }a,b{ "}" }, which the whole name must match.
+help-tip-search-glob = Shell pattern, in g + and g -, the Files field of f /, and the Pattern and Exclude fields of f f: *, ?, [a-z], and { "{" }a,b{ "}" }, which the whole name must match; with --full-path checked in its Options, f f matches its Pattern against the whole path.
 help-tip-workspaces = Workspaces
 help-tip-workspaces-what = A workspace holds the tabs of both panels: where each is, its sort order, and the row under its cursor.
 help-tip-workspaces-list = t w and F9 → Window → Workspace list… list them; restoring one replaces every tab.

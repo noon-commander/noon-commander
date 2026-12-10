@@ -1,6 +1,6 @@
 # 0057. Combo boxes
 
-- Status: Accepted; amended by [ADR 0127](0127-tab-goes-round-a-combo-box-and-ctrl-d-lists-in-place.md): Tab and Shift+Tab move the cursor of its list round, and [ADR 0156](0156-tabs-in-the-title-of-a-window.md): the modes of the search of a tree are tabs in its title
+- Status: Accepted; amended by [ADR 0127](0127-tab-goes-round-a-combo-box-and-ctrl-d-lists-in-place.md): Tab and Shift+Tab move the cursor of its list round, [ADR 0156](0156-tabs-in-the-title-of-a-window.md): the modes of the search of a tree are tabs in its title, and [ADR 0162](0162-the-search-of-a-tree-checks-the-arguments-of-its-walk-in-a-box-of-marks.md): a box of marks checks any of its items, and Space in the list is Toggle, apart from Enter
 - Date: 2026-10-31
 - Amends: [ADR 0018](0018-mouse-support.md), [ADR 0029](0029-files-and-directories-with-fd.md), [ADR 0033](0033-letters-in-dialogs.md)
 

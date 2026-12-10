@@ -1647,6 +1647,7 @@ pub(crate) fn describe(context: Context, action: Action) -> Option<String> {
         (Context::ComboBox, Action::NextField) => fl!("help-combo-box-next"),
         (Context::ComboBox, Action::PrevField) => fl!("help-combo-box-prev"),
         (Context::ComboBox, Action::Confirm) => fl!("help-combo-box-take"),
+        (Context::ComboBox, Action::Toggle) => fl!("help-combo-box-check"),
         (Context::ComboBox, Action::Cancel) => fl!("help-combo-box-close"),
         (Context::Jump, Action::Confirm) => fl!("help-jump-go"),
         (Context::Jump, Action::Cancel) => fl!("help-menu-close"),

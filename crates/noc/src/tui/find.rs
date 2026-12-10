@@ -9,9 +9,11 @@
 //! the first tab of its title, finds files and directories whose names match the text with fd,
 //! as it is, as a regular expression, or as a glob, leaving out what the globs of its second
 //! field match, and goes to them; `f f` and F9 → Search → Find files and dirs… open the dialog
-//! in it. The tabs share the text, but each has its own globs, and its own way and case. `/`
-//! filters what it found, as the help's search filters the help: a line shows with its file, and
-//! a file whose path matches with all its lines.
+//! in it. The tabs share the text, but each has its own globs, and its own way and case. A box of
+//! marks under the fields, Options, checks the arguments of fd or ripgrep that walk the tree past
+//! what they leave out, as `--hidden` and `--no-ignore`, each tab its own. `/` filters what it
+//! found, as the help's search filters the help: a line shows with its file, and a file whose
+//! path matches with all its lines.
 
 use std::ops::Range;
 use std::time::Duration;
@@ -19,6 +21,7 @@ use std::time::Duration;
 use noc_scroll::scrollbar::Bar;
 use noc_tools::fd;
 use noc_tools::ripgrep::{self, Hit};
+use noc_tools::walk::Walk;
 use noc_vfs::{DirEntry, FileKind, Location, Metadata};
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -27,6 +30,7 @@ use ratatui::text::{Line, Span};
 use tokio_util::sync::CancellationToken;
 
 use super::cells::{self, Align};
+use super::combo_box::ComboBox;
 use super::decor::Decor;
 use super::dialog::{Button, Dialog, DialogEvent, Field};
 use super::edit::Registers;
@@ -42,12 +46,77 @@ use crate::i18n::fl;
 
 /// Cells of text kept before the first match of a line that is too long to show whole.
 const BEFORE_MATCH: usize = 8;
-/// The fields of the dialog, and its check boxes.
+/// The fields of the dialog, and its box of marks.
 const TEXT: usize = 0;
 const FILES: usize = 1;
+const OPTIONS: usize = 0;
 /// The modes, as the tabs of its title: files and directories by name, or text in the files.
 const NAMES_MODE: usize = 0;
 const TEXT_MODE: usize = 1;
+
+/// An item of the Options box: an argument of fd or ripgrep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Flag {
+    Hidden,
+    NoIgnore,
+    Follow,
+    FullPath,
+    OneFileSystem,
+}
+
+impl Flag {
+    /// The argument, with its letter.
+    fn label(self) -> String {
+        match self {
+            Self::Hidden => fl!("find-flag-hidden"),
+            Self::NoIgnore => fl!("find-flag-no-ignore"),
+            Self::Follow => fl!("find-flag-follow"),
+            Self::FullPath => fl!("find-flag-full-path"),
+            Self::OneFileSystem => fl!("find-flag-one-file-system"),
+        }
+    }
+}
+
+/// The items of the Options box in each mode, by its index: fd's, and ripgrep's, which has no
+/// `--full-path`.
+const FLAGS: [&[Flag]; 2] = [
+    &[
+        Flag::Hidden,
+        Flag::NoIgnore,
+        Flag::Follow,
+        Flag::FullPath,
+        Flag::OneFileSystem,
+    ],
+    &[
+        Flag::Hidden,
+        Flag::NoIgnore,
+        Flag::Follow,
+        Flag::OneFileSystem,
+    ],
+];
+
+/// The items checked in the Options box of each mode, by its index and theirs, which the dialog
+/// opens with again (ADR 0162).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FindFlags([Vec<bool>; 2]);
+
+impl FindFlags {
+    /// Those of the first search: hidden files too if `hidden`, as the panels show them, and
+    /// else fd's and ripgrep's defaults.
+    pub(crate) fn new(hidden: bool) -> Self {
+        Self(FLAGS.map(|flags| {
+            (flags.iter())
+                .map(|&flag| hidden && flag == Flag::Hidden)
+                .collect()
+        }))
+    }
+}
+
+/// The Options box of `mode`, with the items `on` checked.
+fn options(mode: usize, on: &[bool]) -> ComboBox {
+    let items: Vec<String> = FLAGS[mode].iter().map(|flag| flag.label()).collect();
+    ComboBox::many(&items, on, &fl!("find-options-none"))
+}
 
 /// The mode the dialog opens in: text in the files, or files and directories by name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,8 +262,9 @@ enum State {
 }
 
 /// What the search depends on in the dialog: the mode, the fields, how the text matches and
-/// whether case counts in it, and whether case counts in the globs.
-type Settings = (usize, String, String, Way, Case, Case);
+/// whether case counts in it, whether case counts in the globs, and the items of the Options box
+/// checked.
+type Settings = (usize, String, String, Way, Case, Case, Vec<bool>);
 
 /// The dialog, with what the last search found.
 #[derive(Debug)]
@@ -203,12 +273,10 @@ pub(crate) struct FindWindow {
     /// shows.
     root: Location,
     shown_root: String,
-    /// The text and the globs of the tab that shows in its fields, the rows in its picker, and
-    /// its buttons.
+    /// The text and the globs of the tab that shows in its fields, its flags in the Options box,
+    /// the rows in its picker, and its buttons.
     dialog: Dialog,
-    /// Hidden files too, as the panels show them, and how much it finds: in all, and in a
-    /// file.
-    hidden: bool,
+    /// How much it finds: in all, and in a file.
     max_results: usize,
     max_per_file: usize,
     /// The search whose results it takes; those of others are dropped.
@@ -250,10 +318,11 @@ struct OtherTab {
     wait: Wait,
     searched: Option<FindQuery>,
     picker: Picker,
-    /// How its fields match, by their indexes, and the field of its globs: the text is the
-    /// same in both tabs.
+    /// How its fields match, by their indexes, the field of its globs, and its Options box: the
+    /// text is the same in both tabs.
     inputs: [Input; 2],
     files: Field,
+    options: ComboBox,
 }
 
 impl Drop for FindWindow {
@@ -264,15 +333,16 @@ impl Drop for FindWindow {
 
 impl FindWindow {
     /// The dialog of the search in `root`, shown as `shown_root`, in `find` mode, typing in its
-    /// text, which takes as many results as `[search]` says, in all and in a file; hidden files
-    /// too if `hidden`. The text as ripgrep and as fd take it, ripgrep's globs, and the filter
-    /// of what it found match as `text`, `pattern`, `files`, and `filter` say, as they were
-    /// last; fd tells case apart in the globs it leaves out.
+    /// text, which takes as many results as `[search]` says, in all and in a file, with the
+    /// items of the Options box of each tab that `flags` checks. The text as ripgrep and as fd
+    /// take it, ripgrep's globs, and the filter of what it found match as `text`, `pattern`,
+    /// `files`, and `filter` say, as they were last; fd tells case apart in the globs it leaves
+    /// out.
     pub(crate) fn new(
         (root, shown_root): (Location, String),
         find: FindMode,
         (max_results, max_per_file): (usize, usize),
-        hidden: bool,
+        FindFlags(flags): FindFlags,
         (text, pattern, files, filter): (Input, Input, Input, Input),
         decor: Decor,
     ) -> Self {
@@ -288,11 +358,17 @@ impl FindWindow {
             FindMode::Names => (names, [text, files]),
             FindMode::Text => ([text, files], names),
         };
+        let left = if chosen == NAMES_MODE {
+            TEXT_MODE
+        } else {
+            NAMES_MODE
+        };
         // Labelled by `relabel`, as the tab and the way of its text say.
         let dialog = Dialog::fields(&title, &[], &[], buttons())
             .with_tabs(&modes, chosen)
             .with_field("", "")
             .with_field("", "")
+            .with_combo(&fl!("find-options"), options(chosen, &flags[chosen]))
             .with_picker(picker())
             .large()
             .with_search(TEXT, shown[TEXT])
@@ -301,7 +377,6 @@ impl FindWindow {
             root,
             shown_root,
             dialog,
-            hidden,
             max_results,
             max_per_file,
             generation: 0,
@@ -326,6 +401,7 @@ impl FindWindow {
                 picker: picker(),
                 inputs: other,
                 files: Field::plain(""),
+                options: options(left, &flags[left]),
             },
         };
         window.relabel();
@@ -349,7 +425,18 @@ impl FindWindow {
             .collect();
         let input = self.shown_input(TEXT);
         let case = input.case();
-        if self.dialog.tab() == NAMES_MODE {
+        let mode = self.dialog.tab();
+        let on = |flag| {
+            (FLAGS[mode].iter().zip(self.dialog.marks(OPTIONS)))
+                .any(|(&item, &on)| on && item == flag)
+        };
+        let walk = Walk {
+            hidden: on(Flag::Hidden),
+            no_ignore: on(Flag::NoIgnore),
+            follow: on(Flag::Follow),
+            one_file_system: on(Flag::OneFileSystem),
+        };
+        if mode == NAMES_MODE {
             let syntax = match input.way() {
                 Way::Regex => fd::Syntax::Regex,
                 Way::Glob => fd::Syntax::Glob,
@@ -360,7 +447,8 @@ impl FindWindow {
                 syntax,
                 exclude: globs,
                 case,
-                hidden: self.hidden,
+                walk,
+                full_path: on(Flag::FullPath),
             });
         }
         FindQuery::Lines(ripgrep::Query {
@@ -369,9 +457,20 @@ impl FindWindow {
             globs_case: self.files_input().case(),
             regex: input.way() == Way::Regex,
             case,
-            hidden: self.hidden,
+            walk,
             max_per_file: self.max_per_file,
         })
+    }
+
+    /// The items checked in the Options box of each tab, which the dialog opens with again.
+    pub(crate) fn flags(&self) -> FindFlags {
+        let (shown, left) = (self.dialog.marks(OPTIONS), self.other.options.marks());
+        let [names, text] = if self.dialog.tab() == NAMES_MODE {
+            [shown, left]
+        } else {
+            [left, shown]
+        };
+        FindFlags([names.to_vec(), text.to_vec()])
     }
 
     /// The most results a search takes.
@@ -562,9 +661,12 @@ impl FindWindow {
         self.dialog.search_focused()
     }
 
-    /// The keymap context for the next key: `FindInput` while a field has the focus.
+    /// The keymap context for the next key: `FindInput` while a field has the focus, and
+    /// `ComboBox` while the list of the Options box is open.
     pub(crate) fn context(&self) -> Context {
-        if self.dialog.focused_field().is_some() {
+        if self.dialog.combo_box_open() {
+            Context::ComboBox
+        } else if self.dialog.focused_field().is_some() {
             Context::FindInput
         } else {
             Context::Find
@@ -600,6 +702,7 @@ impl FindWindow {
             self.shown_input(TEXT).way(),
             self.shown_input(TEXT).case(),
             self.shown_input(FILES).case(),
+            self.dialog.marks(OPTIONS).to_vec(),
         )
     }
 
@@ -834,9 +937,9 @@ impl FindWindow {
         self.event(event, &before)
     }
 
-    /// The fields of the mode chosen now, as its tab left them: how they match, and the globs,
-    /// whose text each tab keeps apart; and what its tab found. Whether that still answers the
-    /// fields, which then need no search.
+    /// The fields of the mode chosen now, as its tab left them: how they match, and the globs
+    /// and the Options box, which each tab keeps apart; and what its tab found. Whether that
+    /// still answers the fields, which then need no search.
     fn follow_mode(&mut self, before: &Settings) -> bool {
         let mode = self.dialog.tab();
         if mode == before.0 {
@@ -850,6 +953,7 @@ impl FindWindow {
             }
         }
         self.dialog.swap_field(FILES, &mut self.other.files);
+        self.dialog.swap_combo_box(OPTIONS, &mut self.other.options);
         self.swap_tabs()
     }
 
@@ -934,8 +1038,16 @@ impl FindWindow {
         self.take_cursor(Some(cursor));
     }
 
-    /// A step of the wheel, as `action` `count` times: it scrolls the rows.
+    /// A step of the wheel, as `action` `count` times: it scrolls the rows, or moves the cursor
+    /// of the open list of the Options box, as Up and Down do.
     pub(crate) fn wheel(&mut self, action: Action, count: usize) {
+        if self.dialog.combo_box_open() {
+            for _ in 0..count {
+                let typed = Typed::from(Resolved::Action(action));
+                self.dialog.handle_typed(typed, &mut Registers::default());
+            }
+            return;
+        }
         let cursor = self.rows_cursor();
         if let Some(picker) = self.dialog.picker_mut() {
             picker.wheel(action, count);
@@ -1351,6 +1463,7 @@ mod tests {
     use super::*;
     use crate::tui::glyphs::Glyphs;
     use crate::tui::keymap::Extra;
+    use crate::tui::label::Label;
     use crate::tui::mouse::Press;
     use crate::tui::spinner;
 
@@ -1370,11 +1483,15 @@ mod tests {
     }
 
     fn window_with(find: FindMode, decor: Decor) -> FindWindow {
+        flagged(find, FindFlags::new(true), decor)
+    }
+
+    fn flagged(find: FindMode, flags: FindFlags, decor: Decor) -> FindWindow {
         FindWindow::new(
             (Location::Local("/src/noc".into()), "~/src/noc".to_owned()),
             find,
             (50, 2),
-            true,
+            flags,
             opens(SearchMode::Fzf),
             decor,
         )
@@ -1427,12 +1544,22 @@ mod tests {
         }
     }
 
-    /// Tab from the text to the rows: past the files and the check box.
+    /// Tab from the text to the rows: past the files and the Options box.
     fn to_rows(window: &mut FindWindow) {
-        for _ in 0..2 {
+        for _ in 0..3 {
             press(window, Action::NextField);
         }
         assert_eq!(window.context(), Context::Find);
+    }
+
+    /// Whether the Options box has the focus: Space opens its list, which Esc closes.
+    fn on_options(window: &mut FindWindow) -> bool {
+        press(window, Action::Toggle);
+        let open = window.context() == Context::ComboBox;
+        if open {
+            assert_eq!(press(window, Action::Cancel), FindEvent::Pending);
+        }
+        open
     }
 
     fn draw(window: &mut FindWindow, width: u16) -> String {
@@ -1512,7 +1639,7 @@ mod tests {
             (Location::Local("/src/noc".into()), "~/src/noc".to_owned()),
             FindMode::Text,
             (50, 2),
-            true,
+            FindFlags::new(true),
             opens(SearchMode::Plain),
             Decor::new(false),
         );
@@ -1623,12 +1750,79 @@ mod tests {
     }
 
     #[test]
+    fn the_options_box_checks_the_arguments_of_each_tab_and_searches_once_it_closes() {
+        let mut window = window_with(FindMode::Names, Decor::new(false));
+        let names = |window: &FindWindow| match window.query() {
+            FindQuery::Names(query) => query,
+            FindQuery::Lines(query) => panic!("expected a search by name, got {query:?}"),
+        };
+        let hotkey = |window: &mut FindWindow, c| {
+            window.handle(Typed::from(Resolved::Hotkey(c)), &mut Registers::default())
+        };
+        assert!(names(&window).walk.hidden, "as the panels show them");
+        // Alt+O opens its list, which takes the keys; Alt and a letter there, and Space on the
+        // row under the cursor, check an item or take its check, and search not yet.
+        assert_eq!(hotkey(&mut window, 'o'), FindEvent::Pending);
+        assert_eq!(
+            (window.mode(), window.context()),
+            (Mode::Normal, Context::ComboBox)
+        );
+        assert_eq!(hotkey(&mut window, 'l'), FindEvent::Pending);
+        assert_eq!(press(&mut window, Action::Toggle), FindEvent::Pending);
+        let query = names(&window);
+        assert!(query.walk.hidden && !query.walk.follow, "not yet");
+        assert_eq!(press(&mut window, Action::Confirm), FindEvent::Search);
+        let query = names(&window);
+        assert!(!query.walk.hidden && query.walk.follow);
+        assert!(draw(&mut window, 80).contains("║ Options: [--follow "));
+        // Esc leaves the marks as they were, with no search.
+        press(&mut window, Action::Toggle);
+        assert_eq!(hotkey(&mut window, 'p'), FindEvent::Pending);
+        assert_eq!(press(&mut window, Action::Cancel), FindEvent::Pending);
+        assert!(!names(&window).full_path);
+        // ripgrep's tab has its own.
+        assert_eq!(hotkey(&mut window, '2'), FindEvent::Search);
+        let walk = window.query().lines().walk;
+        assert!(walk.hidden && !walk.follow, "its own");
+        assert!(draw(&mut window, 80).contains("║ Options: [--hidden "));
+        let flags = FindFlags([
+            vec![false, false, true, false, false],
+            vec![true, false, false, false],
+        ]);
+        assert_eq!(window.flags(), flags);
+        hotkey(&mut window, '1');
+        assert!(names(&window).walk.follow, "kept");
+        assert_eq!(window.flags(), flags);
+    }
+
+    #[test]
+    fn each_item_of_the_options_box_is_the_argument_it_adds() {
+        let args = |find, flags| match flagged(find, flags, Decor::new(false)).query() {
+            FindQuery::Names(query) => query.args(),
+            FindQuery::Lines(query) => query.args(),
+        };
+        for (mode, find) in [(NAMES_MODE, FindMode::Names), (TEXT_MODE, FindMode::Text)] {
+            let none = args(find, FindFlags::new(false));
+            for (index, flag) in FLAGS[mode].iter().enumerate() {
+                let mut flags = FindFlags::new(false);
+                flags.0[mode][index] = true;
+                let with = args(find, flags);
+                let added: Vec<_> = with.iter().filter(|arg| !none.contains(arg)).collect();
+                let label = Label::parse(&flag.label()).text;
+                assert_eq!(added, [&std::ffi::OsString::from(label)], "{flag:?}");
+            }
+        }
+        let mut window = flagged(FindMode::Text, FindFlags::new(false), Decor::new(false));
+        assert!(draw(&mut window, 80).contains("║ Options: [none "));
+    }
+
+    #[test]
     fn alt_and_the_numbers_choose_the_mode_and_the_letters_reach_the_fields() {
         let mut window = window();
         let letters = window.dialog.letters();
         assert_eq!(
             letters,
-            ['1', '2', 't', 'f', 'g', 'v', 'e', 'r'],
+            ['1', '2', 't', 'f', 'o', 'g', 'v', 'e', 'r'],
             "each its own"
         );
         let hotkey = |window: &mut FindWindow, c| {
@@ -1660,7 +1854,7 @@ mod tests {
         );
         assert_eq!(
             window.dialog.letters(),
-            ['1', '2', 'p', 'x', 'g', 'v', 'e', 'r'],
+            ['1', '2', 'p', 'x', 'o', 'g', 'v', 'e', 'r'],
             "the fields of fd, the same buttons"
         );
         assert_eq!(hotkey(&mut window, 'f'), FindEvent::Pending, "no Files");
@@ -1701,7 +1895,7 @@ mod tests {
         let query = query.lines();
         assert_eq!(query.pattern, "fn x");
         assert_eq!(query.globs, ["*.rs", "!targe"]);
-        assert!(!query.regex && query.case == Case::Smart && query.hidden);
+        assert!(!query.regex && query.case == Case::Smart && query.walk.hidden);
         assert_eq!(query.globs_case, Case::Smart);
         assert_eq!(query.max_per_file, 2);
         // The globs have a case of their own, which the text keeps apart.
@@ -2000,8 +2194,9 @@ mod tests {
     #[test]
     fn tab_goes_past_the_rows_while_they_show_none() {
         let mut window = window();
-        press(&mut window, Action::NextField);
-        press(&mut window, Action::NextField);
+        for _ in 0..3 {
+            press(&mut window, Action::NextField);
+        }
         window.restart(1, CancellationToken::new(), Duration::ZERO);
         window.found(1, hits());
         // Back from Go to, where the Tabs went, to the rows that came since.
@@ -2011,10 +2206,12 @@ mod tests {
             (Mode::Normal, Context::Find)
         );
         press(&mut window, Action::PrevField);
+        assert!(on_options(&mut window), "past the filter, folded");
+        press(&mut window, Action::PrevField);
         assert_eq!(
             (window.mode(), window.context()),
             (Mode::Insert, Context::FindInput),
-            "past the filter, folded"
+            "the files"
         );
     }
 
@@ -2038,19 +2235,22 @@ mod tests {
             "{screen}"
         );
         // Tab and Shift+Tab go through the stops as they show: the field of the files, the
-        // filter, the rows under it, then Go to, which goes into the directory under the
-        // cursor, the first shown.
+        // Options box, the filter, the rows under it, then Go to, which goes into the directory
+        // under the cursor, the first shown.
         let place = |window: &FindWindow| (window.mode(), window.context());
         press(&mut window, Action::NextField);
         assert_eq!(place(&window), (Mode::Normal, Context::Find), "the rows");
         press(&mut window, Action::PrevField);
         assert_eq!(place(&window), (Mode::Insert, Context::Find), "the filter");
         press(&mut window, Action::PrevField);
+        assert!(on_options(&mut window));
+        press(&mut window, Action::PrevField);
         assert_eq!(
             place(&window),
             (Mode::Insert, Context::FindInput),
             "the files"
         );
+        press(&mut window, Action::NextField);
         press(&mut window, Action::NextField);
         assert_eq!(
             window.search_focused(),
@@ -2076,17 +2276,13 @@ mod tests {
         assert_eq!(place(&window), (Mode::Insert, Context::Find));
         filtered(&mut window, "/");
         assert!(draw(&mut window, 60).contains("║ > s/rc"));
-        // Folded with no text, it is no stop: Tab from the files goes to the rows.
+        // Folded with no text, it is no stop: Tab from the Options box goes to the rows.
         press(&mut window, Action::TextEnd);
         press(&mut window, Action::DeleteToStart);
         press(&mut window, Action::NormalMode);
         assert!(!draw(&mut window, 60).contains("║ > "), "folded");
         press(&mut window, Action::PrevField);
-        assert_eq!(
-            place(&window),
-            (Mode::Insert, Context::FindInput),
-            "past it"
-        );
+        assert!(on_options(&mut window), "past it");
         press(&mut window, Action::NextField);
         assert_eq!(place(&window), (Mode::Normal, Context::Find), "the rows");
         // `/` types in the filter again from a button, and Ctrl+c closes from there.
@@ -2115,7 +2311,7 @@ mod tests {
         let FindQuery::Names(query) = window.query() else {
             panic!("expected a search by name");
         };
-        assert!(query.pattern.is_empty() && query.hidden);
+        assert!(query.pattern.is_empty() && query.walk.hidden);
         assert_eq!(query.syntax, fd::Syntax::Regex, "fzf has no meaning here");
         window.restart(1, CancellationToken::new(), Duration::ZERO);
         window.found(
@@ -2190,8 +2386,8 @@ mod tests {
     #[test]
     fn another_tab_leaves_the_focus_on_the_button_it_is_on() {
         let mut window = window();
-        // Past the files, the rows that show none, and Go to, to View.
-        for _ in 0..3 {
+        // Past the files, the Options box, the rows that show none, and Go to, to View.
+        for _ in 0..4 {
             press(&mut window, Action::NextField);
         }
         let hotkey = Typed::from(Resolved::Hotkey('1'));
@@ -2287,7 +2483,7 @@ mod tests {
             (Location::Local("/src/noc".into()), "~/src/noc".to_owned()),
             FindMode::Names,
             (50, 2),
-            true,
+            FindFlags::new(true),
             opens(SearchMode::Fzf),
             Decor::new(false),
         );
@@ -2374,7 +2570,7 @@ mod tests {
             (Location::Local("/x".into()), root),
             FindMode::Text,
             (50, 2),
-            true,
+            FindFlags::new(true),
             opens(SearchMode::Fzf),
             Decor::new(false),
         );

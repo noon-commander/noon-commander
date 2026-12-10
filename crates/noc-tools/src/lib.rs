@@ -19,6 +19,7 @@ pub mod opener;
 mod process;
 pub mod ripgrep;
 pub mod shell;
+pub mod walk;
 pub mod zoxide;
 
 pub use error::ToolError;

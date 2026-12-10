@@ -2,10 +2,10 @@
 //! whose names match a pattern. The search window builds its arguments here and reads what it
 //! prints with [`Entries`], whether `fd` runs here ([`Fd::spawn`]) or on a remote host through
 //! ssh. Ignore files (`.gitignore` in a git repository, `.ignore`, `.fdignore`) apply as they do
-//! in a shell.
+//! in a shell, but with `--no-ignore`.
 //!
-//! fd matches its pattern against the name of each entry: as it is, as a regular expression, or
-//! as a glob that the whole name matches; and leaves out what each glob of the Exclude field
+//! fd matches its pattern against the name of each entry, or with `--full-path` its absolute
+//! path: as it is, as a regular expression, or as a glob that the whole matches; and leaves out what each glob of the Exclude field
 //! matches (`--exclude`), a directory with all below it. Case always counts in those, as fd has
 //! no `--exclude` that ignores it. [`Names`] shows where a name matches, with the regex engine
 //! fd uses.
@@ -24,6 +24,7 @@ use noc_pattern::{Case, PatternError};
 use noc_process::Child;
 
 use crate::ripgrep::{Ended, Hit, Hits};
+use crate::walk::Walk;
 use crate::{ToolError, process};
 
 /// How long `fd --version` may take.
@@ -41,8 +42,10 @@ pub struct Query {
     /// Smart case, fd's default: case counts only once the pattern has a capital letter;
     /// `--ignore-case`; or `--case-sensitive`.
     pub case: Case,
-    /// `--hidden`.
-    pub hidden: bool,
+    /// How it walks the tree.
+    pub walk: Walk,
+    /// `--full-path`: the pattern matches the absolute path, not the name.
+    pub full_path: bool,
 }
 
 /// How fd takes the pattern.
@@ -79,8 +82,9 @@ impl Query {
         let mut args: Vec<OsString> = ["--print0", "--color", "never", "--show-errors"]
             .map(OsString::from)
             .into();
-        if self.hidden {
-            args.push("--hidden".into());
+        args.extend(self.walk.args().map(OsString::from));
+        if self.full_path {
+            args.push("--full-path".into());
         }
         args.extend(self.pattern_flags().map(OsString::from));
         for glob in &self.exclude {
@@ -94,8 +98,8 @@ impl Query {
     }
 
     /// What finds where a name matches the pattern, or why the pattern is not a regular
-    /// expression. A glob, which the whole name matches, marks no place; fd says what is wrong
-    /// with one.
+    /// expression. A glob, which the whole name matches, marks no place, nor a pattern that
+    /// matches the absolute path, which no row shows; fd says what is wrong with a glob.
     ///
     /// # Errors
     ///
@@ -110,7 +114,7 @@ impl Query {
         };
         let pattern = noc_pattern::bytes(&self.pattern, options)?;
         Ok(Names {
-            pattern: Some(pattern),
+            pattern: (!self.full_path).then_some(pattern),
         })
     }
 }
@@ -291,7 +295,8 @@ mod tests {
             syntax: Syntax::Fixed,
             exclude: Vec::new(),
             case: Case::Smart,
-            hidden: false,
+            walk: Walk::default(),
+            full_path: false,
         }
     }
 
@@ -329,7 +334,13 @@ mod tests {
             exclude: vec!["target".to_owned(), "!x".to_owned()],
             syntax: Syntax::Regex,
             case: Case::Match,
-            hidden: true,
+            walk: Walk {
+                hidden: true,
+                no_ignore: true,
+                follow: true,
+                one_file_system: true,
+            },
+            full_path: true,
             ..query("^ma.n$")
         };
         assert_eq!(
@@ -340,6 +351,10 @@ mod tests {
                 "never",
                 "--show-errors",
                 "--hidden",
+                "--no-ignore",
+                "--follow",
+                "--one-file-system",
+                "--full-path",
                 "--case-sensitive",
                 "--exclude",
                 "target",
@@ -402,6 +417,11 @@ mod tests {
             ..query("a*")
         };
         assert_eq!(found(glob, "ab"), none, "the whole name");
+        let path = Query {
+            full_path: true,
+            ..query("ab")
+        };
+        assert_eq!(found(path, "ab"), none, "the absolute path");
     }
 
     #[test]
@@ -418,6 +438,11 @@ mod tests {
             ..query("[")
         };
         assert!(glob.names().is_ok(), "fd says what is wrong with a glob");
+        let path = Query {
+            full_path: true,
+            ..regex
+        };
+        assert!(path.names().is_err(), "matched against the path too");
     }
 
     #[tokio::test]
@@ -531,21 +556,30 @@ mod tests {
         let paths: Vec<_> = all.iter().map(|entry| entry.path.as_slice()).collect();
         assert_eq!(paths, [&b"src/deep/Main.md"[..], b"src/main.rs"]);
 
+        let walk = |walk: Walk, pattern| Query {
+            walk,
+            ..query(pattern)
+        };
+        let hidden = Walk {
+            hidden: true,
+            ..Walk::default()
+        };
         let exact = Query {
             case: Case::Match,
-            hidden: true,
             exclude: vec!["deep".to_owned()],
-            ..query("main")
+            ..walk(hidden, "main")
         };
         let (all, _) = run(root, &exact).await.unwrap();
         assert_eq!(all, [entry("src/main.rs", false)]);
 
-        let hidden = Query {
-            hidden: true,
-            ..query(".hid")
-        };
-        let (all, _) = run(root, &hidden).await.unwrap();
+        let (all, _) = run(root, &walk(hidden, ".hid")).await.unwrap();
         assert_eq!(all, [entry(".hidden", false)]);
+        let no_ignore = Walk {
+            no_ignore: true,
+            ..Walk::default()
+        };
+        let (all, _) = run(root, &walk(no_ignore, "ignored")).await.unwrap();
+        assert_eq!(all, [entry("ignored.txt", false)]);
 
         let glob = |pattern: &str| Query {
             syntax: Syntax::Glob,
@@ -555,6 +589,14 @@ mod tests {
         assert_eq!(all, [entry("src/main.rs", false)]);
         let (all, _) = run(root, &glob("ain*")).await.unwrap();
         assert_eq!(all, [], "the whole name");
+        let (all, _) = run(root, &glob("**/deep/*")).await.unwrap();
+        assert_eq!(all, [], "no path");
+        let path = Query {
+            full_path: true,
+            ..glob("**/deep/*")
+        };
+        let (all, _) = run(root, &path).await.unwrap();
+        assert_eq!(all, [entry("src/deep/Main.md", false)], "the path");
 
         let bad = Query {
             syntax: Syntax::Regex,

@@ -4,8 +4,10 @@
 //! over themselves, in the colors of fields too, so that it stands apart from what it covers;
 //! while it is open the list has the keys, as a menu does, in a context of its own,
 //! `combo_box`: moving its cursor does not change the choice until Enter takes the row, and Esc
-//! keeps the choice it had.
+//! keeps the choice it had. A box of marks checks any of its items rather than choosing one, as
+//! the check boxes of a menu do, and shows those checked (ADR 0162).
 
+use std::borrow::Cow;
 use std::cell::Cell;
 
 use noc_scroll::scrollbar::Bar;
@@ -35,6 +37,8 @@ pub(crate) enum ComboEvent {
     Closed,
     /// The list closed, with the choice at this index taken.
     Chosen(usize),
+    /// The list of a box of marks closed, with the marks checked in it taken.
+    Marked,
 }
 
 /// One of its choices, and the list to take another, while it is open.
@@ -43,6 +47,8 @@ pub(crate) struct ComboBox {
     /// Each with the letter that Alt and it take in the open list.
     items: Vec<Label>,
     chosen: usize,
+    /// In a box of marks, which items are checked; `None` in one that chooses.
+    marks: Option<Marks>,
     list: Option<List>,
     /// Where the box was drawn last, which the list opens from.
     drawn: Cell<Option<Rect>>,
@@ -51,11 +57,21 @@ pub(crate) struct ComboBox {
     closed_at: Option<Position>,
 }
 
-/// The open list: the row under the cursor, and the rows on screen.
+/// The items of a box of marks that are checked, by their indexes, and what its box shows when
+/// none is.
+#[derive(Debug)]
+struct Marks {
+    on: Vec<bool>,
+    none: String,
+}
+
+/// The open list: the row under the cursor, and the rows on screen; in a box of marks, the marks
+/// as they are being checked, which Enter takes.
 #[derive(Debug)]
 struct List {
     cursor: usize,
     rows: PopUpList,
+    marks: Vec<bool>,
 }
 
 impl ComboBox {
@@ -67,9 +83,26 @@ impl ComboBox {
                 .map(|item| Label::parse(&cells::sanitize(item.as_bytes())))
                 .collect(),
             chosen: chosen.min(items.len().saturating_sub(1)),
+            marks: None,
             list: None,
             drawn: Cell::new(None),
             closed_at: None,
+        }
+    }
+
+    /// A box of marks of `items`, checked as `on` says by their indexes, which shows those checked
+    /// apart by blanks, or `none`: Space on a row of its list, Alt and its letter, or a click
+    /// checks it or takes its check, and the list stays open; Enter or a click outside takes the
+    /// marks, and Esc leaves them as they were.
+    pub(crate) fn many(items: &[String], on: &[bool], none: &str) -> Self {
+        let mut on = on.to_vec();
+        on.resize(items.len(), false);
+        Self {
+            marks: Some(Marks {
+                on,
+                none: cells::sanitize(none.as_bytes()),
+            }),
+            ..Self::new(items, 0)
         }
     }
 
@@ -78,11 +111,27 @@ impl ComboBox {
         self.chosen
     }
 
-    /// The text of the choice, without its letter.
-    pub(crate) fn text(&self) -> &str {
-        self.items
-            .get(self.chosen)
-            .map_or("", |item| item.text.as_str())
+    /// Which items a box of marks has checked, by their indexes; none in one that chooses.
+    pub(crate) fn marks(&self) -> &[bool] {
+        self.marks.as_ref().map_or(&[], |marks| &marks.on)
+    }
+
+    /// The text of the choice, without its letter; in a box of marks, those of the items checked,
+    /// apart by blanks, or the text of none.
+    pub(crate) fn text(&self) -> Cow<'_, str> {
+        let Some(marks) = &self.marks else {
+            let chosen = self.items.get(self.chosen);
+            return Cow::Borrowed(chosen.map_or("", |item| item.text.as_str()));
+        };
+        let on: Vec<&str> = (self.items.iter().zip(&marks.on))
+            .filter(|&(_, &on)| on)
+            .map(|(item, _)| item.text.as_str())
+            .collect();
+        if on.is_empty() {
+            Cow::Borrowed(&marks.none)
+        } else {
+            Cow::Owned(on.join(" "))
+        }
     }
 
     /// The letters of the choices, which Alt and they take in the open list.
@@ -104,6 +153,7 @@ impl ComboBox {
         self.list = Some(List {
             cursor: self.chosen,
             rows: PopUpList::new(self.items.len()),
+            marks: self.marks().to_vec(),
         });
     }
 
@@ -119,10 +169,11 @@ impl ComboBox {
 
     /// Takes a key, typed with `extra`, while the list is open: Up and Down move its cursor as
     /// many rows as the count says, Tab and Shift+Tab too but round, the page keys a page, Home
-    /// and End to the first row and the last, or to the row a count gives; Enter takes the row
-    /// and closes the list, and Esc closes it as it was. It is modal: other keys do nothing.
+    /// and End to the first row and the last, or to the row a count gives; Enter and Space take
+    /// the row and close the list, and Esc closes it as it was. In a box of marks, Space checks
+    /// the row or takes its check, and Enter takes the marks. It is modal: other keys do nothing.
     pub(crate) fn handle(&mut self, action: Action, extra: Extra) -> ComboEvent {
-        let len = self.items.len();
+        let (len, many) = (self.items.len(), self.marks.is_some());
         let Some(list) = &mut self.list else {
             return ComboEvent::Pending;
         };
@@ -148,7 +199,11 @@ impl ComboBox {
             }
             Action::Home => *cursor = counted(0),
             Action::End => *cursor = counted(bottom),
-            Action::Confirm => {
+            Action::Toggle if many => {
+                let row = *cursor;
+                self.check(row);
+            }
+            Action::Confirm | Action::Toggle => {
                 let row = *cursor;
                 return self.take(row);
             }
@@ -162,28 +217,48 @@ impl ComboBox {
     }
 
     /// Alt and `c` while the list is open: takes the row whose letter it is, and closes the
-    /// list; a letter no row has does nothing.
+    /// list, or in a box of marks checks the row or takes its check; a letter no row has does
+    /// nothing.
     pub(crate) fn hotkey(&mut self, c: char) -> ComboEvent {
         if self.list.is_none() {
             return ComboEvent::Pending;
         }
         match self.items.iter().position(|item| item.has(c)) {
+            Some(row) if self.marks.is_some() => {
+                self.check(row);
+                ComboEvent::Pending
+            }
             Some(row) => self.take(row),
             None => ComboEvent::Pending,
         }
     }
 
-    /// Takes the choice at `row` and closes the list.
+    /// Checks `row` of the open list of a box of marks, or takes its check.
+    fn check(&mut self, row: usize) {
+        if let Some(mark) = (self.list.as_mut()).and_then(|list| list.marks.get_mut(row)) {
+            *mark = !*mark;
+        }
+    }
+
+    /// Takes the choice at `row`, or the marks checked in the list of a box of marks, and closes
+    /// the list.
     fn take(&mut self, row: usize) -> ComboEvent {
+        let list = self.list.take();
+        if let Some(marks) = &mut self.marks {
+            if let Some(list) = list {
+                marks.on = list.marks;
+            }
+            return ComboEvent::Marked;
+        }
         self.chosen = row.min(self.items.len().saturating_sub(1));
-        self.list = None;
         ComboEvent::Chosen(self.chosen)
     }
 
     /// Takes a press of the mouse while the list is open: a click on a row takes it, one on the
-    /// frame does nothing, and one elsewhere closes the list as it was, as Esc. The second
-    /// click of the double click that opened it, and the wheel, which the window gives as keys,
-    /// do nothing here.
+    /// frame does nothing, and one elsewhere closes the list as it was, as Esc. In a box of
+    /// marks, a click on a row checks it or takes its check, and one elsewhere takes the marks,
+    /// which a mouse has no other way to do. The second click of the double click that opened
+    /// it, and the wheel, which the window gives as keys, do nothing here.
     pub(crate) fn pointer(&mut self, Pointer { press, at }: Pointer) -> ComboEvent {
         let Some(list) = &self.list else {
             return ComboEvent::Pending;
@@ -192,9 +267,15 @@ impl ComboBox {
             return ComboEvent::Pending;
         }
         let (row, on_frame) = (list.rows.row_at(at), list.rows.contains(at));
+        let many = self.marks.is_some();
         let event = match row {
+            Some(row) if many => {
+                self.check(row);
+                return ComboEvent::Pending;
+            }
             Some(row) => self.take(row),
             None if on_frame => return ComboEvent::Pending,
+            None if many => self.take(0),
             None => {
                 self.list = None;
                 ComboEvent::Closed
@@ -241,9 +322,11 @@ impl ComboBox {
     }
 
     /// The box in `width` cells at most, as `[choice ▼]`: the choice padded to the widest, or
-    /// cut in its middle where the room is short, in the colors of text fields of the dialog's
-    /// `colors`, its brackets faint and its arrow in the color of titles; or, `focused`, all in
-    /// the colors of the choice under the cursor of the list (see [`Colors::selected_style`]).
+    /// cut in its middle where the room is short; a box of marks takes all of `width`, as a text
+    /// field does, its text as long as the items checked make it. In the colors of text fields
+    /// of the dialog's `colors`, its brackets faint and its arrow in the color of titles; or,
+    /// `focused`, all in the colors of the choice under the cursor of the list (see
+    /// [`Colors::selected_style`]).
     pub(crate) fn box_spans(
         &self,
         width: usize,
@@ -251,7 +334,12 @@ impl ComboBox {
         colors: Colors,
         theme: &Theme,
     ) -> Vec<Span<'static>> {
-        let room = self.widest().min(width.saturating_sub(BOX_CELLS));
+        let room = width.saturating_sub(BOX_CELLS);
+        let room = if self.marks.is_some() {
+            room
+        } else {
+            self.widest().min(room)
+        };
         let (style, bracket, arrow) = if focused {
             let style = colors.selected_style();
             (style, style, style)
@@ -262,7 +350,7 @@ impl ComboBox {
         let styles = (style, theme.truncated_cursor);
         let marks = theme.glyphs.marks;
         let mut spans = vec![Span::styled("[", bracket)];
-        spans.extend(cells::fit(self.text(), room, Align::Left, styles, marks));
+        spans.extend(cells::fit(&self.text(), room, Align::Left, styles, marks));
         spans.extend([
             Span::styled(" ", style),
             Span::styled(theme.glyphs.combo_box.to_string(), arrow),
@@ -280,8 +368,9 @@ impl ComboBox {
     /// box, or above it where there is more room there, in a frame in the colors of text fields
     /// of the dialog's `colors`, which a dialog has not, with a scroll bar on its right when the
     /// rows do not all fit. The row under the cursor is as a box with the focus (see
-    /// [`Colors::selected_style`]), the choice has the mark of a radio button, in the color of
-    /// titles but under the cursor, and the letters stand apart.
+    /// [`Colors::selected_style`]), the choice has the mark of a radio button, or in a box of
+    /// marks each item checked the check of a check box, in the color of titles but under the
+    /// cursor, and the letters stand apart.
     pub(crate) fn render_list(
         &self,
         frame: &mut Frame<'_>,
@@ -303,13 +392,13 @@ impl ComboBox {
             } else {
                 (colors.input_hotkey_style(), symbol)
             };
-            let chosen = if row == self.chosen {
-                theme.glyphs.choice
-            } else {
-                ' '
+            let mark = match &self.marks {
+                None if row == self.chosen => theme.glyphs.choice,
+                Some(_) if list.marks.get(row) == Some(&true) => theme.glyphs.check,
+                _ => ' ',
             };
             let mut spans = vec![
-                Span::styled(chosen.to_string(), symbol),
+                Span::styled(mark.to_string(), symbol),
                 Span::styled(" ", style),
             ];
             if let Some(item) = self.items.get(row) {
@@ -404,7 +493,7 @@ mod tests {
         counted(&mut combo, Action::Down, 9);
         key(&mut combo, Action::Up);
         assert_eq!(key(&mut combo, Action::Confirm), ComboEvent::Chosen(3));
-        assert_eq!((combo.chosen(), combo.text()), (3, "MD5"));
+        assert_eq!((combo.chosen(), &*combo.text()), (3, "MD5"));
         assert!(!combo.is_open());
         combo.open();
         key(&mut combo, Action::Home);
@@ -461,6 +550,69 @@ mod tests {
         combo.cycle(true);
         combo.cycle(true);
         assert_eq!(combo.text(), "SHA-512");
+    }
+
+    fn walks() -> ComboBox {
+        let items = ["--&hidden", "--fo&llow", "--&one"].map(str::to_owned);
+        ComboBox::many(&items, &[true], "none")
+    }
+
+    #[test]
+    fn a_box_of_marks_checks_rows_until_enter_takes_them() {
+        let mut combo = walks();
+        assert_eq!(combo.marks(), [true, false, false], "as many as the items");
+        assert_eq!(combo.text(), "--hidden");
+        combo.open();
+        key(&mut combo, Action::Down);
+        assert_eq!(key(&mut combo, Action::Toggle), ComboEvent::Pending);
+        assert_eq!(combo.hotkey('O'), ComboEvent::Pending);
+        assert!(combo.is_open(), "Space and the letters keep it open");
+        assert_eq!(combo.marks(), [true, false, false], "until Enter");
+        assert_eq!(key(&mut combo, Action::Confirm), ComboEvent::Marked);
+        assert_eq!(combo.marks(), [true, true, true]);
+        assert_eq!(combo.text(), "--hidden --follow --one");
+        combo.open();
+        key(&mut combo, Action::Toggle);
+        assert_eq!(key(&mut combo, Action::Cancel), ComboEvent::Closed);
+        assert_eq!(combo.marks(), [true, true, true], "Esc leaves them");
+        combo.open();
+        for letter in ['h', 'l', 'o'] {
+            combo.hotkey(letter);
+        }
+        key(&mut combo, Action::Confirm);
+        assert_eq!(combo.text(), "none");
+        let mut one = algorithms();
+        one.open();
+        key(&mut one, Action::Down);
+        assert_eq!(
+            key(&mut one, Action::Toggle),
+            ComboEvent::Chosen(1),
+            "Space takes the row of a box that chooses"
+        );
+    }
+
+    #[test]
+    fn a_click_checks_a_row_of_a_box_of_marks_and_one_outside_takes_them() {
+        let mut combo = walks();
+        combo.open();
+        let terminal = draw(&combo, (24, 9), Position::new(2, 0));
+        let at = crate::tui::mouse::find(terminal.backend().buffer(), "--follow");
+        assert_eq!(click(&mut combo, Press::Click, at), ComboEvent::Pending);
+        assert!(combo.is_open());
+        assert_eq!(combo.marks(), [true, false, false], "not yet");
+        let outside = Position::new(22, 8);
+        assert_eq!(click(&mut combo, Press::Click, outside), ComboEvent::Marked);
+        assert_eq!(combo.marks(), [true, true, false]);
+    }
+
+    #[test]
+    fn draws_a_box_of_marks_and_the_checks_of_its_list() {
+        let mut combo = walks();
+        combo.open();
+        key(&mut combo, Action::Down);
+        key(&mut combo, Action::Toggle);
+        let terminal = draw(&combo, (24, 7), Position::new(2, 0));
+        insta::assert_snapshot!(terminal.backend());
     }
 
     #[test]

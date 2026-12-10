@@ -29,7 +29,7 @@ fn f_slash_lists_the_files_then_searches_as_the_text_is_typed() {
     assert_eq!(request.delay, Duration::ZERO, "the files show at once");
     assert!(request.query.lines().lists_files());
     assert_eq!(request.query.lines().max_per_file, 100);
-    assert!(request.query.lines().hidden, "as the panels show them");
+    assert!(request.query.lines().walk.hidden, "as the panels show them");
     assert_eq!(request.max_results, 10_000);
     let (first, cancel) = (request.generation, request.cancel.clone());
     assert_eq!(
@@ -276,7 +276,7 @@ fn files_and_dirs_find_names_with_fd_and_enter_opens_a_directory() {
     let FindQuery::Names(query) = &request.query else {
         panic!("expected a search by name, got {:?}", request.query);
     };
-    assert!(query.pattern.is_empty() && query.hidden);
+    assert!(query.pattern.is_empty() && query.walk.hidden);
     let generation = request.generation;
     let found = Finding::Entry {
         path: b"src/run".to_vec(),
@@ -350,6 +350,29 @@ fn the_pattern_by_name_opens_as_it_matched_last_apart_from_the_text() {
         find_request(&effects).query.lines().regex,
         "ripgrep's text keeps its own way"
     );
+}
+
+#[test]
+fn the_options_open_as_they_were_last_and_first_with_the_hidden_files_as_the_panels() {
+    let mut app = with_files(&["a1"]);
+    let walk = |effects: &[Effect]| match &find_request(effects).query {
+        FindQuery::Names(query) => query.walk,
+        FindQuery::Lines(query) => panic!("expected a search by name, got {query:?}"),
+    };
+    assert!(walk(&keys(&mut app, &["f", "f"])).hidden, "as the panels");
+    keys(&mut app, &["alt-o"]);
+    assert_eq!(app.place(), (Mode::Normal, Context::ComboBox));
+    // Alt+L checks --follow, and Space takes the check of --hidden, under the cursor.
+    assert!(
+        keys(&mut app, &["alt-l", "space"]).is_empty(),
+        "no search yet"
+    );
+    let taken = walk(&keys(&mut app, &["enter"]));
+    assert!(taken.follow && !taken.hidden);
+    keys(&mut app, &["esc"]);
+    assert_eq!(app.context(), Context::Panel);
+    let effects = keys(&mut app, &["f", "f"]);
+    assert_eq!(walk(&effects), taken, "as they were last");
 }
 
 #[test]

@@ -91,9 +91,10 @@ enum Value {
     /// A check box.
     Toggle(bool),
     /// One of `values`, as `config.toml` writes them, in a combo box of their texts.
+    // Boxed: a combo box holds its list too.
     Choice {
         values: Vec<String>,
-        combo: ComboBox,
+        combo: Box<ComboBox>,
     },
     /// A text field, and the text it had when it was last applied; lists are words in it,
     /// see [`split_words`].
@@ -461,7 +462,7 @@ fn choice(options: &[(&str, String)], current: &str) -> Value {
             texts.push(label::escape(current));
             values.len() - 1
         });
-    let combo = ComboBox::new(&texts, chosen);
+    let combo = Box::new(ComboBox::new(&texts, chosen));
     Value::Choice { values, combo }
 }
 
@@ -720,7 +721,7 @@ impl Configuration {
     fn combo_event(&mut self, event: ComboEvent) -> ConfigEvent {
         let change = match event {
             ComboEvent::Chosen(_) => self.apply().unwrap_or_default(),
-            ComboEvent::Pending | ComboEvent::Closed => None,
+            ComboEvent::Pending | ComboEvent::Closed | ComboEvent::Marked => None,
         };
         ConfigEvent {
             change,

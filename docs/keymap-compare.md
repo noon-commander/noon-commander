@@ -652,7 +652,7 @@ Under a path field, or over the command line, after a Tab or a Shift+Tab that fo
 
 ## List of a combo box (`combo_box`, Normal mode)
 
-The list of the choices of a combo box, open under the box in a dialog or the Configuration dialog, after Space, Alt and the letter of the box, or a click on it, as Far's combo boxes open their list ([ADR 0057](adr/0057-combo-boxes.md)). It has the keys until it closes, as a menu: it falls back to `global` only, and the line of the mode says Combo box. Moving its cursor does not change the choice; Enter takes the row under it. Tab and Shift+Tab move it round, from the last row to the first, as in the list of completions ([ADR 0127](adr/0127-tab-goes-round-a-combo-box-and-ctrl-d-lists-in-place.md)). A count moves as many rows, or to that row with g g and G. Alt and the letter of a choice takes it, where its choices have letters, as the algorithms of f # do; other Alt keys do nothing. mc has no combo box: its dialogs set one of a few choices with radio buttons. yazi and ranger ask their questions in their input boxes and console.
+The list of the choices of a combo box, open under the box in a dialog or the Configuration dialog, after Space, Alt and the letter of the box, or a click on it, as Far's combo boxes open their list ([ADR 0057](adr/0057-combo-boxes.md)). It has the keys until it closes, as a menu: it falls back to `global` only, and the line of the mode says Combo box. Moving its cursor does not change the choice; Enter takes the row under it. Tab and Shift+Tab move it round, from the last row to the first, as in the list of completions ([ADR 0127](adr/0127-tab-goes-round-a-combo-box-and-ctrl-d-lists-in-place.md)). A count moves as many rows, or to that row with g g and G. Alt and the letter of a choice takes it, where its choices have letters, as the algorithms of f # do; other Alt keys do nothing. A box of marks, as Options of the search of a tree, checks any of its items: Space, Alt and the letter of a row, or a click checks it or takes its check, the list staying open, Enter or a click outside takes the marks, and Esc leaves them as they were ([ADR 0162](adr/0162-the-search-of-a-tree-checks-the-arguments-of-its-walk-in-a-box-of-marks.md)). mc has no combo box: its dialogs set one of a few choices with radio buttons. yazi and ranger ask their questions in their input boxes and console.
 
 | Description | Action | Status | noc | mc | far | yazi | ranger |
 | ----------- | ------ | :----: | --- | -- | --- | ---- | ------ |
@@ -664,9 +664,10 @@ The list of the choices of a combo box, open under the box in a dialog or the Co
 | One page down | `page_down` | ⏳ | Ctrl+f<br>PgDn | — | PgDn | — | — |
 | The first row; with a count, that row | `home` | ⏳ | g g<br>Home | — | Home | — | — |
 | The last row; with a count, that row | `end` | ⏳ | G<br>End | — | End | — | — |
-| Take the choice under the cursor, and close the list | `confirm` | ⏳ | Enter<br>Ctrl+m<br>Space | — | Enter | — | — |
-| Close the list, keeping the choice it had | `cancel` | ⏳ | Esc<br>Ctrl+[<br>Ctrl+c<br>q<br>F10 | — | Esc | — | — |
-| Take a choice by its letter (noc: Alt and the letter) | — | ⏳ | — | — | — | — | — |
+| Take the choice under the cursor, or the marks checked, and close the list | `confirm` | ⏳ | Enter<br>Ctrl+m | — | Enter | — | — |
+| Take the choice under the cursor; or check it, or take its check | `toggle` | ⏳ | Space | — | — | — | — |
+| Close the list, keeping the choice or the marks it had | `cancel` | ⏳ | Esc<br>Ctrl+[<br>Ctrl+c<br>q<br>F10 | — | Esc | — | — |
+| Take a choice by its letter, or check it (noc: Alt and the letter) | — | ⏳ | — | — | — | — | — |
 
 ## Viewer (`viewer`, Normal mode)
 
@@ -1034,7 +1035,7 @@ Not in the keymap: a press acts on what is under it. yazi and ranger take the mo
 | Open a menu of the menu bar / run a command | — | ⏳ | Click | Click | Click | — | — |
 | Close the menu bar | — | ⏳ | Click outside it | Click outside it | Click outside it | — | — |
 | Dialog: press a button, switch a check box, open the list of a combo box | — | ⏳ | Click | Click | Click | — | — |
-| List of a combo box: take a choice / close it as it was | — | ⏳ | Click on a row / Click outside it | — | Click on a row / Click outside it | — | — |
+| List of a combo box: take a choice / close it as it was (a box of marks: check a row / take the marks) | — | ⏳ | Click on a row / Click outside it | — | Click on a row / Click outside it | — | — |
 | Dialog: put the cursor in a text field | — | ⏳ | Click | Click | Click | — | — |
 | Switch how a field that searches matches, as Ctrl+s Ctrl+s, or its case, as Ctrl+s c: quick search, a filter, a field of a dialog, the list of completions | — | ⏳ | Click on the glyph of the way, or of the case, at the end of the field, or at the right end of the bottom line of the list | — | — | — | — |
 | Menu or list in a window: move the cursor / open the row | — | ⏳ | Click / Double click | Click / Double click | Click / Click in a menu, Double click in a dialog's list | — | — |

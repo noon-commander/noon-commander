@@ -634,7 +634,8 @@ pub(super) const PRESET: Preset = &[
     ),
     // The open list of a combo box, as a menu: the keys of the lists move its cursor, Tab and
     // Shift+Tab round, as in the list of completions, Enter or Space takes the row, and Esc
-    // closes it with the choice it had (ADR 0057, ADR 0127).
+    // closes it with the choice it had (ADR 0057, ADR 0127). In a box of marks, Space checks the
+    // row, as on a check box, and Enter takes the marks (ADR 0162).
     (
         Mode::Normal,
         Context::ComboBox,
@@ -647,7 +648,8 @@ pub(super) const PRESET: Preset = &[
             (Action::PageDown, &["ctrl-f", "pagedown"]),
             (Action::Home, &["g g", "home"]),
             (Action::End, &["shift-g", "end"]),
-            (Action::Confirm, &["enter", "ctrl-m", "space"]),
+            (Action::Confirm, &["enter", "ctrl-m"]),
+            (Action::Toggle, &["space"]),
             (Action::Cancel, &["esc", "ctrl-[", "ctrl-c", "q", "f10"]),
         ]),
     ),

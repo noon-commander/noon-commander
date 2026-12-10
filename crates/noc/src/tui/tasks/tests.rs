@@ -7,6 +7,7 @@ use noc_ops::{Event, Step};
 use noc_tools::fd;
 use noc_tools::fd::Fd;
 use noc_tools::ripgrep::{Hit, Query, Ripgrep};
+use noc_tools::walk::Walk;
 use noc_vfs::{RemotePath, SftpFs};
 use tokio::process::Command;
 
@@ -1200,7 +1201,10 @@ async fn rg(
         globs_case: noc_pattern::Case::Smart,
         regex: true,
         case: noc_pattern::Case::Smart,
-        hidden: true,
+        walk: Walk {
+            hidden: true,
+            ..Walk::default()
+        },
         max_per_file: 1000,
     };
     let (done, mut reports) = mpsc::unbounded_channel();
@@ -1329,7 +1333,7 @@ async fn on_a_host_ripgrep_runs_there_through_its_task() {
         globs_case: noc_pattern::Case::Smart,
         regex: true,
         case: noc_pattern::Case::Smart,
-        hidden: false,
+        walk: Walk::default(),
         max_per_file: 10,
     };
     let (done, mut reports) = mpsc::unbounded_channel();
@@ -1389,7 +1393,8 @@ fn names(pattern: &str) -> fd::Query {
         syntax: fd::Syntax::Fixed,
         exclude: Vec::new(),
         case: noc_pattern::Case::Smart,
-        hidden: false,
+        walk: Walk::default(),
+        full_path: false,
     }
 }
 

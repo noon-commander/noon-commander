@@ -84,9 +84,12 @@ impl App {
     }
 
     /// Keeps how each field that searches and is open matches now, and whether case counts,
-    /// which it opens with again (ADR 0047): after each key or press, so that a field keeps
-    /// what was switched in it however it closes.
+    /// which it opens with again (ADR 0047), and the Options of the search of a tree (ADR 0162):
+    /// after each key or press, so that a field keeps what was switched in it however it closes.
     pub(super) fn remember_searches(&mut self) {
+        if let Some(window) = &self.find {
+            self.find_flags = Some(window.flags());
+        }
         for slot in Slot::ALL {
             let input = match slot {
                 Slot::QuickSearch => self.panel(self.active).search_input(),

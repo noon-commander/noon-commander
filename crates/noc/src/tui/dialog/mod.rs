@@ -759,14 +759,20 @@ impl Dialog {
 
     /// The same dialog with a combo box of `items` under the rest, labelled `label`, of which
     /// `chosen` is chosen. Without fields, its first combo box starts with the focus.
-    pub(crate) fn with_combo_box(mut self, label: &str, items: &[String], chosen: usize) -> Self {
+    pub(crate) fn with_combo_box(self, label: &str, items: &[String], chosen: usize) -> Self {
+        self.with_combo(label, ComboBox::new(items, chosen))
+    }
+
+    /// The same dialog with `combo` under the rest, labelled `label`, such as a box of marks.
+    /// Without fields, its first combo box starts with the focus.
+    pub(crate) fn with_combo(mut self, label: &str, combo: ComboBox) -> Self {
         if self.fields.is_empty() && self.combo_boxes.is_empty() {
             self.focus = Focus::ComboBox(0);
         }
         self.parts.push(Part::ComboBox(self.combo_boxes.len()));
         self.combo_boxes.push(LabelledComboBox {
             label: Label::parse(&cells::sanitize(label.as_bytes())),
-            combo: ComboBox::new(items, chosen),
+            combo,
         });
         self
     }
@@ -840,6 +846,20 @@ impl Dialog {
         self.combo_boxes
             .get(index)
             .map_or(0, |labelled| labelled.combo.chosen())
+    }
+
+    /// Which items combo box `index`, a box of marks, has checked, by their indexes.
+    pub(crate) fn marks(&self, index: usize) -> &[bool] {
+        self.combo_boxes
+            .get(index)
+            .map_or(&[], |labelled| labelled.combo.marks())
+    }
+
+    /// Swaps combo box `index` for `combo`, with its choice or its marks.
+    pub(crate) fn swap_combo_box(&mut self, index: usize, combo: &mut ComboBox) {
+        if let Some(labelled) = self.combo_boxes.get_mut(index) {
+            std::mem::swap(&mut labelled.combo, combo);
+        }
     }
 
     /// The combo box whose list is open, which has the keys.

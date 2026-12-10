@@ -772,7 +772,8 @@ help-title-keys = Help · { $keys } · { $group }
 # help shows, the viewer's viewer-mark-end in its place.
 help-position = { $percent }%
 # The sections down the left of the help, as the categories of the Configuration dialog. Keys
-# is a title over a group for each part of the app; keep their names short, for a narrow column.
+# is a title over a group for each part of the app, and Search modes, after them, says what the
+# glyphs at the end of the fields that search mean; keep their names short, for a narrow column.
 # An & marks the letter that Alt and it show the section by, as in the dialogs; letters must
 # differ among all of them, and && stands for &.
 help-section-about = &About
@@ -786,6 +787,7 @@ help-group-lists = &Lists and menus
 help-group-dialogs = &Menus and dialogs
 help-group-viewer = &Viewer
 help-group-tips = T&ips
+help-section-search-modes = Sea&rch modes
 # The About page: what the app is, what it was built from, what it runs on, and its files. Each
 # fact has a short name on the left.
 help-about-name = Noon Commander { $version }
@@ -1179,13 +1181,6 @@ help-tip-counts-register = In text fields, "a names a register, which every fiel
 help-tip-lists = Lists
 help-tip-lists-open = The lists open in Insert mode, typing in the filter: Esc goes to the rows, in Normal mode, / types in the filter again, and Esc there closes the list.
 help-tip-lists-jump = In the zoxide window, what is typed filters its directories, or, in the plain search mode, is keywords, as z takes them in a shell.
-help-tip-search = Search modes
-help-tip-search-where = Quick search, the filters of the lists (the location menu, the tab menu, the zoxide window, the workspaces, the command history, and the key hints), the Pattern field of f / and that of f f, and the filter of what they found (/), the pattern of g +, and the search of this help (/) open in the default search mode of Configuration the first time, or in their own way if they have not that one; then each opens as it was last, until Noon Commander quits. The last glyph at the end of each field says which; Ctrl+s Ctrl+s in the field, or a click on the glyph, goes to the next for that field alone, and Ctrl+s p, f, r, or g to plain text, fzf, a regular expression, or a shell pattern, of those it has.
-help-tip-search-case = Every field starts with smart case: case counts only once what is typed has a capital letter. The glyph before the mode says whether case counts; Ctrl+s Ctrl+c or Ctrl+s c, or a click on it, goes round smart case, case ignored, and case, and Ctrl+s a, i, or m goes to one. The Glob field of f / tells case apart in all its globs alike, with smart case once one of them has a capital letter; the Exclude field of f f always does, as fd does.
-help-tip-search-plain = Plain: the text anywhere.
-help-tip-search-fzf = fzf: the letters typed in order, not necessarily together, best match first. Words separated by spaces must all match; 'word matches as it is, ^word at the start, word$ at the end, and !word where it is not.
-help-tip-search-regex = Regular expression: a glyph crossed out says it is none.
-help-tip-search-glob = Shell pattern, in g + and g -, the Glob field of f /, and the Pattern and Exclude fields of f f: *, ?, [a-z], and { "{" }a,b{ "}" }, which the whole name must match; with --full-path checked in its Options, f f matches its Pattern against the whole path.
 help-tip-workspaces = Workspaces
 help-tip-workspaces-what = A workspace holds the tabs of both panels: where each is, its sort order, and the row under its cursor.
 help-tip-workspaces-list = t w and F9 → Window → Workspace list… list them; restoring one replaces every tab.
@@ -1202,6 +1197,20 @@ help-tip-key-hints = Key hints
 help-tip-key-hints-show = After a key that starts longer sequences, such as g or Ctrl+w, the keys that can follow show after a moment, and wait for one.
 help-tip-key-hints-keys = Esc closes them, and Backspace takes back the last key, or closes them when none is typed.
 help-tip-key-hints-list = Ctrl+k lists the keys that can be typed now, whole, after those typed, whether the hints show or not: what is typed filters the list, and Enter runs the command under the cursor.
+# The Search modes section, after Keys: how the fields that search match, and whether case
+# counts, each a title, then a paragraph, then a line for each glyph at the end of the fields,
+# which goes before it.
+help-modes-ways = How it matches
+help-modes-ways-where = Quick search, the filters of the lists (the location menu, the tab menu, the zoxide window, the workspaces, the command history, and the key hints), the Pattern field of f / and that of f f, and the filter of what they found (/), the pattern of g +, and the search of this help (/) open in the default search mode of Configuration the first time, or in their own way if they have not that one; then each opens as it was last, until Noon Commander quits. The last glyph at the end of each field says which; Ctrl+s Ctrl+s in the field, or a click on the glyph, goes to the next for that field alone, and Ctrl+s p, f, r, or g to plain text, fzf, a regular expression, or a shell pattern, of those it has. The glyph is crossed out while what is typed is no regular expression, or, in the Glob and Exclude fields, no glob; a faint glyph, of the way or of the case, does not switch, as the field has that one alone.
+help-modes-plain = Plain: the text anywhere.
+help-modes-fzf = fzf: the letters typed in order, not necessarily together, best match first. Words separated by spaces must all match; 'word matches as it is, ^word at the start, word$ at the end, and !word where it is not.
+help-modes-regex = Regular expression: a match anywhere in the text.
+help-modes-glob = Shell pattern, in g + and g -, the Glob field of f /, and the Pattern and Exclude fields of f f: *, ?, [a-z], and { "{" }a,b{ "}" }, which the whole name must match; with --full-path checked in its Options, f f matches its Pattern against the whole path.
+help-modes-case = Whether case counts
+help-modes-case-where = Every field starts with smart case. The glyph before the mode says whether case counts; Ctrl+s Ctrl+c or Ctrl+s c, or a click on it, goes round smart case, ignore case, and match case, and Ctrl+s a, i, or m goes to one. The Glob field of f / tells case apart in all its globs alike, with smart case once one of them has a capital letter; the Exclude field of f f always does, as fd does.
+help-modes-smart = Smart case: case counts only once what is typed has a capital letter.
+help-modes-ignore = Ignore case: a and A are the same letter.
+help-modes-match = Match case: a and A are different letters.
 help-key-hints = The keys that can be typed now and what they do, in a list to filter and run from
 help-key-hints-run = Close the list and run the command, with the count typed before Ctrl+k
 help-key-hints-close = Close the list

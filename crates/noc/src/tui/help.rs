@@ -1,7 +1,8 @@
 //! The help of F1, laid out as the Configuration dialog: its sections down the left, and the
 //! text of the chosen one on the right, which scrolls. About says what the app is, what it was
 //! built from, what it runs on, and where it keeps its files. Keys, a title over its groups, has
-//! the keys of each part of the app, read from the keymap, and tips.
+//! the keys of each part of the app, read from the keymap, and tips. Search modes says how the
+//! fields that search match, with what each glyph at their end means.
 
 use std::path::{Path, PathBuf};
 
@@ -16,12 +17,12 @@ use ratatui::widgets::Widget;
 
 use super::cells::{self, Align};
 use super::dialog::Field;
-use super::glyphs::{self, categories};
+use super::glyphs::{self, Glyphs, categories};
 use super::keymap::{Action, Context, Group as KeyGroup, Heading, Keymap, Mode, Resolved};
 use super::label::Label;
 use super::mouse::{Pointer, Press, Scroll};
 use super::panel::home_text;
-use super::search::{GlyphSpots, Input, Kind, Matcher, Prompt, Switch, Way};
+use super::search::{Case, GlyphSpots, Input, Kind, Matcher, Prompt, Switch, Way, case_glyph};
 use super::sidebar::{self, Sidebar};
 use super::theme::Theme;
 use super::window::{self, Colors, draw_box, draw_separator, right_frame};
@@ -30,6 +31,9 @@ use crate::i18n::fl;
 
 /// Widest the key column gets; longer lists of keys go on to the next lines.
 const MAX_KEYS_WIDTH: usize = 16;
+
+/// Cells of the bullet of a point of a tip, with the blank after it.
+const BULLET_WIDTH: usize = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Entry {
@@ -48,6 +52,10 @@ enum Entry {
     Note(String),
     /// A point of a tip, after a bullet, its lines indented under its first.
     Point(String),
+    /// What the glyph of a way to match at the end of a field that searches means, after it.
+    Way(Way, String),
+    /// What the glyph of whether case counts means, after it.
+    Case(Case, String),
     Blank,
 }
 
@@ -55,12 +63,24 @@ impl Entry {
     /// The texts the search of the help finds it by.
     fn texts(&self) -> Vec<&str> {
         match self {
-            Self::Heading(text) | Self::Subheading(text) | Self::Note(text) | Self::Point(text) => {
-                vec![text]
-            }
+            Self::Heading(text)
+            | Self::Subheading(text)
+            | Self::Note(text)
+            | Self::Point(text)
+            | Self::Way(_, text)
+            | Self::Case(_, text) => vec![text],
             Self::Keys { keys, text } => vec![keys, text],
             Self::Fact { name, value } => vec![name, value],
             Self::Blank => Vec::new(),
+        }
+    }
+
+    /// The glyph in front of it, by `ui.icons`, if it says what one means.
+    fn glyph(&self, glyphs: &Glyphs) -> Option<&'static str> {
+        match self {
+            Self::Way(way, _) => Some(way.glyph(glyphs.search_modes)),
+            Self::Case(case, _) => Some(case_glyph(*case, glyphs.case_modes)),
+            _ => None,
         }
     }
 }
@@ -281,17 +301,6 @@ fn tips() -> Vec<Entry> {
             vec![fl!("help-tip-lists-open"), fl!("help-tip-lists-jump")],
         ),
         (
-            fl!("help-tip-search"),
-            vec![
-                fl!("help-tip-search-where"),
-                fl!("help-tip-search-case"),
-                fl!("help-tip-search-plain"),
-                fl!("help-tip-search-fzf"),
-                fl!("help-tip-search-regex"),
-                fl!("help-tip-search-glob"),
-            ],
-        ),
-        (
             fl!("help-tip-workspaces"),
             vec![
                 fl!("help-tip-workspaces-what"),
@@ -332,6 +341,25 @@ fn tips() -> Vec<Entry> {
         entries.extend(points.into_iter().map(Entry::Point));
     }
     entries
+}
+
+/// The Search modes section: how the fields that search match and whether case counts, each
+/// under its title, with what every glyph at the end of a field means.
+fn search_modes() -> Vec<Entry> {
+    vec![
+        Entry::Heading(fl!("help-modes-ways")),
+        Entry::Note(fl!("help-modes-ways-where")),
+        Entry::Way(Way::Plain, fl!("help-modes-plain")),
+        Entry::Way(Way::Fzf, fl!("help-modes-fzf")),
+        Entry::Way(Way::Regex, fl!("help-modes-regex")),
+        Entry::Way(Way::Glob, fl!("help-modes-glob")),
+        Entry::Blank,
+        Entry::Heading(fl!("help-modes-case")),
+        Entry::Note(fl!("help-modes-case-where")),
+        Entry::Case(Case::Smart, fl!("help-modes-smart")),
+        Entry::Case(Case::Ignore, fl!("help-modes-ignore")),
+        Entry::Case(Case::Match, fl!("help-modes-match")),
+    ]
 }
 
 /// The About page: what the app is, every fact of the report of `noc debug version` under
@@ -477,14 +505,15 @@ struct Group {
     entries: Vec<Entry>,
 }
 
-/// A row of the sidebar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A row of the sidebar, in its order. Each but Keys is also a section of the help.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Row {
     About,
     /// The title over the groups, which the cursor passes over.
     Keys,
     /// A group of keys, by its index.
     Group(usize),
+    SearchModes,
 }
 
 /// Where the keys go.
@@ -494,10 +523,11 @@ enum Focus {
     Text,
 }
 
-/// An entry of the help: its section, as [`Help::shown`] names it, and its index there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// An entry of the help: its section, as [`Help::shown`] names it, and its index there; in the
+/// order of the sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct At {
-    section: Option<usize>,
+    section: Row,
     entry: usize,
 }
 
@@ -511,8 +541,8 @@ struct Search {
     /// The field shows over the sidebar and the text, which show only what it matches; once
     /// Enter went to what it found, the whole text shows, with that highlighted.
     filtering: bool,
-    /// The entries each section keeps while the field filters, About first, then the groups.
-    kept: Vec<Vec<usize>>,
+    /// The entries each section keeps while the field filters, in the order of the sidebar.
+    kept: Vec<(Row, Vec<usize>)>,
     /// The entries whose own text matches, in the order of the sidebar, and the one marked.
     found: Vec<At>,
     current: usize,
@@ -547,11 +577,6 @@ impl Search {
     fn marked(&self) -> Option<At> {
         self.found.get(self.current).copied()
     }
-}
-
-/// The place of a section in the order of the sidebar: About, then the groups.
-fn place(section: Option<usize>) -> usize {
-    section.map_or(0, |group| group + 1)
 }
 
 /// The entries that a search keeps of `entries`, whose own texts it matches as `own` says, by
@@ -604,7 +629,8 @@ fn keep(entries: &[Entry], own: &[bool], whole: bool) -> Vec<usize> {
 pub(crate) struct Help {
     about: Vec<Entry>,
     groups: Vec<Group>,
-    /// The row of the sidebar with the cursor: About or a group, never Keys.
+    search_modes: Vec<Entry>,
+    /// The row of the sidebar with the cursor: a section, never Keys.
     row: Row,
     /// The group of keys chosen last, which Keys goes back to.
     group: usize,
@@ -640,6 +666,7 @@ impl Help {
         Self {
             about: about_entries(about),
             groups,
+            search_modes: search_modes(),
             row: Row::About,
             group: 0,
             focus: Focus::Text,
@@ -698,8 +725,8 @@ impl Help {
         } = spot;
         self.group = group.min(self.groups.len().saturating_sub(1));
         self.row = match row {
-            Row::About => Row::About,
             Row::Keys | Row::Group(_) => Row::Group(self.group),
+            row => row,
         };
         self.focus = focus;
         self.offset = offset;
@@ -719,52 +746,65 @@ impl Help {
     /// The rows the sidebar shows: while the search filters, those of the sections it keeps.
     fn sidebar_rows(&self) -> Vec<Row> {
         let groups: Vec<Row> = (0..self.groups.len())
-            .filter(|&group| self.keeps(Some(group)))
             .map(Row::Group)
+            .filter(|&group| self.keeps(group))
             .collect();
         let mut rows = Vec::new();
-        if self.keeps(None) {
+        if self.keeps(Row::About) {
             rows.push(Row::About);
         }
         if !groups.is_empty() {
             rows.push(Row::Keys);
             rows.extend(groups);
         }
+        if self.keeps(Row::SearchModes) {
+            rows.push(Row::SearchModes);
+        }
         rows
     }
 
     /// The sections in the order of the sidebar, as [`shown`](Self::shown) names them, with
     /// their names and their entries.
-    fn sections(&self) -> impl Iterator<Item = (Option<usize>, String, &[Entry])> {
-        let about = Label::parse(&fl!("help-section-about")).text;
-        std::iter::once((None, about, self.about.as_slice())).chain(
-            self.groups.iter().enumerate().map(|(index, group)| {
-                (
-                    Some(index),
-                    group.title.text.clone(),
-                    group.entries.as_slice(),
-                )
-            }),
-        )
+    fn sections(&self) -> impl Iterator<Item = (Row, String, &[Entry])> {
+        let name = |text: String| Label::parse(&text).text;
+        let about = (
+            Row::About,
+            name(fl!("help-section-about")),
+            self.about.as_slice(),
+        );
+        let groups = self.groups.iter().enumerate().map(|(index, group)| {
+            (
+                Row::Group(index),
+                group.title.text.clone(),
+                group.entries.as_slice(),
+            )
+        });
+        let search_modes = (
+            Row::SearchModes,
+            name(fl!("help-section-search-modes")),
+            self.search_modes.as_slice(),
+        );
+        std::iter::once(about)
+            .chain(groups)
+            .chain(std::iter::once(search_modes))
     }
 
     /// The entries of `section` that the search keeps while it filters, by their indexes;
     /// `None` while the whole text shows.
-    fn kept(&self, section: Option<usize>) -> Option<&[usize]> {
+    fn kept(&self, section: Row) -> Option<&[usize]> {
         if !self.search.filtering || self.search.pattern().is_none() {
             return None;
         }
         Some(
-            self.search
-                .kept
-                .get(place(section))
-                .map_or(&[], Vec::as_slice),
+            (self.search.kept.iter())
+                .find(|(each, _)| *each == section)
+                .map_or(&[], |(_, kept)| kept.as_slice()),
         )
     }
 
     /// Whether the sidebar shows `section`: always, but while the search filters, only if it
     /// keeps some of it.
-    fn keeps(&self, section: Option<usize>) -> bool {
+    fn keeps(&self, section: Row) -> bool {
         self.kept(section).is_none_or(|kept| !kept.is_empty())
     }
 
@@ -792,14 +832,11 @@ impl Help {
                         .filter(|(_, own)| **own)
                         .map(|(entry, _)| At { section, entry }),
                 );
-                kept.push(keep(entries, &own, finds(name.as_str())));
+                kept.push((section, keep(entries, &own, finds(name.as_str()))));
             }
         }
-        let marked = (self.search.marked()).map(|at| (place(at.section), at.entry));
-        self.search.current = marked
-            .and_then(|marked| {
-                (found.iter()).position(|at| (place(at.section), at.entry) >= marked)
-            })
+        self.search.current = (self.search.marked())
+            .and_then(|marked| found.iter().position(|at| *at >= marked))
             .unwrap_or(0);
         self.search.kept = kept;
         self.search.found = found;
@@ -809,9 +846,9 @@ impl Help {
     /// from the section shown on, as vim's incremental search does from the cursor.
     fn find_again(&mut self) {
         self.refilter();
-        let here = place(self.shown());
+        let here = self.shown();
         self.search.current = (self.search.found.iter())
-            .position(|at| place(at.section) >= here)
+            .position(|at| at.section >= here)
             .unwrap_or(0);
         self.show_marked();
     }
@@ -822,13 +859,10 @@ impl Help {
         let section = match self.search.marked() {
             Some(at) => Some(at.section),
             None if self.keeps(self.shown()) => None,
-            None => (std::iter::once(None).chain((0..self.groups.len()).map(Some)))
-                .find(|&section| self.keeps(section)),
+            None => (self.sidebar_rows().into_iter()).find(|&row| row != Row::Keys),
         };
-        match section {
-            Some(None) => self.choose(Row::About),
-            Some(Some(group)) => self.choose(Row::Group(group)),
-            None => {}
+        if let Some(section) = section {
+            self.choose(section);
         }
         self.search.reveal = true;
     }
@@ -870,7 +904,9 @@ impl Help {
     /// to that section whole; with nothing typed, closes the field. Where the search keeps
     /// nothing, the field stays.
     fn go_to_marked(&mut self) {
-        if self.search.pattern().is_some() && self.search.kept.iter().all(Vec::is_empty) {
+        if self.search.pattern().is_some()
+            && self.search.kept.iter().all(|(_, kept)| kept.is_empty())
+        {
             return;
         }
         self.search.typing = false;
@@ -916,7 +952,7 @@ impl Help {
         false
     }
 
-    /// The text shown: the About page, or a group of keys.
+    /// The text shown: the About page, a group of keys, or the search modes.
     fn entries(&self) -> &[Entry] {
         match self.row {
             Row::About => &self.about,
@@ -924,6 +960,7 @@ impl Help {
                 .groups
                 .get(self.group)
                 .map_or(&[], |group| group.entries.as_slice()),
+            Row::SearchModes => &self.search_modes,
         }
     }
 
@@ -936,7 +973,7 @@ impl Help {
             Row::Keys => Row::Group(
                 std::iter::once(self.group)
                     .chain(0..self.groups.len())
-                    .find(|&group| self.keeps(Some(group)))
+                    .find(|&group| self.keeps(Row::Group(group)))
                     .unwrap_or(self.group),
             ),
             row => row,
@@ -949,11 +986,12 @@ impl Help {
         }
     }
 
-    /// What the text shows: the About page, or the group of keys by its index.
-    fn shown(&self) -> Option<usize> {
+    /// The section the text shows: About, the group of keys by its index, or Search modes;
+    /// never Keys.
+    fn shown(&self) -> Row {
         match self.row {
-            Row::About => None,
-            Row::Keys | Row::Group(_) => Some(self.group),
+            Row::Keys | Row::Group(_) => Row::Group(self.group),
+            row => row,
         }
     }
 
@@ -961,13 +999,17 @@ impl Help {
     fn title(&self) -> String {
         let name = |text: String| Label::parse(&text).text;
         match self.shown() {
-            None => fl!("help-title", section = name(fl!("help-section-about"))),
-            Some(group) => fl!(
+            Row::About => fl!("help-title", section = name(fl!("help-section-about"))),
+            Row::SearchModes => fl!(
+                "help-title",
+                section = name(fl!("help-section-search-modes"))
+            ),
+            Row::Keys | Row::Group(_) => fl!(
                 "help-title-keys",
                 keys = name(fl!("help-section-keys")),
                 group = self
                     .groups
-                    .get(group)
+                    .get(self.group)
                     .map_or_default(|group| group.title.text.clone())
             ),
         }
@@ -1069,6 +1111,8 @@ impl Help {
             Row::Keys
         } else if let Some(group) = self.groups.iter().position(|group| group.title.has(c)) {
             Row::Group(group)
+        } else if Label::parse(&fl!("help-section-search-modes")).has(c) {
+            Row::SearchModes
         } else {
             return;
         };
@@ -1121,6 +1165,7 @@ impl Help {
         };
         let about = top(categories::ABOUT, fl!("help-section-about"));
         let keys = top(categories::KEYS, fl!("help-section-keys"));
+        let search_modes = top(categories::SEARCH, fl!("help-section-search-modes"));
         let group = |group: &Group, branch: &str| {
             let lead = format!(" {branch} ");
             let mut title = group.title.clone();
@@ -1133,9 +1178,11 @@ impl Help {
             .map(|each| group(each, glyphs::BRANCH))
             .collect();
         let (about, keys) = (Label::parse(&about), Label::parse(&keys));
+        let search_modes = Label::parse(&search_modes);
         let width = sidebar::width(&groups)
             .max(cells::width(&about.text))
-            .max(cells::width(&keys.text));
+            .max(cells::width(&keys.text))
+            .max(cells::width(&search_modes.text));
         let last = rows.iter().rev().find_map(|row| match row {
             Row::Group(index) => Some(*index),
             _ => None,
@@ -1148,6 +1195,7 @@ impl Help {
                     Some(group(self.groups.get(index)?, glyphs::LAST_BRANCH))
                 }
                 Row::Group(index) => groups.get(index).cloned(),
+                Row::SearchModes => Some(search_modes.clone()),
             })
             .collect();
         (texts, width)
@@ -1302,8 +1350,8 @@ impl Help {
     }
 
     /// The lines of the text shown, in `width` cells, each with the index of its entry and the
-    /// cells before its text, the `#` of a title: those that the search keeps while it filters,
-    /// or why it keeps none.
+    /// cells before its text, the `#` of a title, a bullet, or a glyph: those that the search
+    /// keeps while it filters, or why it keeps none.
     fn lines(&self, width: usize, theme: &Theme) -> Vec<(usize, usize, Line<'static>)> {
         let nothing;
         let (entries, kept) = match self.kept(self.shown()) {
@@ -1336,6 +1384,13 @@ impl Help {
             }),
             usize::MAX,
         );
+        // The glyphs of the search modes in a column of their own, with a blank after them.
+        let glyphs_width = (entries.iter())
+            .filter_map(|entry| entry.glyph(theme.glyphs))
+            .map(cells::width)
+            .max()
+            .unwrap_or(0)
+            + 1;
         let marks = theme.glyphs.marks;
         let title = (theme.keys, theme.truncated_dialog);
         let body = (theme.dialog, theme.truncated_dialog);
@@ -1371,6 +1426,10 @@ impl Help {
                     .map(Line::raw)
                     .collect(),
                 Entry::Point(text) => point_lines(text, width, theme),
+                Entry::Way(_, text) | Entry::Case(_, text) => {
+                    let glyph = entry.glyph(theme.glyphs).unwrap_or_default();
+                    led_lines(glyph, glyphs_width, text, width, theme)
+                }
                 Entry::Blank => vec![Line::default()],
             }
         };
@@ -1378,7 +1437,11 @@ impl Help {
         (kept.into_iter())
             .flat_map(|index| {
                 let level = levels.get(index).copied().unwrap_or(0);
-                let lead = cells::width(&window::heading_mark(level));
+                let lead = match entries.get(index) {
+                    Some(Entry::Point(_)) => BULLET_WIDTH,
+                    Some(Entry::Way(..) | Entry::Case(..)) => glyphs_width,
+                    _ => cells::width(&window::heading_mark(level)),
+                };
                 let lines = (entries.get(index)).map_or_default(|entry| entry_lines(entry, level));
                 lines.into_iter().map(move |line| (index, lead, line))
             })
@@ -1431,16 +1494,36 @@ fn highlight(buffer: &mut Buffer, area: Rect, matcher: &mut Matcher, style: Styl
 /// The lines of a point of a tip in `width` cells: a bullet in the color of keys, and the text
 /// wrapped beside it, its lines after the first indented as far.
 fn point_lines(text: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-    const INDENT: usize = 2;
-    let bullet = format!("{:<INDENT$}", theme.glyphs.bullet);
-    cells::wrap(text, width.saturating_sub(INDENT).max(1))
+    led_lines(
+        &theme.glyphs.bullet.to_string(),
+        BULLET_WIDTH,
+        text,
+        width,
+        theme,
+    )
+}
+
+/// The lines of `text` in `width` cells after `lead`, in the color of keys, in a column of
+/// `indent` cells: the text wrapped beside it, its lines after the first indented as far.
+fn led_lines(
+    lead: &str,
+    indent: usize,
+    text: &str,
+    width: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let first = format!(
+        "{lead}{}",
+        " ".repeat(indent.saturating_sub(cells::width(lead)))
+    );
+    cells::wrap(text, width.saturating_sub(indent).max(1))
         .into_iter()
         .enumerate()
         .map(|(index, line)| {
             let lead = if index == 0 {
-                Span::styled(bullet.clone(), theme.keys)
+                Span::styled(first.clone(), theme.keys)
             } else {
-                Span::raw(" ".repeat(INDENT))
+                Span::raw(" ".repeat(indent))
             };
             Line::from(vec![lead, Span::raw(line)])
         })
@@ -2225,7 +2308,6 @@ mod tests {
             tips.last(),
             Some(&Entry::Point(fl!("help-tip-key-hints-list")))
         );
-        assert!(tips.contains(&Entry::Heading(fl!("help-tip-search"))));
         assert!(tips.contains(&Entry::Point(fl!("help-tip-lists-jump"))));
     }
 
@@ -2321,7 +2403,6 @@ mod tests {
                 "Modes",
                 "Counts and registers",
                 "Lists",
-                "Search modes",
                 "Workspaces",
                 "Command line",
                 "Pull-down menu",
@@ -2425,7 +2506,6 @@ mod tests {
                         "Modes",
                         "Counts and registers",
                         "Lists",
-                        "Search modes",
                         "Workspaces",
                         "Command line",
                         "Pull-down menu",
@@ -2511,7 +2591,7 @@ mod tests {
             .collect();
         assert_eq!(
             letters,
-            ['a', 'k', 'e', 'p', 't', 's', 'c', 'l', 'm', 'v', 'i'],
+            ['a', 'k', 'e', 'p', 't', 's', 'c', 'l', 'm', 'v', 'i', 'r'],
             "one for each section, each its own"
         );
         let mut help = help();
@@ -2527,7 +2607,7 @@ mod tests {
             .filter(|cell| cell.modifier.contains(ratatui::style::Modifier::UNDERLINED))
             .map(ratatui::buffer::Cell::symbol)
             .collect();
-        assert_eq!(underlined, "AKEPTSCLMVi", "drawn apart");
+        assert_eq!(underlined, "AKEPTSCLMVir", "drawn apart");
     }
 
     #[test]
@@ -2538,16 +2618,16 @@ mod tests {
         assert!(!help.handle(Resolved::Hotkey('v')));
         assert_eq!(
             (help.row, help.shown(), help.focus),
-            (Row::Group(7), Some(7), Focus::Text)
+            (Row::Group(7), Row::Group(7), Focus::Text)
         );
         help.handle(Resolved::Hotkey('I'));
         assert_eq!(help.row, Row::Group(8));
         help.handle(Resolved::Hotkey('a'));
-        assert_eq!((help.row, help.shown()), (Row::About, None));
+        assert_eq!((help.row, help.shown()), (Row::About, Row::About));
         help.handle(Resolved::Hotkey('k'));
         assert_eq!(
             (help.row, help.shown()),
-            (Row::Group(8), Some(8)),
+            (Row::Group(8), Row::Group(8)),
             "the group of before"
         );
         help.handle(Resolved::Hotkey('z'));
@@ -2562,7 +2642,7 @@ mod tests {
     #[test]
     fn opens_at_the_top_of_about_and_then_where_it_was_left() {
         let first = help();
-        assert_eq!((first.row, first.shown()), (Row::About, None));
+        assert_eq!((first.row, first.shown()), (Row::About, Row::About));
         assert_eq!(first.focus, Focus::Text);
         assert_eq!(first.spot(), Spot::default());
         let mut help = on(7);
@@ -2573,7 +2653,7 @@ mod tests {
         let mut again = self::help().at(spot);
         assert_eq!(
             (again.row, again.shown(), again.focus, again.offset),
-            (Row::Group(7), Some(7), Focus::Sidebar, help.offset)
+            (Row::Group(7), Row::Group(7), Focus::Sidebar, help.offset)
         );
         assert_eq!(draw(&mut again, 120, 30), draw(&mut help, 120, 30));
     }
@@ -2585,7 +2665,7 @@ mod tests {
         let mut help = self::help().at(help.spot());
         assert_eq!(help.row, Row::About);
         help.handle(Resolved::Hotkey('k'));
-        assert_eq!((help.row, help.shown()), (Row::Group(7), Some(7)));
+        assert_eq!((help.row, help.shown()), (Row::Group(7), Row::Group(7)));
         help.handle(action(Action::NextField));
         help.handle(action(Action::Home));
         help.handle(action(Action::Down));
@@ -2634,7 +2714,14 @@ mod tests {
     fn groups_hang_on_branches_under_keys() {
         for glyphs in [&glyphs::Glyphs::NERD, &glyphs::Glyphs::PLAIN] {
             let texts = sidebar(&help(), &Theme::terminal().with_glyphs(glyphs));
-            let groups: Vec<&str> = texts[2..].iter().map(|row| row.text.as_str()).collect();
+            let rows: Vec<&str> = texts[2..].iter().map(|row| row.text.as_str()).collect();
+            let (search_modes, groups) = rows.split_last().unwrap();
+            let after = if glyphs.icons {
+                format!(" {} Search modes ", categories::SEARCH)
+            } else {
+                " Search modes ".to_owned()
+            };
+            assert_eq!(*search_modes, after, "a section of its own, after them");
             let (last, others) = groups.split_last().unwrap();
             assert_eq!(*last, " └─ Tips ", "icons: {}", glyphs.icons);
             assert_eq!(others[0], " ├─ Everywhere ");
@@ -2784,6 +2871,19 @@ mod tests {
         assert!(!lit("# Panels", 0), "not the mark");
         assert!(lit("## Navigation", 3), "after the mark of a group");
         assert!(!lit("## Navigation", 1), "not the mark of a group");
+        // And the text of a tip, after its bullet.
+        let mut help = on(8);
+        help.handle(action(Action::QuickSearch));
+        help.handle(action(Action::SearchRegex));
+        for c in r"^Ctrl\+c closes".chars() {
+            help.handle(Resolved::Insert(c));
+        }
+        terminal
+            .draw(|frame| help.render(frame, frame.area(), &theme))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let at = super::super::mouse::find(buffer, "Ctrl+c closes");
+        assert_eq!(buffer[(at.x, at.y)].bg, theme.find_match.bg.unwrap());
     }
 
     #[test]
@@ -2835,10 +2935,10 @@ mod tests {
         }
         help.handle(action(Action::Down));
         assert_eq!(help.search.current, 1);
-        assert_eq!(help.search.marked().map(|at| at.section), Some(None));
+        assert_eq!(help.search.marked().map(|at| at.section), Some(Row::About));
         about.report.set(Tool::Fd, says(Detected::Missing));
         help.set_about(&about);
-        let next = help.search.found.iter().find(|at| at.section.is_some());
+        let next = help.search.found.iter().find(|at| at.section != Row::About);
         assert_eq!(help.search.marked().as_ref(), next);
     }
 
@@ -2863,7 +2963,7 @@ mod tests {
     fn enter_goes_to_the_line_marked_in_the_whole_text_and_n_goes_on() {
         let mut help = searching("half a page");
         let first = help.search.marked().unwrap();
-        assert_eq!(first.section, Some(1));
+        assert_eq!(first.section, Row::Group(1));
         // Up and Down in the field mark the line found before and the next.
         let at = help.search.current;
         help.handle(action(Action::Down));
@@ -2882,7 +2982,10 @@ mod tests {
             sections.push(help.shown());
         }
         assert_eq!(help.search.marked(), Some(first), "round to the first");
-        assert!(sections.contains(&Some(7)), "the viewer: {sections:?}");
+        assert!(
+            sections.contains(&Row::Group(7)),
+            "the viewer: {sections:?}"
+        );
         help.handle(action(Action::PrevMatch));
         assert_eq!(help.search.current, count - 1);
         assert_eq!(help.shown(), help.search.marked().unwrap().section);
@@ -2974,7 +3077,7 @@ mod tests {
         help.handle(action(Action::NormalMode));
         // Alt and a letter show a section whole, and Esc then closes the help.
         help.handle(Resolved::Hotkey('a'));
-        assert_eq!((help.row, help.kept(None)), (Row::About, None));
+        assert_eq!((help.row, help.kept(Row::About)), (Row::About, None));
         assert!(help.handle(action(Action::Cancel)));
     }
 
@@ -2985,7 +3088,7 @@ mod tests {
         help.handle(action(Action::NextField));
         assert_eq!(help.focus, Focus::Sidebar);
         help.handle(action(Action::Down));
-        assert_eq!((help.row, help.shown()), (Row::Group(2), Some(2)));
+        assert_eq!((help.row, help.shown()), (Row::Group(2), Row::Group(2)));
         // Left there does nothing; Up goes past Keys to About.
         help.handle(action(Action::Left));
         assert_eq!((help.row, help.focus), (Row::Group(2), Focus::Sidebar));
@@ -2993,9 +3096,9 @@ mod tests {
         help.handle(action(Action::Up));
         assert_eq!(help.row, Row::Group(0));
         help.handle(action(Action::Up));
-        assert_eq!((help.row, help.shown()), (Row::About, None));
+        assert_eq!((help.row, help.shown()), (Row::About, Row::About));
         help.handle(action(Action::End));
-        assert_eq!(help.row, Row::Group(8));
+        assert_eq!(help.row, Row::SearchModes);
         // Right and Enter give the keys to the text.
         help.handle(action(Action::Right));
         assert_eq!(help.focus, Focus::Text);
@@ -3129,7 +3232,7 @@ mod tests {
         help.pointer(click(at(" About ")));
         assert_eq!(help.row, Row::About);
         help.pointer(click(at(" Keys  ")));
-        assert_eq!((help.row, help.shown()), (Row::Group(7), Some(7)));
+        assert_eq!((help.row, help.shown()), (Row::Group(7), Row::Group(7)));
         help.pointer(click(Position::new(80, 15)));
         assert_eq!(help.focus, Focus::Text);
     }
@@ -3199,6 +3302,73 @@ mod tests {
     fn draws_the_tips() {
         let mut help = on(8);
         insta::assert_snapshot!(draw(&mut help, 120, 40));
+    }
+
+    #[test]
+    fn search_modes_is_a_section_after_keys_that_says_what_each_glyph_means() {
+        let mut help = on(8);
+        help.handle(Resolved::Hotkey('r'));
+        assert_eq!((help.shown(), help.focus), (Row::SearchModes, Focus::Text));
+        assert_eq!(help.title(), "Help · Search modes");
+        assert_eq!(self::help().at(help.spot()).row, Row::SearchModes);
+        // Each glyph, by `ui.icons`, in a column of its own before what it means.
+        let text = |glyphs| -> Vec<String> {
+            let theme = Theme::terminal().with_glyphs(glyphs);
+            (help.lines(100, &theme).into_iter())
+                .map(|(.., line)| line.to_string())
+                .collect()
+        };
+        let plain = text(&glyphs::Glyphs::PLAIN);
+        for start in [
+            "=  Plain:",
+            "~  fzf:",
+            ".* Regular",
+            "*  Shell",
+            "Aa Smart",
+            "AA Match",
+        ] {
+            assert!(
+                plain.iter().any(|line| line.starts_with(start)),
+                "{start}: {plain:?}"
+            );
+        }
+        let nerd = text(&glyphs::Glyphs::NERD);
+        let modes = glyphs::Glyphs::NERD.search_modes;
+        let cases = glyphs::Glyphs::NERD.case_modes;
+        for start in [
+            format!("{} fzf:", modes.fzf),
+            format!("{} Smart", cases.smart),
+        ] {
+            assert!(
+                nerd.iter().any(|line| line.starts_with(&start)),
+                "{start}: {nerd:?}"
+            );
+        }
+        // The search finds its lines, and goes there; what it finds stands out past the glyph.
+        let mut help = searching("^fzf:");
+        assert!(help.search.found.is_empty(), "plain text");
+        help.handle(action(Action::SearchRegex));
+        assert_eq!(help.row, Row::SearchModes);
+        let marked = help.search.marked().unwrap();
+        assert_eq!(
+            help.entries()[marked.entry],
+            Entry::Way(Way::Fzf, fl!("help-modes-fzf"))
+        );
+        let theme = Theme::mc_classic();
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        terminal
+            .draw(|frame| help.render(frame, frame.area(), &theme))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let at = super::super::mouse::find(buffer, "fzf: the letters");
+        assert_eq!(buffer[(at.x, at.y)].bg, theme.find_match.bg.unwrap());
+    }
+
+    #[test]
+    fn draws_the_search_modes() {
+        let mut help = help();
+        help.handle(Resolved::Hotkey('r'));
+        insta::assert_snapshot!(draw(&mut help, 120, 50));
     }
 
     /// ADR 0133.

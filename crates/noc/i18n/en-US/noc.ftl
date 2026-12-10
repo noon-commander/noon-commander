@@ -312,22 +312,21 @@ find-mode-names = Files and dirs
 find-mode-text = Text
 find-tool-names = fd
 find-tool-text = rg
-# The label of the first field by name, where fd takes it with its defaults: what the names must
-# match, whose field ends with the glyphs of whether case counts and how it matches, as it is, as
-# a regular expression, or as a shell pattern (the keys after Ctrl+s).
-find-pattern = &Pattern:
-# The same with the arguments fd takes it with other than its defaults, or in the Text mode,
-# where it is the text to find in the files, those ripgrep takes it with: $flags is those
-# arguments, parted by spaces, as --fixed-strings --smart-case, which stay as they are.
-find-pattern-flags = &Pattern ({ $flags }):
+# The label of the first field, in both modes: the text to find in the files, or what the names
+# must match, whose field ends with the glyphs of whether case counts and how it matches, as it
+# is, as a regular expression, or by name as a shell pattern too (the keys after Ctrl+s). $flags
+# is the arguments ripgrep or fd takes it with, parted by spaces, as --fixed-strings --smart-case
+# or --regex, which stay as they are.
+find-pattern = &Pattern ({ $flags }):
 # The label of the second field in the Text mode: the shell patterns of the files to search,
 # whose field ends with the glyphs of whether case counts and of shell patterns. $flag is the
 # argument ripgrep takes them with, --glob or --iglob, which stays as it is. Its letter differs
 # from those of the buttons and of the other fields.
 find-glob = G&lob ({ $flag }):
 # The label of the second field in the Files and dirs mode: the shell patterns of what fd leaves
-# out. Its letter differs from those of the buttons.
-find-exclude = E&xclude:
+# out, each with the argument --exclude, which stays as it is. Its letter differs from those of
+# the buttons and of the other fields.
+find-exclude = E&xclude glob (--exclude):
 # Faint in the second field while it is empty, in both modes.
 find-globs-placeholder = Separated by spaces
 # The box of marks under the fields, whose list checks the arguments that change how fd or

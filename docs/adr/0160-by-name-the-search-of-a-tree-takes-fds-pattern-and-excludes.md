@@ -1,6 +1,6 @@
 # 0160. By name, the search of a tree takes fd's pattern and what it excludes
 
-- Status: Accepted; amended by [ADR 0162](0162-the-search-of-a-tree-checks-the-arguments-of-its-walk-in-a-box-of-marks.md): `--full-path` in the box Options lets a glob match the path; by [ADR 0164](0164-the-fields-of-the-search-of-a-tree-name-the-arguments-of-their-programs.md): `Exclude:`, how to type it a placeholder, and the fields of the Text mode Pattern and Glob
+- Status: Accepted; amended by [ADR 0162](0162-the-search-of-a-tree-checks-the-arguments-of-its-walk-in-a-box-of-marks.md): `--full-path` in the box Options lets a glob match the path; by [ADR 0164](0164-the-fields-of-the-search-of-a-tree-name-the-arguments-of-their-programs.md): `Exclude glob (--exclude):`, how to type it a placeholder, `--regex` in the label of Pattern, and the fields of the Text mode Pattern and Glob
 - Date: 2026-12-10
 - Amends: [ADR 0029](0029-files-and-directories-with-fd.md), [ADR 0047](0047-search-fields-remember-their-way-and-case.md), [ADR 0157](0157-each-tab-of-the-search-of-a-tree-keeps-what-it-found.md)
 

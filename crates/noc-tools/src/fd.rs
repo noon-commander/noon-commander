@@ -5,10 +5,10 @@
 //! in a shell, but with `--no-ignore`.
 //!
 //! fd matches its pattern against the name of each entry, or with `--full-path` its absolute
-//! path: as it is, as a regular expression, or as a glob that the whole matches; and leaves out what each glob of the Exclude field
-//! matches (`--exclude`), a directory with all below it. Case always counts in those, as fd has
-//! no `--exclude` that ignores it. [`Names`] shows where a name matches, with the regex engine
-//! fd uses.
+//! path: as it is, as a regular expression, or as a glob that the whole matches; and leaves out
+//! what each glob of the Exclude field matches (`--exclude`), a directory with all below it. Case
+//! always counts in those, as fd has no `--exclude` that ignores it. [`Names`] shows where a name
+//! matches, with the regex engine fd uses.
 
 use std::ffi::OsString;
 use std::ops::Range;
@@ -53,7 +53,7 @@ pub struct Query {
 pub enum Syntax {
     /// As it is, anywhere in the name: `--fixed-strings`.
     Fixed,
-    /// A regular expression, fd's default.
+    /// A regular expression, fd's default: `--regex`.
     Regex,
     /// A glob that the whole name matches: `--glob`.
     Glob,
@@ -61,19 +61,20 @@ pub enum Syntax {
 
 impl Query {
     /// The arguments that say how fd takes the pattern, in the order [`Query::args`] gives
-    /// them: none for a regular expression with smart case, fd's defaults.
+    /// them: its syntax always, `--regex` too, fd's default; then its case, but for smart case,
+    /// fd's default, for which fd has no argument.
     pub fn pattern_flags(&self) -> impl Iterator<Item = &'static str> {
         let syntax = match self.syntax {
-            Syntax::Fixed => Some("--fixed-strings"),
-            Syntax::Regex => None,
-            Syntax::Glob => Some("--glob"),
+            Syntax::Fixed => "--fixed-strings",
+            Syntax::Regex => "--regex",
+            Syntax::Glob => "--glob",
         };
         let case = match self.case {
             Case::Smart => None,
             Case::Ignore => Some("--ignore-case"),
             Case::Match => Some("--case-sensitive"),
         };
-        syntax.into_iter().chain(case)
+        std::iter::once(syntax).chain(case)
     }
 
     /// fd's arguments, program excluded, searching `.` (the working directory): every kind of
@@ -355,6 +356,7 @@ mod tests {
                 "--follow",
                 "--one-file-system",
                 "--full-path",
+                "--regex",
                 "--case-sensitive",
                 "--exclude",
                 "target",
@@ -384,7 +386,11 @@ mod tests {
             syntax: Syntax::Regex,
             ..query("x")
         };
-        assert_eq!(defaults.pattern_flags().count(), 0, "fd's defaults");
+        assert_eq!(
+            defaults.pattern_flags().collect::<Vec<_>>(),
+            ["--regex"],
+            "fd's defaults, smart case without an argument"
+        );
     }
 
     #[test]

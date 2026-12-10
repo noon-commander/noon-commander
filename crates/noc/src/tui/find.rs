@@ -1279,15 +1279,9 @@ impl FindWindow {
     }
 }
 
-/// The label of the pattern, which names `flags`, the arguments its program takes it with, if
-/// there are any.
+/// The label of the pattern, which names `flags`, the arguments its program takes it with.
 fn pattern_label<'a>(flags: impl Iterator<Item = &'a str>) -> String {
-    let flags: Vec<&str> = flags.collect();
-    if flags.is_empty() {
-        fl!("find-pattern")
-    } else {
-        fl!("find-pattern-flags", flags = flags.join(" "))
-    }
+    fl!("find-pattern", flags = flags.collect::<Vec<_>>().join(" "))
 }
 
 /// The buttons, the same in either mode, so that a switch leaves the focus where it is.
@@ -1714,7 +1708,8 @@ mod tests {
         assert_eq!(hotkey(&mut window, '1'), FindEvent::Search);
         let screen = draw(&mut window, 80);
         assert!(
-            screen.contains("Pattern:") && screen.contains("║ Exclude: "),
+            screen.contains("Pattern (--regex):")
+                && screen.contains("║ Exclude glob (--exclude): "),
             "{screen}"
         );
         assert!(!screen.contains("Glob"), "{screen}");
@@ -1754,7 +1749,7 @@ mod tests {
             let screen = draw(window, 80);
             assert!(screen.contains(&format!("║ {label} ")), "{label}: {screen}");
         };
-        shows(&mut window, "Pattern:");
+        shows(&mut window, "Pattern (--regex):");
         assert_eq!(press(&mut window, Action::SearchGlob), FindEvent::Search);
         assert_eq!(press(&mut window, Action::CaseIgnore), FindEvent::Search);
         shows(&mut window, "Pattern (--glob --ignore-case):");
@@ -1782,7 +1777,7 @@ mod tests {
         hotkey(&mut window, 'p');
         press(&mut window, Action::SearchRegex);
         press(&mut window, Action::CaseSmart);
-        shows(&mut window, "Pattern:");
+        shows(&mut window, "Pattern (--regex):");
     }
 
     #[test]

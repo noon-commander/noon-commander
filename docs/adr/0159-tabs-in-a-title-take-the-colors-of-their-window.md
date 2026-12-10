@@ -1,6 +1,6 @@
 # 0159. Tabs in a title take the colors of their window
 
-- Status: Accepted
+- Status: Accepted; amended by [ADR 0163](0163-one-look-for-the-cursor-without-the-focus.md): the tab that shows is as the cursor of a list without the focus in every theme, in place of the tint of marks, but where the body is not the plain dialog's
 - Date: 2026-12-09
 - Amends: [ADR 0156](0156-tabs-in-the-title-of-a-window.md)
 

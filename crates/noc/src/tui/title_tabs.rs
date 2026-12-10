@@ -1,11 +1,11 @@
 //! Tabs in the title of a window: on the line of its frame, before its right corner, the number
 //! and the label of each tab between `╡` and `╞`, faint on the window's body, the one that shows
-//! on the body tinted as a marked row, or in the focus's colors (ADR 0159); and the title,
-//! the name of the tab that shows, and its label, centered on the window as titles are, as
-//! `Find · Files and dirs · fd` (ADR 0156). Alt and the number of a tab show it, its number being
-//! its letter, as the digits of the categories of the Configuration dialog are; the tabs take no
-//! focus. Whoever holds them draws them over the frame that `window::draw_box` drew, and gives
-//! them the keys and the clicks that switch them.
+//! as a cursor without the focus (ADR 0159, ADR 0163); and the title, the name of the tab that
+//! shows, and its label, centered on the window as titles are, as `Find · Files and dirs · fd`
+//! (ADR 0156). Alt and the number of a tab show it, its number being its letter, as the digits of
+//! the categories of the Configuration dialog are; the tabs take no focus. Whoever holds them draws
+//! them over the frame that `window::draw_box` drew, and gives them the keys and the clicks that
+//! switch them.
 
 use std::cell::RefCell;
 
@@ -97,11 +97,11 @@ impl TitleTabs {
 
     /// Draws the tabs and `title` on the top line of the frame around `inner`, the room inside a
     /// box that `window::draw_box` drew, in place of the title it drew there: the tabs before the
-    /// right corner, `╡ 1 fd │ 2 rg ╞`, faint on the window's body, the one that shows tinted, each
-    /// number in the color of letters; the title, the name of that tab, and its label, as many of
-    /// them as fit before the tabs with a cell of the frame's line on either side, centered on the
-    /// window as a title is, or as near as the tabs leave, and the `dots` of a wait in front of
-    /// them, if any. Keeps where each tab is for the mouse.
+    /// right corner, `╡ 1 fd │ 2 rg ╞`, faint on the window's body, the one that shows as a cursor
+    /// without the focus, each number in the color of letters; the title, the name of that tab, and
+    /// its label, as many of them as fit before the tabs with a cell of the frame's line on either
+    /// side, centered on the window as a title is, or as near as the tabs leave, and the `dots` of
+    /// a wait in front of them, if any. Keeps where each tab is for the mouse.
     pub(crate) fn render(
         &self,
         frame: &mut Frame<'_>,
@@ -126,11 +126,14 @@ impl TitleTabs {
         frame.render_widget(frame_line, line);
         let bold = colors.title.bold();
         let cell = |c: char, style| (None, vec![Span::styled(c.to_string(), style)]);
-        // The tab that shows as a marked row of the window, or with the focus's colors where the
-        // theme has no tint; the others faint on the body. Their numbers are letters (ADR 0033).
-        let (shown, on_focus) = match theme.title_tab(colors.body) {
-            Some(tint) => (colors.body.patch(tint).bold(), false),
-            None => (colors.focused.bold(), true),
+        // The tab that shows as the cursor of a list without the focus, chosen as its row is; with
+        // the focus's colors where the body is not the plain dialog's, which has none of that.
+        // The others faint on the body. Their numbers are letters (ADR 0033).
+        let unfocused = theme.unfocused_cursor(colors.body);
+        let (shown, on_focus) = if unfocused == colors.body {
+            (colors.focused.bold(), true)
+        } else {
+            (unfocused.bold(), false)
         };
         let shown = (shown, shown.patch(colors.hotkey_style(on_focus)));
         let faint = colors.faint_style();
@@ -218,6 +221,7 @@ mod tests {
 
     use super::*;
     use crate::tui::theme::ColorDepth;
+    use crate::tui::window::Tone;
 
     fn tabs() -> TitleTabs {
         let tab = |name: &str, label: &str| (name.to_owned(), label.to_owned());
@@ -225,17 +229,27 @@ mod tests {
     }
 
     /// The top line of a frame `width` cells wide, between its corners, as `tabs` draw it with
-    /// `title` and `dots`, and the buffer.
+    /// `title` and `dots` in a plain window, and the buffer.
     fn drawn(
         tabs: &TitleTabs,
         (title, dots): (&str, Option<char>),
         width: u16,
         theme: &Theme,
     ) -> (String, Terminal<TestBackend>) {
+        drawn_in(tabs, (title, dots), width, (Tone::Plain, theme))
+    }
+
+    /// As [`drawn`], in a window of `tone`.
+    fn drawn_in(
+        tabs: &TitleTabs,
+        (title, dots): (&str, Option<char>),
+        width: u16,
+        (tone, theme): (Tone, &Theme),
+    ) -> (String, Terminal<TestBackend>) {
         let mut terminal = Terminal::new(TestBackend::new(width, 3)).unwrap();
         let inner = Rect::new(2, 1, width - 4, 1);
         let dots = dots.map(|dots| (dots, theme.busy_dialog));
-        let colors = Colors::plain(theme);
+        let colors = Colors::of(theme, tone);
         terminal
             .draw(|frame| {
                 // The bold title the frame draws, centered, in place of which they go.
@@ -297,20 +311,20 @@ mod tests {
     }
 
     #[test]
-    fn the_tab_that_shows_is_tinted_as_a_marked_row_the_others_on_the_window() {
+    fn the_tab_that_shows_is_as_a_cursor_without_the_focus_the_others_on_the_window() {
         let theme = Theme::by_name("catppuccin-mocha", ColorDepth::TrueColor).unwrap();
         let (_, terminal) = drawn(&tabs(), ("Find", None), 56, &theme);
         let buffer = terminal.backend().buffer();
         let fd = crate::tui::mouse::find(buffer, "1 fd");
         let rg = crate::tui::mouse::find(buffer, "2 rg");
         let (text, mauve) = (Color::Rgb(0xcd, 0xd6, 0xf4), Color::Rgb(0xcb, 0xa6, 0xf7));
-        let (dialog, tint) = (Color::Rgb(0x31, 0x32, 0x44), Color::Rgb(0x4d, 0x47, 0x64));
+        let (dialog, mantle) = (Color::Rgb(0x31, 0x32, 0x44), Color::Rgb(0x18, 0x18, 0x25));
         let overlay1 = Color::Rgb(0x7f, 0x84, 0x9c);
-        // Mauve, the color of marks, faint over the dialog; the other's name faint, as brackets;
-        // the numbers in the color of letters.
+        // On mantle, as the cursor of a list without the focus; the other's name faint, as
+        // brackets; the numbers in the color of letters.
         assert_eq!(
             colors(&terminal, [fd.x, fd.x + 2]),
-            [(mauve, tint, true), (text, tint, true)]
+            [(mauve, mantle, true), (text, mantle, true)]
         );
         assert_eq!(
             colors(&terminal, [rg.x, rg.x + 2]),
@@ -324,20 +338,21 @@ mod tests {
     }
 
     #[test]
-    fn the_tab_that_shows_has_the_focus_s_colors_without_a_tint_and_a_click_finds_a_tab() {
+    fn the_tab_that_shows_in_mc_classic_is_on_white_but_in_a_warning_and_a_click_finds_a_tab() {
         let theme = Theme::mc_classic();
         let mut tabs = tabs();
         let (_, terminal) = drawn(&tabs, ("Find", None), 56, &theme);
         let buffer = terminal.backend().buffer();
         let fd = crate::tui::mouse::find(buffer, "1 fd");
         let rg = crate::tui::mouse::find(buffer, "2 rg");
-        // `╡ 1 fd │ 2 rg ╞`: the one that shows as a button with the focus, the other and what
-        // parts them on the gray of dialogs, its name faint, every number in the blue of letters.
+        // `╡ 1 fd │ 2 rg ╞`: the one that shows on the white of a cursor without the focus, apart
+        // from the cyan of the focus, the other and what parts them on the gray of dialogs, its
+        // name faint, every number in the blue of letters.
         assert_eq!(
             colors(&terminal, [fd.x, fd.x + 2]),
             [
-                (Color::Blue, Color::Cyan, true),
-                (Color::Black, Color::Cyan, true)
+                (Color::Blue, Color::White, true),
+                (Color::Black, Color::White, true)
             ]
         );
         assert_eq!(
@@ -351,6 +366,14 @@ mod tests {
             colors(&terminal, [rg.x - 2, fd.x - 2]),
             [(Color::Black, Color::Gray, false); 2],
             "│ and ╡"
+        );
+        // A warning has no such background: the focus's colors, as a button with it.
+        let (_, warning) = drawn_in(&tabs, ("Find", None), 56, (Tone::Warning, &theme));
+        let focused = theme.warning_button_focused;
+        let [(_, bg, bold), (fg, ..)] = colors(&warning, [fd.x, fd.x + 2]);
+        assert_eq!(
+            (fg, bg, bold),
+            (focused.fg.unwrap(), focused.bg.unwrap(), true)
         );
         // A click finds the tab under it, its blanks too; the title and the frame none.
         assert_eq!(tabs.at(Position::new(rg.x - 1, 0)), Some(1));

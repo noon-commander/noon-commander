@@ -134,8 +134,9 @@ pub(crate) struct Theme {
     /// their own, apart from titles. The pull-down menu has [`menu_keys`](Self::menu_keys).
     pub(crate) keys: Style,
     /// The row under the cursor of a list in a dialog while the focus is elsewhere, as
-    /// `cursor_inactive` over `dialog`: a background apart from the dialog's, its fields', and
-    /// the focus's, drawn under the colors of the row, which keeps them.
+    /// `cursor_inactive` over `dialog`, and the tab that shows in a title: a background apart from
+    /// the dialog's, its fields', and the focus's, drawn under the colors of the row, which keeps
+    /// them.
     pub(crate) dialog_cursor_inactive: Style,
     /// Dialog button without the focus.
     pub(crate) dialog_button: Style,
@@ -192,7 +193,7 @@ pub(crate) struct Theme {
     pub(crate) warning_input_hotkey: Style,
     /// The panels' tabs: the line of tabs, the tabs that do not show, and what parts them; tabs
     /// drawn in a panel's frame take it too. Those in the title of a window take the window's
-    /// colors ([`Theme::title_tab`]).
+    /// colors ([`Theme::unfocused_cursor`]).
     pub(crate) tab: Style,
     /// The tab that shows, in the panel's colors as if it grew out of it, on the side with the
     /// keys, and on the other side.
@@ -893,20 +894,10 @@ impl Theme {
         }
     }
 
-    /// The background of the tab that shows in the title of a window whose body is `body`: the
-    /// color of marks faint over it, as [`tint`] lays a mark over a panel; `None` where the theme
-    /// has no color between them, as mc-classic and the terminal theme, or where a fifth of the
-    /// mark does not leave the body's color in 256 colors, as on most warnings and errors, where
-    /// the focus's colors stand for it.
-    pub(crate) fn title_tab(&self, body: Style) -> Option<Style> {
-        let tint = tint(self.mark.fg?, body.bg?);
-        (tint.bg.is_some() && tint.bg != body.bg).then_some(tint)
-    }
-
     /// `style` of a part of the row under the cursor of a list in a dialog while the focus is
     /// elsewhere: `dialog_cursor_inactive` under it where it is on the dialog's background, its
     /// colors kept, as under the inactive panel's cursor; what has a background of its own, as
-    /// what a search found, keeps it.
+    /// what a search found, keeps it. The tab that shows in the title of a window takes it too.
     pub(crate) fn unfocused_cursor(&self, style: Style) -> Style {
         if style.bg == self.dialog.bg {
             style.patch(self.dialog_cursor_inactive)
@@ -1397,28 +1388,14 @@ mod tests {
         for name in Theme::NAMES {
             for depth in [ColorDepth::TrueColor, ColorDepth::Indexed] {
                 let theme = Theme::by_name(name, depth).unwrap();
-                let tones = [
-                    (theme.dialog, theme.dialog_hotkey),
-                    (theme.warning_dialog, theme.warning_hotkey),
-                    (theme.error_dialog, theme.error_hotkey),
-                ];
-                for (body, letter) in tones {
-                    let Some(tint) = theme.title_tab(body) else {
-                        assert!(
-                            ["mc-classic", "terminal"].contains(name) || body != theme.dialog,
-                            "{name} {depth:?}: the focus's colors on plain dialogs"
-                        );
-                        continue;
-                    };
-                    assert_eq!(tint.fg, None, "{name}: keeps the text's colors");
-                    let tab = body.patch(tint);
-                    assert_ne!(tab.bg, body.bg, "{name} {depth:?}");
-                    for text in [tab, tab.patch(letter)] {
-                        assert_ne!(text.fg, text.bg, "{name} {depth:?}");
-                    }
-                    if depth == ColorDepth::Indexed {
-                        assert_matches!(tab.bg, Some(Color::Indexed(16..)), "{name}");
-                    }
+                let tab = theme.unfocused_cursor(theme.dialog);
+                assert_ne!(tab, theme.dialog, "{name} {depth:?}");
+                for text in [tab, tab.patch(theme.dialog_hotkey)] {
+                    assert!(text.bg.is_none() || text.fg != text.bg, "{name} {depth:?}");
+                }
+                // A theme in RGB never comes down to the 16 colors of the terminal's palette.
+                if depth == ColorDepth::Indexed && !["mc-classic", "terminal"].contains(name) {
+                    assert_matches!(tab.bg, Some(Color::Indexed(16..)), "{name}");
                 }
             }
         }

@@ -449,9 +449,6 @@ struct SshG {
 
 /// Most times a count repeats a motion, so that a long count cannot keep the app busy.
 const MAX_REPEAT: usize = 10_000;
-/// How long the search of a tree waits after a key before it starts again, so that typing a
-/// word starts one search rather than one for each letter.
-const FIND_DELAY: Duration = Duration::from_millis(150);
 /// Cells of what a pending command has typed that the line above the F-key bar shows, as
 /// vim's `showcmd` shows at most.
 const SHOWCMD_WIDTH: usize = 10;
@@ -1748,7 +1745,7 @@ impl App {
                 if let Some(window) = &mut self.find
                     && window.paste(text, &mut self.registers) == FindEvent::Search
                 {
-                    return self.search_tree(FIND_DELAY);
+                    return self.search_tree(self.find_delay());
                 }
             }
             (

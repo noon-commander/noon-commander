@@ -13,7 +13,7 @@ use crate::tui::keymap::{Resolved, Typed};
 use crate::tui::panel::{Destination, child, home_text, location_text};
 use crate::tui::search::Slot;
 
-use super::{App, Effect, FIND_DELAY, FindRequest, Neighbours, Side};
+use super::{App, Effect, FindRequest, Neighbours, Side};
 
 impl App {
     /// Opens the zoxide window for the active panel, and asks zoxide for its best
@@ -112,6 +112,12 @@ impl App {
         self.search_tree(Duration::ZERO)
     }
 
+    /// How long the search of a tree waits after a key before it starts again, so that typing a
+    /// word starts one search rather than one for each letter: `[search] delay_ms`.
+    pub(super) fn find_delay(&self) -> Duration {
+        Duration::from_millis(u64::from(self.config.search.delay_ms))
+    }
+
     /// Starts the search of the dialog of the search of a tree again, after `delay`; the one
     /// before stops.
     pub(super) fn search_tree(&mut self, delay: Duration) -> Vec<Effect> {
@@ -159,7 +165,7 @@ impl App {
     pub(super) fn find_event(&mut self, event: FindEvent) -> Vec<Effect> {
         match event {
             FindEvent::Pending => Vec::new(),
-            FindEvent::Search => self.search_tree(FIND_DELAY),
+            FindEvent::Search => self.search_tree(self.find_delay()),
             FindEvent::Closed => {
                 self.find = None;
                 Vec::new()

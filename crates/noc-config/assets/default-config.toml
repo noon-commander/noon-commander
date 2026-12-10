@@ -162,6 +162,9 @@ fd = "fd"
 max_results = 10000
 # The most lines it finds in one file, so that one large file leaves room for others; at least 1.
 max_per_file = 100
+# How long it waits after a key before it searches again, in milliseconds, so that a word typed
+# starts one search rather than one for each letter; 0 searches at each key.
+delay_ms = 400
 
 [viewer]
 # The viewer (F3) reads a local file in parts of this many mebibytes: the first before it shows

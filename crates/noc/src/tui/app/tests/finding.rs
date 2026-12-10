@@ -42,10 +42,16 @@ fn f_slash_lists_the_files_then_searches_as_the_text_is_typed() {
         screen.contains("═ Find · Text · rg ═"),
         "no dots in the title: {screen}"
     );
+    // As the Configuration dialog changes it, with the dialog open.
+    app.config.search.delay_ms = 250;
     let effects = keys(&mut app, &["r"]);
     let request = find_request(&effects);
     assert_eq!(request.query.lines().pattern, "r");
-    assert_eq!(request.delay, FIND_DELAY);
+    assert_eq!(
+        request.delay,
+        Duration::from_millis(250),
+        "[search] delay_ms"
+    );
     assert!(cancel.is_cancelled(), "the search before stops");
     let generation = request.generation;
     app.found(first, vec![Finding::Hit(Hit::File(b"stale".to_vec()))]);

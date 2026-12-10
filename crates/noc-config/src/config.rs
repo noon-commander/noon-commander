@@ -156,6 +156,9 @@ pub struct SearchConfig {
     pub max_results: NonZeroUsize,
     /// The most lines it finds in one file. Default: `100`.
     pub max_per_file: NonZeroUsize,
+    /// How long it waits after a key before it searches again, in milliseconds, so that a word
+    /// typed starts one search. Default: `400`.
+    pub delay_ms: u16,
 }
 
 impl Default for SearchConfig {
@@ -165,6 +168,7 @@ impl Default for SearchConfig {
             fd: PathBuf::from("fd"),
             max_results: NonZeroUsize::new(10_000).unwrap_or(NonZeroUsize::MIN),
             max_per_file: NonZeroUsize::new(100).unwrap_or(NonZeroUsize::MIN),
+            delay_ms: 400,
         }
     }
 }
@@ -718,6 +722,7 @@ mod tests {
         fd = "/opt/homebrew/bin/fd"
         max_results = 1000
         max_per_file = 20
+        delay_ms = 250
 
         [viewer]
         part_mib = 4
@@ -793,6 +798,7 @@ mod tests {
                 fd: PathBuf::from("/opt/homebrew/bin/fd"),
                 max_results: NonZeroUsize::new(1000).unwrap(),
                 max_per_file: NonZeroUsize::new(20).unwrap(),
+                delay_ms: 250,
             },
             viewer: ViewerConfig {
                 part_mib: NonZeroUsize::new(4).unwrap(),
@@ -848,6 +854,7 @@ mod tests {
         assert_eq!(config.search.fd, Path::new("fd"));
         assert_eq!(config.search.max_results.get(), 10_000);
         assert_eq!(config.search.max_per_file.get(), 100);
+        assert_eq!(config.search.delay_ms, 400);
         assert_eq!(config.viewer.part_mib.get(), 1);
         assert_eq!(config.viewer.host_part_kib.get(), 256);
         assert_eq!(config.viewer.window_mib.get(), 128);
@@ -1123,6 +1130,7 @@ mod tests {
         assert!(table["search"].get("max_results").is_some());
         assert!(table["search"].get("program").is_some());
         assert!(table["search"].get("fd").is_some());
+        assert!(table["search"].get("delay_ms").is_some());
         assert!(table["viewer"].get("part_mib").is_some());
         assert!(table["viewer"].get("host_part_kib").is_some());
         assert!(table["viewer"].get("window_mib").is_some());

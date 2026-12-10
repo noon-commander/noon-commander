@@ -76,6 +76,7 @@ enum Key {
     FdProgram,
     MaxResults,
     MaxPerFile,
+    SearchDelay,
     ViewerPart,
     ViewerHostPart,
     ViewerWindow,
@@ -210,6 +211,7 @@ impl Setting {
             | Key::HistorySize
             | Key::MaxResults
             | Key::MaxPerFile
+            | Key::SearchDelay
             | Key::ViewerPart
             | Key::ViewerHostPart
             | Key::ViewerWindow
@@ -321,6 +323,11 @@ impl Setting {
             Key::MaxPerFile => {
                 config.search.max_per_file =
                     number(text, |text| fl!("config-max-per-file-invalid", text = text))?;
+            }
+            Key::SearchDelay => {
+                config.search.delay_ms = number(text, |text| {
+                    fl!("config-search-delay-invalid", text = text, most = u16::MAX)
+                })?;
             }
             Key::ViewerPart => {
                 config.viewer.part_mib =
@@ -1626,7 +1633,8 @@ fn shell(config: &Config) -> Category {
     }
 }
 
-/// Search, `[search]`: ripgrep and fd, and how much the search of a whole tree finds.
+/// Search, `[search]`: ripgrep and fd, how much the search of a whole tree finds, and how long it
+/// waits after a key.
 fn search(config: &Config, home: &Path) -> Category {
     let search = &config.search;
     Category {
@@ -1655,6 +1663,11 @@ fn search(config: &Config, home: &Path) -> Category {
                 Key::MaxPerFile,
                 (fl!("config-max-per-file"), fl!("config-max-per-file-hint")),
                 text(&search.max_per_file.to_string()),
+            ),
+            Setting::new(
+                Key::SearchDelay,
+                (fl!("config-search-delay"), fl!("config-search-delay-hint")),
+                text(&search.delay_ms.to_string()),
             ),
         ],
     }
@@ -2051,6 +2064,10 @@ mod tests {
         typed(&mut dialog, "/opt/rg");
         dialog.handle(action(Action::Down));
         typed(&mut dialog, "fdfind");
+        for _ in 0..3 {
+            dialog.handle(action(Action::Down));
+        }
+        typed(&mut dialog, "0");
         category(&mut dialog, 8);
         dialog.handle(action(Action::Down));
         typed(&mut dialog, "64");
@@ -2091,6 +2108,7 @@ mod tests {
         expected.shell.run = Run::try_from(run.to_vec()).unwrap();
         expected.search.program = PathBuf::from("/opt/rg");
         expected.search.fd = PathBuf::from("fdfind");
+        expected.search.delay_ms = 0;
         expected.viewer.host_part_kib = NonZeroUsize::new(64).unwrap();
         expected.edit.large_mib = 0;
         expected.log.level = LogLevel::Debug;
@@ -2105,7 +2123,7 @@ mod tests {
 
     #[test]
     fn an_invalid_text_keeps_the_cursor_and_says_why() {
-        let cases: [(usize, usize, &str, &str); 22] = [
+        let cases: [(usize, usize, &str, &str); 23] = [
             (0, 0, "?", "is not auto or a language tag"),
             (0, 1, "not a tag", "is not auto, iso, or a language tag"),
             (0, 9, "0", "is not a step of the wheel"),
@@ -2123,6 +2141,7 @@ mod tests {
             (7, 0, "", "The ripgrep program cannot be empty"),
             (7, 1, " ", "The fd program cannot be empty"),
             (7, 2, "0", "is not a number of results"),
+            (7, 4, "65536", "is not a delay"),
             (8, 1, "0", "is not a number of KiB"),
             (8, 1, "many", "is not a number of KiB"),
             (

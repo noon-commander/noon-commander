@@ -15,7 +15,8 @@ use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
 use ratatui::text::Span;
 
-use super::cells::{self, Align};
+use super::cells::{self, Align, Cut};
+use super::glyphs;
 use super::keymap::{Action, Extra};
 use super::label::Label;
 use super::mouse::{Pointer, Press};
@@ -27,6 +28,9 @@ use super::window::Colors;
 const BOX_CELLS: usize = 4;
 /// Cells of a row of the list before the choice: the mark of the one chosen and a blank.
 const ROW_CELLS: usize = 2;
+/// Cells of a row of the list between the column of the items and that of their details: a
+/// blank, the line between columns, and a blank.
+const DETAIL_GAP: usize = 3;
 
 /// What a key or a press did to the list of a combo box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +50,8 @@ pub(crate) enum ComboEvent {
 pub(crate) struct ComboBox {
     /// Each with the letter that Alt and it take in the open list.
     items: Vec<Label>,
+    /// What each item does, after it in the open list; none where empty.
+    details: Vec<String>,
     chosen: usize,
     /// In a box of marks, which items are checked; `None` in one that chooses.
     marks: Option<Marks>,
@@ -82,6 +88,7 @@ impl ComboBox {
                 .iter()
                 .map(|item| Label::parse(&cells::sanitize(item.as_bytes())))
                 .collect(),
+            details: Vec::new(),
             chosen: chosen.min(items.len().saturating_sub(1)),
             marks: None,
             list: None,
@@ -104,6 +111,17 @@ impl ComboBox {
             }),
             ..Self::new(items, 0)
         }
+    }
+
+    /// The same box with `details`, by the indexes of the items, which say what each does: in
+    /// the open list, in a column of their own after a line, in the room the box leaves, as wide
+    /// as a box of marks is, cut at their end before an item is cut.
+    pub(crate) fn with_details(mut self, details: &[String]) -> Self {
+        self.details = details
+            .iter()
+            .map(|detail| cells::sanitize(detail.as_bytes()))
+            .collect();
+        self
     }
 
     /// The index of the choice.
@@ -370,7 +388,8 @@ impl ComboBox {
     /// rows do not all fit. The row under the cursor is as a box with the focus (see
     /// [`Colors::selected_style`]), the choice has the mark of a radio button, or in a box of
     /// marks each item checked the check of a check box, in the color of titles but under the
-    /// cursor, and the letters stand apart.
+    /// cursor, and the letters stand apart. The details follow the items, past a line between
+    /// columns that meets the frame.
     pub(crate) fn render_list(
         &self,
         frame: &mut Frame<'_>,
@@ -381,11 +400,19 @@ impl ComboBox {
         let (Some(list), Some(anchor)) = (&self.list, self.drawn.get()) else {
             return;
         };
-        let cells = self.widest() + ROW_CELLS + 2 * usize::from(PAD) + 2;
+        let widest = self.widest();
+        // The details widen no list, which is as wide as the box: they take the room it leaves.
+        let cells = widest + ROW_CELLS + 2 * usize::from(PAD) + 2;
         let width = u16::try_from(cells).unwrap_or(u16::MAX);
+        let details = self.details.iter().any(|detail| !detail.is_empty());
         let cursor = list.cursor;
         let (_, symbol) = colors.input_marks();
         let place = (anchor, area);
+        // In a row, past the mark, the items' column and the line after it, where they fit.
+        let column = |width: usize| {
+            let room = width.saturating_sub(ROW_CELLS);
+            (details && room >= widest + DETAIL_GAP).then_some(room)
+        };
         let row = |row: usize, width: usize, style| {
             let (hotkey, symbol) = if row == cursor {
                 (colors.selected_hotkey_style(theme), style)
@@ -401,16 +428,37 @@ impl ComboBox {
                 Span::styled(mark.to_string(), symbol),
                 Span::styled(" ", style),
             ];
+            let styles = (style, theme.truncated_cursor);
+            let Some(room) = column(width) else {
+                if let Some(item) = self.items.get(row) {
+                    let room = width.saturating_sub(ROW_CELLS);
+                    spans.extend(item.fit(room, styles, hotkey, theme.glyphs.marks));
+                }
+                return spans;
+            };
+            // The item whole, the detail in what it leaves.
             if let Some(item) = self.items.get(row) {
-                let styles = (style, theme.truncated_cursor);
-                let room = width.saturating_sub(ROW_CELLS);
-                spans.extend(item.fit(room, styles, hotkey, theme.glyphs.marks));
+                spans.extend(item.fit(widest, styles, hotkey, theme.glyphs.marks));
             }
+            spans.push(Span::styled(format!(" {} ", glyphs::COLUMN), style));
+            let detail = self.details.get(row).map_or("", String::as_str);
+            let fitted = cells::fit_cut(detail, room - widest - DETAIL_GAP, Align::Left, Cut::End);
+            spans.extend(cells::spans(fitted, styles, theme.glyphs.marks));
             spans
         };
         let shades = (colors, theme);
         list.rows
             .render(frame, place, width, Some(cursor), shades, row);
+        // The line between the columns meets the frame above and below.
+        let outer = list.rows.frame();
+        let inner = usize::from(outer.width.saturating_sub(2 + 2 * PAD));
+        if column(inner).is_some() {
+            let offset = u16::try_from(ROW_CELLS + widest + 1).unwrap_or(u16::MAX);
+            let x = outer.x + 1 + PAD + offset;
+            let buffer = frame.buffer_mut();
+            buffer[(x, outer.y)].set_char(glyphs::COLUMN_HEAD);
+            buffer[(x, outer.bottom() - 1)].set_char(glyphs::COLUMN_FOOT);
+        }
     }
 }
 
@@ -441,8 +489,8 @@ mod tests {
         combo.handle(action, extra)
     }
 
-    /// Draws the box at `at` on a screen of `width` by `height`, and the list over it, in
-    /// `theme`, as a dialog in `tone` does.
+    /// Draws the box at `at` on a screen of `width` by `height`, a box of marks to the end of
+    /// the line, as a text field, and the list over it, in `theme`, as a dialog in `tone` does.
     fn draw_toned(
         combo: &ComboBox,
         (width, height): (u16, u16),
@@ -451,9 +499,13 @@ mod tests {
     ) -> Terminal<TestBackend> {
         let colors = Colors::of(theme, tone);
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let boxed = match combo.marks {
+            Some(_) => usize::from(width - at.x),
+            None => combo.width(),
+        };
         terminal
             .draw(|frame| {
-                let spans = combo.box_spans(combo.width(), false, colors, theme);
+                let spans = combo.box_spans(boxed, false, colors, theme);
                 let cells = spans.iter().map(Span::width).sum::<usize>();
                 let area = Rect::new(at.x, at.y, u16::try_from(cells).unwrap(), 1);
                 frame.render_widget(Line::from(spans), area);
@@ -554,7 +606,8 @@ mod tests {
 
     fn walks() -> ComboBox {
         let items = ["--&hidden", "--fo&llow", "--&one"].map(str::to_owned);
-        ComboBox::many(&items, &[true], "none")
+        let details = ["Dot files too", "Into links", ""].map(str::to_owned);
+        ComboBox::many(&items, &[true], "none").with_details(&details)
     }
 
     #[test]
@@ -613,6 +666,17 @@ mod tests {
         key(&mut combo, Action::Toggle);
         let terminal = draw(&combo, (24, 7), Position::new(2, 0));
         insta::assert_snapshot!(terminal.backend());
+        let buffer = terminal.backend().buffer();
+        let dim = |text: &str| {
+            let at = super::super::mouse::find(buffer, text);
+            buffer[(at.x, at.y)].modifier.contains(Modifier::DIM)
+        };
+        assert!(!dim("Dot"), "as the item");
+        // Without room for the details, the items alone, whole, and no line between columns.
+        let terminal = draw(&combo, (16, 7), Position::new(2, 0));
+        let screen = terminal.backend().to_string();
+        assert!(screen.contains("│ ✓ --follow │"), "{screen}");
+        assert!(!screen.contains(glyphs::COLUMN_HEAD) && !screen.contains("Dot"));
     }
 
     #[test]

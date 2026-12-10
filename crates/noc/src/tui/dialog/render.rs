@@ -227,6 +227,7 @@ impl Dialog {
     fn part_rows(&self, part: Part, width: usize, picker: u16) -> u16 {
         match part {
             Part::Field(index) if !self.fields[index].label.text.is_empty() => 2,
+            Part::ComboBox(index) if self.combo_boxes[index].above => 2,
             Part::Text(index) => match &self.texts[index] {
                 Text::Even(text) => {
                     u16::try_from(even_lines(text, width).len()).unwrap_or(u16::MAX)
@@ -330,6 +331,7 @@ impl Dialog {
         let widest = self
             .combo_boxes
             .iter()
+            .filter(|labelled| !labelled.above)
             .map(|labelled| cells::width(&labelled.label.text))
             .max()
             .unwrap_or(0);
@@ -344,8 +346,8 @@ impl Dialog {
             let row = Rect::new(inner.x, inner.y + index, inner.width, 1);
             match part {
                 Part::ComboBox(number) => {
-                    self.draw_combo_box(frame, (row, number, label_width), style, spots);
-                    index += 1;
+                    let at = (inner, index, label_width);
+                    index = self.draw_combo_box(frame, at, number, style, spots)?;
                 }
                 Part::Field(number) => {
                     index =
@@ -526,25 +528,38 @@ impl Dialog {
         spots.push((Focus::Item(number), row));
     }
 
-    /// Draws combo box `number` on `row` after its label, the box `label_width` cells in, in the
-    /// colors of fields, apart with the focus; and keeps where for the mouse in `spots`, the
-    /// whole line.
+    /// Draws combo box `number` from row `index` of `inner` after its label, the box
+    /// `label_width` cells in, or under its label, the box across the line, in the colors of
+    /// fields, apart with the focus; and keeps where for the mouse in `spots`, the whole line of
+    /// the box. Returns the row after it, or `None` without room.
     fn draw_combo_box(
         &self,
         frame: &mut Frame<'_>,
-        (row, number, label_width): (Rect, usize, usize),
+        (inner, mut index, label_width): (Rect, u16, usize),
+        number: usize,
         (colors, theme): (Colors, &Theme),
         spots: &mut Vec<(Focus, Rect)>,
-    ) {
+    ) -> Option<u16> {
+        let line = |index: u16| Rect::new(inner.x, inner.y + index, inner.width, 1);
         let labelled = &self.combo_boxes[number];
-        let room = usize::from(row.width);
-        let hotkey = colors.hotkey_style(false);
-        let mut spans = labelled.label.fit(
-            label_width,
-            colors.body_styles(),
-            hotkey,
-            theme.glyphs.marks,
-        );
+        let room = usize::from(inner.width);
+        let (mut spans, label_width) = if labelled.above {
+            let label = label_spans(&labelled.label, room.max(1), (colors, true), theme);
+            frame.render_widget(Line::from(label), line(index));
+            index += 1;
+            if index >= inner.height {
+                return None;
+            }
+            (Vec::new(), 0)
+        } else {
+            let hotkey = colors.hotkey_style(false);
+            let styles = colors.body_styles();
+            let label = labelled
+                .label
+                .fit(label_width, styles, hotkey, theme.glyphs.marks);
+            (label, label_width)
+        };
+        let row = line(index);
         let focused = self.focus == Focus::ComboBox(number);
         let boxed = labelled
             .combo
@@ -557,5 +572,6 @@ impl Dialog {
         spans.extend(boxed);
         frame.render_widget(Line::from(spans).style(colors.body), row);
         spots.push((Focus::ComboBox(number), row));
+        Some(index + 1)
     }
 }

@@ -2,10 +2,10 @@
 source: crates/noc/src/tui/combo_box.rs
 expression: terminal.backend()
 ---
-"  [--hidden ▼]          "
-"  ┌────────────┐        "
-"  │ ✓ --hidden │        "
-"  │ ✓ --follow │        "
-"  │   --one    │        "
-"  └────────────┘        "
+"  [--hidden           ▼]"
+"  ┌────────────┬───────┐"
+"  │ ✓ --hidden │ Dot » │"
+"  │ ✓ --follow │ Into» │"
+"  │   --one    │       │"
+"  └────────────┴───────┘"
 "                        "

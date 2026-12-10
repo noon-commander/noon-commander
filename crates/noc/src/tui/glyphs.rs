@@ -408,9 +408,9 @@ pub(crate) const SECRET: char = '*';
 
 /// A single line across a dialog, a menu, or a list, and the line after the end of a text.
 pub(crate) const LINE: &str = "─";
-/// The line between columns, between tabs, on a line of their own and in a title, and beside the
-/// categories of the Configuration dialog, and where it meets a line across below it and above
-/// it.
+/// The line between columns, between tabs, on a line of their own and in a title, beside the
+/// categories of the Configuration dialog, and between the items of a combo box's list and what
+/// they do, and where it meets a line across below it and above it.
 pub(crate) const COLUMN: char = '│';
 pub(crate) const COLUMN_FOOT: char = '┴';
 pub(crate) const COLUMN_HEAD: char = '┬';

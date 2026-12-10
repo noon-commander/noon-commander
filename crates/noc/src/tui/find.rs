@@ -75,6 +75,17 @@ impl Flag {
             Self::OneFileSystem => fl!("find-flag-one-file-system"),
         }
     }
+
+    /// What the argument does, after it in the open list.
+    fn detail(self) -> String {
+        match self {
+            Self::Hidden => fl!("find-flag-hidden-detail"),
+            Self::NoIgnore => fl!("find-flag-no-ignore-detail"),
+            Self::Follow => fl!("find-flag-follow-detail"),
+            Self::FullPath => fl!("find-flag-full-path-detail"),
+            Self::OneFileSystem => fl!("find-flag-one-file-system-detail"),
+        }
+    }
 }
 
 /// The items of the Options box in each mode, by its index: fd's, and ripgrep's, which has no
@@ -115,7 +126,8 @@ impl FindFlags {
 /// The Options box of `mode`, with the items `on` checked.
 fn options(mode: usize, on: &[bool]) -> ComboBox {
     let items: Vec<String> = FLAGS[mode].iter().map(|flag| flag.label()).collect();
-    ComboBox::many(&items, on, &fl!("find-options-none"))
+    let details: Vec<String> = FLAGS[mode].iter().map(|flag| flag.detail()).collect();
+    ComboBox::many(&items, on, &fl!("find-options-none")).with_details(&details)
 }
 
 /// The mode the dialog opens in: text in the files, or files and directories by name.
@@ -1774,7 +1786,7 @@ mod tests {
         assert_eq!(press(&mut window, Action::Confirm), FindEvent::Search);
         let query = names(&window);
         assert!(!query.walk.hidden && query.walk.follow);
-        assert!(draw(&mut window, 80).contains("║ Options: [--follow "));
+        assert!(draw(&mut window, 80).contains("║ [--follow "));
         // Esc leaves the marks as they were, with no search.
         press(&mut window, Action::Toggle);
         assert_eq!(hotkey(&mut window, 'p'), FindEvent::Pending);
@@ -1784,7 +1796,7 @@ mod tests {
         assert_eq!(hotkey(&mut window, '2'), FindEvent::Search);
         let walk = window.query().lines().walk;
         assert!(walk.hidden && !walk.follow, "its own");
-        assert!(draw(&mut window, 80).contains("║ Options: [--hidden "));
+        assert!(draw(&mut window, 80).contains("║ [--hidden "));
         let flags = FindFlags([
             vec![false, false, true, false, false],
             vec![true, false, false, false],
@@ -1813,7 +1825,7 @@ mod tests {
             }
         }
         let mut window = flagged(FindMode::Text, FindFlags::new(false), Decor::new(false));
-        assert!(draw(&mut window, 80).contains("║ Options: [none "));
+        assert!(draw(&mut window, 80).contains("║ [none "));
     }
 
     #[test]

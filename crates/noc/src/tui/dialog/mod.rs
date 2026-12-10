@@ -187,11 +187,12 @@ struct Check {
     on: bool,
 }
 
-/// A combo box, after its label on its line.
+/// A combo box, after its label on its line, or under it as a field is if `above`.
 #[derive(Debug)]
 struct LabelledComboBox {
     label: Label,
     combo: ComboBox,
+    above: bool,
 }
 
 /// A line that opens what it names, such as a file to view: its label on the left, what it
@@ -760,12 +761,17 @@ impl Dialog {
     /// The same dialog with a combo box of `items` under the rest, labelled `label`, of which
     /// `chosen` is chosen. Without fields, its first combo box starts with the focus.
     pub(crate) fn with_combo_box(self, label: &str, items: &[String], chosen: usize) -> Self {
-        self.with_combo(label, ComboBox::new(items, chosen))
+        self.push_combo(label, ComboBox::new(items, chosen), false)
     }
 
-    /// The same dialog with `combo` under the rest, labelled `label`, such as a box of marks.
-    /// Without fields, its first combo box starts with the focus.
-    pub(crate) fn with_combo(mut self, label: &str, combo: ComboBox) -> Self {
+    /// The same dialog with `combo` under the rest, such as a box of marks, under its label
+    /// `label` as a field is, the box across the line. Without fields, its first combo box
+    /// starts with the focus.
+    pub(crate) fn with_combo(self, label: &str, combo: ComboBox) -> Self {
+        self.push_combo(label, combo, true)
+    }
+
+    fn push_combo(mut self, label: &str, combo: ComboBox, above: bool) -> Self {
         if self.fields.is_empty() && self.combo_boxes.is_empty() {
             self.focus = Focus::ComboBox(0);
         }
@@ -773,6 +779,7 @@ impl Dialog {
         self.combo_boxes.push(LabelledComboBox {
             label: Label::parse(&cells::sanitize(label.as_bytes())),
             combo,
+            above,
         });
         self
     }

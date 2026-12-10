@@ -337,6 +337,13 @@ find-flag-no-ignore = --no-&ignore
 find-flag-follow = --fo&llow
 find-flag-full-path = --full-&path
 find-flag-one-file-system = --&one-file-system
+# What each argument does, after it in the open list; cut at the end where the terminal is
+# narrow, so the first words should say the most.
+find-flag-hidden-detail = Hidden files and directories too
+find-flag-no-ignore-detail = What ignore files hide
+find-flag-follow-detail = Into directories behind symlinks
+find-flag-full-path-detail = Pattern matches the whole path
+find-flag-one-file-system-detail = Not into other mounted file systems
 # On the line over the buttons, at its left end: how many lines matched, in how many files.
 find-count = { $lines ->
         [one] { $lines } line

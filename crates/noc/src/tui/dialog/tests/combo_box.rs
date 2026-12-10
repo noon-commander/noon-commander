@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn with_combo_the_label_takes_a_row_over_the_box_and_the_dialog_grows_for_it() {
+    let items = ["--&hidden".to_owned(), "--fo&llow".to_owned()];
+    let dialog = Dialog::fields("Walk", &[], &[], vec![Button::Ok, Button::Cancel])
+        .with_width(40)
+        .with_combo("&Options:", ComboBox::many(&items, &[true], "none"))
+        .with_combo_box("&Count:", &["One".to_owned()], 0);
+    let terminal = draw(&dialog, 40, 12);
+    let buffer = terminal.backend().buffer();
+    let find = |text| crate::tui::mouse::find(buffer, text);
+    let (label, boxed) = (find("Options:"), find("[--hidden"));
+    assert_eq!(
+        (boxed.x, boxed.y),
+        (label.x, label.y + 1),
+        "under its label, from its column"
+    );
+    assert_eq!(
+        find("[One").x,
+        find("Count:").x + 7,
+        "after its own label, apart from Options"
+    );
+    assert_eq!(find("Count:").y, boxed.y + 1);
+    assert!(find("Cancel").y > boxed.y + 1, "the buttons still show");
+}
+
+#[test]
 fn space_opens_a_combo_box_whose_list_has_the_keys() {
     let mut dialog = picker();
     assert_eq!(

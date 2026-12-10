@@ -95,8 +95,8 @@ const FLAGS: [&[Flag]; 2] = [
         Flag::Hidden,
         Flag::NoIgnore,
         Flag::Follow,
-        Flag::FullPath,
         Flag::OneFileSystem,
+        Flag::FullPath,
     ],
     &[
         Flag::Hidden,

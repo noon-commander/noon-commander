@@ -828,6 +828,7 @@ fn the_keys_after_ctrl_s_switch_the_field_with_the_focus_and_nothing_elsewhere()
         (&["ctrl-s", "p"], Action::SearchPlain),
         (&["ctrl-s", "f"], Action::SearchFzf),
         (&["ctrl-s", "r"], Action::SearchRegex),
+        (&["ctrl-s", "ctrl-c"], Action::CaseMode),
         (&["ctrl-s", "c"], Action::CaseMode),
         (&["ctrl-s", "a"], Action::CaseSmart),
         (&["ctrl-s", "i"], Action::CaseIgnore),

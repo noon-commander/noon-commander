@@ -627,7 +627,7 @@ A field that searches, while it has the focus: quick search, the filter of a lis
 | Match as fzf does | `search_fzf` | ⏳ | Ctrl+s f | — | — | — | — |
 | Match as a regular expression | `search_regex` | ⏳ | Ctrl+s r | — | — | — | — |
 | Match as a shell pattern | `search_glob` | ⏳ | Ctrl+s g | — | — | — | — |
-| The next case: smart case, case ignored, case | `case_mode` | ⏳ | Ctrl+s c | — | — | — | — |
+| The next case: smart case, case ignored, case | `case_mode` | ⏳ | Ctrl+s Ctrl+c<br>Ctrl+s c | — | — | — | — |
 | Smart case: case counts once a capital is typed | `case_smart` | ⏳ | Ctrl+s a | — | — | — | — |
 | Ignore case | `case_ignore` | ⏳ | Ctrl+s i | — | — | — | — |
 | Match case | `case_match` | ⏳ | Ctrl+s m | — | Alt+letter of the check box | — | — |

@@ -32,6 +32,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Quitting says on the terminal what it still waits for once a wait takes more than a second, a line each: `Waiting for the jobs to stop…`, `Waiting for the files to be saved…`, `Waiting for the renames to end…`, `Waiting for the connections to close…`, `Waiting for the changes to be saved…`; the prompt of the shell stayed away for up to ten seconds with no word. A wait that runs out says so, `Some changes were not saved in time and may be lost`, and a change that could not be saved while quitting, whose dialog no one saw, says why, as the dialog would ([ADR 0138](docs/adr/0138-quitting-says-what-it-waits-for.md)).
 - At `log.level = "debug"`, or `log.filter = "info,noc_process=debug"`, the log says every program Noon Commander starts, ssh among them, with its arguments, its directory, and its pid, and how it ended: its exit code or signal, or that it was killed or left running when Noon Commander let it go ([ADR 0146](docs/adr/0146-every-program-starts-through-noc-process-which-logs-it.md)).
 - Refresh in the search of a tree (`f /`, `f f`), Alt+r from anywhere, while typing too, and `R` off the fields, searches again for what the fields ask in the tab that shows, as the files may have changed since ([ADR 0158](docs/adr/0158-the-search-of-a-tree-has-the-same-buttons-in-both-tabs-and-refresh.md)).
+- `Ctrl+s Ctrl+c` in a field that searches switches whether case counts, as `Ctrl+s c`, with Ctrl still held, as `Ctrl+s Ctrl+s` switches the way.
 
 ### Changed
 

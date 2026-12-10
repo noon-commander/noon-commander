@@ -19,7 +19,7 @@ const SEARCH_INPUT: Keys = &[
     (Action::SearchFzf, &["ctrl-s f"]),
     (Action::SearchRegex, &["ctrl-s r"]),
     (Action::SearchGlob, &["ctrl-s g"]),
-    (Action::CaseMode, &["ctrl-s c"]),
+    (Action::CaseMode, &["ctrl-s ctrl-c", "ctrl-s c"]),
     (Action::CaseSmart, &["ctrl-s a"]),
     (Action::CaseIgnore, &["ctrl-s i"]),
     (Action::CaseMatch, &["ctrl-s m"]),
@@ -591,8 +591,9 @@ pub(super) const PRESET: Preset = &[
     // it takes the keys, such a field of a dialog, as the text of the search of a tree, and the
     // list of completions while it shows (ADR 0128); its keys come before those of where it is
     // (ADR 0045). Ctrl+s starts them, and the key after it says what (ADR 0046): Ctrl+s again or
-    // `s` the next way to match, round, or a way by its letter, of those the field has; `c` the
-    // next of smart case, case ignored, and case, or one by its letter. vim binds no Ctrl+s.
+    // `s` the next way to match, round, or a way by its letter, of those the field has; Ctrl+c or
+    // `c` the next of smart case, case ignored, and case, or one by its letter. vim binds no
+    // Ctrl+s.
     (
         Mode::Normal,
         Context::SearchInput,

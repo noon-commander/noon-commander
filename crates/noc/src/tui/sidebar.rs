@@ -20,7 +20,8 @@ pub(crate) struct Sidebar<'a> {
     /// also those not shown now, so that it keeps its width.
     pub(crate) width: usize,
     pub(crate) chosen: usize,
-    /// It has the keys: the chosen row is in the cursor's colors, rather than in bold.
+    /// It has the keys: the chosen row is in the cursor's colors, rather than on the background
+    /// of the cursor of a list without the focus.
     pub(crate) focused: bool,
 }
 
@@ -62,7 +63,7 @@ pub(crate) fn render(
         let on_cursor = index == sidebar.chosen && sidebar.focused;
         let styles = match (index == sidebar.chosen, sidebar.focused) {
             (true, true) => (colors.focused_style(), theme.truncated_cursor),
-            (true, false) => (theme.dialog_title.bold(), theme.truncated_dialog),
+            (true, false) => (theme.unfocused_cursor(theme.dialog), theme.truncated_dialog),
             (false, _) => (theme.dialog, theme.truncated_dialog),
         };
         let hotkey = colors.hotkey_style(on_cursor);

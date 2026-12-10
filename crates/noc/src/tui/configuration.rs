@@ -1228,8 +1228,12 @@ impl Configuration {
             let y = area.y + u16::try_from(index - self.offset).unwrap_or(0);
             let focused = self.focus == Focus::Settings && index == self.row;
             let on_cursor = focused && !matches!(setting.value, Value::Text { .. });
+            // The cursor's row while the focus is elsewhere: under its name, and its check box.
+            let idle = self.focus != Focus::Settings && index == self.row;
             let styles = if on_cursor {
                 (colors.focused_style(), theme.truncated_cursor)
+            } else if idle {
+                (theme.unfocused_cursor(theme.dialog), theme.truncated_dialog)
             } else {
                 (theme.dialog, theme.truncated_dialog)
             };
@@ -1240,6 +1244,7 @@ impl Configuration {
                 theme.glyphs.marks,
             );
             let value = match &setting.value {
+                Value::Toggle(on) if idle => unfocused(colors.check_box(*on, false, theme), theme),
                 Value::Toggle(on) => colors.check_box(*on, on_cursor, theme),
                 // A field, as the text fields are, whose name shows the cursor; within the row,
                 // which leaves two cells before the frame.
@@ -1290,6 +1295,15 @@ impl Configuration {
         }
         self.drawn.settings = drawn;
     }
+}
+
+/// `spans` on the row under the cursor of the settings while the focus is elsewhere.
+fn unfocused(spans: Vec<Span<'static>>, theme: &Theme) -> Vec<Span<'static>> {
+    let under = |span: Span<'static>| {
+        let style = theme.unfocused_cursor(span.style);
+        span.style(style)
+    };
+    spans.into_iter().map(under).collect()
 }
 
 /// Choices whose text is their value, as the names of themes are.
@@ -2318,6 +2332,50 @@ mod tests {
         let mut dialog = Configuration::new(&Config::default(), Path::new(HOME), PRESETS, true);
         dialog.handle(action(Action::Down));
         insta::assert_snapshot!(draw(&mut dialog, 72, 18));
+    }
+
+    #[test]
+    fn the_cursor_without_the_focus_keeps_the_colors_of_its_row_on_a_background_of_its_own() {
+        let theme = Theme::mc_classic();
+        let mut dialog = dialog();
+        for _ in 0..4 {
+            dialog.handle(action(Action::Down));
+        }
+        let colors = |dialog: &mut Configuration, texts: [&str; 3]| {
+            let mut terminal = Terminal::new(TestBackend::new(72, 18)).unwrap();
+            terminal
+                .draw(|frame| dialog.render(frame, frame.area(), &theme))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            texts.map(|text| {
+                let at = crate::tui::mouse::find(buffer, text);
+                (Some(buffer[at].fg), Some(buffer[at].bg))
+            })
+        };
+        let check = format!("[{}]", theme.glyphs.check);
+        // Past the letter of Icons, which has its own color.
+        let texts = ["Interface", "cons", &check];
+        let idle = theme.unfocused_cursor(theme.dialog);
+        let idle = (idle.fg, idle.bg);
+        let focused = Colors::plain(&theme).focused_style();
+        let focused = (focused.fg, focused.bg);
+        let [category, label, check_box] = colors(&mut dialog, texts);
+        assert_eq!(
+            category, idle,
+            "the category, while the settings have the focus"
+        );
+        assert_eq!((label, check_box), (focused, focused));
+
+        dialog.handle(action(Action::PrevField));
+        assert_eq!(dialog.focus, Focus::Sidebar);
+        let [category, label, check_box] = colors(&mut dialog, texts);
+        assert_eq!(category, focused);
+        assert_eq!(
+            label, idle,
+            "the setting, while the categories have the focus"
+        );
+        let bracket = theme.unfocused_cursor(theme.dialog.patch(theme.dialog_bracket));
+        assert_eq!(check_box, (bracket.fg, bracket.bg), "its check box too");
     }
 
     #[test]

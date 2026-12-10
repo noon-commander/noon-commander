@@ -133,6 +133,10 @@ pub(crate) struct Theme {
     /// facts on its About page take it too, the key hints, and their list of Ctrl+k; a color of
     /// their own, apart from titles. The pull-down menu has [`menu_keys`](Self::menu_keys).
     pub(crate) keys: Style,
+    /// The row under the cursor of a list in a dialog while the focus is elsewhere, as
+    /// `cursor_inactive` over `dialog`: a background apart from the dialog's, its fields', and
+    /// the focus's, drawn under the colors of the row, which keeps them.
+    pub(crate) dialog_cursor_inactive: Style,
     /// Dialog button without the focus.
     pub(crate) dialog_button: Style,
     pub(crate) dialog_button_focused: Style,
@@ -272,6 +276,10 @@ impl Theme {
     }
 
     /// Midnight Commander's default skin: blue panels, a cyan cursor, gray dialogs.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "a line for each role, with why where it is so"
+    )]
     pub(crate) fn mc_classic() -> Self {
         let on = |fg: Color, bg: Color| Style::new().fg(fg).bg(bg);
         let fg = |fg: Color| Style::new().fg(fg);
@@ -348,6 +356,8 @@ impl Theme {
             dialog: on(Color::Black, Color::Gray),
             dialog_title: on(Color::Blue, Color::Gray),
             keys: on(Color::Magenta, Color::Gray),
+            // Cyan is the focus and the fields: the one of the 16 left that black reads on.
+            dialog_cursor_inactive: Style::new().bg(Color::White),
             dialog_button: on(Color::Black, Color::Gray),
             dialog_button_focused: on(Color::Black, Color::Cyan),
             // mc's `dhotnormal` and `dhotfocus`.
@@ -462,6 +472,7 @@ impl Theme {
             dialog: plain,
             dialog_title: plain,
             keys: plain.bold(),
+            dialog_cursor_inactive: reversed.dim(),
             dialog_button: plain,
             dialog_button_focused: reversed,
             dialog_hotkey: Style::new().underlined(),
@@ -565,6 +576,9 @@ impl Theme {
             dialog: on(p.text, p.surface0),
             dialog_title: on(p.mauve, p.surface0),
             keys: on(p.blue, p.surface0),
+            // Away from the fields, on the side of the panels, where the text and the brackets
+            // read, as on `surface2` they hardly do in Latte.
+            dialog_cursor_inactive: Style::new().bg(p.mantle),
             dialog_button: on(p.text, p.surface0),
             dialog_button_focused: cursor,
             // In the color of titles, quieter than bold; underlined on the cursor, where it
@@ -678,6 +692,8 @@ impl Theme {
             dialog: on(p.text, p.surface),
             dialog_title: on(p.accent, p.surface).bold(),
             keys: on(p.teal, p.surface),
+            // Darker than the dialogs, away from the fields, where the text and the brackets read.
+            dialog_cursor_inactive: Style::new().bg(p.deep),
             dialog_button: on(p.text, p.surface),
             dialog_button_focused: cursor,
             // In the gold of titles, quieter than bold; underlined on the gold cursor, where it
@@ -887,6 +903,18 @@ impl Theme {
         (tint.bg.is_some() && tint.bg != body.bg).then_some(tint)
     }
 
+    /// `style` of a part of the row under the cursor of a list in a dialog while the focus is
+    /// elsewhere: `dialog_cursor_inactive` under it where it is on the dialog's background, its
+    /// colors kept, as under the inactive panel's cursor; what has a background of its own, as
+    /// what a search found, keeps it.
+    pub(crate) fn unfocused_cursor(&self, style: Style) -> Style {
+        if style.bg == self.dialog.bg {
+            style.patch(self.dialog_cursor_inactive)
+        } else {
+            style
+        }
+    }
+
     /// The style of a host's status icon or marker in a dialog, such as the location menu.
     pub(crate) fn dialog_host_status(&self, status: HostStatus) -> Style {
         let [idle, connecting, connected, failed] = self.dialog_host;
@@ -1025,7 +1053,8 @@ impl Palette {
 /// The colors of the Noon themes, from the logo (`assets/icons/logo.svg`), by role.
 #[derive(Debug, Clone, Copy)]
 struct Noon {
-    /// Behind the others: the F-key bar, the line of tabs, the shadow.
+    /// Behind the others: the F-key bar, the line of tabs, the shadow; and the cursor of a list
+    /// in a dialog without the focus.
     deep: Color,
     panel: Color,
     /// Dialogs and menus.
@@ -1642,15 +1671,23 @@ mod tests {
                 let theme = Theme::by_name(name, depth).unwrap();
                 let tones = [
                     (
-                        [theme.dialog, theme.dialog_input],
+                        // The check box of a setting under the cursor without the focus too,
+                        // where that is a color: dimmed, as in `terminal`, it is as the focus.
+                        [theme.dialog, theme.dialog_input]
+                            .into_iter()
+                            .chain(
+                                (theme.dialog_cursor_inactive.bg)
+                                    .map(|_| theme.unfocused_cursor(theme.dialog)),
+                            )
+                            .collect::<Vec<_>>(),
                         (theme.dialog_bracket, theme.dialog_symbol),
                     ),
                     (
-                        [theme.error_dialog, theme.error_input],
+                        vec![theme.error_dialog, theme.error_input],
                         (theme.error_bracket, theme.error_symbol),
                     ),
                     (
-                        [theme.warning_dialog, theme.warning_input],
+                        vec![theme.warning_dialog, theme.warning_input],
                         (theme.warning_bracket, theme.warning_symbol),
                     ),
                 ];
@@ -1674,6 +1711,35 @@ mod tests {
                 let mark = theme.menu.patch(theme.dialog_symbol);
                 assert!(mark != theme.menu, "{name} {depth:?}: menu");
                 assert!(mark.fg.is_none() || mark.fg != mark.bg);
+            }
+        }
+    }
+
+    #[test]
+    fn the_inactive_cursor_of_a_dialog_stands_apart_from_its_body_fields_and_focus() {
+        for name in Theme::NAMES {
+            for depth in [ColorDepth::TrueColor, ColorDepth::Indexed] {
+                let theme = Theme::by_name(name, depth).unwrap();
+                let idle = theme.dialog_cursor_inactive;
+                assert_eq!(idle.fg, None, "{name}: keeps the rows' colors");
+                let row = theme.unfocused_cursor(theme.dialog);
+                assert_eq!(row, theme.dialog.patch(idle), "{name} {depth:?}");
+                for (what, other) in [
+                    ("body", theme.dialog),
+                    ("field", theme.dialog.patch(theme.dialog_input)),
+                    ("focus", theme.dialog.patch(theme.dialog_button_focused)),
+                ] {
+                    assert_ne!(row, other, "{name} {depth:?}: {what}");
+                    if idle.bg.is_some() {
+                        assert_ne!(row.bg, other.bg, "{name} {depth:?}: {what}");
+                    }
+                }
+                assert!(
+                    row.bg.is_none() || row.fg != row.bg,
+                    "{name} {depth:?}: the text"
+                );
+                let found = theme.dialog.patch(theme.find_match);
+                assert_eq!(theme.unfocused_cursor(found).bg, found.bg, "{name}: found");
             }
         }
     }

@@ -89,6 +89,69 @@ fn rows_without_a_filter_are_a_stop_whose_motions_move_their_cursor() {
 }
 
 #[test]
+fn the_cursors_row_without_the_focus_keeps_its_colors_on_a_background_of_its_own() {
+    let theme = Theme::mc_classic();
+    let draw = |dialog: &mut Dialog| {
+        let mut terminal = Terminal::new(TestBackend::new(40, 16)).unwrap();
+        terminal
+            .draw(|frame| {
+                let lines: Vec<_> = (0..3).map(MenuLine::Row).collect();
+                let body = Body {
+                    lines: &lines,
+                    ..Body::default()
+                };
+                dialog.render_picker(frame, frame.area(), &theme, body, &mut |row| {
+                    let style = if row.selected {
+                        theme.dialog_button_focused
+                    } else {
+                        theme.dialog
+                    };
+                    Line::from(vec![
+                        ratatui::text::Span::styled(format!("row {} ", row.index), style),
+                        ratatui::text::Span::styled("found", style.patch(theme.find_match)),
+                    ])
+                    .style(style)
+                });
+            })
+            .unwrap();
+        terminal
+    };
+    let mut dialog = with_rows(3);
+    assert_ne!(dialog.focus, Focus::Picker);
+    let terminal = draw(&mut dialog);
+    let buffer = terminal.backend().buffer();
+    let colors = |text: &str| {
+        let at = crate::tui::mouse::find(buffer, text);
+        (Some(buffer[at].fg), Some(buffer[at].bg))
+    };
+    let idle = theme.unfocused_cursor(theme.dialog);
+    assert_eq!(
+        colors("row 0"),
+        (idle.fg, idle.bg),
+        "the row's colors on its own"
+    );
+    assert_eq!(colors("row 1"), (theme.dialog.fg, theme.dialog.bg));
+    let found = theme.dialog.patch(theme.find_match);
+    assert_eq!(
+        colors("found"),
+        (found.fg, found.bg),
+        "what was found keeps its"
+    );
+
+    dialog.handle(action(Action::NextField));
+    dialog.handle(action(Action::NextField));
+    assert_eq!(dialog.focus, Focus::Picker);
+    let terminal = draw(&mut dialog);
+    let buffer = terminal.backend().buffer();
+    let at = crate::tui::mouse::find(buffer, "row 0");
+    let focused = theme.dialog_button_focused;
+    assert_eq!(
+        (Some(buffer[at].fg), Some(buffer[at].bg)),
+        (focused.fg, focused.bg)
+    );
+}
+
+#[test]
 fn a_message_in_place_of_the_rows_takes_the_lines_it_wraps_into() {
     let mut dialog = with_rows(0);
     let message = "No row is here yet: the search finds them as it goes.";

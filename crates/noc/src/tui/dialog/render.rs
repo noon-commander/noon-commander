@@ -3,7 +3,6 @@
 use noc_scroll::scrollbar;
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 
 use crate::tui::cells;
@@ -395,16 +394,23 @@ impl Dialog {
                     };
                     let area = Rect::new(inner.x, inner.y + index, inner.width, height);
                     self.picker_area.set(Some(area));
-                    // The cursor's row dims while the focus is elsewhere.
+                    // While the focus is elsewhere, the cursor's row is drawn as any other, on a
+                    // background of its own, as the inactive panel's.
                     let focused = self.focus == Focus::Picker;
                     let row = &mut *draw.row;
                     let mut row = |shown: ShownRow| {
-                        let line = row(shown);
-                        if shown.selected && !focused {
-                            line.patch_style(Modifier::DIM)
-                        } else {
-                            line
+                        if focused || !shown.selected {
+                            return row(shown);
                         }
+                        let mut line = row(ShownRow {
+                            selected: false,
+                            ..shown
+                        });
+                        for span in &mut line.spans {
+                            span.style = style.1.unfocused_cursor(span.style);
+                        }
+                        line.style = style.1.unfocused_cursor(line.style);
+                        line
                     };
                     draw.picker.render_in(frame, area, style.1, body, &mut row);
                     index += height;

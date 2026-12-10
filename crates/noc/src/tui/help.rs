@@ -1218,6 +1218,12 @@ impl Help {
             .filter(|at| at.section == self.shown())
             .map(|at| at.entry);
         let mut matcher = (self.search.pattern()).map(|pattern| self.search.input.matcher(pattern));
+        // The line marked is the cursor of the text, as the sidebar's row is of the sections.
+        let mark = if self.focus == Focus::Text || self.search.typing {
+            colors.focused_style()
+        } else {
+            theme.dialog_cursor_inactive
+        };
         let buffer = frame.buffer_mut();
         for (index, (entry, lead, line)) in lines
             .into_iter()
@@ -1229,7 +1235,7 @@ impl Help {
             let row = Rect::new(text.x, y, text.width, 1);
             line.render(row, buffer);
             if marked == Some(entry) {
-                buffer.set_style(row, colors.focused_style());
+                buffer.set_style(row, mark);
             }
             if let Some(matcher) = &mut matcher {
                 let lead = u16::try_from(lead).unwrap_or(u16::MAX).min(row.width);
@@ -2909,6 +2915,22 @@ mod tests {
         let quit = keys.x + u16::try_from(row.find("Quit").unwrap()).unwrap();
         assert_eq!(buffer[(quit, keys.y)].bg, theme.find_match.bg.unwrap());
         assert_eq!(buffer[(quit - 1, keys.y)].bg, focused.bg.unwrap());
+        // With the focus on the sidebar, on the background of a cursor without it.
+        help.handle(action(Action::NextField));
+        assert_eq!(help.focus, Focus::Sidebar);
+        terminal
+            .draw(|frame| help.render(frame, frame.area(), &theme))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let keys = super::super::mouse::find(buffer, "Z Z, F10");
+        let idle = theme.dialog_cursor_inactive.bg.unwrap();
+        assert_eq!(buffer[(keys.x, keys.y)].bg, idle, "the mark");
+        assert_eq!(
+            buffer[(keys.x, keys.y)].fg,
+            theme.keys.fg.unwrap(),
+            "its colors"
+        );
+        assert_eq!(buffer[(quit, keys.y)].bg, theme.find_match.bg.unwrap());
         // In the sidebar too.
         let mut help = searching("viewer");
         terminal

@@ -177,7 +177,7 @@
 - [x] Search that matches names in either Unicode form, NFC or NFD (as macOS has them), and ignores case by full case folding (`ß` as `ss`), in plain text, regular expressions, `g +` and `g -`, and completion
 - [x] Combo boxes in place of radio buttons and `< … >`: the algorithm of `f #`, the mode of the search of a tree (tabs in its title since ADR 0156), and the choices of the Configuration dialog; a list that opens under the box and has the keys, context `combo_box` ([ADR 0057](adr/0057-combo-boxes.md))
 - [x] Ctrl+\\ (Ctrl+4 without the kitty keyboard protocol) views the log of this run from its end, in every mode, in front of the menus, windows, and dialogs, which come back once it closes
-- [x] CI on Linux as well as macOS: clippy, tests (SFTP against the system's `sftp-server`), the release build, and MSRV
+- [x] CI on Linux as well as macOS: clippy, tests (SFTP against the system's `sftp-server`), the release build of every target of a release ([ADR 0168](adr/0168-ci-builds-every-target-of-a-release.md)), and MSRV
 - [x] Static Linux binaries for x86-64 and 64-bit ARM in each release, linked with musl ([ADR 0089](adr/0089-static-linux-binaries-with-musl.md))
 - [x] AUR packages `noon-commander`, `noon-commander-bin`, and `noon-commander-git`, updated by each release ([ADR 0090](adr/0090-aur-packages.md)); CI builds `noon-commander` from each commit, with no tag ([ADR 0167](adr/0167-ci-builds-the-aur-package-without-a-tag.md))
 - [x] Pause and Resume in the window of a job, which hold it between two chunks or two entries, with its clock; `--slow-jobs` in debug builds ([ADR 0104](adr/0104-pause-holds-a-job-between-its-steps.md))

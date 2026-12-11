@@ -85,7 +85,8 @@ jobs:
       id-token: write # a Sigstore certificate for the attestation
       attestations: write # store the attestation
     # Linux binaries are linked statically with musl, so that one runs on any distribution
-    # (ADR 0089); each is built on a runner of its own architecture.
+    # (ADR 0089); each is built on a runner of its own architecture. The job release of ci.yml
+    # builds the same targets on the same runners (ADR 0168); change both.
     strategy:
       matrix:
         include:

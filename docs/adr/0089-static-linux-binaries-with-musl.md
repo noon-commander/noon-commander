@@ -1,6 +1,6 @@
 # 0089. Static Linux binaries, linked with musl
 
-- Status: Accepted
+- Status: Accepted; amended by [ADR 0168](0168-ci-builds-every-target-of-a-release.md): the release build of CI builds every target of a release, `aarch64-unknown-linux-musl` too
 - Date: 2026-11-16
 - Amends: [ADR 0014](0014-release-workflow-and-homebrew-tap.md)
 

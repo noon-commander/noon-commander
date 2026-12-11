@@ -36,11 +36,11 @@ The changelog lists what changed since the last tag, not the history of the work
 
 Rewrite the section so that a user reads it in a minute:
 
-- One entry per feature, one to three lines; at most one level of sub-bullets, for a large feature such as a keymap. No details that the help, the docs, or an ADR already give: link the ADR instead.
+- One entry per feature, a sentence or two; at most one level of sub-bullets, for a large feature such as a keymap. No details that the help, the docs, or an ADR already give: link the ADR instead.
 - Name keys and settings, not every key: a few examples and "the help lists them all".
 - Settings new in the release go in one Added entry: "Settings, all in Tools → Configuration: …".
 - Breaking changes stay in Removed or Changed with what the user has to do (for example, a config key that is now an error).
-- Keep the project's style: English, keys as `keymap::describe` writes them (`Ctrl+w h`, `G`, `Alt+W`, `Shift+F6`, `PgUp`), bare-character keys in backticks (`g g`, `d d`), lines of at most 100 characters, the headings Added, Changed, Removed (and Fixed, Deprecated, Security when needed) in Keep a Changelog's order.
+- Keep the project's style: English, keys as `keymap::describe` writes them (`Ctrl+w h`, `G`, `Alt+W`, `Shift+F6`, `PgUp`), bare-character keys in backticks (`g g`, `d d`), each entry on one line, never wrapped (`rumdl` rejects wrapped list items), the headings Added, Changed, Removed (and Fixed, Deprecated, Security when needed) in Keep a Changelog's order.
 
 ## 4. Set the version
 

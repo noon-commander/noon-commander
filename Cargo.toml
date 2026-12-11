@@ -85,7 +85,7 @@ icu_normalizer = { version = "2.4", default-features = false, features = ["compi
 icu_provider = { version = "2.4", default-features = false, features = ["sync"] }
 insta = "1.49"
 intl-memoizer = "0.5"
-jiff = "1.0"
+jiff = "1.1"
 md-5 = "0.11"
 mio = { version = "1.2", features = ["os-ext", "os-poll"] }
 nix = { version = "0.32", default-features = false, features = ["signal"] }

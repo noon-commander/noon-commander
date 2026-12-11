@@ -1705,7 +1705,7 @@ dependencies = [
 
 [[package]]
 name = "noc"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "clap",
  "color-eyre",
@@ -1749,7 +1749,7 @@ dependencies = [
 
 [[package]]
 name = "noc-config"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "noc-vars",
  "rustix",
@@ -1762,7 +1762,7 @@ dependencies = [
 
 [[package]]
 name = "noc-locale"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "fluent-bundle",
  "icu_calendar",
@@ -1781,7 +1781,7 @@ dependencies = [
 
 [[package]]
 name = "noc-ops"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "blake3",
  "md-5",
@@ -1798,7 +1798,7 @@ dependencies = [
 
 [[package]]
 name = "noc-pattern"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "icu_casemap",
  "icu_normalizer",
@@ -1809,7 +1809,7 @@ dependencies = [
 
 [[package]]
 name = "noc-process"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "tokio",
  "tracing",
@@ -1818,14 +1818,14 @@ dependencies = [
 
 [[package]]
 name = "noc-scroll"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "ratatui",
 ]
 
 [[package]]
 name = "noc-ssh"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "getrandom 0.4.3",
  "glob",
@@ -1846,14 +1846,14 @@ dependencies = [
 
 [[package]]
 name = "noc-text"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "unicode-width",
 ]
 
 [[package]]
 name = "noc-tools"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "globset",
  "nix 0.32.0",
@@ -1871,14 +1871,14 @@ dependencies = [
 
 [[package]]
 name = "noc-vars"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "noc-vfs"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "bytes",
  "futures-util",
@@ -1892,7 +1892,7 @@ dependencies = [
 
 [[package]]
 name = "noc-viewer"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "i18n-embed",
  "i18n-embed-fl",

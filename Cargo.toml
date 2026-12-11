@@ -6,7 +6,7 @@ members = ["crates/*"]
 
 [workspace.package]
 # >>> custom package
-version = "0.3.2"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.100"
 description = "A two-panel terminal file manager for macOS and Linux, written in Rust, where SFTP hosts work just like the local disk."

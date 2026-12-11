@@ -640,7 +640,9 @@ impl FindWindow {
         self.current = Some(at);
     }
 
-    /// Takes how the search `generation` ended, or why it could not search.
+    /// Takes how the search `generation` ended, or why it could not search. Rows that had the
+    /// focus and show none now leave it to the text, typing, as those of the last search do once
+    /// the next one finds nothing.
     pub(crate) fn finished(&mut self, generation: u64, result: Result<FindSummary, String>) {
         if !self.show(generation) {
             return;
@@ -655,6 +657,7 @@ impl FindWindow {
             }
         };
         self.put_cursor();
+        self.dialog.leave_empty_rows();
     }
 
     /// How field `index` matches in the tab `mode`, and whether case counts: as the field does
@@ -964,7 +967,8 @@ impl FindWindow {
     }
 
     /// Takes a key as a dialog does: the fields edit, Tab and the motions move the focus, and
-    /// over the rows they move their cursor; Enter presses Go to, the default, and Alt and a
+    /// over the rows they move their cursor; Enter in a field or on Options goes to the rows
+    /// while they show any, there and elsewhere presses Go to, the default, and Alt and a
     /// letter act on what has it. F3 and F4 view and edit the file of the row, and `R` searches
     /// again, as Refresh does; in the field of the text, the keys after Ctrl+s switch how it
     /// matches and whether case counts. `/` types in the filter of the rows, from a field in
@@ -1053,6 +1057,10 @@ impl FindWindow {
     /// What `event` of the dialog does, its settings `before` it.
     fn event(&mut self, event: DialogEvent, before: &Settings) -> FindEvent {
         let kept = self.follow_mode(before);
+        // A tab whose search ended takes no other, which would leave its empty rows.
+        if kept {
+            self.dialog.leave_empty_rows();
+        }
         self.relabel();
         match event {
             // It has no items.
@@ -2032,8 +2040,13 @@ mod tests {
                 line: Some(4)
             }
         );
-        // Down in the rows moves their cursor, and Enter there presses Go to.
-        to_rows(&mut window);
+        // Enter in the field goes to the rows, as mc's Find File shows what it found; Down there
+        // moves their cursor, and Enter presses Go to.
+        assert_eq!(press(&mut window, Action::Confirm), FindEvent::Pending);
+        assert_eq!(
+            (window.mode(), window.context()),
+            (Mode::Normal, Context::Find)
+        );
         for _ in 0..3 {
             press(&mut window, Action::Down);
         }
@@ -2060,13 +2073,16 @@ mod tests {
         assert_eq!(press(&mut window, Action::Confirm), FindEvent::Pending);
         window.finished(4, Ok(FindSummary::default()));
         assert!(window.rows.is_empty() && window.wait().is_none());
+        // Rows that show none leave the focus to the text, typing, where Enter finds no row.
+        assert_eq!(
+            (window.mode(), window.context()),
+            (Mode::Insert, Context::FindInput)
+        );
         assert_eq!(press(&mut window, Action::Confirm), FindEvent::Pending);
-        // Tab leaves the rows for the buttons, where Refresh searches again, with no rows too,
+        // Shift+Tab goes round to the buttons, where Refresh searches again, with no rows too,
         // and Cancel closes.
-        press(&mut window, Action::NextField);
-        for _ in 0..3 {
-            press(&mut window, Action::Right);
-        }
+        press(&mut window, Action::PrevField);
+        press(&mut window, Action::Left);
         assert_eq!(press(&mut window, Action::Confirm), FindEvent::Search);
         press(&mut window, Action::Right);
         assert_eq!(press(&mut window, Action::Confirm), FindEvent::Closed);
@@ -2488,6 +2504,28 @@ mod tests {
                 line: None
             },
             "View, by name too"
+        );
+    }
+
+    #[test]
+    fn a_tab_that_found_nothing_leaves_the_focus_to_the_text() {
+        let mut window = window();
+        let hotkey = |window: &mut FindWindow, c| {
+            window.handle(Typed::from(Resolved::Hotkey(c)), &mut Registers::default())
+        };
+        assert_eq!(hotkey(&mut window, '1'), FindEvent::Search);
+        window.restart(1, CancellationToken::new(), Duration::ZERO);
+        window.finished(1, Ok(FindSummary::default()));
+        assert_eq!(hotkey(&mut window, '2'), FindEvent::Search);
+        window.restart(2, CancellationToken::new(), Duration::ZERO);
+        window.found(2, hits());
+        window.finished(2, Ok(FindSummary::default()));
+        assert_eq!(press(&mut window, Action::Confirm), FindEvent::Pending);
+        assert_eq!(window.context(), Context::Find, "on the rows");
+        assert_eq!(hotkey(&mut window, '1'), FindEvent::Pending, "kept");
+        assert_eq!(
+            (window.mode(), window.context()),
+            (Mode::Insert, Context::FindInput)
         );
     }
 

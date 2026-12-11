@@ -291,8 +291,8 @@ fn files_and_dirs_find_names_with_fd_and_enter_opens_a_directory() {
     };
     app.found(generation, vec![found]);
     app.find_ended(generation, Ok(FindSummary::default()));
-    // Past the field of the files, to the rows.
-    keys(&mut app, &["tab", "tab"]);
+    // Enter in the field goes to the rows, and Enter there into the directory.
+    keys(&mut app, &["enter"]);
     assert_eq!(app.place(), (Mode::Normal, Context::Find));
     let effects = keys(&mut app, &["enter"]);
     assert_eq!(app.context(), Context::Panel);

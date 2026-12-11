@@ -20,8 +20,10 @@ impl Dialog {
 
     /// Handles an action or a typed character: the focused field takes what it edits with,
     /// in its mode. Tab brings the focus to a field in Insert mode; the other keys that move it
-    /// bring it there in Normal mode, but from a field in Insert mode. The open list of a combo
-    /// box takes every key, Alt and a letter too, until it closes.
+    /// bring it there in Normal mode, but from a field in Insert mode. Enter in a field or on a
+    /// combo box goes to the rows of the picker while they show any, and else presses the
+    /// default button. The open list of a combo box takes every key, Alt and a letter too, until
+    /// it closes.
     pub(crate) fn handle_typed(&mut self, typed: Typed, registers: &mut Registers) -> DialogEvent {
         let Typed { resolved, extra } = typed;
         if let Some(combo) = self.open_combo_box_mut() {
@@ -71,6 +73,16 @@ impl Dialog {
             Action::Confirm => match self.focus {
                 Focus::Button(index) => DialogEvent::Pressed(self.buttons[index]),
                 Focus::Item(index) => DialogEvent::Opened(index),
+                // As mc's and Far's Find File show what they found after Enter.
+                Focus::ComboBox(_) | Focus::Field(_)
+                    if self
+                        .picker
+                        .as_deref()
+                        .is_some_and(|picker| picker.len() > 0) =>
+                {
+                    self.focus_on(Focus::Picker, Mode::Normal);
+                    DialogEvent::Pending
+                }
                 Focus::ComboBox(_) | Focus::Field(_) | Focus::Check(_) | Focus::Picker => {
                     DialogEvent::Pressed(self.buttons[self.default])
                 }
@@ -421,6 +433,21 @@ impl Dialog {
                 Action::NormalMode
             };
             picker.handle(Resolved::Action(to));
+        }
+    }
+
+    /// Gives the focus to the first stop, a field there in Insert mode, if the rows of the picker
+    /// have it and show none, its filter not taking the keys, as when the rows they showed went:
+    /// rows that show none are no stop.
+    pub(crate) fn leave_empty_rows(&mut self) {
+        let empty = (self.picker.as_deref())
+            .is_some_and(|picker| picker.len() == 0 && picker.mode() != Mode::Insert);
+        if self.focus == Focus::Picker
+            && empty
+            && let Some(&stop) = self.stops().first()
+            && stop != Focus::Picker
+        {
+            self.focus_on(stop, Mode::Insert);
         }
     }
 

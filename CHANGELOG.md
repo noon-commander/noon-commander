@@ -39,6 +39,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- Enter in a field of the search of a tree (`f /`, `f f`), or on Options, goes to the rows it found, as mc's and Far's Find File show their results after Enter, where it went to the first row at once; Enter there goes to the row, and Alt+G still goes to the row under the cursor from anywhere. Once a search ends with nothing found, the focus goes back from the rows to Pattern, typing ([ADR 0166](docs/adr/0166-enter-in-a-field-of-the-search-of-a-tree-goes-to-the-rows.md)).
 - The lines the search of text (`f /`) found show as the viewer shows them: tabs go to their stops, and control characters show as `�`, where each was `?`.
 - The search of a tree (`f /`, `f f`) waits 400 ms after the last key before it searches again, where it waited 150 ms, so that a word typed slowly starts one search; `search.delay_ms` sets it, in Tools → Configuration… too.
 - The search of a tree no longer follows `o h` once it has opened: whether it takes hidden files is `--hidden` in its Options, which opens as it was last ([ADR 0162](docs/adr/0162-the-search-of-a-tree-checks-the-arguments-of-its-walk-in-a-box-of-marks.md)).

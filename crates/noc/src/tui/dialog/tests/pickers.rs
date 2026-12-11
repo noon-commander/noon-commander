@@ -180,3 +180,35 @@ fn clicks_on_the_rows_of_a_picker_move_its_cursor_and_press_the_buttons() {
     dialog.handle(action(Action::Home));
     assert_eq!(dialog.focus, Focus::Button(0));
 }
+
+#[test]
+fn enter_in_a_field_goes_to_the_rows_while_they_show_any() {
+    let picker = Picker::new(Input::new(Kind::FILTER, noc_config::SearchMode::Plain)).on_rows();
+    let mut dialog = Dialog::fields("Find", &[], &[], vec![Button::Ok, Button::Cancel])
+        .with_field("Text:", "")
+        .with_picker(picker);
+    assert_eq!(
+        dialog.handle(action(Action::Confirm)),
+        DialogEvent::Pressed(Button::Ok),
+        "no rows: the default button"
+    );
+    if let Some(picker) = dialog.picker_mut() {
+        picker.set_rows(vec![vec!["alpha".to_owned()]]);
+    }
+    assert_eq!(dialog.handle(action(Action::Confirm)), DialogEvent::Pending);
+    assert_eq!((dialog.focus, dialog.mode()), (Focus::Picker, Mode::Normal));
+    assert_eq!(
+        dialog.handle(action(Action::Confirm)),
+        DialogEvent::Pressed(Button::Ok),
+        "then on the row"
+    );
+    // Rows that go leave the focus to the field, typing.
+    if let Some(picker) = dialog.picker_mut() {
+        picker.set_rows(Vec::new());
+    }
+    dialog.leave_empty_rows();
+    assert_eq!(
+        (dialog.focus, dialog.mode()),
+        (Focus::Field(0), Mode::Insert)
+    );
+}

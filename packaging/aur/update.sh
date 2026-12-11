@@ -3,9 +3,10 @@
 # template in packaging/aur, builds the package with makepkg to check it, and commits PKGBUILD,
 # .SRCINFO, and LICENSE. It pushes nothing; release.yml pushes the commit.
 #
-#   packaging/aur/update.sh PACKAGE DIR
+#   packaging/aur/update.sh PACKAGE [DIR]
 #
-# PACKAGE is a directory of packaging/aur; DIR, which must not exist yet, gets the clone. The
+# PACKAGE is a directory of packaging/aur; DIR, which must not exist yet, gets the clone. Without
+# DIR, the package is only built, with no clone and no commit, as check.sh has it. The
 # placeholders of the template come from the environment: VERSION, REPOSITORY, SHA256_SOURCE,
 # SHA256_X86_64, SHA256_AARCH64. A PKGBUILD that differs from the one in the AUR in nothing but
 # pkgver, as that of a VCS package does, is neither built nor committed. Needs makepkg and git,
@@ -16,12 +17,12 @@ set -eu
 author_name=0ldkettle
 author_email=packages@noon-commander.app
 
-if [ $# -ne 2 ]; then
-    echo "usage: $0 PACKAGE DIR" >&2
+if [ $# -lt 1 ] || [ $# -gt 2 ]; then
+    echo "usage: $0 PACKAGE [DIR]" >&2
     exit 2
 fi
 package=$1
-dir=$2
+dir=${2-}
 here=$(cd "$(dirname "$0")" && pwd)
 template=${here}/${package}/PKGBUILD.in
 case "${package}" in
@@ -50,20 +51,24 @@ if grep -n '@[A-Z0-9_]*@' "${work}/PKGBUILD" >&2; then
     exit 1
 fi
 
-git clone --quiet "https://aur.archlinux.org/${package}.git" "${dir}"
-
-if [ -f "${dir}/PKGBUILD" ]; then
-    sed '/^pkgver=/d' "${dir}/PKGBUILD" >"${work}/old"
-    sed '/^pkgver=/d' "${work}/PKGBUILD" >"${work}/new"
-    if cmp -s "${work}/old" "${work}/new" && cmp -s "${dir}/LICENSE" "${here}/LICENSE"; then
-        echo "${package} is up to date in the AUR"
-        exit 0
+if [ -n "${dir}" ]; then
+    git clone --quiet "https://aur.archlinux.org/${package}.git" "${dir}"
+    if [ -f "${dir}/PKGBUILD" ]; then
+        sed '/^pkgver=/d' "${dir}/PKGBUILD" >"${work}/old"
+        sed '/^pkgver=/d' "${work}/PKGBUILD" >"${work}/new"
+        if cmp -s "${work}/old" "${work}/new" && cmp -s "${dir}/LICENSE" "${here}/LICENSE"; then
+            echo "${package} is up to date in the AUR"
+            exit 0
+        fi
     fi
 fi
 
 mkdir "${work}/build"
 cp "${work}/PKGBUILD" "${work}/build/"
 (cd "${work}/build" && makepkg --cleanbuild --noconfirm --noprogressbar)
+if [ -z "${dir}" ]; then
+    exit 0
+fi
 
 # makepkg wrote the pkgver of a VCS package into its PKGBUILD.
 cp "${work}/build/PKGBUILD" "${here}/LICENSE" "${dir}/"

@@ -1,6 +1,6 @@
 # 0090. AUR packages, updated by the release workflow
 
-- Status: Accepted
+- Status: Accepted; amended by [ADR 0167](0167-ci-builds-the-aur-package-without-a-tag.md): CI builds `noon-commander` from each commit, before a release is published
 - Date: 2026-11-16
 - Amends: [ADR 0014](0014-release-workflow-and-homebrew-tap.md)
 

@@ -6,7 +6,8 @@ Templates of the packages that [`release.yml`](../.github/workflows/release.yml)
 | ---- | ---------- |
 | `homebrew/noon-commander.rb.in` | The Homebrew formula, rendered into `Formula/noon-commander.rb` of the tap |
 | `aur/<package>/PKGBUILD.in` | The `PKGBUILD` of each AUR package: `noon-commander`, `-bin`, and `-git` ([ADR 0090](../docs/adr/0090-aur-packages.md)) |
-| `aur/update.sh` | Renders a `PKGBUILD`, builds it with `makepkg`, and commits it to a clone of its AUR repository |
+| `aur/update.sh` | Renders a `PKGBUILD`, builds it with `makepkg`, and commits it to a clone of its AUR repository, or only builds it |
+| `aur/check.sh` | Builds `noon-commander` from the working tree, with no tag: `just build-aur`, which CI runs ([ADR 0167](../docs/adr/0167-ci-builds-the-aur-package-without-a-tag.md)) |
 | `aur/LICENSE` | The 0BSD license of the `PKGBUILD`s, which goes into each AUR repository: Arch's own, from devtools, byte for byte |
 | `aur/known_hosts` | The host keys of `aur.archlinux.org`, which the push checks |
 | `tarball/README.md` | The README of the release tarball, for users rather than contributors |
@@ -56,7 +57,11 @@ The tag must be annotated and signed with a key added to GitHub as a signing key
 
 ## Checking an AUR package
 
-`aur/update.sh` builds a package as the workflow does and commits it to a new clone, without pushing, on Arch Linux and as a user other than root. For the package built from a version:
+Both run on Arch Linux only, as a user other than root.
+
+`just build-aur` builds `noon-commander` from the working tree, tests included, as CI does on each commit: `aur/check.sh` puts a `git archive` of the tracked files, changes not yet committed included, in `SRCDEST` under the name of GitHub's archive of the tag, where makepkg takes it in place of a download, and runs `aur/update.sh` without a directory, which builds the package and neither clones nor commits. It needs no tag, release, or AUR.
+
+`aur/update.sh` builds a package as the workflow does and commits it to a new clone, without pushing. For the package built from a version:
 
 ```sh
 url=https://github.com/noon-commander/noon-commander/archive/refs/tags/vX.Y.Z.tar.gz

@@ -88,6 +88,8 @@ go install github.com/charmbracelet/vhs@latest
 
 VHS is needed only for `just render-screenshots`, with ttyd, ffmpeg, and the [Nerd Font](https://www.nerdfonts.com) SauceCodePro, whose cells the size of the screenshots is made for.
 
+`just build-aur` builds the AUR package from the working tree with its tests, as CI does; it runs on Arch Linux only, with `base-devel`, `git`, `openssh`, and `rust`, as a user other than root ([checking an AUR package](packaging/README.md#checking-an-aur-package)).
+
 The SFTP tests run against the local `sftp-server` over pipes, with no network and no real `ssh`. If it is not in a standard location, set `SFTP_SERVER` to its path; otherwise those tests are skipped.
 
 `noc debug version` prints what a bug report needs, one `key value` line per fact ([details](docs/architecture.md#command-line)).

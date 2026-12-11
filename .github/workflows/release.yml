@@ -237,7 +237,7 @@ jobs:
     needs: publish
     runs-on: ubuntu-latest
     # makepkg runs on Arch Linux. The image is base-devel-20261108.0.623074, pinned by digest and
-    # raised by hand; pacman brings its packages up to date before anything else.
+    # raised by hand, with the aur job of ci.yml; pacman brings its packages up to date first.
     container: archlinux:base-devel@sha256:fa2d4ce3310ddd90a4208e5168be8ad367da5129af1245f38fd2d803bcbe3239
     # The AUR key lives only in this environment.
     environment: release

@@ -179,7 +179,7 @@
 - [x] Ctrl+\\ (Ctrl+4 without the kitty keyboard protocol) views the log of this run from its end, in every mode, in front of the menus, windows, and dialogs, which come back once it closes
 - [x] CI on Linux as well as macOS: clippy, tests (SFTP against the system's `sftp-server`), the release build, and MSRV
 - [x] Static Linux binaries for x86-64 and 64-bit ARM in each release, linked with musl ([ADR 0089](adr/0089-static-linux-binaries-with-musl.md))
-- [x] AUR packages `noon-commander`, `noon-commander-bin`, and `noon-commander-git`, updated by each release ([ADR 0090](adr/0090-aur-packages.md))
+- [x] AUR packages `noon-commander`, `noon-commander-bin`, and `noon-commander-git`, updated by each release ([ADR 0090](adr/0090-aur-packages.md)); CI builds `noon-commander` from each commit, with no tag ([ADR 0167](adr/0167-ci-builds-the-aur-package-without-a-tag.md))
 - [x] Pause and Resume in the window of a job, which hold it between two chunks or two entries, with its clock; `--slow-jobs` in debug builds ([ADR 0104](adr/0104-pause-holds-a-job-between-its-steps.md))
 - [x] Tabs in the title of a window, which Alt and their numbers, `g t`, `g T`, Ctrl+PgDn, Ctrl+PgUp, and a click switch without moving the focus: the modes of the search of a tree, in place of its combo box, each keeping what it found ([ADR 0156](adr/0156-tabs-in-the-title-of-a-window.md), [ADR 0157](adr/0157-each-tab-of-the-search-of-a-tree-keeps-what-it-found.md))
 - [ ] Combo boxes that take typed text, filtering their list or giving a value of their own

@@ -130,3 +130,29 @@ jobs:
           msrv=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
           rustup toolchain install "$msrv" --profile minimal --no-self-update
       - run: just build-msrv
+
+  # The AUR package noon-commander, built from the commit as release.yml builds it from a tag
+  # (ADR 0167), so that one that fails on Arch Linux stops the release before it is published.
+  aur:
+    name: AUR package
+    runs-on: ubuntu-latest
+    # The image of the aur job of release.yml; raise both together. pacman brings it up to date.
+    container: archlinux:base-devel@sha256:fa2d4ce3310ddd90a4208e5168be8ad367da5129af1245f38fd2d803bcbe3239
+    steps:
+      # As release.yml: pacman's sandbox cannot always be set up in a container.
+      - name: Update Arch Linux and install what the package needs
+        run: |
+          pacman -Sy --disable-sandbox --noconfirm archlinux-keyring
+          pacman -Su --disable-sandbox --noconfirm --needed git just openssh rust
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # makepkg refuses to run as root; git wants the user to own the repository. SFTP_SERVER
+      # reaches check(), so that the SFTP tests fail rather than skip without it.
+      - name: Build the package
+        run: |
+          useradd --create-home builder
+          chown -R builder .
+          runuser -u builder -- env HOME=/home/builder just build-aur
+        env:
+          SFTP_SERVER: /usr/lib/ssh/sftp-server

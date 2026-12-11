@@ -123,6 +123,10 @@ push-version version:
 release-notes version:
     packaging/release-notes.sh {{ quote(version) }}
 
+# Build the AUR package from the working tree with makepkg, tests included, as CI does.
+build-aur:
+    packaging/aur/check.sh
+
 # Run the tests and review the changed UI snapshots.
 test-snapshots-review:
     cargo insta test --workspace --review

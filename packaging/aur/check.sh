@@ -18,8 +18,13 @@ SRCDEST=$(mktemp -d)
 trap 'rm -rf "$SRCDEST"' EXIT
 
 archive=${SRCDEST}/noon-commander-${VERSION}.tar.gz
-# A commit of the changes to tracked files, or none when there are none.
-tree=$(git -C "${root}" stash create)
+# A commit of the changes to tracked files, or none when there are none. git stash create fails,
+# saying nothing, when files differ from the index in their stat alone, as after a chown.
+git -C "${root}" update-index -q --refresh
+if ! tree=$(git -C "${root}" stash create); then
+    echo "git stash create failed" >&2
+    exit 1
+fi
 git -C "${root}" archive --format=tar.gz --prefix="noon-commander-${VERSION}/" \
     --output="${archive}" "${tree:-HEAD}"
 sum=$(sha256sum "${archive}")

@@ -3,7 +3,8 @@
 //! prints with [`Hits`], whether `rg` runs here ([`Ripgrep::spawn`]) or on a remote host
 //! through ssh. `--no-config` keeps `RIPGREP_CONFIG_PATH` from changing what it prints; ignore
 //! files (`.gitignore` in a git repository, `.ignore`, `.rgignore`) apply as they do in a shell,
-//! but with `--no-ignore`.
+//! but with `--no-ignore`. rg skips binary files, but with `--text` or `--null-data`, which make
+//! it print what they hold: a line it reports may hold any byte.
 
 use std::ffi::OsString;
 use std::ops::Range;
@@ -48,6 +49,8 @@ pub struct Query {
     pub case: Case,
     /// How it walks the tree.
     pub walk: Walk,
+    /// How it reads the files.
+    pub reading: Reading,
     /// `--max-count`: the most lines it finds in one file, at least 1.
     pub max_per_file: usize,
 }
@@ -96,6 +99,7 @@ impl Query {
         }
         args.extend(self.walk.args().map(OsString::from));
         if !files {
+            args.extend(self.reading.args().map(OsString::from));
             args.extend(self.pattern_flags().map(OsString::from));
         }
         let flag = self.glob_flag();
@@ -112,6 +116,45 @@ impl Query {
     }
 }
 
+/// Where the reading of the files differs from rg's defaults, all off; none counts when it lists
+/// the files.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is an argument of its own, as on the command line"
+)]
+pub struct Reading {
+    /// `--search-zip`: the text of compressed files, as the programs that unpack them give it,
+    /// where it runs; their lines are numbered in that text.
+    pub search_zip: bool,
+    /// `--crlf`: `^` and `$` take CRLF for the end of a line too.
+    pub crlf: bool,
+    /// `--no-unicode`: patterns without Unicode, their classes and case in ASCII, `.` any byte.
+    pub no_unicode: bool,
+    /// `--null-data`: a NUL ends a line rather than a line feed, and binary files are searched,
+    /// as with `--text`; rg numbers what lies between NULs, then, which `--crlf` no longer
+    /// changes.
+    pub null_data: bool,
+    /// `--text`: binary files are searched as text.
+    pub text: bool,
+}
+
+impl Reading {
+    /// The arguments of the flags that are on.
+    pub fn args(self) -> impl Iterator<Item = &'static str> {
+        // `--null-data` after `--crlf`: the last of the two wins, and `Hits::for_query` takes NUL.
+        [
+            (self.search_zip, "--search-zip"),
+            (self.crlf, "--crlf"),
+            (self.no_unicode, "--no-unicode"),
+            (self.null_data, "--null-data"),
+            (self.text, "--text"),
+        ]
+        .into_iter()
+        .filter_map(|(on, arg)| on.then_some(arg))
+    }
+}
+
 /// What rg reported.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Hit {
@@ -119,8 +162,8 @@ pub enum Hit {
     /// directory searched, without a leading `./`, raw bytes.
     File(Vec<u8>),
     /// A line of the file reported last that matches: its number (1-based), its text without
-    /// the line end, cut to at most 1024 bytes, and the byte ranges of the matches within that
-    /// text, clipped to the cut or left out past it.
+    /// the line end, which may hold any byte, cut to at most 1024 bytes, and the byte ranges of
+    /// the matches within that text, clipped to the cut or left out past it.
     Line {
         number: u64,
         text: Vec<u8>,
@@ -133,6 +176,8 @@ pub enum Hit {
 pub struct Hits<R> {
     reader: BufReader<R>,
     files: bool,
+    /// The byte that ends a line: a line feed, or NUL with `--null-data`.
+    line_end: u8,
     /// The path of the last [`Hit::File`] of a line search.
     path: Option<Vec<u8>>,
     /// A line whose file was reported first.
@@ -144,15 +189,25 @@ pub struct Hits<R> {
 }
 
 impl<R: AsyncRead + Unpin> Hits<R> {
-    /// Reads rg's stdout; `files` as [`Query::lists_files`] of the query it runs.
+    /// Reads rg's stdout; `files` as [`Query::lists_files`] of the query it runs, whose lines
+    /// end with a line feed.
     pub fn new(stdout: R, files: bool) -> Self {
         Self {
             reader: BufReader::new(stdout),
             files,
+            line_end: b'\n',
             path: None,
             pending: None,
             record: Vec::new(),
             overflow: false,
+        }
+    }
+
+    /// Reads the stdout of rg running `query`.
+    pub fn for_query(stdout: R, query: &Query) -> Self {
+        Self {
+            line_end: if query.reading.null_data { 0 } else { b'\n' },
+            ..Self::new(stdout, query.lists_files())
         }
     }
 
@@ -196,7 +251,7 @@ impl<R: AsyncRead + Unpin> Hits<R> {
                     else {
                         continue;
                     };
-                    let hit = line(number, text, &submatches);
+                    let hit = line(number, text, &submatches, self.line_end);
                     let path = relative(path);
                     if self.path.as_ref() == Some(&path) {
                         return Ok(Some(hit));
@@ -295,11 +350,12 @@ fn relative(mut path: Vec<u8>) -> Vec<u8> {
     path
 }
 
-/// A matching line without its line end, cut to [`MAX_LINE`] bytes, with its matches.
-fn line(number: u64, mut text: Vec<u8>, submatches: &[Submatch]) -> Hit {
-    if text.ends_with(b"\n") {
+/// A matching line without its line end, `end` or CRLF, cut to [`MAX_LINE`] bytes, with its
+/// matches.
+fn line(number: u64, mut text: Vec<u8>, submatches: &[Submatch], end: u8) -> Hit {
+    if text.last() == Some(&end) {
         text.pop();
-        if text.ends_with(b"\r") {
+        if end == b'\n' && text.ends_with(b"\r") {
             text.pop();
         }
     }
@@ -418,17 +474,20 @@ impl Ripgrep {
 /// How a search that ran to its end went.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Ended {
-    /// How many errors rg reported: lines of stderr with text.
+    /// How many errors rg reported: its messages on stderr.
     pub errors: usize,
-    /// The last of them, trimmed.
+    /// What the last of them says is wrong: its line that starts with `error:`, or else its last
+    /// line of text, trimmed.
     pub last_error: Option<String>,
 }
 
 /// How rg ended, from its exit `status` and its whole `stderr`: 0 (found) and 1 (found nothing)
 /// are Ok, and so is 2 (an error happened, which may be a path it could not read, or a pattern
-/// it could not parse); `errors` counts the lines of stderr with text and `last_error` is the
-/// last of them, trimmed. Any other status (127 when a remote shell has no rg, a signal) is
-/// [`ToolError::Failed`] with `program` and the last line of stderr.
+/// it could not parse); `errors` counts its messages, each starting with `rg:` on a line of
+/// its own, and `last_error` says what is wrong in the last: its line that starts with `error:`,
+/// as a usage error has before the usage, or its last line, such as what the program that
+/// unpacked a file said, between lines of dashes. Any other status (127 when a remote shell has no
+/// rg, a signal) is [`ToolError::Failed`] with `program` and the last line of stderr.
 ///
 /// # Errors
 ///
@@ -443,9 +502,23 @@ pub fn ended(program: &Path, status: ExitStatus, stderr: &[u8]) -> Result<Ended,
     }
     let text = String::from_utf8_lossy(stderr);
     let mut ended = Ended::default();
-    for error in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
-        ended.errors += 1;
-        ended.last_error = Some(error.to_owned());
+    // Whether the message read has said what is wrong.
+    let mut said = false;
+    for line in text.lines() {
+        // Before the trim, as a pattern that starts so shows indented after `rg: regex parse`.
+        let starts = ended.errors == 0 || line.starts_with("rg: ");
+        let line = line.trim();
+        if line.is_empty() || line.bytes().all(|byte| byte == b'-') {
+            continue;
+        }
+        if starts {
+            ended.errors += 1;
+            said = false;
+        }
+        if !said {
+            ended.last_error = Some(line.to_owned());
+            said = line.starts_with("error:");
+        }
     }
     Ok(ended)
 }
@@ -470,9 +543,18 @@ mod tests {
             regex: false,
             case: Case::Smart,
             walk: Walk::default(),
+            reading: Reading::default(),
             max_per_file: 3,
         }
     }
+
+    const EVERY_READING: Reading = Reading {
+        search_zip: true,
+        crlf: true,
+        no_unicode: true,
+        null_data: true,
+        text: true,
+    };
 
     fn strings(args: &[OsString]) -> Vec<&str> {
         args.iter().map(|arg| arg.to_str().unwrap()).collect()
@@ -537,6 +619,7 @@ mod tests {
                 follow: true,
                 one_file_system: true,
             },
+            reading: EVERY_READING,
             max_per_file: 0,
             ..query("fn \\w+")
         };
@@ -551,6 +634,11 @@ mod tests {
                 "--no-ignore",
                 "--follow",
                 "--one-file-system",
+                "--search-zip",
+                "--crlf",
+                "--no-unicode",
+                "--null-data",
+                "--text",
                 "--case-sensitive",
                 "--iglob",
                 "*.rs",
@@ -629,6 +717,7 @@ mod tests {
                 hidden: true,
                 ..Walk::default()
             },
+            reading: EVERY_READING,
             max_per_file: 7,
             ..plain
         };
@@ -711,7 +800,7 @@ mod tests {
     #[test]
     fn cuts_a_long_line_between_characters() {
         let text = format!("{}é\n", "x".repeat(MAX_LINE - 1)).into_bytes();
-        let Hit::Line { text, .. } = line(1, text, &[]) else {
+        let Hit::Line { text, .. } = line(1, text, &[], b'\n') else {
             panic!("expected a line");
         };
         assert_eq!(text, "x".repeat(MAX_LINE - 1).as_bytes());
@@ -741,6 +830,40 @@ mod tests {
         assert_eq!(
             all(output, false).await,
             [file("a"), file("b"), hit(1, "x", &[]), hit(2, "y", &[])]
+        );
+    }
+
+    #[tokio::test]
+    async fn with_null_data_a_nul_ends_a_line() {
+        let output = br#"{"type":"begin","data":{"path":{"text":"bin"}}}
+{"type":"match","data":{"path":{"text":"bin"},"lines":{"text":"x\nfoo\r\n\u0000"},"line_number":2,"submatches":[{"start":2,"end":5}]}}
+{"type":"match","data":{"path":{"text":"bin"},"lines":{"text":"foo\u0000"},"line_number":3,"submatches":[{"start":0,"end":3}]}}
+"#;
+        let null_data = Query {
+            reading: Reading {
+                null_data: true,
+                ..Reading::default()
+            },
+            ..query("foo")
+        };
+        let mut hits = Hits::for_query(&output[..], &null_data);
+        let mut found = Vec::new();
+        while let Some(hit) = hits.next().await.unwrap() {
+            found.push(hit);
+        }
+        assert_eq!(
+            found,
+            [
+                file("bin"),
+                hit(2, "x\nfoo\r\n", &[2..5]),
+                hit(3, "foo", &[0..3])
+            ],
+            "the line feeds within are its text"
+        );
+        assert_eq!(
+            all(output, false).await[2],
+            hit(3, "foo\0", &[0..3]),
+            "else a NUL is text, as at the end of a file with --text"
         );
     }
 
@@ -781,13 +904,60 @@ mod tests {
             ended(
                 rg,
                 status(2),
-                b"rg: ./a: Permission denied (os error 13)\n\n  rg: ./b: Permission denied  \n"
+                b"rg: ./a: Permission denied (os error 13)\n\nrg: ./b: Permission denied  \n"
             )
             .unwrap(),
             Ended {
                 errors: 2,
                 last_error: Some("rg: ./b: Permission denied".to_owned()),
             }
+        );
+        let rule = "-".repeat(79);
+        assert_eq!(
+            ended(
+                rg,
+                status(2),
+                format!(
+                    "rg: ./a.xz: \n{rule}\nxz: ./a.xz: File format not recognized\n{rule}\n\
+                     rg: regex parse error:\n    (?:rg: (\n    ^\nerror: unclosed group\n"
+                )
+                .as_bytes()
+            )
+            .unwrap(),
+            Ended {
+                errors: 2,
+                last_error: Some("error: unclosed group".to_owned()),
+            },
+            "a message goes on past its first line"
+        );
+        assert_eq!(
+            ended(
+                rg,
+                status(2),
+                format!("rg: ./a.xz: \n{rule}\nxz: ./a.xz: File format not recognized\n{rule}\n")
+                    .as_bytes()
+            )
+            .unwrap()
+            .last_error
+            .as_deref(),
+            Some("xz: ./a.xz: File format not recognized"),
+            "what the program that unpacks it said, without the dashes around it"
+        );
+        assert_eq!(
+            ended(
+                rg,
+                status(2),
+                b"error: Found argument '--no-unicode' which wasn't expected\n\nUSAGE:\n\n    \
+                  rg [OPTIONS] PATTERN [PATH ...]\n\nFor more information try --help\n"
+            )
+            .unwrap(),
+            Ended {
+                errors: 1,
+                last_error: Some(
+                    "error: Found argument '--no-unicode' which wasn't expected".to_owned()
+                ),
+            },
+            "an older rg's usage error, which says what is wrong before the usage"
         );
         match ended(rg, status(127), b"sh: rg: command not found\n").unwrap_err() {
             ToolError::Failed {
@@ -820,7 +990,7 @@ mod tests {
             Err(error) if error.is_not_found() => return None,
             Err(error) => panic!("{error:?}"),
         };
-        let mut hits = Hits::new(child.stdout.take().unwrap(), query.lists_files());
+        let mut hits = Hits::for_query(child.stdout.take().unwrap(), query);
         let mut stderr = child.stderr.take().unwrap();
         let read_hits = async {
             let mut all = Vec::new();
@@ -947,15 +1117,26 @@ mod tests {
             paths,
             [".hidden", ".ignore", "a.txt", "sub/b.md", "sub/deep/c.txt"]
         );
+    }
 
+    #[tokio::test]
+    async fn a_pattern_that_is_no_regular_expression_is_one_error() {
+        let dir = tempfile::tempdir().unwrap();
         let bad = Query {
             regex: true,
             ..query("(")
         };
-        let (hits, end) = run(root, &bad).await.unwrap();
+        let Some((hits, end)) = run(dir.path(), &bad).await else {
+            return;
+        };
         assert_eq!(hits, []);
-        assert!(end.errors > 0);
-        assert!(end.last_error.is_some());
+        assert_eq!(
+            end,
+            Ended {
+                errors: 1,
+                last_error: Some("error: unclosed group".to_owned()),
+            }
+        );
     }
 
     #[tokio::test]
@@ -979,6 +1160,71 @@ mod tests {
         assert_eq!(
             by_file(hits),
             [(b"ignored.txt".to_vec(), vec![hit(1, "hello", &[0..5])])]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_that_cannot_be_unpacked_is_one_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("bad.gz"), "hello, not gzip\n").unwrap();
+        let zip = Query {
+            reading: Reading {
+                search_zip: true,
+                ..Reading::default()
+            },
+            ..query("hello")
+        };
+        let Some((_, end)) = run(root, &zip).await else {
+            return;
+        };
+        assert_eq!(end.errors, 1, "{end:?}");
+        let last = end.last_error.unwrap();
+        assert!(
+            last.starts_with("gzip: ") && last.contains("bad.gz"),
+            "{last}"
+        );
+    }
+
+    #[tokio::test]
+    async fn text_and_null_data_search_binary_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("bin"), b"\x7fELF\0a\x1bhello\nb\0hello\0").unwrap();
+        let Some((hits, _)) = run(root, &query("hello")).await else {
+            return;
+        };
+        assert_eq!(hits, [], "binary files are skipped");
+        let reading = |reading| Query {
+            reading,
+            ..query("hello")
+        };
+        let text = reading(Reading {
+            text: true,
+            ..Reading::default()
+        });
+        let (hits, _) = run(root, &text).await.unwrap();
+        assert_eq!(
+            hits,
+            [
+                file("bin"),
+                hit(1, "\x7fELF\0a\x1bhello", &[7..12]),
+                hit(2, "b\0hello\0", &[2..7]),
+            ]
+        );
+        let null_data = reading(Reading {
+            null_data: true,
+            ..Reading::default()
+        });
+        let (hits, _) = run(root, &null_data).await.unwrap();
+        assert_eq!(
+            hits,
+            [
+                file("bin"),
+                hit(2, "a\x1bhello\nb", &[2..7]),
+                hit(3, "hello", &[0..5])
+            ],
+            "numbered between NULs"
         );
     }
 }

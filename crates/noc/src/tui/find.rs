@@ -11,9 +11,10 @@
 //! field match, and goes to them; `f f` and F9 → Search → Find files and dirs… open the dialog
 //! in it. The tabs share the text, but each has its own globs, and its own way and case. A box of
 //! marks under the fields, Options, checks the arguments of fd or ripgrep that walk the tree past
-//! what they leave out, as `--hidden` and `--no-ignore`, each tab its own. `/` filters what it
-//! found, as the help's search filters the help: a line shows with its file, and a file whose
-//! path matches with all its lines.
+//! what they leave out, as `--hidden` and `--no-ignore`, and in the Text tab those that change how
+//! ripgrep reads the files, as `--text`, each tab its own. A line found shows as the viewer shows
+//! it, a binary file's too. `/` filters what it found, as the help's search filters the help: a
+//! line shows with its file, and a file whose path matches with all its lines.
 
 use std::ops::Range;
 use std::time::Duration;
@@ -62,6 +63,11 @@ enum Flag {
     Follow,
     FullPath,
     OneFileSystem,
+    SearchZip,
+    Crlf,
+    NoUnicode,
+    NullData,
+    Text,
 }
 
 impl Flag {
@@ -73,6 +79,11 @@ impl Flag {
             Self::Follow => fl!("find-flag-follow"),
             Self::FullPath => fl!("find-flag-full-path"),
             Self::OneFileSystem => fl!("find-flag-one-file-system"),
+            Self::SearchZip => fl!("find-flag-search-zip"),
+            Self::Crlf => fl!("find-flag-crlf"),
+            Self::NoUnicode => fl!("find-flag-no-unicode"),
+            Self::NullData => fl!("find-flag-null-data"),
+            Self::Text => fl!("find-flag-text"),
         }
     }
 
@@ -84,12 +95,17 @@ impl Flag {
             Self::Follow => fl!("find-flag-follow-detail"),
             Self::FullPath => fl!("find-flag-full-path-detail"),
             Self::OneFileSystem => fl!("find-flag-one-file-system-detail"),
+            Self::SearchZip => fl!("find-flag-search-zip-detail"),
+            Self::Crlf => fl!("find-flag-crlf-detail"),
+            Self::NoUnicode => fl!("find-flag-no-unicode-detail"),
+            Self::NullData => fl!("find-flag-null-data-detail"),
+            Self::Text => fl!("find-flag-text-detail"),
         }
     }
 }
 
 /// The items of the Options box in each mode, by its index: fd's, and ripgrep's, which has no
-/// `--full-path`.
+/// `--full-path` but those of how it reads the files after those of the walk.
 const FLAGS: [&[Flag]; 2] = [
     &[
         Flag::Hidden,
@@ -103,6 +119,11 @@ const FLAGS: [&[Flag]; 2] = [
         Flag::NoIgnore,
         Flag::Follow,
         Flag::OneFileSystem,
+        Flag::SearchZip,
+        Flag::Crlf,
+        Flag::NoUnicode,
+        Flag::NullData,
+        Flag::Text,
     ],
 ];
 
@@ -471,6 +492,13 @@ impl FindWindow {
             regex: input.way() == Way::Regex,
             case,
             walk,
+            reading: ripgrep::Reading {
+                search_zip: on(Flag::SearchZip),
+                crlf: on(Flag::Crlf),
+                no_unicode: on(Flag::NoUnicode),
+                null_data: on(Flag::NullData),
+                text: on(Flag::Text),
+            },
             max_per_file: self.max_per_file,
         })
     }
@@ -547,7 +575,7 @@ impl FindWindow {
             let hit = match finding {
                 Finding::Hit(hit) => hit,
                 Finding::Entry { path, dir, matches } => {
-                    let parts = parts_of(&path, 0, &matches);
+                    let parts = parts_of(&path, 0, &matches, cells::sanitize);
                     self.add_file(path, Some((dir, parts)));
                     continue;
                 }
@@ -855,7 +883,8 @@ impl FindWindow {
         }
     }
 
-    /// The file and line of the row under the cursor, unless the rows are stale.
+    /// The file and line of the row under the cursor, unless the rows are stale; no line where
+    /// `--null-data` numbered what lies between NULs.
     fn chosen(&self) -> Option<(&FileRow, Option<u64>)> {
         if self.stale() {
             return None;
@@ -867,7 +896,9 @@ impl FindWindow {
             Some(line) => Some(row.lines[line].number),
             None => row.lines.first().map(|line| line.number),
         };
-        Some((row, line))
+        let lines =
+            !matches!(&self.searched, Some(FindQuery::Lines(query)) if query.reading.null_data);
+        Some((row, line.filter(|_| lines)))
     }
 
     /// The directory of the file at `path`, and its name.
@@ -1296,18 +1327,29 @@ fn buttons() -> Vec<Button> {
 }
 
 /// The text of a line that matched, without the blanks it starts with, in parts that are a
-/// match of `matches`, byte ranges in `text`, or not; each terminal-safe.
+/// match of `matches`, byte ranges in `text`, or not; as the viewer shows it, tabs going to
+/// their stops across the parts.
 fn parts(text: &[u8], matches: &[Range<usize>]) -> Vec<(String, bool)> {
     let start = text
         .iter()
         .position(|byte| !byte.is_ascii_whitespace())
         .unwrap_or(text.len());
-    parts_of(text, start, matches)
+    // Tabs go to the stops of the whole line, as in the viewer.
+    let mut column = 0;
+    cells::file_text(&text[..start], &mut column);
+    parts_of(text, start, matches, |bytes| {
+        cells::file_text(bytes, &mut column)
+    })
 }
 
 /// `text` from byte `start` on, in parts that are a match of `matches`, byte ranges in `text`,
-/// or not; each terminal-safe.
-fn parts_of(text: &[u8], start: usize, matches: &[Range<usize>]) -> Vec<(String, bool)> {
+/// or not; each made terminal-safe by `show`, in their order.
+fn parts_of(
+    text: &[u8],
+    start: usize,
+    matches: &[Range<usize>],
+    mut show: impl FnMut(&[u8]) -> String,
+) -> Vec<(String, bool)> {
     let mut parts = Vec::new();
     let mut at = start;
     for range in matches {
@@ -1316,13 +1358,13 @@ fn parts_of(text: &[u8], start: usize, matches: &[Range<usize>]) -> Vec<(String,
             continue;
         }
         if at < from {
-            parts.push((cells::sanitize(&text[at..from]), false));
+            parts.push((show(&text[at..from]), false));
         }
-        parts.push((cells::sanitize(&text[from..to]), true));
+        parts.push((show(&text[from..to]), true));
         at = to;
     }
     if at < text.len() {
-        parts.push((cells::sanitize(&text[at..]), false));
+        parts.push((show(&text[at..]), false));
     }
     parts
 }
@@ -1816,10 +1858,8 @@ mod tests {
         let walk = window.query().lines().walk;
         assert!(walk.hidden && !walk.follow, "its own");
         assert!(draw(&mut window, 80).contains("║ [--hidden "));
-        let flags = FindFlags([
-            vec![false, false, true, false, false],
-            vec![true, false, false, false],
-        ]);
+        let mut flags = FindFlags::new(true);
+        flags.0[NAMES_MODE] = vec![false, false, true, false, false];
         assert_eq!(window.flags(), flags);
         hotkey(&mut window, '1');
         assert!(names(&window).walk.follow, "kept");
@@ -1828,9 +1868,14 @@ mod tests {
 
     #[test]
     fn each_item_of_the_options_box_is_the_argument_it_adds() {
-        let args = |find, flags| match flagged(find, flags, Decor::new(false)).query() {
-            FindQuery::Names(query) => query.args(),
-            FindQuery::Lines(query) => query.args(),
+        let args = |find, flags| {
+            let mut window = flagged(find, flags, Decor::new(false));
+            // With text, as ripgrep takes those of how it reads files only to search lines.
+            typed(&mut window, "x");
+            match window.query() {
+                FindQuery::Names(query) => query.args(),
+                FindQuery::Lines(query) => query.args(),
+            }
         };
         for (mode, find) in [(NAMES_MODE, FindMode::Names), (TEXT_MODE, FindMode::Text)] {
             let none = args(find, FindFlags::new(false));
@@ -1845,6 +1890,12 @@ mod tests {
         }
         let mut window = flagged(FindMode::Text, FindFlags::new(false), Decor::new(false));
         assert!(draw(&mut window, 80).contains("║ [none "));
+        for (mode, flags) in FLAGS.iter().enumerate() {
+            let mut letters = options(mode, &vec![false; flags.len()]).letters();
+            letters.sort_unstable();
+            letters.dedup();
+            assert_eq!(letters.len(), flags.len(), "a letter each: {letters:?}");
+        }
     }
 
     #[test]
@@ -2650,14 +2701,54 @@ mod tests {
     #[test]
     fn parts_drop_leading_blanks_and_split_at_the_matches() {
         assert_eq!(
-            parts(b"\t  let a = a\x07b;", &[1..2, 7..8, 11..12, 40..50]),
+            parts(
+                b"\t  let a = a\x07b;\tc",
+                &[1..2, 7..8, 11..12, 16..17, 40..50]
+            ),
             [
                 ("let ".to_owned(), false),
                 ("a".to_owned(), true),
                 (" = ".to_owned(), false),
                 ("a".to_owned(), true),
-                (cells::sanitize(b"\x07b;"), false),
-            ]
+                ("\u{fffd}b;  ".to_owned(), false),
+                ("c".to_owned(), true),
+            ],
+            "as the viewer shows it, a tab going to the stop of the whole line across the parts"
+        );
+        assert_eq!(
+            parts(b"\x1b]0;\xff\0x", &[6..7]),
+            [
+                ("\u{fffd}]0;\u{fffd}\u{fffd}".to_owned(), false),
+                ("x".to_owned(), true),
+            ],
+            "what a terminal would act on, and the bytes of a binary file"
+        );
+    }
+
+    #[test]
+    fn with_null_data_view_opens_the_file_at_its_start() {
+        let mut window = flagged(FindMode::Text, FindFlags::new(false), Decor::new(false));
+        typed(&mut window, "handle");
+        window.restart(1, CancellationToken::new(), Duration::ZERO);
+        window.found(1, hits());
+        let hotkey = |window: &mut FindWindow, c| {
+            window.handle(Typed::from(Resolved::Hotkey(c)), &mut Registers::default())
+        };
+        hotkey(&mut window, 'o');
+        hotkey(&mut window, 'd');
+        assert_eq!(press(&mut window, Action::Confirm), FindEvent::Search);
+        assert!(window.query().lines().reading.null_data);
+        assert_matches!(
+            press(&mut window, Action::View),
+            FindEvent::View { line: Some(4), .. },
+            "the rows are of a search without it"
+        );
+        window.restart(2, CancellationToken::new(), Duration::ZERO);
+        window.found(2, hits());
+        assert_matches!(
+            press(&mut window, Action::View),
+            FindEvent::View { line: None, .. },
+            "ripgrep numbered what lies between NULs"
         );
     }
 

@@ -6,7 +6,7 @@ use noc_config::{Config, HostConfig, Hosts, Paths, SftpHost};
 use noc_ops::{Event, Step};
 use noc_tools::fd;
 use noc_tools::fd::Fd;
-use noc_tools::ripgrep::{Hit, Query, Ripgrep};
+use noc_tools::ripgrep::{Hit, Query, Reading, Ripgrep};
 use noc_tools::walk::Walk;
 use noc_vfs::{RemotePath, SftpFs};
 use tokio::process::Command;
@@ -1205,6 +1205,7 @@ async fn rg(
             hidden: true,
             ..Walk::default()
         },
+        reading: Reading::default(),
         max_per_file: 1000,
     };
     let (done, mut reports) = mpsc::unbounded_channel();
@@ -1334,6 +1335,7 @@ async fn on_a_host_ripgrep_runs_there_through_its_task() {
         regex: true,
         case: noc_pattern::Case::Smart,
         walk: Walk::default(),
+        reading: Reading::default(),
         max_per_file: 10,
     };
     let (done, mut reports) = mpsc::unbounded_channel();

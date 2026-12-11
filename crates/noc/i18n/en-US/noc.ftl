@@ -330,9 +330,10 @@ find-exclude = E&xclude glob (--exclude):
 # Faint in the second field while it is empty, in both modes.
 find-globs-placeholder = Separated by spaces
 # The box of marks under the fields, whose list checks the arguments that change how fd or
-# ripgrep walks the tree, and what it shows when none is checked. The arguments are those of fd
-# and ripgrep, which stay as they are: only the & that marks the letter of each, which Alt and it
-# check in the open list, may move, to another letter that differs from the others'.
+# ripgrep walks the tree, or how ripgrep reads the files, and what it shows when none is checked.
+# The arguments are those of fd and ripgrep, which stay as they are: only the & that marks the
+# letter of each, which Alt and it check in the open list, may move, to another letter that
+# differs from the others' of its tab.
 find-options = &Options:
 find-options-none = none
 find-flag-hidden = --&hidden
@@ -340,6 +341,11 @@ find-flag-no-ignore = --no-&ignore
 find-flag-follow = --fo&llow
 find-flag-full-path = --full-&path
 find-flag-one-file-system = --&one-file-system
+find-flag-search-zip = --search-&zip
+find-flag-crlf = --&crlf
+find-flag-no-unicode = --no-&unicode
+find-flag-null-data = --null-&data
+find-flag-text = --&text
 # What each argument does, after it in the open list; cut at the end where the terminal is
 # narrow, so the first words should say the most.
 find-flag-hidden-detail = Hidden files and directories too
@@ -347,6 +353,11 @@ find-flag-no-ignore-detail = What ignore files hide
 find-flag-follow-detail = Into directories behind symlinks
 find-flag-full-path-detail = Pattern matches the whole path
 find-flag-one-file-system-detail = Not into other file systems
+find-flag-search-zip-detail = Inside compressed files too
+find-flag-crlf-detail = CRLF ends lines for ^ and $
+find-flag-no-unicode-detail = ASCII classes and case; . any byte
+find-flag-null-data-detail = Lines end at NUL; binary as text
+find-flag-text-detail = Binary files as text too
 # On the line over the buttons, at its left end: how many lines matched, in how many files.
 find-count = { $lines ->
         [one] { $lines } line

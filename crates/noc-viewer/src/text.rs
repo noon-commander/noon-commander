@@ -2,12 +2,9 @@
 
 use unicode_width::UnicodeWidthChar as _;
 
-/// Columns between tab stops.
-const TAB: usize = 8;
-
 /// The lines of `bytes`, as UTF-8: `\r\n` ends a line too, tabs go to the next stop, and
 /// invalid bytes and what a terminal would act on become U+FFFD, which the screen shows as
-/// [`Styles::hidden`](crate::Styles::hidden).
+/// [`Styles::hidden`](crate::Styles::hidden) ([`noc_text::file_text`]).
 pub(crate) fn lines_of(bytes: &[u8]) -> Vec<String> {
     let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
     let pieces = pieces(bytes, threads_for(bytes.len()));
@@ -82,37 +79,7 @@ fn lines_in(bytes: &[u8]) -> Vec<String> {
 /// One line of [`lines_of`], in one pass: a line feed is never part of a bad UTF-8 sequence, so
 /// the bytes split into lines before they are decoded.
 fn line_of(bytes: &[u8]) -> String {
-    let bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
-    let mut line = String::with_capacity(bytes.len());
-    let mut column = 0;
-    for chunk in bytes.utf8_chunks() {
-        for c in chunk.valid().chars() {
-            push(&mut line, &mut column, c);
-        }
-        if !chunk.invalid().is_empty() {
-            push(&mut line, &mut column, char::REPLACEMENT_CHARACTER);
-        }
-    }
-    line
-}
-
-fn push(line: &mut String, column: &mut usize, c: char) {
-    if c.is_ascii_graphic() || c == ' ' {
-        line.push(c);
-        *column += 1;
-    } else if c == '\t' {
-        let spaces = TAB - *column % TAB;
-        line.extend(std::iter::repeat_n(' ', spaces));
-        *column += spaces;
-    } else {
-        let c = if noc_text::is_unsafe(c) {
-            char::REPLACEMENT_CHARACTER
-        } else {
-            c
-        };
-        line.push(c);
-        *column += c.width().unwrap_or(0);
-    }
+    noc_text::file_text(bytes.strip_suffix(b"\r").unwrap_or(bytes), &mut 0)
 }
 
 /// Where the rows of `line` start, in bytes, wrapped in a first row of at most `first` cells and

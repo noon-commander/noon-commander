@@ -1,6 +1,6 @@
 # 0162. The search of a tree checks the arguments of its walk in a box of marks
 
-- Status: Accepted
+- Status: Accepted; amended by [ADR 0165](0165-the-search-of-text-checks-how-ripgrep-reads-the-files.md): the Text tab's Options check how ripgrep reads the files too, after those of the walk
 - Date: 2026-12-10
 - Amends: [ADR 0027](0027-search-of-a-whole-tree.md), [ADR 0029](0029-files-and-directories-with-fd.md), [ADR 0057](0057-combo-boxes.md), [ADR 0160](0160-by-name-the-search-of-a-tree-takes-fds-pattern-and-excludes.md)
 

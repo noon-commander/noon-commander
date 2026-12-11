@@ -1,5 +1,5 @@
-//! Text for the terminal: names made safe to show, widths in cells, and text fitted, wrapped,
-//! or split by cells; and whether the bytes of a file are text at all.
+//! Text for the terminal: names and the text of files made safe to show, widths in cells, and
+//! text fitted, wrapped, or split by cells; and whether the bytes of a file are text at all.
 //!
 //! Every crate that draws text shares these, so that what is safe to show, how wide a
 //! character is, and what counts as a binary file are decided in one place.
@@ -57,6 +57,44 @@ fn is_prepended(c: char) -> bool {
             | '\u{11d46}'
             | '\u{11f02}'
     )
+}
+
+/// Columns between tab stops.
+const TAB: usize = 8;
+
+/// The bytes of a file as the viewer shows them, starting at cell `column` of their line, which
+/// moves past them: as UTF-8, tabs going to the next stop, and invalid bytes and what a terminal
+/// would act on as U+FFFD, the bytes of a binary file too.
+pub fn file_text(bytes: &[u8], column: &mut usize) -> String {
+    let mut text = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            push(&mut text, column, c);
+        }
+        if !chunk.invalid().is_empty() {
+            push(&mut text, column, char::REPLACEMENT_CHARACTER);
+        }
+    }
+    text
+}
+
+fn push(text: &mut String, column: &mut usize, c: char) {
+    if c.is_ascii_graphic() || c == ' ' {
+        text.push(c);
+        *column += 1;
+    } else if c == '\t' {
+        let spaces = TAB - *column % TAB;
+        text.extend(std::iter::repeat_n(' ', spaces));
+        *column += spaces;
+    } else {
+        let c = if is_unsafe(c) {
+            char::REPLACEMENT_CHARACTER
+        } else {
+            c
+        };
+        text.push(c);
+        *column += c.width().unwrap_or(0);
+    }
 }
 
 /// The bytes at the start of a file that [`is_binary`] looks at: as many as git looks at.
@@ -349,6 +387,23 @@ mod tests {
         );
         assert_eq!(sanitize(b"latin1 \xe9t\xe9"), "latin1 \u{fffd}t\u{fffd}");
         assert_eq!(sanitize("Привет 文件".as_bytes()), "Привет 文件");
+    }
+
+    #[test]
+    fn file_text_is_safe_and_goes_on_at_its_column() {
+        let mut column = 0;
+        assert_eq!(
+            file_text(b"a\tb\x1b[2J\xff", &mut column),
+            "a       b\u{fffd}[2J\u{fffd}"
+        );
+        assert_eq!(column, 14);
+        let mut column = 3;
+        assert_eq!(
+            file_text("文\t\0".as_bytes(), &mut column),
+            "文   \u{fffd}",
+            "the tab goes to the stop after the cells before it"
+        );
+        assert_eq!(column, 9);
     }
 
     #[test]

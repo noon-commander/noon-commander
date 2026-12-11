@@ -127,7 +127,7 @@ impl Searched<'_> {
         batches: &mut Batches,
     ) -> Result<bool, String> {
         let files = self.query.lists_files();
-        let mut hits = Hits::new(stdout, files);
+        let mut hits = Hits::for_query(stdout, self.query);
         let mut results = 0;
         loop {
             // Reading is cancel-safe: what a timeout cut off is read on the next turn.

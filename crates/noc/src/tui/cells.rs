@@ -7,7 +7,9 @@ use std::time::SystemTime;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use noc_locale::Formats;
-pub(crate) use noc_text::{Align, Cut, Fitted, Marks, chop, fit_cut, sanitize, split, width, wrap};
+pub(crate) use noc_text::{
+    Align, Cut, Fitted, Marks, chop, file_text, fit_cut, sanitize, split, width, wrap,
+};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 

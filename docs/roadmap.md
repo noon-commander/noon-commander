@@ -91,6 +91,7 @@
 - [x] `/` in the search of a tree filters what it found without searching again, a line with its file, as the help's search, which Tab and a click reach while it shows ([ADR 0152](adr/0152-the-search-of-a-tree-filters-what-it-found.md), [ADR 0153](adr/0153-the-filter-of-a-picker-in-a-dialog-is-a-stop-of-the-focus.md))
 - [x] Refresh in the search of a tree (Alt+r, `R` off the fields) searches again, with the same buttons in both tabs ([ADR 0158](adr/0158-the-search-of-a-tree-has-the-same-buttons-in-both-tabs-and-refresh.md))
 - [x] Options of the search of a tree, a box of marks for `--hidden`, `--no-ignore`, `--follow`, `--one-file-system`, and `--full-path`, each tab its own ([ADR 0162](adr/0162-the-search-of-a-tree-checks-the-arguments-of-its-walk-in-a-box-of-marks.md))
+- [x] Options of how ripgrep reads the files in the search of text, `--search-zip`, `--crlf`, `--no-unicode`, `--null-data`, and `--text`, the lines of binary files shown as the viewer shows them ([ADR 0165](adr/0165-the-search-of-text-checks-how-ripgrep-reads-the-files.md))
 - [ ] Panelize what the search of a tree found, as mc and Far do, to act on it in a panel
 - [x] Workspaces: the tabs of both panels saved under a name (t W), restored from their window (t w), by name, which also saves, saves in place of one, renames, and deletes them; `workspaces.toml` ([ADR 0017](adr/0017-workspaces.md), [ADR 0070](adr/0070-workspaces-by-name-and-saved-in-place.md))
 - [ ] Favorites in the location menu: directories the user chooses, local or remote, as bookmarks in its Favorites group

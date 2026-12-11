@@ -401,7 +401,7 @@ mod tests {
         value
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_cancelled_job_has_a_while_to_end_and_no_more() {
         let cancel = CancellationToken::new();
         // Not cancelled, it runs to its end, however long after the while that takes.
@@ -458,7 +458,7 @@ mod tests {
     }
 
     #[cfg(debug_assertions)]
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_paced_job_waits_at_each_step_unless_cancelled() {
         let (events, _incoming) = mpsc::unbounded_channel::<Event<String>>();
         let cancel = CancellationToken::new();

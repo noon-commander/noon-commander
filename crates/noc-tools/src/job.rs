@@ -4,6 +4,7 @@
 //! is passed on to it, as a shell passes SIGHUP on to its jobs.
 
 use std::io;
+use std::os::fd::{AsFd as _, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 
@@ -20,9 +21,9 @@ use crate::ToolError;
 
 /// Starts `command`, which runs `program`, with this process's terminal, which the caller has
 /// handed over. Where this process's group has the terminal, it runs as a job: in a process
-/// group of its own, which gets the terminal. Without the terminal, it runs in this process's
-/// group. Either way it is killed when the [`Running`] is dropped before it ends, unless it was
-/// let go.
+/// group of its own, which takes the terminal before `program` runs. Without the terminal, it
+/// runs in this process's group. Either way it is killed when the [`Running`] is dropped before
+/// it ends, unless it was let go.
 pub(crate) fn start(mut command: Command, program: &Path) -> Result<Running, ToolError> {
     let spawn_error = |source| ToolError::Spawn {
         program: program.to_path_buf(),
@@ -34,24 +35,25 @@ pub(crate) fn start(mut command: Command, program: &Path) -> Result<Running, Too
         .flatten();
     if child_signals.is_some() {
         command.process_group(0);
+        take_terminal(&mut command);
     }
-    let child = noc_process::spawn(&mut command).map_err(spawn_error)?;
+    let child = noc_process::spawn(&mut command).map_err(|source| {
+        // Its child may have taken the terminal before its `exec` failed.
+        if child_signals.is_some() {
+            let _ = set_foreground(getpgrp());
+        }
+        spawn_error(source)
+    })?;
     let pid = child
         .id()
         .and_then(|id| i32::try_from(id).ok())
         .and_then(Pid::from_raw);
     let job = match (pid, child_signals) {
-        (Some(pid), Some(signals)) => {
-            let job = Job {
-                pid,
-                signals,
-                ended: false,
-            };
-            // It may have found itself in the background before this, as an interactive shell
-            // checks first thing, and stopped itself: it goes on now.
-            let _ = job.to_foreground();
-            Some(job)
-        }
+        (Some(pid), Some(signals)) => Some(Job {
+            pid,
+            signals,
+            ended: false,
+        }),
         _ => None,
     };
     Ok(Running {
@@ -290,20 +292,43 @@ pub(crate) fn in_foreground() -> bool {
     rustix::termios::tcgetpgrp(io::stdin()).is_ok_and(|pgrp| pgrp == getpgrp())
 }
 
-/// Puts `group` in the foreground of the terminal of stdin. This process may be in the
-/// background then, after a job that ended or was stopped with the terminal, and taking it from
-/// there would stop this process with SIGTTOU, as shells know; so the signal is blocked in this
-/// thread meanwhile.
+/// Has the child, in its process group of its own, take the terminal of stdin before its
+/// program runs, as a shell has a job do (ADR 0169). Given the terminal once started, a program
+/// of its group could stop for it before that, and nothing would continue it; SIGCONT to the
+/// group would also continue one that had stopped on its own, a stop `wait` then never hears of.
+#[expect(
+    unsafe_code,
+    reason = "tcsetpgrp in `pre_exec`, an exception to the ban on unsafe (ADR 0169)"
+)]
+fn take_terminal(command: &mut Command) {
+    // SAFETY: the hook runs in the forked child before `exec`, after `process_group` made its
+    // group, and calls only async-signal-safe functions: sigemptyset, sigaddset, pthread_sigmask,
+    // getpgrp, and tcsetpgrp on fd 0, which the child inherits open. Nothing allocates; errors
+    // are raw codes.
+    unsafe {
+        command.pre_exec(|| give_terminal(BorrowedFd::borrow_raw(0), getpgrp()));
+    }
+}
+
+/// Puts `group` in the foreground of the terminal of stdin, unless it is there already.
 fn set_foreground(group: Pid) -> io::Result<()> {
     let tty = io::stdin();
     if rustix::termios::tcgetpgrp(&tty).is_ok_and(|pgrp| pgrp == group) {
         return Ok(());
     }
+    give_terminal(tty.as_fd(), group)
+}
+
+/// Puts `group` in the foreground of the terminal `tty`. The caller may be in the background
+/// then, as this process after a job that ended or was stopped with the terminal, or a job's
+/// child in its new group, and taking the terminal from there would stop it with SIGTTOU, as
+/// shells know; so the signal is blocked in this thread meanwhile.
+fn give_terminal(tty: BorrowedFd<'_>, group: Pid) -> io::Result<()> {
     let mut ttou = SigSet::empty();
     ttou.add(Signal::SIGTTOU);
     let mut mask = SigSet::empty();
     pthread_sigmask(SigmaskHow::SIG_BLOCK, Some(&ttou), Some(&mut mask))?;
-    let set = rustix::termios::tcsetpgrp(&tty, group);
+    let set = rustix::termios::tcsetpgrp(tty, group);
     pthread_sigmask(SigmaskHow::SIG_SETMASK, Some(&mask), None)?;
     Ok(set?)
 }
@@ -372,17 +397,7 @@ mod tests {
         let out = dir.path().join("out");
         let sh = shell(&["/bin/sh", "-c"]);
 
-        // zsh with job control runs `ls` in its own place, and nothing gives the terminal
-        // back when it ends.
-        if Path::new("/bin/zsh").exists() {
-            let zsh = shell(&["/bin/zsh", "-f", "-i", "-c"]);
-            let mut running = zsh.start(dir.path(), "/bin/ls > /dev/null").unwrap();
-            assert!(ended(&mut running).await.success());
-            assert!(in_foreground(), "the terminal is back");
-            println!("AFTER ZSH: OURS");
-        } else {
-            println!("AFTER ZSH: OURS (no zsh)");
-        }
+        given_back(dir.path()).await;
 
         // The command has the terminal while it runs.
         let ours = getpgrp().as_raw_nonzero().get();
@@ -405,6 +420,19 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "went on\n");
         assert!(in_foreground());
         println!("STOPPED: GOES ON");
+
+        // Stopped for the terminal, as a shell that finds itself in the background stops itself:
+        // it goes on in front.
+        std::fs::remove_file(&out).unwrap();
+        let ttin = "kill -TTIN $$; echo went on > out";
+        assert!(
+            ended(&mut sh.start(dir.path(), ttin).unwrap())
+                .await
+                .success()
+        );
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "went on\n");
+        assert!(in_foreground());
+        println!("STOPPED FOR THE TERMINAL: GOES ON");
 
         std::fs::remove_file(&out).unwrap();
         let mut running = sh.start(dir.path(), stops).unwrap();
@@ -464,6 +492,27 @@ mod tests {
         println!("DROPPED: ALL OF ITS GROUP GOES");
 
         told(dir.path(), &sh).await;
+    }
+
+    /// The parts of [`in_a_terminal_of_its_own`] about a terminal that nothing else gives back.
+    async fn given_back(dir: &Path) {
+        // zsh with job control runs `ls` in its own place, and nothing gives the terminal
+        // back when it ends.
+        if Path::new("/bin/zsh").exists() {
+            let zsh = shell(&["/bin/zsh", "-f", "-i", "-c"]);
+            let mut running = zsh.start(dir, "/bin/ls > /dev/null").unwrap();
+            assert!(ended(&mut running).await.success());
+            assert!(in_foreground(), "the terminal is back");
+            println!("AFTER ZSH: OURS");
+        } else {
+            println!("AFTER ZSH: OURS (no zsh)");
+        }
+
+        // Its child took the terminal before it found no program to run.
+        let missing = shell(&["/nonexistent/shell", "-c"]);
+        assert!(missing.start(dir, "true").unwrap_err().is_not_found());
+        assert!(in_foreground(), "the terminal is back after a failed start");
+        println!("NOT FOUND: OURS");
     }
 
     /// The parts of [`in_a_terminal_of_its_own`] about what ends Noon Commander while it runs.
@@ -551,8 +600,10 @@ mod tests {
         let text = String::from_utf8_lossy(&out.stdout);
         for line in [
             "AFTER ZSH: OURS",
+            "NOT FOUND: OURS",
             "WHILE IT RUNS: ITS OWN",
             "STOPPED: GOES ON",
+            "STOPPED FOR THE TERMINAL: GOES ON",
             "STOPPED: ENDS",
             "DEAF TO SIGHUP: KILLED",
             "EDITOR: A JOB",

@@ -35,7 +35,7 @@ Two-panel, Midnight Commander-style terminal file manager for macOS and Linux. A
 - Errors: `thiserror` enums in libraries, `color-eyre` in the binary.
 - Logging: `tracing` only. Library crates never print; the terminal belongs to the TUI.
 - Secrets: `secrecy::SecretString` only. Never log, persist, or pass them via argv.
-- `unsafe` is denied. Sole exception: `setsid` in the `pre_exec` hook of `noc-ssh`. Add no other.
+- `unsafe` is denied. Two exceptions, both `pre_exec` hooks: `setsid` in `noc-ssh`, and `tcsetpgrp` of a job in `noc-tools` (ADR 0169). Add no other.
 - No blocking I/O in async code; use `spawn_blocking`.
 - Cancellation: remote operations are cancel-safe; dropping the future abandons them cleanly. Long work (connect, transfer, recursive walk) also takes a `CancellationToken`.
 - No `core` or `utils` crate. Shared code stays where it is used until a second crate needs it, then moves to a crate named for its topic.

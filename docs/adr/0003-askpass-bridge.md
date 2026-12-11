@@ -1,6 +1,6 @@
 # 0003. Authentication prompts through an askpass bridge
 
-- Status: Accepted
+- Status: Accepted; amended by [ADR 0169](0169-a-job-takes-the-terminal-before-its-program-runs.md): a second `unsafe` hook of `pre_exec`, in `noc-tools`, gives a job the terminal
 - Date: 2026-10-01
 
 ## Context

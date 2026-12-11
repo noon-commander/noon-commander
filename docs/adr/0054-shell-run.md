@@ -1,6 +1,6 @@
 # 0054. What runs a command of the command line
 
-- Status: Accepted
+- Status: Accepted; amended by [ADR 0169](0169-a-job-takes-the-terminal-before-its-program-runs.md): the child of a job takes the terminal itself before its program runs, and nothing sends it SIGCONT at the start
 - Date: 2026-10-29
 - Amends: [ADR 0012](0012-external-tools-and-zoxide.md), [ADR 0019](0019-shell-command-line.md), [ADR 0028](0028-programs-on-hosts-without-a-terminal.md)
 

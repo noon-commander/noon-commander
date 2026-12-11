@@ -341,7 +341,7 @@ fn base_command(settings: &SshSettings) -> Command {
 /// from nor draw on the TUI's terminal; prompts go through the askpass bridge (ADR 0003).
 #[expect(
     unsafe_code,
-    reason = "setsid in `pre_exec`, the sole exception to the ban on unsafe"
+    reason = "setsid in `pre_exec`, an exception to the ban on unsafe (ADR 0003)"
 )]
 fn detach_from_terminal(command: &mut Command) {
     // SAFETY: the hook runs in the forked child before `exec` and only calls setsid(2), which

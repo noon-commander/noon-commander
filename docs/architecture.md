@@ -668,7 +668,7 @@ draft ──► build (aarch64, x86_64; macOS, Linux) ─┴──► publish �
                                                                └──► aur (one per package)
 ```
 
-- `draft` checks the tag against `Cargo.toml` and its signature, takes the notes from `CHANGELOG.md` with `packaging/release-notes.sh`, which joins its wrapped lines, and creates a draft release.
+- `draft` checks the tag against `Cargo.toml` and its signature, takes the notes from `CHANGELOG.md` with `packaging/release-notes.sh`, and creates a draft release.
 - `build` compiles `noc` for each target without a cache, packs `noon-commander-X.Y.Z-<target>.tar.gz`, attests its build provenance, and uploads it. The Linux targets are `*-unknown-linux-musl`, built on a runner of their architecture and linked statically, which a step checks ([ADR 0089](adr/0089-static-linux-binaries-with-musl.md)).
 - `publish` verifies the tarballs' attestations and publishes the draft once CI and every build passed. It hands on their checksums, and that of GitHub's archive of the tag.
 - `homebrew` renders `packaging/homebrew/noon-commander.rb.in` and commits it to `noon-commander/homebrew-tap` through the API as a GitHub App, so GitHub signs the commit.

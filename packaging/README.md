@@ -16,7 +16,7 @@ Templates of the packages that [`release.yml`](../.github/workflows/release.yml)
 ## Making a release
 
 1. Set `version` in the root `Cargo.toml` and run `just build`, which brings `Cargo.lock` to it: the release builds with `--locked`.
-2. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` and start a new, empty `## [Unreleased]` above it. `just release-notes X.Y.Z` prints the notes the release will get: the section with its wrapped lines joined, since GitHub breaks lines where they do.
+2. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` and start a new, empty `## [Unreleased]` above it. `just release-notes X.Y.Z` prints the notes the release will get: the section as it is, each entry on one line, since GitHub breaks lines where they do.
 3. Commit, tag, and push, after a question:
 
    ```sh

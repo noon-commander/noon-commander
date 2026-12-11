@@ -1,7 +1,8 @@
 # Noon Commander interface text, en-US.
 #
 # Each section below belongs to one module. Message IDs are kebab-case and start with the
-# section's prefix; arguments are written { $name }.
+# section's prefix; arguments are written { $name }. A text faint in an empty field has an ID
+# that ends in -placeholder and starts in lowercase.
 
 ## F-key bar (src/tui). Prefix: fkey-. Keep labels short, as mc does: a slot has about
 ## seven cells in an 80-column terminal.
@@ -328,7 +329,7 @@ find-glob = G&lob ({ $flag }):
 # the buttons and of the other fields.
 find-exclude = E&xclude glob (--exclude):
 # Faint in the second field while it is empty, in both modes.
-find-globs-placeholder = Separated by spaces
+find-globs-placeholder = separated by spaces
 # The box of marks under the fields, whose list checks the arguments that change how fd or
 # ripgrep walks the tree, or how ripgrep reads the files, and what it shows when none is checked.
 # The arguments are those of fd and ripgrep, which stay as they are: only the & that marks the
@@ -1249,11 +1250,11 @@ host-edit-title = Host { $host }
 # Field labels.
 host-start-dir = &Remote directory:
 # Faint in the empty field: the directory opened on connect without one.
-host-start-dir-placeholder = The home directory
+host-start-dir-placeholder = the home directory
 # Where the other panel goes when the host opens; empty, it stays where it is.
 host-other-dir = Other panel &directory:
 # Faint in the empty field.
-host-other-dir-placeholder = Optional: a local path, / or ~/…
+host-other-dir-placeholder = optional: a local path, / or ~/…
 host-remember-dir = Re&member the last directory in this session
 # Words, as Command line → Shell in the Configuration dialog; empty, that one counts, and the
 # field shows it faint.
@@ -1600,9 +1601,9 @@ checksum-algorithm = &Algorithm:
 checksum-expected = &Expected checksum:
 # Faint in that field while it is empty. A line of a checksum file is one that sha256sum and its
 # kin print: the checksum, then the file's name.
-checksum-expected-placeholder = Optional: a hex checksum or a line of a checksum file
+checksum-expected-placeholder = optional: a hex checksum or a line of a checksum file
 # Faint in that field where it is disabled: for a directory, or more than one entry.
-checksum-expected-single = Only for a single file
+checksum-expected-single-placeholder = only for a single file
 # A check box: also hash the file under the cursor of the other panel, and compare the two.
 checksum-compare = &Compare with { $path }
 # The names of the algorithms, the choices of the combo box with their letters, which Alt and

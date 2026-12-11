@@ -71,7 +71,7 @@ impl App {
         let placeholder = if single_file {
             fl!("checksum-expected-placeholder")
         } else {
-            fl!("checksum-expected-single")
+            fl!("checksum-expected-single-placeholder")
         };
         let mut dialog = Dialog::fields(&title, &[], &[], buttons)
             .with_message(&message)

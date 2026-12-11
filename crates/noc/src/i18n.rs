@@ -104,6 +104,24 @@ mod tests {
     }
 
     #[test]
+    fn placeholders_start_in_lowercase() {
+        let file = Localizations::get("en-US/noc.ftl").unwrap();
+        let text = std::str::from_utf8(&file.data).unwrap();
+        let ids: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.starts_with(['#', ' ', '.']))
+            .filter_map(|line| line.split_once('='))
+            .map(|(id, _)| id.trim())
+            .filter(|id| id.ends_with("-placeholder"))
+            .collect();
+        assert!(ids.contains(&"find-globs-placeholder"), "{ids:?}");
+        for id in ids {
+            let text = LOADER.get(id);
+            assert!(!text.starts_with(char::is_uppercase), "{id} = {text}");
+        }
+    }
+
+    #[test]
     fn validates_languages() {
         assert!(is_valid_language("auto"));
         assert!(is_valid_language("en-US"));

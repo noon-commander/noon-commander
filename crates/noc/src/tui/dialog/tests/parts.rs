@@ -8,7 +8,7 @@ fn hashing(disabled: bool) -> Dialog {
         .with_combo_box("&Count:", &choices, 0)
         .with_separator()
         .with_field("&Expected:", "")
-        .with_placeholder(0, "Optional: hex")
+        .with_placeholder(0, "optional: hex")
         .with_check("&Verbose", false);
     if disabled {
         dialog.with_disabled(0)
@@ -95,14 +95,14 @@ fn draws_the_parts_in_order_with_a_separator_and_a_disabled_field_faint() {
         "still in the colors of fields"
     );
     assert_eq!(
-        row_of(&terminal, "Optional: hex"),
+        row_of(&terminal, "optional: hex"),
         label + 1,
         "its placeholder, faint with it"
     );
-    assert_eq!(buffer[(x, label + 1)].symbol(), "O");
+    assert_eq!(buffer[(x, label + 1)].symbol(), "o");
 
     let enabled = draw_themed(&hashing(false), 40, 12, &theme);
-    assert_eq!(row_of(&enabled, "Optional: hex"), label + 1);
+    assert_eq!(row_of(&enabled, "optional: hex"), label + 1);
     let buffer = enabled.backend().buffer();
     assert!(
         !dim(buffer[(x, label)].style()),

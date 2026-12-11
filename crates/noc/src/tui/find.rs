@@ -1763,7 +1763,7 @@ mod tests {
             "{screen}"
         );
         assert!(!screen.contains("Glob"), "{screen}");
-        assert!(screen.contains("║ Separated by spaces "), "{screen}");
+        assert!(screen.contains("║ separated by spaces "), "{screen}");
         assert_eq!(window.dialog.text_of(FILES), "", "globs of its own");
         assert_eq!(window.mode(), Mode::Insert, "typing still");
         typed(&mut window, "target  !x");
@@ -1786,7 +1786,7 @@ mod tests {
         assert_eq!(query.globs, ["*.rs"]);
         let screen = draw(&mut window, 80);
         assert!(screen.contains("║ Glob (--iglob): "), "{screen}");
-        assert!(!screen.contains("Separated by spaces"), "{screen}");
+        assert!(!screen.contains("separated by spaces"), "{screen}");
         assert_eq!(window.pattern_input().way(), Way::Glob, "fd's is kept");
         hotkey(&mut window, '1');
         assert_eq!(window.dialog.text_of(FILES), "target  !x", "and its globs");

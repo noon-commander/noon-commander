@@ -56,7 +56,7 @@ fn f_hash_shows_the_checksum_of_a_file_and_copies_it() {
     assert!(text.contains("Algorithm: [SHA-256"), "{text}");
     assert!(!text.contains("BLAKE3"), "the list is closed: {text}");
     assert!(text.contains("Expected checksum"), "{text}");
-    let placeholder = "Optional: a hex checksum or a line of a checksum file";
+    let placeholder = "optional: a hex checksum or a line of a checksum file";
     assert!(text.contains(placeholder), "{text}");
     assert!(!text.contains("Compare with"), "the same file: {text}");
     // Alt and its letter open the list, which shows every algorithm, and Esc closes it.
@@ -392,8 +392,8 @@ fn checksums_of_many_files_are_saved_as_sha256sum_writes_them() {
         text.contains("Expected checksum:"),
         "shown, disabled: {text}"
     );
-    assert!(text.contains("Only for a single file"), "why: {text}");
-    assert!(!text.contains("Optional:"), "{text}");
+    assert!(text.contains("only for a single file"), "why: {text}");
+    assert!(!text.contains("optional:"), "{text}");
     assert_eq!(
         app.place(),
         (Mode::Normal, Context::Dialog),

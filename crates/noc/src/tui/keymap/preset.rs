@@ -666,7 +666,8 @@ pub(super) const PRESET: Preset = &[
     ),
     // The viewer of F3. Space, f, and b turn the page, and u and d half of it, as in less. e and
     // F4 edit the file, g x opens it, and R reads it again, as in the panels; ] f and [ f go to
-    // the next file and the one before, as vim-unimpaired's; F follows the end, as less's.
+    // the next file and the one before, as vim-unimpaired's; F follows the end, as less's. Ctrl+w
+    // v shows what f d compared side by side, as vim's splits a window in two columns.
     (
         Mode::Normal,
         Context::Viewer,
@@ -701,6 +702,7 @@ pub(super) const PRESET: Preset = &[
                     (Action::ScrollStart, &["z s"]),
                     (Action::ScrollEnd, &["z e"]),
                     (Action::ToggleWrap, &["f2"]),
+                    (Action::ToggleSplit, &["ctrl-w v"]),
                 ],
             ),
             (

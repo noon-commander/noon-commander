@@ -713,6 +713,8 @@ config-edit-large-hint = F4 and e ask first before they edit a larger file, as t
 config-edit-large-invalid = "{ $text }" is not a number of MiB: it takes a whole number, 0 or more.
 config-diff-program = Di&ff program
 config-diff-program-hint = The program of f d, which shows what differs between the files, or the directories, under the cursors: a name in PATH, or a path; one named delta shows what diff prints, any other runs as diff. Empty: delta in PATH, or else diff.
+config-diff-split = Diff &side by side
+config-diff-split-hint = delta shows the two side by side, in two columns, rather than one below the other; Ctrl+w v switches in the viewer. diff shows them one below the other. Takes effect at the next f d.
 config-log = Log
 config-log-level = &Level
 config-log-level-hint = The least severe events the log of this run gets, in a file of its own under ~/.local/state/noc/logs. Debug and Trace say much more, to find out what went wrong, and every program run with its arguments, commands of the command line among them.
@@ -977,6 +979,7 @@ help-viewer-scroll-half-right = Half the screen right, when lines are cut
 help-viewer-scroll-start = The start of the lines, when they are cut
 help-viewer-scroll-end = The end of the longest line on screen, when lines are cut
 help-viewer-wrap = Wrap long lines, or cut them
+help-viewer-split = What f d compared, side by side with delta, or one below the other
 help-viewer-edit = Edit the file in the editor at the line on top, then view it again
 help-viewer-system-open = Open the file with the programs of the desktop; local files only
 help-viewer-reload = Read the file again, up to the line on top
@@ -1730,6 +1733,8 @@ diff-same = No differences.
 # On the line of the mode, over what the program printed, where it went wrong after it printed
 # something, such as a file in a directory that it could not read.
 diff-trouble = Not all compared: { $reason }
+# On the line of the mode, after Ctrl+w v in the viewer of what diff, not delta, printed.
+diff-split-delta = Only delta shows the two side by side.
 # Over the path and why, each on a line of its own.
 diff-error = Cannot compare
 diff-not-installed = { $program } is not installed: f d runs diff, and shows what it prints with delta (https://github.com/dandavison/delta) where PATH has it. Set the program in Tools → Configuration.

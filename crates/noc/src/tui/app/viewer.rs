@@ -425,6 +425,7 @@ impl App {
                 return self.view_neighbour(action == Action::NextFile);
             }
             Action::Follow => return self.follow_viewed(),
+            Action::ToggleSplit => return self.switch_split(),
             action => {
                 if let Some(viewing) = &mut self.viewing
                     && let Some(command) = viewer_command(action)

@@ -157,6 +157,9 @@ pub struct DiffConfig {
     /// The program: a name looked up in `PATH`, or a path; delta where its name is `delta`,
     /// else a `diff`. Empty: `delta`, or else `diff`, as `PATH` has them. Default: empty.
     pub program: PathBuf,
+    /// delta shows the two side by side, in two columns, rather than one below the other;
+    /// Ctrl+w v switches in the viewer. `diff` shows them one below the other. Default: `false`.
+    pub split: bool,
 }
 
 /// The `[search]` section: the search of a whole tree with ripgrep, or of the names in it with
@@ -771,6 +774,7 @@ mod tests {
 
         [diff]
         program = "/usr/bin/diff"
+        split = true
 
         [log]
         level = "debug"
@@ -853,6 +857,7 @@ mod tests {
             },
             diff: DiffConfig {
                 program: PathBuf::from("/usr/bin/diff"),
+                split: true,
             },
             log: LogConfig {
                 level: LogLevel::Debug,
@@ -911,6 +916,7 @@ mod tests {
         assert_eq!(config.edit.editor, [] as [String; 0]);
         assert_eq!(config.edit.large_mib, 64);
         assert_eq!(config.diff.program, Path::new(""));
+        assert!(!config.diff.split);
         assert_eq!(config.log.level, LogLevel::Info);
         assert_eq!(config.log.filter, "");
         assert_eq!(config.log.keep_days, 7);
@@ -1117,6 +1123,7 @@ mod tests {
                 },
                 diff: DiffConfig {
                     program: PathBuf::from("/home/u/.cargo/bin/delta"),
+                    ..full().diff
                 },
                 ..full()
             }
@@ -1205,6 +1212,7 @@ mod tests {
         assert!(table["edit"].get("editor").is_some());
         assert!(table["edit"].get("large_mib").is_some());
         assert!(table["diff"].get("program").is_some());
+        assert!(table["diff"].get("split").is_some());
         assert!(table["log"].get("level").is_some());
         assert!(table["log"].get("filter").is_some());
         assert!(table["log"].get("keep_days").is_some());

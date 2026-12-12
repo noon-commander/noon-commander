@@ -1653,6 +1653,7 @@ async fn f_d_runs_its_program_and_removes_the_copies_it_compared_once_it_ends_or
             id: 7,
             left: copies.join("a"),
             right: root.join("b"),
+            split: false,
             copies: vec![copies.clone()],
             cancel,
         })
@@ -1679,6 +1680,36 @@ async fn f_d_runs_its_program_and_removes_the_copies_it_compared_once_it_ends_or
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn delta_shows_what_diff_printed_again_side_by_side() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let (context, _runtime) = context_under(&root);
+    let delta = root.join("delta");
+    write_program(&delta, "#!/bin/sh\nprintf '%s|' \"$*\"; cat\n");
+    let mut config = Config::default();
+    config.diff.program = delta;
+    context.set_config(config);
+    let (done, mut reports) = mpsc::unbounded_channel();
+    let mut tasks = Tasks::start(context, done).await;
+    tasks.run(vec![Effect::ShowDiff {
+        id: 8,
+        unified: b"-a\n+b\n".to_vec(),
+        split: true,
+        cancel: CancellationToken::new(),
+    }]);
+    let (id, result) = next(&mut reports, |done| match done {
+        Done::Diffed { id, result } => Some((id, result)),
+        _ => None,
+    })
+    .await;
+    let shown = result.unwrap();
+    let text = String::from_utf8(shown.output).unwrap();
+    assert_eq!(id, 8);
+    assert!(text.ends_with(" --side-by-side|-a\n+b\n"), "{text}");
+    assert_eq!(shown.unified.as_deref(), Some(&b"-a\n+b\n"[..]));
 }
 
 #[tokio::test]

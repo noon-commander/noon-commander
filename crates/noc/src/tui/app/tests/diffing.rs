@@ -30,6 +30,7 @@ fn printed(output: &[u8]) -> Compared {
     Compared {
         output: output.to_vec(),
         trouble: None,
+        unified: None,
     }
 }
 
@@ -59,6 +60,76 @@ fn f_d_shows_what_differs_between_the_entries_under_both_cursors_in_their_colors
         request.cancel.is_cancelled(),
         "closed, it stops nothing more"
     );
+}
+
+/// The only effect, which must show what `diff` printed with delta again.
+fn shown_again(effects: Vec<Effect>) -> (u64, Vec<u8>, bool, CancellationToken) {
+    match one(effects) {
+        Effect::ShowDiff {
+            id,
+            unified,
+            split,
+            cancel,
+        } => (id, unified, split, cancel),
+        other => panic!("expected delta again, got {other:?}"),
+    }
+}
+
+#[test]
+fn ctrl_w_v_shows_what_delta_showed_side_by_side_and_back_again() {
+    let mut app = on_two_files();
+    app.config.diff.split = true;
+    let request = diff_request(keys(&mut app, &["f", "d"]));
+    assert!(request.split, "as [diff] split says");
+    assert!(keys(&mut app, &["ctrl-w", "v"]).is_empty(), "it waits");
+    let by_delta = Compared {
+        output: b"beside\n".to_vec(),
+        trouble: None,
+        unified: Some(b"-a\n+b\n".to_vec()),
+    };
+    app.diffed(request.id, Ok(by_delta));
+    let (id, unified, split, cancel) = shown_again(keys(&mut app, &["ctrl-w", "v"]));
+    assert_eq!((unified.as_slice(), split), (&b"-a\n+b\n"[..], false));
+    let viewer = &app.viewing.as_ref().unwrap().viewer;
+    assert!(viewer.loading() && viewer.wraps(), "wrapped, as it was");
+    assert!(
+        keys(&mut app, &["ctrl-w", "v"]).is_empty(),
+        "it waits again"
+    );
+    assert!(app.diffed(request.id, Ok(printed(b"late\n"))).is_empty());
+    let below = Compared {
+        output: b"below\n".to_vec(),
+        trouble: None,
+        unified: Some(unified),
+    };
+    assert!(app.diffed(id, Ok(below)).is_empty());
+    let text = screen_of(&mut app, 12);
+    assert!(text.contains("below") && !text.contains("late"), "{text}");
+    keys(&mut app, &["f2"]);
+    let (_, unified, split, waiting) = shown_again(keys(&mut app, &["ctrl-w", "v"]));
+    assert_eq!((unified.as_slice(), split), (&b"-a\n+b\n"[..], true));
+    assert!(
+        !app.viewing.as_ref().unwrap().viewer.wraps(),
+        "cut, as F2 left it"
+    );
+    app.handle(action(Action::Cancel));
+    assert!(waiting.is_cancelled() && !cancel.is_cancelled());
+    assert_eq!(app.context(), Context::Panel);
+}
+
+#[test]
+fn ctrl_w_v_says_that_only_delta_shows_them_side_by_side() {
+    let mut app = on_two_files();
+    let request = diff_request(keys(&mut app, &["f", "d"]));
+    assert!(!request.split);
+    app.diffed(request.id, Ok(printed(b"-a\n")));
+    assert!(keys(&mut app, &["ctrl-w", "v"]).is_empty());
+    let text = screen_of(&mut app, 12);
+    assert!(
+        text.contains("Only delta shows the two side by side."),
+        "{text}"
+    );
+    assert!(text.contains("-a"), "{text}");
 }
 
 #[test]
@@ -99,6 +170,7 @@ fn the_same_close_the_viewer_and_a_failure_says_why() {
     let partly = Ok(Compared {
         output: b"-a\n".to_vec(),
         trouble: Some("diff: /srv/b/x: Permission denied\x1b[2J".to_owned()),
+        unified: None,
     });
     app.diffed(request.id, partly);
     assert_eq!(app.context(), Context::Viewer);

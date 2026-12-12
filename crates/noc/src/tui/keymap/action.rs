@@ -334,6 +334,8 @@ pub(crate) enum Action {
     View,
     /// Wraps long lines in the viewer, or cuts them.
     ToggleWrap,
+    /// Shows what `f d` compared side by side in the viewer, or one below the other.
+    ToggleSplit,
     /// Views the next file in the viewer: of the panel it was viewed from, of the files the
     /// search of a tree found, or of the directory of the file; with a count, that many on.
     NextFile,
@@ -752,6 +754,7 @@ impl Action {
         Self::InvertMarks,
         Self::View,
         Self::ToggleWrap,
+        Self::ToggleSplit,
         Self::NextFile,
         Self::PrevFile,
         Self::Follow,

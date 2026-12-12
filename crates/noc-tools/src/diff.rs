@@ -1,14 +1,16 @@
 //! The program of `f d`, which shows what differs between two files or two directories:
 //! `diff -r -u` in color, or what it prints shown by
-//! [delta](https://github.com/dandavison/delta). It runs in the background, and the viewer shows
-//! what it printed.
+//! [delta](https://github.com/dandavison/delta), one below the other or side by side. It runs in
+//! the background, and the viewer shows what it printed.
 
 use std::ffi::{OsStr, OsString};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::time::Duration;
 
 use noc_process::Child;
+use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 
 use crate::{ToolError, process};
@@ -37,6 +39,9 @@ pub struct Compared {
     /// The last line of its stderr where it failed after it printed something, such as a file
     /// it could not read in a directory: what it printed is what it could compare.
     pub trouble: Option<String>,
+    /// What `diff -r -u` printed, which delta showed: [`Diff::show`] shows it again, the other
+    /// way. None where it was not delta, or nothing differs.
+    pub unified: Option<Vec<u8>>,
 }
 
 impl Diff {
@@ -70,24 +75,24 @@ impl Diff {
 
     /// Compares `left` and `right`, both files or both directories, without a shell or input,
     /// and returns what it printed: nothing where they are the same, as the status 0 of `diff`
-    /// says. delta shows what `diff`, as `PATH` finds it, prints, its lines `width` cells wide.
-    /// Another program runs as `diff`, in color; one that fails without a word on stdout runs
-    /// again without `--color`, which older and smaller ones refuse. It fails where nothing was
-    /// printed and a program said otherwise. Dropping the future kills them.
+    /// says. delta shows what `diff`, as `PATH` finds it, printed, as [`show`](Self::show)
+    /// does. Another program runs as `diff`, in color; one that fails without a word on stdout
+    /// runs again without `--color`, which older and smaller ones refuse. It fails where nothing
+    /// was printed and a program said otherwise. Dropping the future kills them.
     ///
     /// # Errors
     ///
     /// [`ToolError::Spawn`] if a program cannot be started, [`ToolError::Failed`] with the last
     /// line of its stderr if one failed without anything printed, or [`ToolError::Io`] if
-    /// reading their output fails.
+    /// reading their output, or writing to delta, fails.
     pub async fn compare(
         &self,
-        left: &Path,
-        right: &Path,
+        (left, right): (&Path, &Path),
         width: u16,
+        split: bool,
     ) -> Result<Compared, ToolError> {
         if self.is_delta() {
-            return self.through_delta((left, right), width).await;
+            return self.through_delta((left, right), width, split).await;
         }
         let colored = diff_args((left, right), true);
         let mut output = start(&self.program, &colored, Stdio::null())?
@@ -102,34 +107,70 @@ impl Diff {
         compared(&self.program, output)
     }
 
-    /// `diff -r -u -- left right | delta --paging=never --width=N`, without a shell: what
-    /// `diff` prints goes to delta through a pipe, which they alone hold, so that one that ends
-    /// ends the other. The status and the stderr of `diff` tell how it went, unless delta fails.
+    /// `diff -r -u -- left right`, then what it printed shown by delta, which keeps it for
+    /// [`show`](Self::show). The status and the stderr of `diff` tell how it went, unless delta
+    /// fails.
     async fn through_delta(
         &self,
         paths: (&Path, &Path),
         width: u16,
+        split: bool,
     ) -> Result<Compared, ToolError> {
         let diff = Path::new(DIFF);
-        let mut differ = start(diff, &diff_args(paths, false), Stdio::null())?;
-        let pipe: Stdio = match differ.stdout.take() {
-            Some(stdout) => stdout.try_into()?,
-            None => Stdio::null(),
-        };
-        let args = ["--paging=never".into(), format!("--width={width}").into()];
-        let delta = start(&self.program, &args, pipe)?;
-        let (compared_by, shown) =
-            tokio::try_join!(differ.wait_with_output(), delta.wait_with_output())?;
-        if !shown.status.success() {
-            return compared(&self.program, shown);
+        let printed = start(diff, &diff_args(paths, false), Stdio::null())?
+            .wait_with_output()
+            .await?;
+        let by_diff = compared(diff, printed)?;
+        if by_diff.output.is_empty() {
+            return Ok(by_diff);
         }
-        compared(
-            diff,
-            Output {
-                stdout: shown.stdout,
-                ..compared_by
-            },
-        )
+        let shown = self.show(by_diff.output, width, split).await?;
+        Ok(Compared {
+            trouble: shown.trouble.or(by_diff.trouble),
+            ..shown
+        })
+    }
+
+    /// Shows `unified`, what `diff -u` printed, with delta, its lines `width` cells wide: side
+    /// by side, in two columns, where `split`, else one below the other. What delta says on
+    /// stderr where it does not fail is no trouble. Dropping the future kills it.
+    ///
+    /// # Errors
+    ///
+    /// [`ToolError::Spawn`] if delta cannot be started, [`ToolError::Failed`] with the last line
+    /// of its stderr if it failed without anything printed, or [`ToolError::Io`] if writing to it
+    /// or reading its output fails.
+    pub async fn show(
+        &self,
+        unified: Vec<u8>,
+        width: u16,
+        split: bool,
+    ) -> Result<Compared, ToolError> {
+        let mut args: Vec<OsString> =
+            vec!["--paging=never".into(), format!("--width={width}").into()];
+        if split {
+            args.push("--side-by-side".into());
+        }
+        let mut delta = start(&self.program, &args, Stdio::piped())?;
+        let input = delta.stdin.take();
+        let write = async {
+            let Some(mut input) = input else {
+                return Ok(());
+            };
+            // One that ends before it read it all tells why by its status.
+            match input.write_all(&unified).await {
+                Err(error) if error.kind() != io::ErrorKind::BrokenPipe => Err(error),
+                _ => Ok(()),
+            }
+        };
+        let ((), output) = tokio::try_join!(write, delta.wait_with_output())?;
+        let failed = !output.status.success();
+        let mut shown = compared(&self.program, output)?;
+        if !failed {
+            shown.trouble = None;
+        }
+        shown.unified = Some(unified);
+        Ok(shown)
     }
 }
 
@@ -170,6 +211,7 @@ fn compared(program: &Path, output: Output) -> Result<Compared, ToolError> {
         return Ok(Compared {
             output: output.stdout,
             trouble,
+            unified: None,
         });
     }
     Err(ToolError::Failed {
@@ -247,9 +289,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (a, b) = two_files(dir.path());
         let diff = Diff::new(PathBuf::from("diff"));
-        let same = diff.compare(&a, &a, 80).await.unwrap();
+        let same = diff.compare((&a, &a), 80, false).await.unwrap();
         assert_eq!((same.output.as_slice(), same.trouble), (&b""[..], None));
-        let differ = diff.compare(&a, &b, 80).await.unwrap();
+        let differ = diff.compare((&a, &b), 80, false).await.unwrap();
         let text = String::from_utf8(differ.output).unwrap();
         assert!(text.contains("-two") && text.contains("+three"), "{text}");
         assert_eq!(differ.trouble, None);
@@ -262,15 +304,38 @@ mod tests {
         let delta = program(
             dir.path(),
             "delta",
-            r#"input=$(cat); [ -z "$input" ] || printf '%s|%s\n' "$*" "$input""#,
+            r#"input=$(cat); echo 'a warning' >&2; [ -z "$input" ] || printf '%s|%s\n' "$*" "$input""#,
         );
-        let same = delta.compare(&a, &a, 80).await.unwrap();
-        assert_eq!(same.output, b"", "diff printed nothing");
-        let text = String::from_utf8(delta.compare(&a, &b, 79).await.unwrap().output).unwrap();
+        let same = delta.compare((&a, &a), 80, false).await.unwrap();
+        assert_eq!(
+            (same.output, same.unified),
+            (Vec::new(), None),
+            "diff printed nothing"
+        );
+        let below = delta.compare((&a, &b), 79, false).await.unwrap();
+        let text = String::from_utf8(below.output).unwrap();
         assert!(text.starts_with("--paging=never --width=79|"), "{text}");
         assert!(text.contains("-two\n+three\n"), "plain, for delta: {text}");
+        assert_eq!(below.trouble, None, "what delta says beside it");
+        let unified = below.unified.unwrap();
+        assert!(text.ends_with(&format!("|{}", String::from_utf8_lossy(&unified))));
+        let beside = delta.compare((&a, &b), 79, true).await.unwrap();
+        assert_eq!(beside.unified.as_ref(), Some(&unified));
+        let text = String::from_utf8(beside.output).unwrap();
+        assert!(
+            text.starts_with("--paging=never --width=79 --side-by-side|"),
+            "{text}"
+        );
+        // Shown again the other way, from what diff printed.
+        let again = delta.show(unified.clone(), 51, false).await.unwrap();
+        let text = String::from_utf8(again.output).unwrap();
+        assert!(text.starts_with("--paging=never --width=51|-"), "{text}");
+        assert_eq!((again.trouble, again.unified), (None, Some(unified)));
         // What diff says of a path it cannot reach, as diff says it.
-        match delta.compare(&a, &dir.path().join("gone"), 80).await {
+        match delta
+            .compare((&a, &dir.path().join("gone")), 80, false)
+            .await
+        {
             Err(ToolError::Failed {
                 program, stderr, ..
             }) => {
@@ -284,7 +349,7 @@ mod tests {
             "delta",
             "cat >/dev/null; echo 'bad config' >&2; exit 1",
         );
-        match broken.compare(&a, &b, 80).await {
+        match broken.compare((&a, &b), 80, false).await {
             Err(ToolError::Failed {
                 program, stderr, ..
             }) => {
@@ -293,6 +358,12 @@ mod tests {
                     (dir.path().join("delta"), "bad config")
                 );
             }
+            other => panic!("expected the failure of delta, got {other:?}"),
+        }
+        // One that does not read it all fails by its status, not by the pipe it left.
+        let early = program(dir.path(), "delta", "echo 'bad option' >&2; exit 2");
+        match early.show(vec![b'-'; 1 << 20], 80, true).await {
+            Err(ToolError::Failed { stderr, .. }) => assert_eq!(stderr, "bad option"),
             other => panic!("expected the failure of delta, got {other:?}"),
         }
     }
@@ -306,7 +377,9 @@ mod tests {
             r#"case " $* " in *" --color=always "*) echo 'unrecognized option' >&2; exit 1;; esac
 printf '%s|' "$@"; exit 1"#,
         );
-        let compared = old.compare(Path::new("/a"), Path::new("/b"), 80).await;
+        let compared = old
+            .compare((Path::new("/a"), Path::new("/b")), 80, false)
+            .await;
         assert_eq!(compared.unwrap().output, b"-r|-u|--|/a|/b|");
     }
 
@@ -315,7 +388,7 @@ printf '%s|' "$@"; exit 1"#,
         let dir = tempfile::tempdir().unwrap();
         let (a, b) = (Path::new("/a"), Path::new("/b"));
         let failed = program(dir.path(), "fails", "echo \"cannot reach $4\" >&2; exit 1");
-        match failed.compare(a, b, 80).await.unwrap_err() {
+        match failed.compare((a, b), 80, false).await.unwrap_err() {
             ToolError::Failed { status, stderr, .. } => {
                 assert_eq!(
                     (status.code(), stderr.as_str()),
@@ -329,13 +402,24 @@ printf '%s|' "$@"; exit 1"#,
             "partly",
             "echo '-a'; echo 'denied: x' >&2; exit 2",
         );
-        let compared = partly.compare(a, b, 80).await.unwrap();
+        let compared = partly.compare((a, b), 80, false).await.unwrap();
         assert_eq!(compared.output, b"-a\n");
         assert_eq!(compared.trouble.as_deref(), Some("denied: x"));
         let quiet = program(dir.path(), "quiet", "echo '-a'; exit 1");
-        assert_eq!(quiet.compare(a, b, 80).await.unwrap().trouble, None);
+        assert_eq!(
+            quiet.compare((a, b), 80, false).await.unwrap().trouble,
+            None
+        );
+        // Started once diff printed something to show.
         let missing = Diff::new(dir.path().join("delta"));
-        assert!(missing.compare(a, b, 80).await.unwrap_err().is_not_found());
+        let (a, b) = two_files(dir.path());
+        assert!(
+            missing
+                .compare((&a, &b), 80, false)
+                .await
+                .unwrap_err()
+                .is_not_found()
+        );
     }
 
     #[tokio::test]

@@ -1,12 +1,13 @@
 //! `f d`: what differs between the files, or the directories, under the cursors of both
-//! panels, as delta or diff tells it, in the viewer. What is on a host is copied here first.
+//! panels, as delta or diff tells it, in the viewer; delta one below the other or side by side,
+//! which Ctrl+w v switches. What is on a host is copied here first.
 
 use std::path::{Path, PathBuf};
 
 use noc_ops::CopyOptions;
 use noc_tools::diff::Compared;
 use noc_vfs::{DirEntry, FileKind, Location};
-use noc_viewer::Viewer;
+use noc_viewer::{Command as ViewerCommand, Viewer};
 use tokio_util::sync::CancellationToken;
 
 use crate::i18n::fl;
@@ -14,6 +15,7 @@ use crate::tui::cells;
 use crate::tui::describe::Reason;
 use crate::tui::dialog::Problem;
 use crate::tui::panel::{child, location_text};
+use crate::tui::spinner::Wait;
 use crate::tui::transfer;
 
 use super::editing::copy_path;
@@ -182,10 +184,13 @@ impl App {
         let id = self.last_job;
         let cancel = CancellationToken::new();
         let viewer = Viewer::new(name.clone(), self.viewer_sizes(None));
+        let split = self.config.diff.split;
         let source = Source::Diff {
             id,
             name,
             output: None,
+            unified: None,
+            split,
             cancel: cancel.clone(),
         };
         self.open_viewer(viewer, source, Neighbours::Alone);
@@ -193,9 +198,49 @@ impl App {
             id,
             left,
             right,
+            split,
             copies,
             cancel,
         })]
+    }
+
+    /// Ctrl+w v in the viewer of `f d`: delta shows what `diff` printed again, side by side, or
+    /// one below the other, from the start, as long lines were. The line of the mode says that
+    /// only delta shows them side by side; while the viewer waits, nothing happens.
+    pub(super) fn switch_split(&mut self) -> Vec<Effect> {
+        let sizes = self.viewer_sizes(None);
+        let Some(viewing) = &mut self.viewing else {
+            return Vec::new();
+        };
+        let Source::Diff {
+            id,
+            name,
+            output: output @ Some(_),
+            unified,
+            split,
+            cancel,
+        } = &mut viewing.source
+        else {
+            return Vec::new();
+        };
+        let Some(printed) = unified.take() else {
+            self.message = Some(Message::Warning(fl!("diff-split-delta")));
+            return Vec::new();
+        };
+        self.last_job += 1;
+        (*id, *output, *split, *cancel) = (self.last_job, None, !*split, CancellationToken::new());
+        let wraps = viewing.viewer.wraps();
+        viewing.viewer = Viewer::new(name.clone(), sizes);
+        if viewing.viewer.wraps() != wraps {
+            viewing.viewer.handle(ViewerCommand::ToggleWrap);
+        }
+        viewing.wait = Wait::default();
+        vec![Effect::ShowDiff {
+            id: *id,
+            unified: printed,
+            split: *split,
+            cancel: cancel.clone(),
+        }]
     }
 
     /// Copies `location`, on a host, here for the comparison `id`, under its own `name`, or
@@ -317,11 +362,16 @@ impl App {
     /// dialog says.
     pub(crate) fn diffed(&mut self, id: u64, result: Result<Compared, Reason>) -> Vec<Effect> {
         let (output, said) = match result {
-            Ok(Compared { output, .. }) if output.is_empty() => (output, Said::Same),
-            Ok(Compared { output, trouble }) => {
-                (output, trouble.map_or(Said::Nothing, Said::Trouble))
-            }
-            Err(reason) => (Vec::new(), Said::Failed(reason)),
+            Ok(Compared { output, .. }) if output.is_empty() => ((output, None), Said::Same),
+            Ok(Compared {
+                output,
+                trouble,
+                unified,
+            }) => (
+                (output, unified),
+                trouble.map_or(Said::Nothing, Said::Trouble),
+            ),
+            Err(reason) => ((Vec::new(), None), Said::Failed(reason)),
         };
         let waits = |viewing: &Viewing| matches!(&viewing.source, Source::Diff { id: shown, output: None, .. } if *shown == id);
         // Where there is nothing to show, its viewer goes.
@@ -375,9 +425,14 @@ impl App {
     }
 }
 
-/// Gives `source`, the output of `f d` that waits, what the program printed.
-fn set_output(source: &mut Source, printed: Vec<u8>) {
-    if let Source::Diff { output, .. } = source {
+/// Gives `source`, the output of `f d` that waits, what the program printed, and what `diff`
+/// printed for delta.
+fn set_output(source: &mut Source, (printed, by_diff): (Vec<u8>, Option<Vec<u8>>)) {
+    if let Source::Diff {
+        output, unified, ..
+    } = source
+    {
         *output = Some(printed);
+        *unified = by_diff;
     }
 }

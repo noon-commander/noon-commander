@@ -179,6 +179,14 @@ pub(crate) enum Effect {
     },
     /// Run the program of `f d` for the request, and pass what it printed to [`App::diffed`].
     Diff(DiffRequest),
+    /// Show what `diff` printed for the comparison `id` with delta again, side by side where
+    /// `split`, and pass it to [`App::diffed`], unless `cancel` stops it.
+    ShowDiff {
+        id: u64,
+        unified: Vec<u8>,
+        split: bool,
+        cancel: CancellationToken,
+    },
     /// Make the directory at `location` and report to [`App::created`]. Remote ones go to the
     /// task of their host.
     CreateDir {
@@ -369,14 +377,15 @@ pub(crate) struct LinkRequest {
     pub(crate) pause: watch::Receiver<bool>,
 }
 
-/// The comparison `id` of `f d` of the local `left` and `right`, both files or both directories;
-/// `copies` are the directories of the copies of what is on a host among them, which go once it
-/// ends, or once `cancel` stops it.
+/// The comparison `id` of `f d` of the local `left` and `right`, both files or both directories,
+/// which delta shows side by side where `split`; `copies` are the directories of the copies of
+/// what is on a host among them, which go once it ends, or once `cancel` stops it.
 #[derive(Debug)]
 pub(crate) struct DiffRequest {
     pub(crate) id: u64,
     pub(crate) left: PathBuf,
     pub(crate) right: PathBuf,
+    pub(crate) split: bool,
     pub(crate) copies: Vec<PathBuf>,
     pub(crate) cancel: CancellationToken,
 }
@@ -1241,11 +1250,14 @@ enum Source {
         results: Option<Box<Results>>,
     },
     /// What the program of `f d` printed of the comparison `id` of `name`, in the colors it asks
-    /// for; `None` until it ends, which the viewer waits for, and which `cancel` stops.
+    /// for; `None` until it ends, which the viewer waits for, and which `cancel` stops. delta
+    /// shows `unified`, what `diff` printed, side by side where `split`.
     Diff {
         id: u64,
         name: String,
         output: Option<Vec<u8>>,
+        unified: Option<Vec<u8>>,
+        split: bool,
         cancel: CancellationToken,
     },
 }

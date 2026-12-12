@@ -85,6 +85,7 @@ enum Key {
     Editor,
     EditLarge,
     DiffProgram,
+    DiffSplit,
     LogLevel,
     LogFilter,
     LogKeep,
@@ -238,6 +239,7 @@ impl Setting {
             Key::Spinners => config.animations.spinners = self.on(),
             Key::FadeChanges => config.animations.changes = self.on(),
             Key::AtomicUpload => transfer.atomic_upload = self.on(),
+            Key::DiffSplit => config.diff.split = self.on(),
             Key::SshProgram
             | Key::ZoxideProgram
             | Key::SearchProgram
@@ -1768,7 +1770,7 @@ fn log(config: &Config) -> Category {
 
 /// View and edit, `[viewer]`, `[edit]`, and `[diff]`: how much of a file F3 reads at once, and
 /// how much it keeps; the editor of F4, and the files it asks about first; and the program of
-/// `f d`.
+/// `f d`, and whether delta shows the two side by side.
 fn viewer(config: &Config, home: &Path) -> Category {
     let viewer = &config.viewer;
     Category {
@@ -1810,6 +1812,11 @@ fn viewer(config: &Config, home: &Path) -> Category {
                 Key::DiffProgram,
                 (fl!("config-diff-program"), fl!("config-diff-program-hint")),
                 path_text(&config.diff.program, home),
+            ),
+            Setting::new(
+                Key::DiffSplit,
+                (fl!("config-diff-split"), fl!("config-diff-split-hint")),
+                Value::Toggle(config.diff.split),
             ),
         ],
     }
@@ -2149,6 +2156,10 @@ mod tests {
         typed(&mut dialog, "\"~/My Apps/hx\" --vsplit");
         dialog.handle(action(Action::Down));
         typed(&mut dialog, "0");
+        for _ in 0..2 {
+            dialog.handle(action(Action::Down));
+        }
+        dialog.handle(action(Action::Toggle));
         category(&mut dialog, 9);
         dialog.handle(action(Action::Right));
         dialog.handle(action(Action::Down));
@@ -2189,6 +2200,7 @@ mod tests {
         expected.viewer.host_part_kib = NonZeroUsize::new(64).unwrap();
         expected.edit.editor = vec!["~/My Apps/hx".to_owned(), "--vsplit".to_owned()];
         expected.edit.large_mib = 0;
+        expected.diff.split = true;
         expected.log.level = LogLevel::Debug;
         expected.log.filter = "info,noc_ssh=trace".to_owned();
         expected.log.keep_days = 3;

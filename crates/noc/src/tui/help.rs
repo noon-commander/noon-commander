@@ -1767,6 +1767,7 @@ pub(crate) fn describe(context: Context, action: Action) -> Option<String> {
         (Context::Viewer, Action::ScrollStart) => fl!("help-viewer-scroll-start"),
         (Context::Viewer, Action::ScrollEnd) => fl!("help-viewer-scroll-end"),
         (Context::Viewer, Action::ToggleWrap) => fl!("help-viewer-wrap"),
+        (Context::Viewer, Action::ToggleSplit) => fl!("help-viewer-split"),
         (Context::Viewer, Action::Edit) => fl!("help-viewer-edit"),
         (Context::Viewer, Action::SystemOpen) => fl!("help-viewer-system-open"),
         (Context::Viewer, Action::Reload) => fl!("help-viewer-reload"),

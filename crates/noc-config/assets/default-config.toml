@@ -205,6 +205,9 @@ large_mib = 64
 # runs as diff -r -u --color=always, or without --color where it has none. Empty, delta in
 # PATH, or else diff.
 program = ""
+# delta shows the two side by side, in two columns, rather than one below the other; Ctrl+w v
+# switches in the viewer. diff shows them one below the other.
+split = false
 
 [log]
 # Each run of Noon Commander writes a log of its own in the logs directory under the state

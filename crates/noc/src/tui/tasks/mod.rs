@@ -581,6 +581,12 @@ impl Tasks {
                     self.resolve_link(id, location, host);
                 }
                 Effect::Diff(request) => self.diff(request),
+                Effect::ShowDiff {
+                    id,
+                    unified,
+                    split,
+                    cancel,
+                } => self.show_diff(id, (unified, split), cancel),
                 Effect::Read(request) => self.read(request),
                 Effect::Poll(request) => self.poll(request),
                 Effect::ListSiblings { id, dir, host } => self.list_siblings(id, dir, host),
@@ -792,12 +798,14 @@ impl Tasks {
     }
 
     /// Runs the program of `f d` for `request` in a task of its own, the lines of delta as wide
-    /// as the viewer, and removes the copies it compares once it ends, or `cancel` stops it.
+    /// as the viewer ([`diff_width`]), and removes the copies it compares once it ends, or
+    /// `cancel` stops it.
     fn diff(&self, request: DiffRequest) {
         let DiffRequest {
             id,
             left,
             right,
+            split,
             copies,
             cancel,
         } = request;
@@ -809,9 +817,7 @@ impl Tasks {
                 let diff = tokio::task::spawn_blocking(move || context.diff())
                     .await
                     .map_err(|error| describe::reason(&error))?;
-                // The whole screen, but the scroll bar of the viewer.
-                let width = crossterm::terminal::size().map_or(80, |(columns, _)| columns);
-                diff.compare(&left, &right, width.saturating_sub(1).max(1))
+                diff.compare((&left, &right), diff_width(), split)
                     .await
                     .map_err(|error| describe::diff_error(&error))
             };
@@ -824,6 +830,28 @@ impl Tasks {
             if let Some(result) = result {
                 let _ = done.send(Done::Diffed { id, result });
             }
+        });
+    }
+
+    /// Shows `unified`, what `diff` printed for the comparison `id`, with delta again, side by
+    /// side where `split`, in a task of its own, unless `cancel` stops it.
+    fn show_diff(&self, id: u64, (unified, split): (Vec<u8>, bool), cancel: CancellationToken) {
+        let (context, done) = (Arc::clone(&self.context), self.done.clone());
+        tokio::spawn(async move {
+            let show = async {
+                let diff = tokio::task::spawn_blocking(move || context.diff())
+                    .await
+                    .map_err(|error| describe::reason(&error))?;
+                diff.show(unified, diff_width(), split)
+                    .await
+                    .map_err(|error| describe::diff_error(&error))
+            };
+            let result = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return,
+                result = show => result,
+            };
+            let _ = done.send(Done::Diffed { id, result });
         });
     }
 
@@ -1900,6 +1928,12 @@ async fn follow(link: &Location, host: Option<HostHandle>) -> Result<Location, R
             _ => return Err(fl!("error-connection-closed").into()),
         };
     result.map_err(|error| describe::vfs_reason(&error))
+}
+
+/// How wide delta draws the lines of `f d`: the whole screen, but the scroll bar of the viewer.
+fn diff_width() -> u16 {
+    let width = crossterm::terminal::size().map_or(80, |(columns, _)| columns);
+    width.saturating_sub(1).max(1)
 }
 
 /// Lists a local directory.

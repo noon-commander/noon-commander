@@ -24,9 +24,6 @@ pub(super) const FIND_REPORTS: Duration = Duration::from_millis(50);
 /// ripgrep on a host, as the host's `PATH` finds it.
 pub(super) const REMOTE_RIPGREP: &str = "rg";
 
-/// fd on a host, as the host's `PATH` finds it; Debian and Ubuntu name it `fdfind`.
-pub(super) const REMOTE_FD: [&str; 2] = ["fd", "fdfind"];
-
 /// The most of the stderr of ripgrep or fd that is kept, for why it failed.
 pub(super) const SEARCH_STDERR: u64 = 64 * 1024;
 
@@ -157,8 +154,8 @@ pub(super) struct Named<'a> {
 }
 
 impl Named<'_> {
-    /// Runs fd in `location`, locally as `fd`, or on its host through `host`, as `fd` or, where
-    /// the host has none, as `fdfind`, and passes what it finds to `batches`; then how it
+    /// Runs fd in `location`, locally as `fd`, or on its host through `host`, by each of
+    /// [`fd::NAMES`] until the host has one, and passes what it finds to `batches`; then how it
     /// ended, or why it could not search. A glob or a pattern that is not one says so in place
     /// of the rows, as ripgrep's error does.
     pub(super) async fn search(
@@ -188,7 +185,7 @@ impl Named<'_> {
             Location::Remote { path, .. } => {
                 let handle = host.ok_or_else(|| fl!("error-connection-closed"))?;
                 let mut ended = Ok(FindSummary::default());
-                for program in REMOTE_FD {
+                for &program in fd::NAMES {
                     let args = self.query.args();
                     let child = remote_spawn(&handle, path.clone(), program, args).await?;
                     ended = self.run(child, Path::new(program), &names, batches).await?;

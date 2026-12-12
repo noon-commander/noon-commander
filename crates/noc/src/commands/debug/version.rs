@@ -13,20 +13,19 @@ use noc_tools::editor::Editor;
 use rustix::termios::{Termios, tcgetpgrp};
 
 use crate::about::{
-    Build, Fact, Keyboard, Program, Report, System, Terminal, editor_command, editor_path,
-    formats_text, known,
+    Build, Fact, Keyboard, Program, Report, System, Terminal, detect_editor, formats_text, known,
 };
 use crate::tty::changed_modes;
 
-/// Prints the report, with what zoxide, ripgrep, and fd said they are, and where they are.
-/// Blocks while the terminal is asked, and while the editor is found.
+/// Prints the report, with `editor`, what zoxide, ripgrep, and fd said they are, and where they
+/// are. Blocks while the terminal is asked, and while the editor's program is found.
 pub(super) fn print(
+    editor: &Editor,
     (zoxide, ripgrep, fd): (Program, Program, Program),
     formats: &Formats,
 ) -> ExitCode {
     // The terminal is in raw mode while it is asked, so the report is ready before printing.
     let answers = Answers::query();
-    let editor = Editor::from_env();
     let report = Report {
         system: System::current(),
         terminal: Terminal::from_env(
@@ -34,8 +33,7 @@ pub(super) fn print(
             answers.name,
             answers.keyboard,
         ),
-        editor: editor_command(&editor),
-        editor_path: editor_path(&editor),
+        editor: detect_editor(editor),
         zoxide,
         ripgrep,
         fd,
@@ -179,9 +177,7 @@ mod tests {
 
     use noc_tools::editor::Editor;
 
-    use super::{
-        Answers, Build, Keyboard, Program, Report, System, Terminal, editor_command, text,
-    };
+    use super::{Answers, Build, Keyboard, Program, Report, System, Terminal, detect_editor, text};
     use crate::about::Detected;
     use crate::tui::ColorDepth;
 
@@ -242,8 +238,7 @@ mod tests {
             build,
             system,
             terminal,
-            editor: Some("nvim -p".to_owned()),
-            editor_path: Detected::Found("/usr/bin/nvim".to_owned()),
+            editor: found("nvim -p", "/usr/bin/nvim"),
             zoxide: found("zoxide 0.9.8", "/usr/bin/zoxide"),
             ripgrep: found("ripgrep 15.2.0", "/opt/homebrew/bin/rg"),
             fd: found("fd 10.5.0", "/home/me/.cargo/bin/fd"),
@@ -256,7 +251,10 @@ mod tests {
             path: Detected::Missing,
         };
         let missing = Report {
-            editor_path: Detected::Missing,
+            editor: Program {
+                path: Detected::Missing,
+                ..report.editor.clone()
+            },
             zoxide: missing.clone(),
             ripgrep: missing.clone(),
             fd: missing,
@@ -337,18 +335,9 @@ mod tests {
 
     #[test]
     fn the_editor_is_the_command_of_f4() {
-        let editor = |vars: &[(&str, &str)]| {
-            editor_command(&Editor::from_vars(|name| {
-                vars.iter()
-                    .find(|&&(key, _)| key == name)
-                    .map(|&(_, value)| value.to_owned())
-            }))
-        };
-        assert_eq!(
-            editor(&[("VISUAL", "code  -w"), ("EDITOR", "nano")]).as_deref(),
-            Some("code -w")
-        );
-        assert_eq!(editor(&[]).as_deref(), Some("vi"));
+        let editor = Editor::resolve(&["code".to_owned(), "-w".to_owned()]);
+        let command = detect_editor(&editor).version;
+        assert_eq!(command, Detected::Found("code -w".to_owned()));
     }
 
     #[test]

@@ -3427,8 +3427,10 @@ mod tests {
                 colors: ColorDepth::TrueColor,
                 keyboard: Keyboard::Kitty,
             },
-            editor: Some("nvim -p".to_owned()),
-            editor_path: Detected::Found("/usr/bin/nvim".to_owned()),
+            editor: Program {
+                version: Detected::Found("nvim -p".to_owned()),
+                path: Detected::Found("/usr/bin/nvim".to_owned()),
+            },
             zoxide: Program {
                 version: Detected::Missing,
                 path: Detected::Missing,

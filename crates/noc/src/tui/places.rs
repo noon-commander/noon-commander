@@ -148,7 +148,7 @@ mod tests {
         let ssh_config = ssh_dir.join("config");
         fs::write(&ssh_config, "Host web\nHost db\nHost github.com\nHost *\n").unwrap();
         let mut config = Config::default();
-        config.ssh.config_file = Some(ssh_config.clone());
+        config.ssh.config_file = ssh_config.clone();
         config.discovery.hide = vec!["github.*".to_owned()];
         let paths = Paths::resolve(&home, 501, &|_| None);
         let config_file = dir.path().join("config.toml");

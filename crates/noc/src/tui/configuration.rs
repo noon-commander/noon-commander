@@ -82,6 +82,7 @@ enum Key {
     ViewerPart,
     ViewerHostPart,
     ViewerWindow,
+    Editor,
     EditLarge,
     LogLevel,
     LogFilter,
@@ -237,11 +238,12 @@ impl Setting {
             Key::FadeChanges => config.animations.changes = self.on(),
             Key::AtomicUpload => transfer.atomic_upload = self.on(),
             Key::SshProgram | Key::ZoxideProgram | Key::SearchProgram | Key::FdProgram => {
-                self.apply_program(config)?;
+                self.apply_program(config);
             }
             Key::SshConfigFile | Key::SshArgs | Key::Multiplex | Key::SftpTimeout => {
                 self.apply_ssh(config)?;
             }
+            Key::Editor => config.edit.editor = split_words(text),
             Key::HideHosts => config.discovery.hide = split_words(text),
             Key::HideVolumes => config.volumes.hide = split_words(text),
             Key::ZoxideRecord => config.zoxide.record = self.on(),
@@ -280,26 +282,15 @@ impl Setting {
         Ok(())
     }
 
-    /// Writes a program into `config`, or says that it cannot be empty.
-    fn apply_program(&self, config: &mut Config) -> Result<(), String> {
-        let (program, empty) = match self.key {
-            Key::SshProgram => (&mut config.ssh.program, fl!("config-ssh-program-empty")),
-            Key::ZoxideProgram => (
-                &mut config.zoxide.program,
-                fl!("config-zoxide-program-empty"),
-            ),
-            Key::SearchProgram => (
-                &mut config.search.program,
-                fl!("config-search-program-empty"),
-            ),
-            _ => (&mut config.search.fd, fl!("config-fd-program-empty")),
+    /// Writes a program into `config`; empty, Noon Commander finds it.
+    fn apply_program(&self, config: &mut Config) {
+        let program = match self.key {
+            Key::SshProgram => &mut config.ssh.program,
+            Key::ZoxideProgram => &mut config.zoxide.program,
+            Key::SearchProgram => &mut config.search.program,
+            _ => &mut config.search.fd,
         };
-        let text = self.text().trim();
-        if text.is_empty() {
-            return Err(empty);
-        }
-        *program = PathBuf::from(text);
-        Ok(())
+        *program = PathBuf::from(self.text().trim());
     }
 
     /// Writes a number into `config`, or says why the text is not one.
@@ -365,10 +356,7 @@ impl Setting {
     fn apply_ssh(&self, config: &mut Config) -> Result<(), String> {
         let (text, ssh) = (self.text(), &mut config.ssh);
         match self.key {
-            Key::SshConfigFile => {
-                let file = text.trim();
-                ssh.config_file = (!file.is_empty()).then(|| PathBuf::from(file));
-            }
+            Key::SshConfigFile => ssh.config_file = PathBuf::from(text.trim()),
             Key::SshArgs => {
                 let args = split_words(text);
                 noc_ssh::args::validate(&args).map_err(|error| {
@@ -486,12 +474,25 @@ fn text(value: &str) -> Value {
 
 /// A path as the field shows it: under `home`, from `~`, as `config.toml` may write it.
 fn path_text(path: &Path, home: &Path) -> Value {
-    let shown = match path.strip_prefix(home) {
+    text(&from_home(path, home))
+}
+
+/// `path` under `home` from `~`, as `config.toml` may write it.
+fn from_home(path: &Path, home: &Path) -> String {
+    match path.strip_prefix(home) {
         Ok(rest) if rest.is_empty() => "~".to_owned(),
         Ok(rest) => format!("~/{}", rest.to_string_lossy()),
         Err(_) => path.to_string_lossy().into_owned(),
-    };
-    text(&shown)
+    }
+}
+
+/// The words of `edit.editor` as the field shows them, the program as [`path_text`] does.
+fn editor_text(words: &[String], home: &Path) -> Value {
+    let mut words = words.to_vec();
+    if let Some(program) = words.first_mut() {
+        *program = from_home(Path::new(program), home);
+    }
+    text(&join_words(&words))
 }
 
 /// The words of a list typed in a field: separated by spaces, with `"…"` around a word that
@@ -585,7 +586,7 @@ impl Configuration {
                 zoxide(config, home),
                 shell(config),
                 search(config, home),
-                viewer(config),
+                viewer(config, home),
                 log(config),
             ],
             category: 0,
@@ -1551,10 +1552,6 @@ fn transfers(config: &Config) -> Category {
 /// SSH, `[ssh]` and `[discovery]`: how ssh runs, and which hosts are listed.
 fn ssh(config: &Config, home: &Path) -> Category {
     let ssh = &config.ssh;
-    let config_file = ssh
-        .config_file
-        .as_deref()
-        .map_or_else(|| text(""), |file| path_text(file, home));
     Category {
         icon: categories::SSH,
         title: fl!("config-ssh"),
@@ -1570,7 +1567,7 @@ fn ssh(config: &Config, home: &Path) -> Category {
                     fl!("config-ssh-config-file"),
                     fl!("config-ssh-config-file-hint"),
                 ),
-                config_file,
+                path_text(&ssh.config_file, home),
             ),
             Setting::new(
                 Key::SshArgs,
@@ -1766,8 +1763,8 @@ fn log(config: &Config) -> Category {
 }
 
 /// View and edit, `[viewer]` and `[edit]`: how much of a file F3 reads at once, and how much it
-/// keeps; and the files F4 asks about first.
-fn viewer(config: &Config) -> Category {
+/// keeps; and the editor of F4, and the files it asks about first.
+fn viewer(config: &Config, home: &Path) -> Category {
     let viewer = &config.viewer;
     Category {
         icon: categories::VIEWER,
@@ -1793,6 +1790,11 @@ fn viewer(config: &Config) -> Category {
                     fl!("config-viewer-window-hint"),
                 ),
                 text(&viewer.window_mib.to_string()),
+            ),
+            Setting::new(
+                Key::Editor,
+                (fl!("config-editor"), fl!("config-editor-hint")),
+                editor_text(&config.edit.editor, home),
             ),
             Setting::new(
                 Key::EditLarge,
@@ -1866,13 +1868,31 @@ mod tests {
         config.ssh.program = PathBuf::from("/home/me/bin/ssh");
         config.ssh.args = vec!["-o".to_owned(), "ServerAliveInterval=15".to_owned()];
         config.volumes.hide = vec!["/Volumes/My Disk".to_owned()];
+        config.edit.editor = vec!["/home/me/bin/hx".to_owned(), "/home/me/x".to_owned()];
         let dialog = dialog_of(&config);
         let shown = dialog.config().unwrap();
         assert_eq!(shown, dialog.applied, "nothing changed");
         assert_eq!(shown.ui.theme, "solarized", "an unknown value is kept");
         assert_eq!(shown.ssh.program, Path::new("~/bin/ssh"), "paths from ~");
+        assert_eq!(
+            shown.edit.editor,
+            ["~/bin/hx", "/home/me/x"],
+            "its program too"
+        );
         assert_eq!(shown.ssh.args, config.ssh.args);
         assert_eq!(shown.volumes.hide, config.volumes.hide);
+    }
+
+    #[test]
+    fn an_empty_program_is_found() {
+        let mut config = Config::default();
+        config.ssh.program = PathBuf::from("/opt/ssh");
+        let mut dialog = dialog_of(&config);
+        category(&mut dialog, 3);
+        typed(&mut dialog, " ");
+        let (old, new) = dialog.handle(action(Action::Down)).change.unwrap();
+        assert_eq!(old.ssh.program, Path::new("/opt/ssh"));
+        assert_eq!(new.ssh.program, Path::new(""));
     }
 
     #[test]
@@ -2116,6 +2136,8 @@ mod tests {
         typed(&mut dialog, "64");
         dialog.handle(action(Action::Down));
         dialog.handle(action(Action::Down));
+        typed(&mut dialog, "\"~/My Apps/hx\" --vsplit");
+        dialog.handle(action(Action::Down));
         typed(&mut dialog, "0");
         category(&mut dialog, 9);
         dialog.handle(action(Action::Right));
@@ -2141,7 +2163,7 @@ mod tests {
         expected.ui.terminal_title = false;
         expected.transfer.atomic_upload = false;
         expected.transfer.parallel_jobs = NonZeroUsize::new(4).unwrap();
-        expected.ssh.config_file = Some(PathBuf::from("~/.ssh/work"));
+        expected.ssh.config_file = PathBuf::from("~/.ssh/work");
         expected.ssh.args = vec!["-o".to_owned(), "SetEnv A=b c".to_owned()];
         expected.ssh.multiplex = false;
         expected.ssh.sftp_timeout_secs = 0;
@@ -2155,6 +2177,7 @@ mod tests {
         expected.search.fd = PathBuf::from("fdfind");
         expected.search.delay_ms = 0;
         expected.viewer.host_part_kib = NonZeroUsize::new(64).unwrap();
+        expected.edit.editor = vec!["~/My Apps/hx".to_owned(), "--vsplit".to_owned()];
         expected.edit.large_mib = 0;
         expected.log.level = LogLevel::Debug;
         expected.log.filter = "info,noc_ssh=trace".to_owned();
@@ -2168,30 +2191,26 @@ mod tests {
 
     #[test]
     fn an_invalid_text_keeps_the_cursor_and_says_why() {
-        let cases: [(usize, usize, &str, &str); 23] = [
+        let cases: [(usize, usize, &str, &str); 19] = [
             (0, 0, "?", "is not auto or a language tag"),
             (0, 1, "not a tag", "is not auto, iso, or a language tag"),
             (0, 9, "0", "is not a step of the wheel"),
             (0, 9, "pages", "is not a step of the wheel"),
             (2, 1, "x", "is not a number of jobs"),
             (3, 2, "-F other_config", "Invalid extra ssh arguments"),
-            (3, 0, "", "The ssh program cannot be empty"),
             (3, 4, "1m", "is not a number of seconds"),
             (3, 4, "65536", "is not a number of seconds"),
-            (5, 1, " ", "The zoxide program cannot be empty"),
             (6, 0, "", "Shell needs a program"),
             (6, 0, "$SHELL ${HOME -c", "has no closing }"),
             (6, 0, "\"${1}\"", "\"${1}\" names no variable"),
             (6, 2, "-1", "is not a number of commands"),
-            (7, 0, "", "The ripgrep program cannot be empty"),
-            (7, 1, " ", "The fd program cannot be empty"),
             (7, 2, "0", "is not a number of results"),
             (7, 4, "65536", "is not a delay"),
             (8, 1, "0", "is not a number of KiB"),
             (8, 1, "many", "is not a number of KiB"),
             (
                 8,
-                3,
+                4,
                 "-1",
                 "is not a number of MiB: it takes a whole number, 0 or more",
             ),

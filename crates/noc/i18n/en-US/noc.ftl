@@ -415,7 +415,7 @@ find-none = Nothing found.
 find-failed = Cannot search here: { $reason }
 # ripgrep is not installed where it searches.
 find-not-installed = ripgrep is not installed: cannot run { $program }. Get it from https://github.com/BurntSushi/ripgrep, or set its path in Tools → Configuration.
-# fd is not installed where it searches; on a host, neither fd nor fdfind.
+# fd is not installed where it searches: neither fd nor fdfind, but where its setting names a program.
 find-fd-not-installed = fd is not installed: cannot run { $program }. Get it from https://github.com/sharkdp/fd, or set its path in Tools → Configuration.
 # At the bottom of the rows: it stopped at [search] max_results.
 find-limit = { $count ->
@@ -641,8 +641,7 @@ config-parallel-jobs-invalid = "{ $text }" is not a number of jobs: it takes a w
 # spaces, with "…" around a word that has spaces.
 config-ssh = SSH
 config-ssh-program = &Program
-config-ssh-program-hint = The OpenSSH client, 8.7 or later: a name in PATH, or a path. Applies to new connections.
-config-ssh-program-empty = The ssh program cannot be empty.
+config-ssh-program-hint = The OpenSSH client, 8.7 or later: a name in PATH, or a path; empty: ssh in PATH. Applies to new connections.
 config-ssh-config-file = &Config file
 config-ssh-config-file-hint = Read this file instead of ~/.ssh/config, like ssh -F; empty: the default. Applies to new connections.
 config-ssh-args = &Extra arguments
@@ -664,8 +663,7 @@ config-zoxide = zoxide
 config-zoxide-record = &Record directories
 config-zoxide-record-hint = Add a local directory to zoxide once you copy, delete, view, or edit something there; passing through does not count.
 config-zoxide-program = &Program
-config-zoxide-program-hint = The zoxide program: a name in PATH, or a path. g z jumps to the directories it ranks.
-config-zoxide-program-empty = The zoxide program cannot be empty.
+config-zoxide-program-hint = The zoxide program: a name in PATH, or a path; empty: zoxide in PATH. g z jumps to the directories it ranks.
 config-shell = Command line
 # A list of words, as the lists of [ssh]: a program and its arguments.
 config-run = &Shell
@@ -683,11 +681,9 @@ config-history-size-hint = How many commands of ! and : the history keeps, of al
 config-history-size-invalid = "{ $text }" is not a number of commands: it takes a whole number, 0 or more.
 config-search = Search
 config-search-program = &ripgrep program
-config-search-program-hint = The ripgrep program for local directories, which searches the text of files: a name in PATH, or a path. On a host, rg runs as the host's PATH finds it.
-config-search-program-empty = The ripgrep program cannot be empty.
+config-search-program-hint = The ripgrep program for local directories, which searches the text of files: a name in PATH, or a path; empty: rg in PATH. On a host, rg runs as the host's PATH finds it.
 config-fd-program = &fd program
-config-fd-program-hint = The fd program for local directories, which finds files and directories by name: a name in PATH, or a path. On a host, fd runs as the host's PATH finds it, or fdfind.
-config-fd-program-empty = The fd program cannot be empty.
+config-fd-program-hint = The fd program for local directories, which finds files and directories by name: a name in PATH, or a path; empty: fd in PATH, or else fdfind. On a host, fd runs as the host's PATH finds it, or fdfind.
 config-max-results = &Most results
 config-max-results-hint = The search stops after finding so many lines, or files and directories when it lists them; 1 or more.
 config-max-results-invalid = "{ $text }" is not a number of results: it takes a whole number, 1 or more.
@@ -707,6 +703,9 @@ config-viewer-host-part-invalid = "{ $text }" is not a number of KiB: it takes a
 config-viewer-window = &Window, MiB
 config-viewer-window-hint = F3 holds at most so many MiB of a file, and at least two parts; scrolled back past them, it reads them again. Takes effect at the next F3.
 config-viewer-window-invalid = "{ $text }" is not a number of MiB: it takes a whole number, 1 or more.
+# A list of words, as the lists of [ssh]: a program and its arguments.
+config-editor = E&ditor
+config-editor-hint = The editor of F4 and e, and its arguments, such as code -w; empty: the first of $VISUAL, $EDITOR, editor, vi, and nano that PATH has.
 config-edit-large = &Edit asks above, MiB
 config-edit-large-hint = F4 and e ask first before they edit a larger file, as they do for one that looks binary; 0 never asks for the size.
 config-edit-large-invalid = "{ $text }" is not a number of MiB: it takes a whole number, 0 or more.
@@ -971,7 +970,7 @@ help-viewer-scroll-half-right = Half the screen right, when lines are cut
 help-viewer-scroll-start = The start of the lines, when they are cut
 help-viewer-scroll-end = The end of the longest line on screen, when lines are cut
 help-viewer-wrap = Wrap long lines, or cut them
-help-viewer-edit = Edit the file in $VISUAL or $EDITOR at the line on top, then view it again
+help-viewer-edit = Edit the file in the editor at the line on top, then view it again
 help-viewer-system-open = Open the file with the programs of the desktop; local files only
 help-viewer-reload = Read the file again, up to the line on top
 help-viewer-next-file = The next file: of the panel, of the files found, or of the directory of the log; with a count, that many on
@@ -1042,7 +1041,7 @@ help-match-prev = The previous name that matches the last quick search, the othe
 help-shell = Open the command line for a shell command, run in this directory
 help-command = Open the command line for a command of Noon Commander; :!command runs a shell command
 help-view = View the file under the cursor; on a directory, open it
-help-edit = Edit the file under the cursor in $VISUAL or $EDITOR
+help-edit = Edit the file under the cursor in the editor
 # open on macOS, xdg-open on Linux: the program a double click would start.
 help-system-open = Open the marked entries, or the one under the cursor, with the programs of the desktop
 help-copy = Copy the marked entries, or the one under the cursor
@@ -1708,7 +1707,7 @@ viewer-reading = Reading
 viewer-read-at = At { $place }
 viewer-read-at-unknown = At { $offset }
 
-## Editing, F4 (src/tui). Prefix: edit-. The editor of $VISUAL or $EDITOR, or vi.
+## Editing, F4 (src/tui). Prefix: edit-. The editor of [edit] editor, else of $VISUAL or $EDITOR, or another in PATH.
 
 # Over the path and why, each on a line of its own.
 edit-error = Cannot edit

@@ -122,7 +122,7 @@ A count goes before a motion, a mark, n, or N, and repeats it: 3j goes three row
 | Change the location of this panel: its home, volumes, and hosts, in a menu; the keys stay with the active panel (Far: of the left or the right panel) | `location_menu` | ⏳ | g l | — | Alt+F1 (left panel)<br>Alt+F2 (right panel) | — | — |
 | To the directory of where the symlink under the cursor leads, its symlinks resolved, with the cursor on it (yazi: where its text leads) | `follow_symlink` | ⏳ | g s | — | — | g f | g L |
 | View the file under the cursor | `view` | ✅ | g f<br>F3 | F3 | F3<br>Numpad5<br>Ctrl+Shift+F3 (always internal) | — | i<br>F3 |
-| Edit the file under the cursor in $VISUAL or $EDITOR, after a question for one that looks binary or is large (mc: asks for a large one in its own editor) | `edit` | ✅ | e<br>F4 | F4 | F4<br>Ctrl+Shift+F4 (always internal) | — | F4<br>E |
+| Edit the file under the cursor in the editor, after a question for one that looks binary or is large (mc: asks for a large one in its own editor) | `edit` | ✅ | e<br>F4 | F4 | F4<br>Ctrl+Shift+F4 (always internal) | — | F4<br>E |
 | Open the marked entries, or the one under the cursor, with the programs of the desktop (`open`, `xdg-open`), as vim's gx; local ones only (Far: in a window of its own; yazi, ranger: through their openers) | `system_open` | ✅ | g x | — | Shift+Enter | o<br>Enter | l<br>Right<br>Enter |
 | Copy the marked entries, or the one under the cursor | `copy` | ✅ | Y<br>y y<br>F5 | F5 | F5 | y, then p | y y, then p p<br>F5, then p p |
 | Copy the entry under the cursor, not the marked ones: the dialog opens with its name, so that the copy goes beside it under a new one | `duplicate` | ⏳ | y p<br>Shift+F5 | Shift+F5 | Shift+F5 | — | — |
@@ -701,7 +701,7 @@ g f or F3, in Normal mode, and Ctrl+\\ for the log; it falls back to `global`. y
 | The start of the lines, when they are cut, as vim's zs | `scroll_start` | ⏳ | z s | — | — | — | — |
 | The end of the longest line on screen at the right edge, when lines are cut, as vim's ze | `scroll_end` | ⏳ | z e | — | — | — | — |
 | Wrap long lines, or cut them | `toggle_wrap` | ✅ | F2 | F2 | F2 | — | — |
-| Edit the file in $VISUAL or $EDITOR at the line on top, after a question for one that looks binary or is large, and view it again after, as less's v (Far: in its own editor) | `edit` | ⏳ | e<br>F4 | — | F6 | — | E |
+| Edit the file in the editor at the line on top, after a question for one that looks binary or is large, and view it again after, as less's v (Far: in its own editor) | `edit` | ⏳ | e<br>F4 | — | F6 | — | E |
 | Open the file with the programs of the desktop (`open`, `xdg-open`), as vim's gx; local files only | `system_open` | ⏳ | g x | — | — | — | — |
 | Read the file again, up to the line on top, as less's R | `reload` | ⏳ | R | — | — | — | — |
 | The next file, as vim-unimpaired's ] f: of the panel it was viewed from, whose cursor goes along, of the files the search of a tree found, or of the directory of the log; with a count, that many (mc, Far: of the panel) | `next_file` | ⏳ | ] f | Ctrl+f | Numpad+ | — | — |
@@ -886,7 +886,7 @@ F9 or g m; Shift+F9 or g M, on the command that ran from it last. It falls back 
 | Run the command; after a \\ at the end of the line, a new line | `confirm` | ✅ | Enter<br>Ctrl+m | Enter | Enter | Enter | Enter<br>Ctrl+j |
 | Close the command line; after Ctrl+f, leave Insert mode for Normal mode, as in vim's window of the command line | `cancel` | ⏳ | Esc<br>Ctrl+[ | — | Esc | Esc Esc | Esc<br>Ctrl+g |
 | Close the command line, in any mode | `abort` | ⏳ | Ctrl+c<br>F10 | — | — | Ctrl+c | Ctrl+c |
-| Edit the command in $VISUAL or $EDITOR, until a key of vim's is chosen for it | — | ⏳ | — | — | — | — | — |
+| Edit the command in the editor, until a key of vim's is chosen for it | — | ⏳ | — | — | — | — | — |
 | Insert current file name | — | ⏳ | — | Alt+Enter<br>Ctrl+Enter | Ctrl+j<br>Ctrl+Enter | — | — |
 | Insert file name from passive panel | — | ⏳ | — | — | Ctrl+Shift+Enter | — | — |
 | Insert full name of current file | — | ⏳ | — | Ctrl+Shift+Enter | Ctrl+f | — | — |
@@ -1063,7 +1063,7 @@ Not in the keymap: a press acts on what is under it. yazi and ranger take the mo
 
 ## Editor (mc, Far)
 
-noc edits files in `$VISUAL` or `$EDITOR`.
+noc edits files in an external editor: `edit.editor`, else `$VISUAL` or `$EDITOR`.
 
 | Description | Action | Status | noc | mc | far | yazi | ranger |
 | ----------- | ------ | :----: | --- | -- | --- | ---- | ------ |

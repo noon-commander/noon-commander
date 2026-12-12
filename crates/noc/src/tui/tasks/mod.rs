@@ -488,6 +488,11 @@ impl Tasks {
         }
     }
 
+    /// The settings it runs with, which the editor of F4 takes too.
+    pub(crate) fn context(&self) -> Arc<Context> {
+        Arc::clone(&self.context)
+    }
+
     /// Debug builds only: holds back the answer of every volume of the location menu by
     /// `delay`, as if none answered in time (`--slow-volumes`).
     #[cfg(debug_assertions)]
@@ -891,7 +896,14 @@ impl Tasks {
     /// Asks `tool` what it is, and finds it.
     fn detect(&self, tool: Tool) {
         let done = self.done.clone();
+        let context = Arc::clone(&self.context);
         let detection: BoxFuture<'static, Program> = match tool {
+            Tool::Editor => async move {
+                tokio::task::spawn_blocking(move || about::detect_editor(&context.editor()))
+                    .await
+                    .unwrap_or_default()
+            }
+            .boxed(),
             Tool::Zoxide => {
                 let zoxide = self.context.zoxide();
                 async move { about::detect_zoxide(&zoxide).await }.boxed()
@@ -900,10 +912,13 @@ impl Tasks {
                 let ripgrep = self.context.ripgrep();
                 async move { about::detect_ripgrep(&ripgrep).await }.boxed()
             }
-            Tool::Fd => {
-                let fd = self.context.fd();
-                async move { about::detect_fd(&fd).await }.boxed()
+            Tool::Fd => async move {
+                match tokio::task::spawn_blocking(move || context.fd()).await {
+                    Ok(fd) => about::detect_fd(&fd).await,
+                    Err(_) => Program::default(),
+                }
             }
+            .boxed(),
         };
         tokio::spawn(async move {
             let _ = done.send(Done::Detected(tool, detection.await));
@@ -952,7 +967,7 @@ impl Tasks {
             delay,
             cancel,
         } = request;
-        let (ripgrep, fd) = (self.context.ripgrep(), self.context.fd());
+        let (ripgrep, context) = (self.context.ripgrep(), Arc::clone(&self.context));
         let done = self.done.clone();
         tokio::spawn(async move {
             let search = async {
@@ -978,11 +993,16 @@ impl Tasks {
                             .await
                     }
                     FindQuery::Names(query) => {
-                        let named = Named { query, max_results };
-                        named
-                            .search(&fd, location, host, &mut batches)
-                            .instrument(span)
-                            .await
+                        match tokio::task::spawn_blocking(move || context.fd()).await {
+                            Ok(fd) => {
+                                let named = Named { query, max_results };
+                                named
+                                    .search(&fd, location, host, &mut batches)
+                                    .instrument(span)
+                                    .await
+                            }
+                            Err(error) => Err(error.to_string()),
+                        }
                     }
                 };
                 batches.flush();

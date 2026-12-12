@@ -14,6 +14,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - `f s`, `f v`, and `f l` make absolute symlinks, relative ones, and hard links to the marked entries, or the one under the cursor, in the other panel by default, through the dialog of F5; a taken name asks as for a copy. File → Symlink…, Relative symlink…, Hard link….
   - `f S` changes what the symlink under the cursor points to, as mc's Ctrl+x Ctrl+s. File → Edit symlink….
   - `g s` goes to where the symlink under the cursor leads, with the cursor on it. Go → Follow symlink.
+- `edit.editor` names the editor of F4 and its arguments, such as `["code", "-w"]`. Tools → Configuration… → View and edit → Editor ([ADR 0174](docs/adr/0174-an-empty-program-setting-finds-the-program.md)).
+
+### Changed
+
+- `ssh.program`, `zoxide.program`, `search.program`, `search.fd`, and `edit.editor` are empty by default, and an empty one finds the program in `PATH`: fd as `fd`, or else as `fdfind`, its name on Debian and Ubuntu; the editor as the first of `$VISUAL`, `$EDITOR`, `editor`, `vi`, and `nano` that `PATH` has. A program that is set runs as it is: a `config.toml` that `noc config init` wrote before sets `fd = "fd"`, which finds no `fdfind` until it is emptied. `ssh.config_file` is empty, not left out, where it is not set ([ADR 0174](docs/adr/0174-an-empty-program-setting-finds-the-program.md)).
 
 ### Fixed
 

@@ -191,6 +191,7 @@ impl App {
         }
         // A program changed: what it is shows on the About page.
         let changed = [
+            (Tool::Editor, old.edit.editor != new.edit.editor),
             (Tool::Zoxide, old.zoxide.program != new.zoxide.program),
             (Tool::Ripgrep, old.search.program != new.search.program),
             (Tool::Fd, old.search.fd != new.search.fd),

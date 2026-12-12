@@ -10,9 +10,10 @@ use std::process::ExitCode;
 use color_eyre::eyre::Result;
 use noc_config::Paths;
 use noc_ssh::discovery::Discovery;
-use noc_tools::fd::Fd;
-use noc_tools::ripgrep::Ripgrep;
-use noc_tools::zoxide::Zoxide;
+use noc_tools::editor::Editor;
+use noc_tools::fd::{self, Fd};
+use noc_tools::ripgrep::{self, Ripgrep};
+use noc_tools::zoxide::{self, Zoxide};
 
 use crate::cli::DebugCommand;
 use crate::context::{Context, describe};
@@ -25,23 +26,28 @@ pub(super) async fn run(
 ) -> Result<ExitCode> {
     match command {
         DebugCommand::Version => {
-            // zoxide, ripgrep, and fd as the settings name them, or by their names if they cannot
-            // be read.
+            // The editor, zoxide, ripgrep, and fd as the settings name them, or as they are found
+            // if the settings cannot be read.
             let config = noc_config::Config::load(config_path, &paths.home).unwrap_or_default();
-            let zoxide = Zoxide::new(config.zoxide.program);
-            let ripgrep = Ripgrep::new(config.search.program);
-            let fd = Fd::new(config.search.fd);
+            let zoxide = Zoxide::new(noc_tools::resolve(&config.zoxide.program, zoxide::NAMES));
+            let ripgrep = Ripgrep::new(noc_tools::resolve(&config.search.program, ripgrep::NAMES));
+            let configured = config.search.fd.clone();
+            let fd = tokio::task::spawn_blocking(move || {
+                Fd::new(noc_tools::resolve(&configured, fd::NAMES))
+            })
+            .await?;
             let tools = tokio::join!(
                 crate::about::detect_zoxide(&zoxide),
                 crate::about::detect_ripgrep(&ripgrep),
                 crate::about::detect_fd(&fd)
             );
             crate::i18n::select(&config.ui.language);
-            let formats = config.ui.formats;
-            // It waits for the terminal's answers, and reads the formats of the system.
+            let (formats, editor) = (config.ui.formats, config.edit.editor);
+            // It waits for the terminal's answers, reads the formats of the system, and finds the
+            // editor.
             Ok(tokio::task::spawn_blocking(move || {
                 let formats = noc_locale::Formats::detect(&formats);
-                version::print(tools, &formats)
+                version::print(&Editor::resolve(&editor), tools, &formats)
             })
             .await?)
         }

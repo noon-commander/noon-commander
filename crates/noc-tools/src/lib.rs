@@ -23,4 +23,4 @@ pub mod walk;
 pub mod zoxide;
 
 pub use error::ToolError;
-pub use process::locate;
+pub use process::{locate, resolve};

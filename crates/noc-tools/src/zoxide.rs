@@ -14,6 +14,9 @@ use crate::{ToolError, process};
 /// How long zoxide may take; it reads and writes one small file.
 const TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The names zoxide goes by.
+pub const NAMES: &[&str] = &["zoxide"];
+
 /// A directory and its rank, as `zoxide query --score` prints them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scored {

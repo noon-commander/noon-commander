@@ -124,11 +124,15 @@ impl Default for ViewerConfig {
     }
 }
 
-/// The `[edit]` section: F4 edits a file in the editor of `$VISUAL` or `$EDITOR`, after a
-/// question if the file looks binary or is large.
+/// The `[edit]` section: F4 edits a file in the editor, after a question if the file looks
+/// binary or is large.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct EditConfig {
+    /// The editor: a program, a name looked up in `PATH` or a path, and its arguments, such as
+    /// `["code", "-w"]`. Empty: the first of `$VISUAL`, `$EDITOR`, `editor`, `vi`, and `nano`
+    /// that `PATH` has. Default: empty.
+    pub editor: Vec<String>,
     /// F4 asks first before it edits a file of more mebibytes, as the editor of mc does; `0`
     /// never asks for the size. Default: `64`.
     pub large_mib: u64,
@@ -136,7 +140,10 @@ pub struct EditConfig {
 
 impl Default for EditConfig {
     fn default() -> Self {
-        Self { large_mib: 64 }
+        Self {
+            editor: Vec::new(),
+            large_mib: 64,
+        }
     }
 }
 
@@ -145,11 +152,11 @@ impl Default for EditConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SearchConfig {
-    /// The ripgrep program for local directories: a name looked up in `PATH`, or a path. On a
-    /// host, `rg` in the host's `PATH` runs. Default: `rg`.
+    /// The ripgrep program for local directories: a name looked up in `PATH`, or a path; empty,
+    /// `rg`. On a host, `rg` in the host's `PATH` runs. Default: empty.
     pub program: PathBuf,
-    /// The fd program for local directories, likewise. On a host, `fd` in the host's `PATH`
-    /// runs, or `fdfind`. Default: `fd`.
+    /// The fd program for local directories, likewise; empty, `fd`, or `fdfind` where `PATH`
+    /// has no `fd`. On a host, `fd` in the host's `PATH` runs, or `fdfind`. Default: empty.
     pub fd: PathBuf,
     /// It stops after finding this many lines, or files and directories when it lists them.
     /// Default: `10000`.
@@ -164,8 +171,8 @@ pub struct SearchConfig {
 impl Default for SearchConfig {
     fn default() -> Self {
         Self {
-            program: PathBuf::from("rg"),
-            fd: PathBuf::from("fd"),
+            program: PathBuf::new(),
+            fd: PathBuf::new(),
             max_results: NonZeroUsize::new(10_000).unwrap_or(NonZeroUsize::MIN),
             max_per_file: NonZeroUsize::new(100).unwrap_or(NonZeroUsize::MIN),
             delay_ms: 400,
@@ -214,7 +221,8 @@ pub enum Pause {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ZoxideConfig {
-    /// The zoxide program: a name looked up in `PATH`, or a path. Default: `zoxide`.
+    /// The zoxide program: a name looked up in `PATH`, or a path; empty, `zoxide`. Default:
+    /// empty.
     pub program: PathBuf,
     /// Whether local directories where the user did something, such as copy, delete, or view a
     /// file, are added to zoxide; merely passing through does not count. Nothing happens
@@ -225,7 +233,7 @@ pub struct ZoxideConfig {
 impl Default for ZoxideConfig {
     fn default() -> Self {
         Self {
-            program: PathBuf::from("zoxide"),
+            program: PathBuf::new(),
             record: true,
         }
     }
@@ -504,12 +512,11 @@ pub enum TabBar {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SshConfig {
-    /// The ssh program: a name looked up in `PATH`, or a path. Default: `ssh`.
+    /// The ssh program: a name looked up in `PATH`, or a path; empty, `ssh`. Default: empty.
     pub program: PathBuf,
     /// Replaces `~/.ssh/config` and `/etc/ssh/ssh_config`, like `ssh -F`, for connections and
-    /// host discovery. Default: none.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub config_file: Option<PathBuf>,
+    /// host discovery; empty, it replaces none. Default: empty.
+    pub config_file: PathBuf,
     /// Extra arguments for every ssh invocation. Default: none.
     pub args: Vec<String>,
     /// Whether to share one `ControlMaster` connection per host. Default: `true`.
@@ -523,8 +530,8 @@ pub struct SshConfig {
 impl Default for SshConfig {
     fn default() -> Self {
         Self {
-            program: PathBuf::from("ssh"),
-            config_file: None,
+            program: PathBuf::new(),
+            config_file: PathBuf::new(),
             args: Vec::new(),
             multiplex: true,
             sftp_timeout_secs: 60,
@@ -607,16 +614,22 @@ impl Config {
     }
 
     /// Expands a leading `~` or `~/` to `home` in [`SshConfig::program`],
-    /// [`SshConfig::config_file`], [`ZoxideConfig::program`], [`SearchConfig::program`], and
-    /// [`SearchConfig::fd`]. `~user` is left alone.
+    /// [`SshConfig::config_file`], [`ZoxideConfig::program`], [`SearchConfig::program`],
+    /// [`SearchConfig::fd`], and the program of [`EditConfig::editor`]. `~user` is left alone.
     pub fn expand_tilde(&mut self, home: &Path) {
         expand_tilde_in(&mut self.ssh.program, home);
-        if let Some(config_file) = &mut self.ssh.config_file {
-            expand_tilde_in(config_file, home);
-        }
+        expand_tilde_in(&mut self.ssh.config_file, home);
         expand_tilde_in(&mut self.zoxide.program, home);
         expand_tilde_in(&mut self.search.program, home);
         expand_tilde_in(&mut self.search.fd, home);
+        if let Some(program) = self.edit.editor.first_mut() {
+            let mut path = PathBuf::from(&*program);
+            expand_tilde_in(&mut path, home);
+            // A home that is not UTF-8 leaves it as it was.
+            if let Ok(expanded) = path.into_os_string().into_string() {
+                *program = expanded;
+            }
+        }
     }
 }
 
@@ -646,7 +659,6 @@ pub fn write_default_config(path: &Path, force: bool) -> Result<(), ConfigError>
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsStr;
     use std::fs;
     use std::io;
     use std::num::NonZeroUsize;
@@ -740,6 +752,7 @@ mod tests {
         window_mib = 64
 
         [edit]
+        editor = ["code", "-w"]
         large_mib = 16
 
         [log]
@@ -752,7 +765,7 @@ mod tests {
         Config {
             ssh: SshConfig {
                 program: PathBuf::from("/opt/homebrew/bin/ssh"),
-                config_file: Some(PathBuf::from("/etc/noc/ssh_config")),
+                config_file: PathBuf::from("/etc/noc/ssh_config"),
                 args: strings(&["-o", "ServerAliveInterval=15"]),
                 multiplex: false,
                 sftp_timeout_secs: 300,
@@ -817,7 +830,10 @@ mod tests {
                 host_part_kib: NonZeroUsize::new(512).unwrap(),
                 window_mib: NonZeroUsize::new(64).unwrap(),
             },
-            edit: EditConfig { large_mib: 16 },
+            edit: EditConfig {
+                editor: strings(&["code", "-w"]),
+                large_mib: 16,
+            },
             log: LogConfig {
                 level: LogLevel::Debug,
                 filter: "info,noc_ssh=trace".to_owned(),
@@ -829,8 +845,8 @@ mod tests {
     #[test]
     fn defaults() {
         let config = Config::default();
-        assert_eq!(config.ssh.program, Path::new("ssh"));
-        assert_eq!(config.ssh.config_file, None);
+        assert_eq!(config.ssh.program, Path::new(""));
+        assert_eq!(config.ssh.config_file, Path::new(""));
         assert_eq!(config.ssh.args, [] as [String; 0]);
         assert!(config.ssh.multiplex);
         assert_eq!(config.ssh.sftp_timeout_secs, 60);
@@ -859,19 +875,20 @@ mod tests {
         assert!(config.animations.changes);
         assert!(config.transfer.atomic_upload);
         assert_eq!(config.transfer.parallel_jobs.get(), 2);
-        assert_eq!(config.zoxide.program, Path::new("zoxide"));
+        assert_eq!(config.zoxide.program, Path::new(""));
         assert!(config.zoxide.record);
         assert_eq!(config.shell.run, Run::default());
         assert_eq!(config.shell.history_size, 500);
         assert_eq!(config.shell.pause, Pause::Always);
-        assert_eq!(config.search.program, Path::new("rg"));
-        assert_eq!(config.search.fd, Path::new("fd"));
+        assert_eq!(config.search.program, Path::new(""));
+        assert_eq!(config.search.fd, Path::new(""));
         assert_eq!(config.search.max_results.get(), 10_000);
         assert_eq!(config.search.max_per_file.get(), 100);
         assert_eq!(config.search.delay_ms, 400);
         assert_eq!(config.viewer.part_mib.get(), 1);
         assert_eq!(config.viewer.host_part_kib.get(), 256);
         assert_eq!(config.viewer.window_mib.get(), 128);
+        assert_eq!(config.edit.editor, [] as [String; 0]);
         assert_eq!(config.edit.large_mib, 64);
         assert_eq!(config.log.level, LogLevel::Info);
         assert_eq!(config.log.filter, "");
@@ -1012,6 +1029,7 @@ mod tests {
             "[shell]\nrun = \"$SHELL -c\"",
             "[shell]\nrun = []",
             "[shell]\nrun = [\"${SHELL\", \"-c\"]",
+            "[edit]\neditor = \"code -w\"",
         ] {
             assert_parse_error(text);
         }
@@ -1037,10 +1055,11 @@ mod tests {
     fn expand_tilde_expands_program_and_config_file() {
         let mut config = full();
         config.ssh.program = PathBuf::from("~/bin/ssh");
-        config.ssh.config_file = Some(PathBuf::from("~/.ssh/work_config"));
+        config.ssh.config_file = PathBuf::from("~/.ssh/work_config");
         config.zoxide.program = PathBuf::from("~/.cargo/bin/zoxide");
         config.search.program = PathBuf::from("~/.cargo/bin/rg");
         config.search.fd = PathBuf::from("~/.cargo/bin/fd");
+        config.edit.editor = strings(&["~/bin/hx", "~/notes"]);
         config.expand_tilde(Path::new("/home/u"));
         assert_eq!(config.ssh.program.as_os_str(), "/home/u/bin/ssh");
         assert_eq!(config.search.program.as_os_str(), "/home/u/.cargo/bin/rg");
@@ -1049,16 +1068,16 @@ mod tests {
             "/home/u/.cargo/bin/zoxide"
         );
         assert_eq!(
-            config.ssh.config_file.as_deref().map(Path::as_os_str),
-            Some(OsStr::new("/home/u/.ssh/work_config"))
+            config.ssh.config_file.as_os_str(),
+            "/home/u/.ssh/work_config"
         );
-        // Nothing else changes.
+        // Nothing else changes, nor the editor's arguments.
         assert_eq!(
             config,
             Config {
                 ssh: SshConfig {
                     program: PathBuf::from("/home/u/bin/ssh"),
-                    config_file: Some(PathBuf::from("/home/u/.ssh/work_config")),
+                    config_file: PathBuf::from("/home/u/.ssh/work_config"),
                     ..full().ssh
                 },
                 zoxide: ZoxideConfig {
@@ -1069,6 +1088,10 @@ mod tests {
                     program: PathBuf::from("/home/u/.cargo/bin/rg"),
                     fd: PathBuf::from("/home/u/.cargo/bin/fd"),
                     ..full().search
+                },
+                edit: EditConfig {
+                    editor: strings(&["/home/u/bin/hx", "~/notes"]),
+                    ..full().edit
                 },
                 ..full()
             }
@@ -1090,19 +1113,17 @@ mod tests {
         ] {
             let mut config = Config::default();
             config.ssh.program = PathBuf::from(input);
-            config.ssh.config_file = Some(PathBuf::from(input));
+            config.ssh.config_file = PathBuf::from(input);
+            config.edit.editor = strings(&[input]);
             config.expand_tilde(Path::new("/home/u"));
             assert_eq!(config.ssh.program.as_os_str(), expected, "{input}");
-            assert_eq!(
-                config.ssh.config_file.as_deref().map(Path::as_os_str),
-                Some(OsStr::new(expected)),
-                "{input}"
-            );
+            assert_eq!(config.ssh.config_file.as_os_str(), expected, "{input}");
+            assert_eq!(config.edit.editor, [expected], "{input}");
         }
     }
 
     #[test]
-    fn expand_tilde_keeps_a_missing_config_file() {
+    fn expand_tilde_keeps_what_is_empty() {
         let mut config = Config::default();
         config.expand_tilde(Path::new("/home/u"));
         assert_eq!(config, Config::default());
@@ -1113,7 +1134,13 @@ mod tests {
         assert_eq!(parse(DEFAULT_CONFIG), Config::default());
         // The defaults are spelled out, not just implied by missing keys.
         let table: toml::Table = toml::from_str(DEFAULT_CONFIG).unwrap();
-        for key in ["program", "args", "multiplex", "sftp_timeout_secs"] {
+        for key in [
+            "program",
+            "config_file",
+            "args",
+            "multiplex",
+            "sftp_timeout_secs",
+        ] {
             assert!(table["ssh"].get(key).is_some(), "ssh.{key}");
         }
         assert!(table["discovery"].get("hide").is_some());
@@ -1150,6 +1177,7 @@ mod tests {
         assert!(table["viewer"].get("part_mib").is_some());
         assert!(table["viewer"].get("host_part_kib").is_some());
         assert!(table["viewer"].get("window_mib").is_some());
+        assert!(table["edit"].get("editor").is_some());
         assert!(table["edit"].get("large_mib").is_some());
         assert!(table["log"].get("level").is_some());
         assert!(table["log"].get("filter").is_some());
@@ -1173,18 +1201,7 @@ mod tests {
                 _ => line,
             })
             .collect();
-        let config = parse(&uncommented.join("\n"));
-        assert!(config.ssh.config_file.is_some());
-        assert_eq!(
-            Config {
-                ssh: SshConfig {
-                    config_file: None,
-                    ..config.ssh
-                },
-                ..config
-            },
-            Config::default()
-        );
+        parse(&uncommented.join("\n"));
     }
 
     #[test]
@@ -1217,8 +1234,8 @@ mod tests {
         let config = Config::load(&path, Path::new("/home/u")).unwrap();
         assert_eq!(config.ssh.program.as_os_str(), "/home/u/bin/ssh");
         assert_eq!(
-            config.ssh.config_file.as_deref(),
-            Some(Path::new("/home/u/.ssh/work_config"))
+            config.ssh.config_file,
+            Path::new("/home/u/.ssh/work_config")
         );
     }
 

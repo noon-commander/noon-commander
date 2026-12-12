@@ -1,12 +1,16 @@
-//! The editor of F4: `$VISUAL`, else `$EDITOR`, else `vi`.
+//! The editor of F4: `edit.editor`, else the first of `$VISUAL`, `$EDITOR`, `editor`, `vi`, and
+//! `nano` that `PATH` has.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use tokio::process::Command;
 
-use crate::ToolError;
 use crate::job::{self, Running};
+use crate::{ToolError, locate};
+
+/// The programs tried after the variables: Debian's choice of an editor, then vi, then nano.
+const FALLBACKS: [&str; 3] = ["editor", "vi", "nano"];
 
 /// An editor command, such as `code -w`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,25 +20,47 @@ pub struct Editor {
 }
 
 impl Editor {
-    /// The editor this process's environment names.
-    pub fn from_env() -> Self {
-        Self::from_vars(|name| std::env::var(name).ok())
+    /// The editor of `words`, `edit.editor`: its program, then its arguments. With none, the
+    /// first of `$VISUAL`, `$EDITOR`, `editor`, `vi`, and `nano` whose program [`locate`]
+    /// finds, or else `$VISUAL` or `$EDITOR`, or else `vi`, which then fails to run as missing.
+    /// A variable is split at whitespace, so `code -w` works; quotes are not read. Blocks where
+    /// it looks.
+    pub fn resolve(words: &[String]) -> Self {
+        Self::pick(
+            words,
+            |name| std::env::var(name).ok(),
+            |program| locate(program).is_some(),
+        )
     }
 
-    /// The editor that `var` names: `VISUAL`, else `EDITOR`, else `vi`. The value is split at
-    /// whitespace, so `code -w` works; quotes are not read.
-    pub fn from_vars(var: impl Fn(&str) -> Option<String>) -> Self {
-        let mut words = ["VISUAL", "EDITOR"]
+    /// [`Editor::resolve`] with the variables of `var`, where `found` says whether a program is
+    /// there.
+    fn pick(
+        words: &[String],
+        var: impl Fn(&str) -> Option<String>,
+        found: impl Fn(&Path) -> bool,
+    ) -> Self {
+        if let [program, args @ ..] = words {
+            return Self {
+                program: PathBuf::from(program),
+                args: args.to_vec(),
+            };
+        }
+        let named: Vec<Vec<String>> = ["VISUAL", "EDITOR"]
             .iter()
             .filter_map(|name| var(name))
-            .map(|value| {
-                value
-                    .split_whitespace()
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>()
-            })
-            .find(|words| !words.is_empty())
+            .map(|value| value.split_whitespace().map(str::to_owned).collect())
+            .filter(|words: &Vec<String>| !words.is_empty())
+            .collect();
+        let fallback = named
+            .first()
+            .cloned()
             .unwrap_or_else(|| vec!["vi".to_owned()]);
+        let mut words = named
+            .into_iter()
+            .chain(FALLBACKS.map(|name| vec![name.to_owned()]))
+            .find(|words| found(Path::new(&words[0])))
+            .unwrap_or(fallback);
         let program = PathBuf::from(words.remove(0));
         Self {
             program,
@@ -100,30 +126,61 @@ mod tests {
     use super::*;
     use crate::job::Waited;
 
-    fn editor(vars: &[(&str, &str)]) -> Editor {
-        Editor::from_vars(|name| {
-            vars.iter()
-                .find(|(key, _)| *key == name)
-                .map(|(_, value)| (*value).to_owned())
-        })
+    fn words(command: &str) -> Vec<String> {
+        command.split_whitespace().map(str::to_owned).collect()
+    }
+
+    /// The editor of `edit.editor` set to `command`, with the variables of `vars`, where
+    /// `programs` are there.
+    fn editor(command: &str, vars: &[(&str, &str)], programs: &[&str]) -> Editor {
+        Editor::pick(
+            &words(command),
+            |name| {
+                vars.iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| (*value).to_owned())
+            },
+            |program| programs.iter().any(|there| program == Path::new(there)),
+        )
     }
 
     #[test]
-    fn visual_comes_before_editor_and_vi_comes_last() {
-        let both = editor(&[("VISUAL", "code -w"), ("EDITOR", "nano")]);
-        assert_eq!(both.program(), Path::new("code"));
-        assert_eq!(both.args, ["-w"]);
-        let blank = editor(&[("VISUAL", "  "), ("EDITOR", "nano")]);
+    fn the_setting_comes_first_then_visual_editor_and_what_path_has() {
+        let set = editor("hx --vsplit", &[("VISUAL", "code -w")], &["code", "vi"]);
+        assert_eq!(
+            (set.program(), set.args()),
+            (Path::new("hx"), &words("--vsplit")[..])
+        );
+        let vars = [("VISUAL", "code -w"), ("EDITOR", "nano")];
+        let both = editor("", &vars, &["code", "nano"]);
+        assert_eq!(
+            (both.program(), both.args()),
+            (Path::new("code"), &words("-w")[..])
+        );
+        let blank = editor("", &[("VISUAL", "  "), ("EDITOR", "nano")], &["nano"]);
         assert_eq!(blank.program(), Path::new("nano"));
         assert_eq!(blank.args, [] as [String; 0]);
-        assert_eq!(editor(&[]).program(), Path::new("vi"));
+        assert_eq!(editor("", &vars, &["nano"]).program(), Path::new("nano"));
+        assert_eq!(editor("", &vars, &["vi"]).program(), Path::new("vi"));
+        assert_eq!(
+            editor("", &[], &["editor", "vi"]).program(),
+            Path::new("editor")
+        );
+        assert_eq!(editor("", &[], &["nano"]).program(), Path::new("nano"));
+        // Where none is there, the variables, else vi, say what is missing.
+        let missing = editor("", &vars, &[]);
+        assert_eq!(
+            (missing.program(), missing.args()),
+            (Path::new("code"), &words("-w")[..])
+        );
+        assert_eq!(editor("", &[], &[]).program(), Path::new("vi"));
     }
 
     #[test]
     fn a_line_goes_as_each_editor_takes_it() {
         let file = Path::new("/tmp/a b.rs");
-        let args = |program: &str, line| -> Vec<String> {
-            editor(&[("EDITOR", program)])
+        let args = |command: &str, line| -> Vec<String> {
+            editor(command, &[], &[])
                 .file_args(file, line)
                 .iter()
                 .map(|arg| arg.to_string_lossy().into_owned())

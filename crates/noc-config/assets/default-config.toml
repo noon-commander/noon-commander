@@ -9,13 +9,13 @@
 # keeps these comments.
 
 [ssh]
-# The OpenSSH client, version 8.7 or later: a name looked up in PATH, or a path. Here and in
-# config_file, a leading ~/ stands for the home directory.
-program = "ssh"
+# The OpenSSH client, version 8.7 or later: a name looked up in PATH, or a path; empty, ssh in
+# PATH. Here and in config_file, a leading ~/ stands for the home directory.
+program = ""
 
-# Read this file instead of ~/.ssh/config and /etc/ssh/ssh_config, like `ssh -F`. It also
-# decides which hosts are listed.
-# config_file = "~/.ssh/work_config"
+# Read this file instead of ~/.ssh/config and /etc/ssh/ssh_config, like `ssh -F`, such as
+# "~/.ssh/work_config"; empty, ssh reads its own. It also decides which hosts are listed.
+config_file = ""
 
 # Extra arguments for every ssh invocation, for example ["-o", "ServerAliveInterval=15"].
 # Options that Noon Commander manages itself, such as -F (use config_file), -M, or ControlPath,
@@ -131,8 +131,9 @@ parallel_jobs = 2
 
 [zoxide]
 # zoxide (https://github.com/ajeetdsouza/zoxide) ranks the directories you use; g z jumps to
-# them. A name looked up in PATH, or a path; a leading ~/ stands for the home directory.
-program = "zoxide"
+# them. A name looked up in PATH, or a path; a leading ~/ stands for the home directory. Empty,
+# zoxide in PATH.
+program = ""
 # Add a local directory to zoxide once you do something in it: copy, move, or delete from it,
 # copy into it, make a directory, view or edit a file, take checksums, or jump there. Passing
 # through does not count. Nothing happens without zoxide.
@@ -158,13 +159,13 @@ pause = "always"
 # f / searches the files below the panel's directory for text with ripgrep
 # (https://github.com/BurntSushi/ripgrep), in a window of its own. The program for local
 # directories: a name looked up in PATH, or a path; a leading ~/ stands for the home directory.
-# On a host, rg runs there, as the host's PATH finds it.
-program = "rg"
+# Empty, rg in PATH. On a host, rg runs there, as the host's PATH finds it.
+program = ""
 # f f opens the same window in its Files and dirs mode, which finds files and directories by
 # name with fd (https://github.com/sharkdp/fd).
-# The program for local directories, as above; on a host, fd runs there, or fdfind as Debian
-# and Ubuntu name it.
-fd = "fd"
+# The program for local directories, as above; empty, fd in PATH, or else fdfind, as Debian and
+# Ubuntu name it. On a host, fd runs there, or fdfind.
+fd = ""
 # It stops after finding this many lines, or files and directories when it lists them; at
 # least 1.
 max_results = 10000
@@ -187,9 +188,13 @@ host_part_kib = 256
 window_mib = 128
 
 [edit]
-# F4 edits a file in the editor of $VISUAL or $EDITOR. It asks first for a file larger than this
-# many mebibytes, as the editor of mc does; 0 never asks for the size. It always asks first for a
-# file that looks binary: one with a NUL byte in its first 8000 bytes, as git tells one.
+# F4 edits a file in this editor: a program, a name looked up in PATH or a path, and its
+# arguments, such as ["code", "-w"]; a leading ~/ in the program stands for the home directory.
+# Empty, the first of $VISUAL, $EDITOR, editor, vi, and nano that PATH has.
+editor = []
+# F4 asks first for a file larger than this many mebibytes, as the editor of mc does; 0 never
+# asks for the size. It always asks first for a file that looks binary: one with a NUL byte in
+# its first 8000 bytes, as git tells one.
 large_mib = 64
 
 [log]

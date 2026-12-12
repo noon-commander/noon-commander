@@ -70,7 +70,6 @@ use futures_util::StreamExt as _;
 use jiff::tz::TimeZone;
 use noc_locale::Formats;
 use noc_tools::ToolError;
-use noc_tools::editor::Editor;
 use noc_viewer::Stamp;
 use ratatui::Terminal;
 use ratatui::backend::{Backend as _, ClearType, CrosstermBackend};
@@ -88,7 +87,7 @@ use parked::Parked;
 use tasks::{Done, Tasks};
 use told::Told;
 
-use crate::about::{self, Build, Detected, Report, System, Tool};
+use crate::about::{self, Build, Report, System, Tool};
 use crate::context::Context;
 use crate::i18n::fl;
 use crate::logging::Failure;
@@ -410,7 +409,7 @@ pub(crate) async fn run(
     let mut told = Told::listen();
     let mut interrupt = signal(SignalKind::interrupt())?;
     let tz = region(&context).await?;
-    let found = tokio::task::spawn_blocking(system_and_editor).await?;
+    let system = tokio::task::spawn_blocking(System::current).await?;
     let restore = Restore::default();
     let mut terminal = take_terminal()?;
     release_mouse_on_panic();
@@ -441,7 +440,7 @@ pub(crate) async fn run(
     #[cfg(debug_assertions)]
     let done_tx = fake_space(slow_down(done_tx, &debug), debug.space);
     let mut tasks = Tasks::start(Arc::clone(&context), done_tx).await;
-    let (mut app, effects) = start_app(&context, (&start, log), (&tz, found), asked.modes.keys());
+    let (mut app, effects) = start_app(&context, (&start, log), (&tz, system), asked.modes.keys());
     #[cfg(debug_assertions)]
     debug_app(&mut app, &mut tasks, debug);
     tasks.run(effects);
@@ -559,20 +558,14 @@ fn give_back(mut terminal: Tty) {
     }
 }
 
-/// The macOS version or the Linux distribution, and where the editor is, for the About page of
-/// the help. Blocks.
-fn system_and_editor() -> (System, Detected) {
-    (System::current(), about::editor_path(&Editor::from_env()))
-}
-
-/// The app with both panels on `start`, set up for this terminal and `system`, with the editor
-/// at `editor_path`, saying why it cannot write `log` if it cannot, and the work it asks for
-/// first: the saved workspaces, the history, the places used last, and the volumes, which tell
-/// which one a panel is on.
+/// The app with both panels on `start`, set up for this terminal and `system`, saying why it
+/// cannot write `log` if it cannot, and the work it asks for first: the saved workspaces, the
+/// history, the places used last, the volumes, which tell which one a panel is on, and what the
+/// external programs are.
 fn start_app(
     context: &Context,
     (start, log): (&Path, &Result<PathBuf, Failure>),
-    (tz, (system, editor_path)): (&TimeZone, (System, Detected)),
+    (tz, system): (&TimeZone, System),
     keyboard: Keyboard,
 ) -> (App, Vec<app::Effect>) {
     let (mut app, mut effects) = App::new(start, &context.paths.home, &context.config());
@@ -584,7 +577,7 @@ fn start_app(
     effects.push(app::Effect::Recent(app::RecentChange::Load));
     // No menu asks for this generation.
     effects.push(app::Effect::ListPlaces { generation: 0 });
-    effects.extend([Tool::Zoxide, Tool::Ripgrep, Tool::Fd].map(app::Effect::Detect));
+    effects.extend([Tool::Editor, Tool::Zoxide, Tool::Ripgrep, Tool::Fd].map(app::Effect::Detect));
     app.set_color_depth(theme::ColorDepth::detect());
     app.set_keyboard(keyboard);
     app.set_time_zone(tz.clone());
@@ -605,8 +598,6 @@ fn start_app(
                 None,
                 keyboard_protocol,
             ),
-            editor: about::editor_command(&Editor::from_env()),
-            editor_path,
             language: Some(crate::i18n::selected()),
             formats: Some(about::formats_text(&noc_locale::current())),
             ..Report::new(Build::current())
@@ -629,13 +620,13 @@ fn start_app(
     (app, effects)
 }
 
-/// Runs the editor on `file`, at `line` if there is one, with the terminal handed over, as a
-/// job that asks what next when Ctrl+z stops it, as a command of the command line does; and
-/// tells how the file was before, if it changed (its size or time), or why the editor could
-/// not run.
+/// Runs the editor of `context` on `file`, at `line` if there is one, with the terminal handed
+/// over, as a job that asks what next when Ctrl+z stops it, as a command of the command line
+/// does; and tells how the file was before, if it changed (its size or time), or why the editor
+/// could not run.
 async fn edit(
-    file: &Path,
-    line: Option<u64>,
+    (file, line): (&Path, Option<u64>),
+    context: Arc<Context>,
     (keymap, told): (&Keymap, &mut Told),
 ) -> Result<Option<Stamp>, Reason> {
     let stamp = |metadata: std::fs::Metadata| Stamp {
@@ -646,7 +637,9 @@ async fn edit(
         .await
         .map(stamp)
         .map_err(|error| describe::reason(&error))?;
-    let editor = Editor::from_env();
+    let editor = tokio::task::spawn_blocking(move || context.editor())
+        .await
+        .map_err(|error| describe::reason(&error))?;
     let cannot_run = |error: ToolError| describe::cannot_run(editor.program(), &error);
     let mut running = editor.start(file, line).map_err(cannot_run)?;
     output::finish(&mut running, (keymap, told), cannot_run).await?;
@@ -687,7 +680,7 @@ async fn hand_over(
         .show(None)
         .and_then(|()| suspend(terminal, asked.modes))
         .map_err(|error| error.to_string());
-    let keymap = app.keymap().clone();
+    let (keymap, context) = (app.keymap().clone(), tasks.context());
     let mut held = Vec::new();
     let mut take = |result: Done| match result {
         Done::Job { id, event } if event.is_progress() => {
@@ -705,7 +698,7 @@ async fn hand_over(
         Handover::Edit { file, line } => {
             let result = match suspended {
                 Ok(()) => {
-                    let editor = pin!(edit(&file, line, (&keymap, told)));
+                    let editor = pin!(edit((&file, line), context, (&keymap, told)));
                     meanwhile(editor, done, &mut held, &mut take).await
                 }
                 Err(error) => Err(error.into()),

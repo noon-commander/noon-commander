@@ -97,6 +97,29 @@ pub fn locate(program: &Path) -> Option<PathBuf> {
     find(program, std::env::var_os("PATH").as_deref())
 }
 
+/// The program that a setting names: `configured`, unless it is empty; then the first of `names`
+/// that [`locate`] finds, or else the first of them, which then fails to run as missing. Blocks
+/// where it looks, for more than one name.
+pub fn resolve(configured: &Path, names: &[&str]) -> PathBuf {
+    resolve_in(configured, names, std::env::var_os("PATH").as_deref())
+}
+
+/// [`resolve`] in the directories of `path`, a value of `PATH`.
+fn resolve_in(configured: &Path, names: &[&str], path: Option<&OsStr>) -> PathBuf {
+    if !configured.as_os_str().is_empty() {
+        return configured.to_path_buf();
+    }
+    let name = match names {
+        [] => "",
+        [only] => only,
+        [first, ..] => names
+            .iter()
+            .find(|name| find(Path::new(name), path).is_some())
+            .unwrap_or(first),
+    };
+    PathBuf::from(name)
+}
+
 /// [`locate`] in the directories of `path`, a value of `PATH`.
 fn find(program: &Path, path: Option<&OsStr>) -> Option<PathBuf> {
     // shortcut: any execute bit counts, not whether this user may run it, as for completion;
@@ -172,6 +195,28 @@ mod tests {
         assert_eq!(found(at.to_str().unwrap()), Some(at));
         assert_eq!(found(plain.join("tool").to_str().unwrap()), None);
         assert_eq!(found(named_dir.join("tool").to_str().unwrap()), None);
+    }
+
+    #[test]
+    fn an_empty_setting_takes_the_first_name_in_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let fdfind = dir.path().join("fdfind");
+        std::fs::write(&fdfind, "").unwrap();
+        std::fs::set_permissions(&fdfind, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = dir.path().as_os_str();
+        let names = ["fd", "fdfind"];
+        let resolve =
+            |configured: &str, names: &[&str]| resolve_in(Path::new(configured), names, Some(path));
+        assert_eq!(resolve("", &names), Path::new("fdfind"));
+        assert_eq!(resolve("", &["rg"]), Path::new("rg"), "the one name");
+        assert_eq!(
+            resolve("", &["fd", "fd-find"]),
+            Path::new("fd"),
+            "none there"
+        );
+        // A program that is set is taken as it is.
+        assert_eq!(resolve("fd", &names), Path::new("fd"));
+        assert_eq!(resolve("/opt/fd", &names), Path::new("/opt/fd"));
     }
 
     #[tokio::test]

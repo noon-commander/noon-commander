@@ -416,6 +416,9 @@ fn base64(text: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// The names ripgrep goes by.
+pub const NAMES: &[&str] = &["rg"];
+
 /// The rg program of `[search] program`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ripgrep {

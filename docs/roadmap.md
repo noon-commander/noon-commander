@@ -49,6 +49,7 @@
 - [x] F6 move/rename
 - [x] F3 viewer
 - [x] F4 edit via `$EDITOR` (suspends and resumes the TUI)
+- [x] Programs found where their settings are empty, the default: fd as `fd` or `fdfind`, the editor of F4 from `edit.editor`, `$VISUAL`, `$EDITOR`, `editor`, `vi`, or `nano` ([ADR 0174](adr/0174-an-empty-program-setting-finds-the-program.md))
 - [x] Background jobs: the Background button, an indicator, a question on quit
 - [x] Job queue: `[transfer] parallel_jobs`
 - [x] A list of jobs (`f j`)

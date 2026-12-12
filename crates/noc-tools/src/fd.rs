@@ -30,6 +30,9 @@ use crate::{ToolError, process};
 /// How long `fd --version` may take.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The names fd goes by, the first first: Debian and Ubuntu name it `fdfind`.
+pub const NAMES: &[&str] = &["fd", "fdfind"];
+
 /// What to look for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Query {

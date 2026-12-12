@@ -293,6 +293,36 @@ fn debug_version_says_which_programs_are_not_found() {
 }
 
 #[test]
+fn debug_version_finds_the_programs_that_the_settings_leave_empty() {
+    let sandbox = Sandbox::new(&[]);
+    let bin = sandbox.path("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    // As Debian names fd; and an editor where $VISUAL names none that PATH has.
+    write_executable(&bin.join("fdfind"), "#!/bin/sh\necho 'fdfind 8.7.0'\n");
+    write_executable(&bin.join("nano"), "#!/bin/sh\n");
+    let output = sandbox
+        .command()
+        .args(["debug", "version"])
+        .env("VISUAL", "code -w")
+        .env_remove("EDITOR")
+        .env("PATH", &bin)
+        .output()
+        .unwrap();
+    let text = stdout(&output);
+    let value = |key: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix(' '))
+            .unwrap()
+            .trim_start()
+    };
+    assert_eq!(value("editor"), "nano", "{text}");
+    assert_eq!(value("editor-path"), bin.join("nano").to_str().unwrap());
+    assert_eq!(value("fd"), "fdfind 8.7.0");
+    assert_eq!(value("fd-path"), bin.join("fdfind").to_str().unwrap());
+    assert_eq!(value("ripgrep-path"), "not found");
+}
+
+#[test]
 fn the_tui_needs_a_terminal() {
     let sandbox = Sandbox::new(&[]);
     let output = sandbox.run(&[]);

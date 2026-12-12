@@ -464,8 +464,7 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&editor_path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let editor_text = editor_path.to_string_lossy().into_owned();
-        let editor = Editor::from_vars(|name| (name == "EDITOR").then(|| editor_text.clone()));
+        let editor = Editor::resolve(&[editor_path.to_string_lossy().into_owned()]);
         let mut running = editor.start(&out, None).unwrap();
         assert_eq!(running.wait().await.unwrap(), Waited::Stopped);
         assert!(in_foreground());

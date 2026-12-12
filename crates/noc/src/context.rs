@@ -4,12 +4,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use color_eyre::eyre::{Result, WrapErr as _, bail};
-use noc_config::{Config, ConfigError, Hosts, Paths};
+use noc_config::{Config, ConfigError, Hosts, Paths, SshConfig};
 use noc_ssh::SshSettings;
 use noc_ssh::discovery::{Discovery, DiscoveryOptions, DiscoveryWarning, discover};
-use noc_tools::fd::Fd;
-use noc_tools::ripgrep::Ripgrep;
-use noc_tools::zoxide::Zoxide;
+use noc_tools::editor::Editor;
+use noc_tools::fd::{self, Fd};
+use noc_tools::ripgrep::{self, Ripgrep};
+use noc_tools::zoxide::{self, Zoxide};
 
 /// The loaded configuration.
 #[derive(Debug)]
@@ -97,8 +98,8 @@ impl Context {
     pub(crate) fn settings(&self) -> SshSettings {
         let ssh = &self.config().ssh;
         SshSettings {
-            program: ssh.program.clone(),
-            config_file: ssh.config_file.clone(),
+            program: noc_tools::resolve(&ssh.program, &["ssh"]),
+            config_file: config_file(ssh),
             args: ssh.args.clone(),
             multiplex: ssh.multiplex,
             // The working directory follows the active panel; ssh must not hold it.
@@ -108,17 +109,32 @@ impl Context {
 
     /// How zoxide is run now.
     pub(crate) fn zoxide(&self) -> Zoxide {
-        Zoxide::new(self.config().zoxide.program.clone())
+        Zoxide::new(noc_tools::resolve(
+            &self.config().zoxide.program,
+            zoxide::NAMES,
+        ))
     }
 
     /// How ripgrep is run now, for local directories.
     pub(crate) fn ripgrep(&self) -> Ripgrep {
-        Ripgrep::new(self.config().search.program.clone())
+        Ripgrep::new(noc_tools::resolve(
+            &self.config().search.program,
+            ripgrep::NAMES,
+        ))
     }
 
     /// How fd is run now, for local directories.
+    ///
+    /// Blocking, as it may look in `PATH`: call it from a blocking thread.
     pub(crate) fn fd(&self) -> Fd {
-        Fd::new(self.config().search.fd.clone())
+        Fd::new(noc_tools::resolve(&self.config().search.fd, fd::NAMES))
+    }
+
+    /// The editor of F4 now.
+    ///
+    /// Blocking, as it may look in `PATH`: call it from a blocking thread.
+    pub(crate) fn editor(&self) -> Editor {
+        Editor::resolve(&self.config().edit.editor)
     }
 
     /// The host settings as they are now.
@@ -137,10 +153,7 @@ impl Context {
     }
 
     pub(crate) fn discovery_options(&self) -> DiscoveryOptions {
-        DiscoveryOptions::new(
-            self.paths.home.clone(),
-            self.config().ssh.config_file.clone(),
-        )
+        DiscoveryOptions::new(self.paths.home.clone(), config_file(&self.config().ssh))
     }
 
     /// Scans the `ssh_config` files for hosts.
@@ -149,6 +162,11 @@ impl Context {
     pub(crate) fn scan(&self) -> Discovery {
         discover(&self.discovery_options(), &|name| std::env::var(name).ok())
     }
+}
+
+/// The file of `ssh.config_file`, unless it is empty and ssh reads its own.
+fn config_file(ssh: &SshConfig) -> Option<PathBuf> {
+    (!ssh.config_file.as_os_str().is_empty()).then(|| ssh.config_file.clone())
 }
 
 /// A discovery warning in words, for messages and logs.
@@ -187,17 +205,23 @@ mod tests {
             Hosts::default(),
         );
         assert_eq!(context.settings().program, Path::new("ssh"));
+        assert_eq!(context.settings().config_file, None, "ssh reads its own");
         assert_eq!(
             context.hosts_file,
             Path::new("/home/me/.config/noc/hosts.toml")
         );
         let mut config = Config::default();
         config.ssh.program = PathBuf::from("/opt/bin/ssh");
+        config.ssh.config_file = PathBuf::from("/etc/noc/ssh_config");
         config.ssh.multiplex = false;
         config.volumes.hide = vec!["/mnt/*".to_owned()];
         context.set_config(config);
         let settings = context.settings();
         assert_eq!(settings.program, Path::new("/opt/bin/ssh"));
+        assert_eq!(
+            settings.config_file.as_deref(),
+            Some(Path::new("/etc/noc/ssh_config"))
+        );
         assert!(!settings.multiplex);
         assert_eq!(context.config().volumes.hide, ["/mnt/*"]);
         assert_eq!(context.clone().config().volumes.hide, ["/mnt/*"]);

@@ -219,10 +219,8 @@ pub(crate) struct Report {
     pub(crate) build: Build,
     pub(crate) system: System,
     pub(crate) terminal: Terminal,
-    /// The command of F4.
-    pub(crate) editor: Option<String>,
-    /// Where the program of [`editor`](Self::editor) is.
-    pub(crate) editor_path: Detected,
+    /// The command of F4, and where its program is.
+    pub(crate) editor: Program,
     pub(crate) zoxide: Program,
     /// The ripgrep of `f /`, for local directories.
     pub(crate) ripgrep: Program,
@@ -241,8 +239,7 @@ impl Report {
             build,
             system: System::default(),
             terminal: Terminal::default(),
-            editor: None,
-            editor_path: Detected::Unchecked,
+            editor: Program::default(),
             zoxide: Program::default(),
             ripgrep: Program::default(),
             fd: Program::default(),
@@ -254,6 +251,7 @@ impl Report {
     /// Takes what `tool` said it is, and where it is.
     pub(crate) fn set(&mut self, tool: Tool, program: Program) {
         match tool {
+            Tool::Editor => self.editor = program,
             Tool::Zoxide => self.zoxide = program,
             Tool::Ripgrep => self.ripgrep = program,
             Tool::Fd => self.fd = program,
@@ -293,13 +291,13 @@ impl Report {
                 Keyboard::Unknown => Value::Unknown,
                 keyboard => text(keyboard.name()),
             },
-            Fact::Editor => known(&self.editor),
+            Fact::Editor => self.editor.version.value(),
             Fact::Zoxide => self.zoxide.version.value(),
             Fact::Ripgrep => self.ripgrep.version.value(),
             Fact::Fd => self.fd.version.value(),
             Fact::Language => known(&self.language),
             Fact::Formats => known(&self.formats),
-            Fact::EditorPath => self.editor_path.value(),
+            Fact::EditorPath => self.editor.path.value(),
             Fact::ZoxidePath => self.zoxide.path.value(),
             Fact::RipgrepPath => self.ripgrep.path.value(),
             Fact::FdPath => self.fd.path.value(),
@@ -425,15 +423,16 @@ fn origin_text(origin: &Origin) -> String {
 }
 
 /// The command of F4, as `noc_tools` picks it.
-pub(crate) fn editor_command(editor: &Editor) -> Option<String> {
+fn editor_command(editor: &Editor) -> Option<String> {
     let mut words = vec![editor.program().to_string_lossy().into_owned()];
     words.extend(editor.args().iter().cloned());
     known(words.join(" ").as_bytes())
 }
 
-/// An external program that the report says the version of.
+/// An external program that the report says the version of, or for the editor, the command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tool {
+    Editor,
     Zoxide,
     Ripgrep,
     Fd,
@@ -442,6 +441,7 @@ pub(crate) enum Tool {
 /// What an external program says it is, and where it is.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Program {
+    /// Its version, or the command of the editor.
     pub(crate) version: Detected,
     pub(crate) path: Detected,
 }
@@ -511,8 +511,16 @@ pub(crate) async fn detect_fd(fd: &Fd) -> Program {
 }
 
 /// Where the program of `editor` is. Blocks.
-pub(crate) fn editor_path(editor: &Editor) -> Detected {
+fn editor_path(editor: &Editor) -> Detected {
     located(noc_tools::locate(editor.program()))
+}
+
+/// The command of `editor`, and where its program is. Blocks.
+pub(crate) fn detect_editor(editor: &Editor) -> Program {
+    Program {
+        version: editor_command(editor).map_or(Detected::Unchecked, Detected::Found),
+        path: editor_path(editor),
+    }
 }
 
 /// Where `program` is, found in a blocking task.

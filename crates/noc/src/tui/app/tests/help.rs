@@ -69,6 +69,7 @@ fn about_shows_the_tools_once_they_answer_and_asks_again_for_another_program() {
     app.handle(action(Action::End));
     let text = screen_of(&mut app, 40);
     assert!(text.contains("External tools"), "{text}");
+    app.detected(Tool::Editor, found("hx --vsplit", "/usr/bin/hx"));
     app.detected(Tool::Zoxide, found("zoxide 0.9.8", "/usr/bin/zoxide"));
     app.detected(
         Tool::Ripgrep,
@@ -78,6 +79,8 @@ fn about_shows_the_tools_once_they_answer_and_asks_again_for_another_program() {
     let text = screen_of(&mut app, 40);
     assert!(
         [
+            "hx --vsplit",
+            "/usr/bin/hx",
             "zoxide 0.9.8",
             "/usr/bin/zoxide",
             "ripgrep 15.2.0",
@@ -91,6 +94,15 @@ fn about_shows_the_tools_once_they_answer_and_asks_again_for_another_program() {
     );
     assert_eq!(app.context(), Context::Help);
 
+    let mut new = config();
+    new.edit.editor = vec!["hx".to_owned()];
+    let effects = app.apply_config(config(), new);
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Detect(Tool::Editor))),
+        "{effects:?}"
+    );
     let mut new = config();
     new.zoxide.program = PathBuf::from("/opt/zoxide");
     let effects = app.apply_config(config(), new);

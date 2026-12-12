@@ -37,6 +37,13 @@ impl Window {
         self.settled = None;
     }
 
+    /// Keeps the rows on screen as `lines` above them go, and the cursor below them: vim's
+    /// window as lines above it are deleted.
+    pub(crate) fn lose_above(&mut self, lines: usize) {
+        self.top = self.top.saturating_sub(lines);
+        self.settled = self.settled.map(|row| row.saturating_sub(lines));
+    }
+
     /// Shows the list from its first row again, as a new listing does.
     pub(crate) fn reset(&mut self) {
         *self = Self::default();

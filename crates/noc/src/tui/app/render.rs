@@ -41,7 +41,7 @@ impl App {
     /// When the screen needs drawing again, after the frame drawn at `drawn`, for what changes
     /// as time passes: a spinner that is due to show, or that turns; a host that connects in the
     /// location menu; the second that the time of a working job shows, with its speed and time
-    /// left, in its window or in the list of jobs.
+    /// left, in its window or in the list of jobs; what changed in a panel, as it fades or goes.
     pub(crate) fn spin_due(&self, drawn: Instant) -> Option<Instant> {
         let turns = self.config.animations.spinners;
         let mut due: Option<Instant> = None;
@@ -70,6 +70,14 @@ impl App {
         // The dots of a host that connects turn in the location menu and in the titles of panels.
         if turns && connecting && self.viewing.is_none() {
             at(drawn + spinner::DOTS_FRAME);
+        }
+        if self.viewing.is_none() {
+            let fades = self.config.animations.changes;
+            for side in [Side::Left, Side::Right] {
+                if let Some(due) = self.panel(side).changes_due(drawn, fades) {
+                    at(due);
+                }
+            }
         }
         let ticks = self
             .jobs
@@ -196,6 +204,7 @@ impl App {
             tz,
             formats: &formats,
             whole: self.whole == Whole::Shown,
+            fades: self.config.animations.changes,
             identity: self.machine.identity.as_ref(),
         };
         let root_theme = self.theme.for_root();

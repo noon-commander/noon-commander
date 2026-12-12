@@ -1,0 +1,14 @@
+---
+source: crates/noc/src/tui/panel/tests/changes.rs
+expression: "TestBackend::with_lines((0..10).map(|y| row_text(&buffer, y)))"
+---
+"╔ / /srv ═════╤═══════╤════════════════╗"
+"║    ↑Name    │ Size  │  Modify time   ║"
+"║/..          │UP--DIR│                ║"
+"║ a           │     1B│2023-11-14 21:13║"
+"║ b           │     2B│2023-11-14 21:13║"
+"║ c           │     3B│2023-11-14 21:13║"
+"║ d           │     4B│2023-11-14 21:13║"
+"╟─────────────┴───────┴────────────────╢"
+"║..                                    ║"
+"╚═ 8B in 3 files, 0 dirs ══════════════╝"

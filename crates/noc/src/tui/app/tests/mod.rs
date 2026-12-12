@@ -175,19 +175,22 @@ fn without_zoxide(effects: Vec<Effect>) -> Vec<Effect> {
         .collect()
 }
 
-/// Windows that show whole at once and spinners that stand still, which tests of their own
-/// animate.
+/// Windows that show whole at once, spinners that stand still, and changes that go at once,
+/// which tests of their own animate.
 fn still() -> AnimationsConfig {
     AnimationsConfig {
         windows: false,
         spinners: false,
+        changes: false,
     }
 }
 
-/// Settings with mc's markers, which read better in tests than icons.
+/// Settings with mc's markers, which read better in tests than icons, and without the light on
+/// what changed, which tests of their own turn on.
 fn ui() -> UiConfig {
     UiConfig {
         icons: false,
+        highlight_changes: false,
         ..UiConfig::default()
     }
 }

@@ -584,6 +584,8 @@ config-show-hidden = Show &hidden files
 config-show-hidden-hint = Names that begin with a dot; o h switches them.
 config-natural-sort = Natural so&rt
 config-natural-sort-hint = Names in the order of their language, numbers by value: file2 before file10. Off: by their characters, ignoring case.
+config-highlight-changes = Highlight &changes
+config-highlight-changes-hint = As a panel reads its directory again, the rows of files that came or changed light for 3 seconds, and those that went stay, crossed out.
 config-default-search-mode = Default &search mode
 config-default-search-mode-hint = How each field that searches matches what is typed the first time it opens: the text anywhere, the letters in order as fzf does, or a regular expression. Ctrl+s Ctrl+s switches it in a field, which keeps it, and its case, until Noon Commander quits. f / and f f take fzf as a regular expression, g + and g - as a shell pattern; the list of completions takes the text as the start of a name, a regular expression too.
 config-default-search-mode-plain = Plain
@@ -615,6 +617,8 @@ config-animations-windows = &Windows
 config-animations-windows-hint = A window's frame grows from its middle as it opens and shrinks back as it closes.
 config-animations-spinners = &Spinners
 config-animations-spinners-hint = Dots turn in front of what waits, and a shine crosses what is still to come; off, a still mark stands for the dots and the shine rests.
+config-animations-changes = &Changes
+config-animations-changes-hint = The rows that Highlight changes lights fade out, or the light leaves them from left to right where the theme names its colors; off, they go at once.
 # Settings of copying and moving, [transfer].
 config-transfers = Transfers
 config-atomic-upload = &Atomic copies

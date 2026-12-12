@@ -34,6 +34,14 @@ pub(crate) struct Theme {
     pub(crate) mark: Style,
     /// `cursor` in a panel where the user is root: on red.
     pub(crate) root_cursor: Style,
+    /// The rows of a panel whose files came, and those whose files changed, as it read its
+    /// directory again (`ui.highlight_changes`), drawn over the row: a background apart from the
+    /// panel's, the marks', and the inactive cursor's, which keeps the colors of the names where
+    /// the theme has colors to spare.
+    pub(crate) added: Style,
+    pub(crate) changed: Style,
+    /// The row of a file that went, which stays in its place for a while: the whole row.
+    pub(crate) gone: Style,
     /// What a search found: in the lines of the search of a tree, and in the names that quick
     /// search matches. Apart from the cursor, so that it shows on the cursor's row too, and from
     /// the panels and the dialogs it is drawn on.
@@ -297,6 +305,10 @@ impl Theme {
             mark: on(Color::LightYellow, Color::Blue),
             // As the titles of error dialogs.
             root_cursor: on(Color::White, Color::Red),
+            // Black reads on both, as it does on the warnings.
+            added: on(Color::Black, Color::Green),
+            changed: on(Color::Black, Color::Yellow),
+            gone: fg(Color::LightRed).crossed_out(),
             // As mc's editor shows a bookmark found (`bookmarkfound`).
             find_match: on(Color::Black, Color::Green),
             file: fg(Color::Gray),
@@ -422,6 +434,10 @@ impl Theme {
             marked: plain,
             mark: plain.bold(),
             root_cursor: reversed.bold(),
+            // Without colors, lines alone.
+            added: plain.underlined(),
+            changed: plain.underlined().italic(),
+            gone: plain.crossed_out().dim(),
             // Reversed is the cursor; this shows on it.
             find_match: plain.bold().underlined(),
             file: plain,
@@ -530,6 +546,9 @@ impl Theme {
             marked: tint(p.mauve, p.base),
             mark: on(p.mauve, p.base),
             root_cursor: on(p.base, p.red),
+            added: lit(p.green, p.base),
+            changed: lit(p.yellow, p.base),
+            gone: fg(p.red).crossed_out(),
             find_match: on(p.base, p.yellow),
             file: fg(p.text),
             directory: fg(p.blue).bold(),
@@ -645,6 +664,9 @@ impl Theme {
             marked: tint(p.mark, p.panel),
             mark: on(p.mark, p.panel),
             root_cursor: on(p.ink, p.danger),
+            added: lit(p.green, p.panel),
+            changed: lit(p.accent, p.panel),
+            gone: fg(p.red).crossed_out(),
             // The golds are the cursor's and the menu bar's.
             find_match: on(p.panel, p.teal),
             file: fg(p.text),
@@ -1258,6 +1280,15 @@ fn tint(mark: Color, panel: Color) -> Style {
     }
 }
 
+/// The background of a row that came or changed: `color` over `panel`, stronger than a mark's,
+/// as it shows for a moment alone, and so apart from the marks and the cursor in 256 colors too.
+fn lit(color: Color, panel: Color) -> Style {
+    match blend(color, panel, (1000, 400)) {
+        Some(color) => Style::new().bg(color),
+        None => Style::new(),
+    }
+}
+
 /// The red, green, and blue of `color`: of an RGB color, or of one of the 6×6×6 cube or the
 /// gray ramp of the 256-color palette, whose values are fixed.
 fn rgb(color: Color) -> Option<(u8, u8, u8)> {
@@ -1713,6 +1744,30 @@ mod tests {
                 );
                 let found = theme.dialog.patch(theme.find_match);
                 assert_eq!(theme.unfocused_cursor(found).bg, found.bg, "{name}: found");
+            }
+        }
+    }
+
+    #[test]
+    fn rows_that_came_changed_or_went_stand_apart_from_the_panel_its_marks_and_cursor() {
+        for name in Theme::NAMES {
+            for depth in [ColorDepth::TrueColor, ColorDepth::Indexed] {
+                let theme = Theme::by_name(name, depth).unwrap();
+                let tinted = name.starts_with("noon") || name.starts_with("catppuccin");
+                assert!(theme.added != theme.changed, "{name} {depth:?}");
+                for lit in [theme.added, theme.changed] {
+                    assert!(theme.panel.patch(lit) != theme.panel, "{name} {depth:?}");
+                    if tinted {
+                        assert_eq!(lit.fg, None, "{name}: keeps the names' colors");
+                        let others = [theme.panel.bg, theme.marked.bg, theme.cursor_inactive.bg];
+                        assert!(lit.bg.is_some(), "{name} {depth:?}");
+                        assert!(!others.contains(&lit.bg), "{name} {depth:?}");
+                    }
+                }
+                assert!(
+                    theme.gone.add_modifier.contains(Modifier::CROSSED_OUT),
+                    "{name}"
+                );
             }
         }
     }

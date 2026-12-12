@@ -76,7 +76,7 @@ impl Panel {
         let Some(row) = target else {
             return;
         };
-        let rows = self.rows();
+        let (rows, lines) = (self.rows(), self.lines());
         let page = self.page.max(1);
         let Some(search) = &mut self.search else {
             return;
@@ -84,8 +84,9 @@ impl Panel {
         search.found = Some(row);
         // vim keeps the rows on screen at the match for Esc to put back.
         self.window.unsettle();
-        self.cursor = row;
-        self.window.follow(&mut self.cursor, rows, page);
+        let mut line = self.changes.line_of(row);
+        self.window.follow(&mut line, lines, page);
+        self.cursor = self.changes.row_near(line, rows, false);
         search.view = self.window;
         // Fuzzy search ranks the rows: where it goes from stays.
         if ranks {
@@ -326,9 +327,9 @@ impl Panel {
             // As vim's Enter: the rows as they were, made right for where it searches from,
             // then for the match.
             self.window.restore(search.view);
-            let (rows, page) = (self.rows(), self.page.max(1));
-            let mut at = start;
-            self.window.follow(&mut at, rows, page);
+            let (lines, page) = (self.lines(), self.page.max(1));
+            let mut at = self.changes.line_of(start);
+            self.window.follow(&mut at, lines, page);
             self.find_from(&mut matcher, search.from, search.back, search.count)
         };
         let jumped = match found {

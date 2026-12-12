@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use jiff::tz::TimeZone;
 use noc_locale::Formats;
@@ -24,8 +24,10 @@ use super::scroll::Window;
 use super::search::Input;
 use super::spinner::{Spin, Wait};
 use super::theme::Theme;
+use changes::{Changes, OnLine};
 use layout::Layout;
 
+mod changes;
 mod jumps;
 mod layout;
 mod marks;
@@ -37,6 +39,9 @@ mod visual;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) use changes::{FADE_STEP, HOLD, LIT};
 
 /// Jumps the jump list of a panel keeps, as vim's keeps 100.
 const MAX_JUMPS: usize = 100;
@@ -259,6 +264,8 @@ pub(crate) struct View<'a> {
     pub(crate) formats: &'a Formats,
     /// Whether the status line shows the whole name under the cursor, as `K` asks.
     pub(crate) whole: bool,
+    /// Whether what changed fades, as `animations.changes` says.
+    pub(crate) fades: bool,
     /// Who Noon Commander runs as, which local panels set apart the mode and owner of.
     pub(crate) identity: Option<&'a Identity>,
 }
@@ -456,6 +463,11 @@ pub(crate) struct Panel {
     pending: Option<Pending>,
     /// The directory changed since it was read, which [`refresh`](Self::refresh) reads again.
     changed: bool,
+    /// Whether reading the directory shown again lights what changed in it, as
+    /// `ui.highlight_changes` says.
+    lights: bool,
+    /// What changed in it, while it shows.
+    changes: Changes,
     /// Listings that came; none until the first, as the panel has no rows of its own before.
     listings: u64,
     /// What the user does in the panel, such as F7, by what it makes, until it is done: its
@@ -534,6 +546,8 @@ impl Panel {
             generation: 0,
             pending: None,
             changed: false,
+            lights: false,
+            changes: Changes::default(),
             listings: 0,
             working: Vec::new(),
             wait: Wait::default(),
@@ -578,6 +592,8 @@ impl Panel {
             generation: 0,
             pending: None,
             changed: self.changed,
+            lights: self.lights,
+            changes: Changes::default(),
             listings: self.listings,
             working: Vec::new(),
             wait: Wait::default(),
@@ -661,6 +677,7 @@ impl Panel {
                 } else {
                     pending.focus
                 };
+                let again = location == self.location && self.listings > 0;
                 // Reading the same directory again keeps the rows on screen and the marks on
                 // names still there.
                 if location != self.location {
@@ -673,13 +690,19 @@ impl Panel {
                 }
                 let visual = self.visual_focus();
                 self.location = location;
-                self.listing = listing;
+                let before = std::mem::replace(&mut self.listing, listing);
+                let shown = std::mem::take(&mut self.shown);
                 self.this = this;
                 self.space = space;
                 self.owners = owners;
                 self.disconnected = false;
                 self.listings += 1;
                 self.arrange();
+                if self.lights && again {
+                    self.compare(&before, &shown);
+                } else {
+                    self.changes = Changes::default();
+                }
                 self.cursor = self.row_of(&focus);
                 self.restore_visual(visual);
                 self.keep_renaming();
@@ -722,6 +745,34 @@ impl Panel {
                     error: ListError { reason, ..error },
                 })
             }
+        }
+    }
+
+    /// Takes what changed since `before`, the listing the panel showed, of which it showed the
+    /// entries `shown`.
+    fn compare(&mut self, before: &Listing, shown: &[usize]) {
+        let first = usize::from(self.has_parent());
+        let rows = self.rows();
+        let Listing::Dir(old) = before;
+        let before: Vec<(usize, &DirEntry)> = (shown.iter().enumerate())
+            .map(|(row, &index)| (first + row, &old[index]))
+            .collect();
+        let Listing::Dir(entries) = &self.listing;
+        let after = (self.shown.iter().enumerate())
+            .map(|(row, &index)| {
+                let entry = &entries[index];
+                (entry.name.as_slice(), (first + row, entry))
+            })
+            .collect();
+        self.changes.read_again(&before, &after, rows);
+    }
+
+    /// Lights what changed as the panel reads its directory again from the next listing on, if
+    /// `on`; otherwise it forgets what it lit.
+    pub(crate) fn light_changes(&mut self, on: bool) {
+        self.lights = on;
+        if !on {
+            self.changes = Changes::default();
         }
     }
 
@@ -778,6 +829,12 @@ impl Panel {
             .as_ref()
             .map_or(&self.location, |pending| &pending.location);
         self.changed |= heading == dir;
+    }
+
+    /// When the panel drawn at `drawn` must draw again for what changed in it to show as it
+    /// should, fading if `fades`.
+    pub(crate) fn changes_due(&self, drawn: Instant, fades: bool) -> Option<Instant> {
+        self.changes.due(drawn, fades)
     }
 
     /// Whether the directory shown changed since it was read.
@@ -932,6 +989,7 @@ impl Panel {
     /// Sorts and filters a listing again, keeping the cursor on its entry, or on its row if the
     /// entry is no longer shown.
     fn rearrange(&mut self) {
+        self.changes.forget_gone();
         let focus = self.focus();
         let visual = self.visual_focus();
         self.arrange();
@@ -973,7 +1031,12 @@ impl Panel {
     /// right edge, as `ze` puts it, so that scrolling never leaves the column empty. The cursor's
     /// row counts even before a render brings it on screen.
     fn shift_limit(&self) -> usize {
-        let on_screen = (self.window.top()..self.rows()).take(self.page);
+        let on_screen = (self.window.top()..self.lines())
+            .take(self.page)
+            .filter_map(|line| match self.changes.at_line(line) {
+                OnLine::Row(row) => Some(row),
+                OnLine::Gone(_) => None,
+            });
         on_screen
             .chain([self.cursor])
             .filter_map(|index| self.row(index))
@@ -1112,7 +1175,7 @@ impl Panel {
             Action::PageUp | Action::PageDown => self.page_by(action == Action::PageDown, 1),
             Action::HalfPageUp | Action::HalfPageDown => {
                 let down = action == Action::HalfPageDown;
-                self.window.half_page(down, &mut self.cursor, rows, page);
+                self.scroll_lines(|window, line, lines| window.half_page(down, line, lines, page));
             }
             Action::Home | Action::End => {
                 self.remember();
@@ -1152,9 +1215,8 @@ impl Panel {
 
     /// Scrolls `pages` windows down or up at once, as vim's Ctrl+f and Ctrl+b with a count.
     pub(crate) fn page_by(&mut self, down: bool, pages: usize) {
-        let rows = self.rows();
         let page = self.page.max(1);
-        self.window.page(down, pages, &mut self.cursor, rows, page);
+        self.scroll_lines(|window, line, lines| window.page(down, pages, line, lines, page));
     }
 
     /// The action that sorts as the panel is sorted, for the mark in the pull-down menu.
@@ -1300,6 +1362,21 @@ impl Panel {
     /// The rows: `..`, if there is one, and the entries shown.
     fn rows(&self) -> usize {
         usize::from(self.has_parent()) + self.shown.len()
+    }
+
+    /// The lines on screen: the rows, and the rows of the files that went among them.
+    fn lines(&self) -> usize {
+        self.changes.lines(self.rows())
+    }
+
+    /// Has `scroll` move the window over the lines, with the cursor on its line; the cursor then
+    /// goes to the row on the line where it is left, or else the next one the way it went.
+    fn scroll_lines(&mut self, scroll: impl FnOnce(&mut Window, &mut usize, usize)) {
+        let was = self.changes.line_of(self.cursor);
+        let mut line = was;
+        let lines = self.lines();
+        scroll(&mut self.window, &mut line, lines);
+        self.cursor = self.changes.row_near(line, self.rows(), line < was);
     }
 
     fn row(&self, index: usize) -> Option<Row<'_>> {

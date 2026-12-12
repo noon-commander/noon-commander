@@ -65,6 +65,10 @@ borders = "double"
 icons = true
 # Show files whose names begin with a dot. o h switches it while Noon Commander runs.
 show_hidden = true
+# When a panel reads its directory again, as it changed, after R, or after a copy, light for 3
+# seconds the rows of the files that came or changed in what the panel shows of them, and keep
+# the rows of those that went in place, crossed out, which the cursor passes by.
+highlight_changes = true
 # How each field that searches matches what is typed the first time it opens while Noon
 # Commander runs: quick search, the filters of the lists (the location menu, the tab menu, the
 # zoxide window, the workspaces, the command history, the list of the key hints), the text of the
@@ -107,6 +111,10 @@ windows = true
 # host it connects to, and run a shine over what is still to come. When off, a still mark stands
 # for the dots and the shine rests.
 spinners = true
+# Let the rows that highlight_changes lights fade out, and those of the files that went with
+# them; where the theme names its colors, as mc-classic and terminal do, the light leaves them
+# from left to right instead. When off, they go at once.
+changes = true
 
 [transfer]
 # Write each copy, and each file saved, under a hidden temporary name next to its target and

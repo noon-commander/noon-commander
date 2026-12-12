@@ -20,6 +20,7 @@ use crate::tui::spinner::Shine;
 use crate::tui::theme::Theme;
 use crate::tui::window::{self, Callout};
 
+use super::changes::{self, Change, Gone, OnLine};
 use super::layout::{self, Around, Detail};
 use super::{
     HostStatus, MIN_CUT, MIN_NAME_WIDTH, Panel, Row, Sort, SortKey, View, home_text, location_text,
@@ -57,6 +58,12 @@ impl Panel {
         view: &View<'_>,
     ) {
         let theme = view.theme;
+        // What went above the window goes without moving the rows on screen.
+        let gone = self.changes.drawn(view.spin.at(), self.window.top());
+        self.window.lose_above(gone);
+        if let Some(search) = &mut self.search {
+            search.view.lose_above(gone);
+        }
         let title = self.title(area.width, active, view);
         let block = Block::bordered()
             .border_type(theme.border_type())
@@ -103,7 +110,7 @@ impl Panel {
             return;
         }
         let bar = Rect::new(area.right() - 1, self.list.y, 1, self.list.height);
-        let position = (self.rows(), list_height, self.window.top());
+        let position = (self.lines(), list_height, self.window.top());
         let (style, arrows) = (theme.panel_border, theme.glyphs.scroll_bar);
         self.bar = scrollbar::render(frame, bar, position, style, arrows);
 
@@ -111,36 +118,7 @@ impl Panel {
         // Other rows on screen, or a wider column, may need less of the scroll.
         self.shift = self.shift.min(self.shift_limit());
         frame.render_widget(columns.header(self.sort, theme), line(inner.y));
-        let visual = self.visual_rows();
-        let mut finder = self.finder();
-        let mine = self.identity(view);
-        let owners = self.owners(mine.as_ref());
-        for (screen_row, index) in (self.window.top()..self.rows())
-            .take(list_height)
-            .enumerate()
-        {
-            let Some(row) = self.row(index) else { break };
-            let marked = matches!(row, Row::Entry(entry) if self.marked.contains(&entry.name));
-            let cursor = (index == self.cursor).then_some(active);
-            let selected = visual.as_ref().is_some_and(|rows| rows.contains(&index));
-            let found = match (&mut finder, self.search_name(index)) {
-                (Some(finder), Some(name)) => finder.positions(&name),
-                _ => Vec::new(),
-            };
-            let text = row_style(
-                columns.row(row, (self.shift, &found), (view, owners)),
-                cursor,
-                (marked, selected),
-                theme,
-            );
-            let y = inner.y + 1 + u16::try_from(screen_row).unwrap_or(u16::MAX);
-            frame.render_widget(self.toned(text), line(y));
-            if marked {
-                let style = theme.panel_border.patch(theme.mark).patch(theme.marked);
-                let bar = Line::styled(glyphs::MARKED_ROW.to_string(), style);
-                frame.render_widget(self.toned(bar), Rect::new(area.x, y, 1, 1));
-            }
-        }
+        self.render_rows(frame, (area, self.list), &columns, active, view);
 
         let marked = self.marked_total();
         self.render_separator(frame, area, separator, marked, theme);
@@ -162,11 +140,112 @@ impl Panel {
         self.render_status(frame, status, view);
     }
 
+    /// The lines on screen at `list`, inside the frame at `area`: the rows as `columns` show
+    /// them, with a bar in the frame beside the marked ones, and those of the files that went.
+    fn render_rows(
+        &self,
+        frame: &mut Frame<'_>,
+        (area, list): (Rect, Rect),
+        columns: &DirColumns,
+        active: bool,
+        view: &View<'_>,
+    ) {
+        let theme = view.theme;
+        let visual = self.visual_rows();
+        let mut finder = self.finder();
+        let mine = self.identity(view);
+        let owners = self.owners(mine.as_ref());
+        let rows = self.rows();
+        for (y, line) in (list.top()..list.bottom()).zip(self.window.top()..) {
+            let at = Rect {
+                y,
+                height: 1,
+                ..list
+            };
+            let index = match self.changes.at_line(line) {
+                OnLine::Row(index) if index < rows => index,
+                OnLine::Row(_) => break,
+                OnLine::Gone(gone) => {
+                    self.render_gone(frame, at, gone, (columns, owners), view);
+                    continue;
+                }
+            };
+            let Some(row) = self.row(index) else { break };
+            let marked = matches!(row, Row::Entry(entry) if self.marked.contains(&entry.name));
+            let cursor = (index == self.cursor).then_some(active);
+            let selected = visual.as_ref().is_some_and(|rows| rows.contains(&index));
+            let found = match (&mut finder, self.search_name(index)) {
+                (Some(finder), Some(name)) => finder.positions(&name),
+                _ => Vec::new(),
+            };
+            let text = row_style(
+                columns.row(row, (self.shift, &found), (view, owners)),
+                cursor,
+                (marked, selected),
+                theme,
+            );
+            frame.render_widget(self.toned(text), at);
+            // The cursor shows where it is.
+            if let Row::Entry(entry) = row
+                && cursor.is_none()
+                && !selected
+            {
+                self.light(frame, at, entry, view);
+            }
+            if marked {
+                let style = theme.panel_border.patch(theme.mark).patch(theme.marked);
+                let bar = Line::styled(glyphs::MARKED_ROW.to_string(), style);
+                frame.render_widget(self.toned(bar), Rect::new(area.x, y, 1, 1));
+            }
+        }
+    }
+
+    /// The row of a file that went, at `area`, as `columns` show it, crossed out, as it fades.
+    fn render_gone(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        gone: &Gone,
+        (columns, owners): (&DirColumns, Owners<'_>),
+        view: &View<'_>,
+    ) {
+        let theme = view.theme;
+        let shown = columns.row(Row::Entry(&gone.entry), (self.shift, &[]), (view, owners));
+        let left = gone.left(view.spin.at(), view.fades);
+        let (style, from) = changes::fade(theme.gone, theme.panel, left, area.width);
+        frame.render_widget(gone_row(shown, style), area);
+        let blank = Rect {
+            width: from,
+            ..area
+        };
+        frame.render_widget(Clear, blank);
+        frame.buffer_mut().set_style(blank, theme.panel);
+    }
+
+    /// Lights the row of `entry` at `area` while it shows that its file came or changed.
+    fn light(&self, frame: &mut Frame<'_>, area: Rect, entry: &DirEntry, view: &View<'_>) {
+        let Some((change, left)) = self.changes.lit(&entry.name, view.spin.at(), view.fades) else {
+            return;
+        };
+        let theme = view.theme;
+        let style = match change {
+            Change::Added => theme.added,
+            Change::Changed => theme.changed,
+        };
+        let (style, from) = changes::fade(style, theme.panel, left, area.width);
+        let lit = Rect {
+            x: area.x + from,
+            width: area.width - from,
+            ..area
+        };
+        frame.buffer_mut().set_style(lit, style);
+    }
+
     /// Whether the panel would draw otherwise on a frame for time alone, or must draw on every
     /// frame: while it waits, or its host connects, dots turn in its title; while a name is
     /// renamed in it, it puts the cursor of the terminal there.
     pub(crate) fn moves(&self, view: &View<'_>) -> bool {
-        if self.wait().is_some() || self.renaming.is_some() {
+        if self.wait().is_some() || self.renaming.is_some() || !self.changes.is_empty() {
             return true;
         }
         let location = self
@@ -472,8 +551,7 @@ impl Panel {
         let Some(row) = self.row(self.cursor) else {
             return;
         };
-        let Some(screen_row) = self
-            .cursor
+        let Some(screen_row) = (self.changes.line_of(self.cursor))
             .checked_sub(self.window.top())
             .filter(|&row| row < list_height)
         else {
@@ -1320,6 +1398,15 @@ struct DirColumns {
     before: Vec<(Detail, usize)>,
     name: usize,
     after: Vec<(Detail, usize)>,
+}
+
+/// `shown` as the row of a file that went, whole in `style`.
+fn gone_row(shown: Shown, style: Style) -> Line<'static> {
+    let mut line = shown.line;
+    for span in &mut line.spans {
+        span.style = Style::new();
+    }
+    line.style(style)
 }
 
 /// `style` for selected text: its colors swapped, or else reversed.

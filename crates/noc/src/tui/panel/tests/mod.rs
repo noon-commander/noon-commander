@@ -14,6 +14,7 @@ use crate::tui::mouse::Scroll;
 use crate::tui::search::{Case, Kind, Switch, Way};
 use crate::tui::spinner;
 
+mod changes;
 mod listing;
 mod marks;
 mod moving;
@@ -172,6 +173,7 @@ fn render_themed(
             tz: &TimeZone::UTC,
             formats: &Formats::iso(),
             whole: false,
+            fades: false,
             identity: None,
         };
         terminal

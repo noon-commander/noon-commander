@@ -169,6 +169,11 @@ impl App {
                 panel.set_show_hidden(show);
             }
         }
+        if !ui.highlight_changes {
+            for panel in self.panels_mut() {
+                panel.light_changes(false);
+            }
+        }
         let natural_sort = ui.natural_sort != self.config.ui.natural_sort;
         if natural_sort {
             let natural = ui.natural_sort;

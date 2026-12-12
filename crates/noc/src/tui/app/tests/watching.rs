@@ -1,4 +1,5 @@
 use super::*;
+use crate::tui::panel::{FADE_STEP, HOLD, LIT};
 use crate::tui::tasks::Watched;
 
 /// The panels, by side, that `effects` read `dir` again for.
@@ -326,4 +327,42 @@ fn panels_watch_their_directories_local_by_their_volumes_and_on_connected_hosts(
     app.closed("web", connection, Some("gone"));
     let watched = watched(&mut app).unwrap();
     assert!(!watched.contains(&on_host), "{watched:?}");
+}
+
+#[test]
+fn what_changed_shows_until_its_time_is_over_and_goes_as_the_setting_turns_off() {
+    let mut app = loaded();
+    app.config.ui.highlight_changes = true;
+    let srv = local("/srv");
+    app.dir_changed(&srv);
+    let effects = app.take_refreshes();
+    answer(
+        &mut app,
+        effects,
+        &Listing::Dir(vec![dir("left"), dir("new")]),
+    );
+    let start = Instant::now();
+    let text = screen_at(&mut app, 12, start);
+    assert!(text.contains("/right"), "in its place: {text}");
+    assert_eq!(app.spin_due(start), Some(start + LIT), "as it goes");
+    let text = screen_at(&mut app, 12, start + LIT);
+    assert!(!text.contains("/right"), "{text}");
+    assert_eq!(app.spin_due(start + LIT), None);
+
+    // With animations, each frame of the fade.
+    app.config.animations.changes = true;
+    app.dir_changed(&srv);
+    let effects = app.take_refreshes();
+    answer(&mut app, effects, &Listing::Dir(vec![dir("left")]));
+    screen_at(&mut app, 12, start);
+    assert_eq!(app.spin_due(start), Some(start + HOLD));
+    let fading = start + HOLD;
+    assert_eq!(app.spin_due(fading), Some(fading + FADE_STEP));
+
+    let old = app.config.clone();
+    let mut new = old.clone();
+    new.ui.highlight_changes = false;
+    app.apply_config(old, new);
+    assert_eq!(app.spin_due(fading), None, "forgotten");
+    assert!(!screen_at(&mut app, 12, start).contains("/new"));
 }

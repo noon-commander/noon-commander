@@ -8,15 +8,20 @@ use ratatui::layout::Position;
 use crate::tui::mouse::Scroll;
 
 use super::Panel;
+use super::changes::OnLine;
 
 impl Panel {
-    /// The row at `at` on screen at the last render, if there is one there.
+    /// The row at `at` on screen at the last render, if there is one there: not that of a file
+    /// that went.
     fn row_at(&self, at: Position) -> Option<usize> {
         if !self.list.contains(at) || self.veiled() {
             return None;
         }
-        let row = self.window.top() + usize::from(at.y - self.list.y);
-        (row < self.rows()).then_some(row)
+        let line = self.window.top() + usize::from(at.y - self.list.y);
+        match self.changes.at_line(line) {
+            OnLine::Row(row) => (row < self.rows()).then_some(row),
+            OnLine::Gone(_) => None,
+        }
     }
 
     /// Puts the cursor on the row at `at`, as a click does; whether there is one there.
@@ -50,8 +55,7 @@ impl Panel {
         };
         let count = self.rows();
         let top = self.window.top();
-        self.window
-            .scroll(down, rows, &mut self.cursor, count, page);
+        self.scroll_lines(|window, line, lines| window.scroll(down, rows, line, lines, page));
         if self.window.top() == top {
             self.cursor = if down {
                 self.cursor
@@ -75,23 +79,24 @@ impl Panel {
         if self.veiled() {
             return;
         }
-        let rows = self.rows();
         let page = self.page.max(1);
         match scroll {
             Scroll::By(Motion::Up | Motion::Down) => {
                 let down = scroll == Scroll::By(Motion::Down);
-                self.window.scroll(down, 1, &mut self.cursor, rows, page);
+                self.scroll_lines(|window, line, lines| window.scroll(down, 1, line, lines, page));
             }
             Scroll::By(Motion::PageUp) => self.page_by(false, 1),
             Scroll::By(Motion::PageDown) => self.page_by(true, 1),
             Scroll::By(_) => {}
-            Scroll::To(top) => self.window.scroll_to(top, &mut self.cursor, rows, page),
+            Scroll::To(top) => {
+                self.scroll_lines(|window, line, lines| window.scroll_to(top, line, lines, page));
+            }
         }
     }
 
-    /// Keeps the cursor within the rows and on screen, as vim's window does.
+    /// Keeps the cursor within the rows and on screen, as vim's window does, among the rows of
+    /// the files that went.
     pub(super) fn scroll(&mut self, height: usize) {
-        let rows = self.rows();
-        self.window.follow(&mut self.cursor, rows, height);
+        self.scroll_lines(|window, line, lines| window.follow(line, lines, height));
     }
 }

@@ -403,6 +403,7 @@ fn the_configuration_dialog_applies_and_saves_each_change() {
     );
     app.handle(action(Action::End));
     app.handle(action(Action::Up));
+    app.handle(action(Action::Up));
     assert!(
         app.handle(action(Action::Toggle)).is_empty(),
         "the list opens"

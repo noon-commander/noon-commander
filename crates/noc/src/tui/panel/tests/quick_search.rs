@@ -286,6 +286,7 @@ fn found(panel: &mut Panel, width: u16) -> Vec<String> {
         tz: &TimeZone::UTC,
         formats: &Formats::iso(),
         whole: false,
+        fades: false,
         identity: None,
     };
     terminal

@@ -27,6 +27,7 @@ fn k_shows_the_whole_name_on_two_rows_of_the_status_line() {
             tz: &TimeZone::UTC,
             formats: &Formats::iso(),
             whole: true,
+            fades: false,
             identity: None,
         };
         terminal
@@ -165,6 +166,7 @@ fn a_skeleton_stands_for_the_rows_of_another_location_once_the_wait_shows() {
             tz: &TimeZone::UTC,
             formats: &Formats::iso(),
             whole: false,
+            fades: false,
             identity: None,
         };
         terminal
@@ -992,6 +994,7 @@ fn emphasis(panel: &mut Panel, identity: Option<&Identity>, (y, text): (u16, &st
         tz: &TimeZone::UTC,
         formats: &Formats::iso(),
         whole: false,
+        fades: false,
         identity,
     };
     terminal

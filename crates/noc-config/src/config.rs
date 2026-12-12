@@ -281,6 +281,9 @@ pub struct UiConfig {
     pub icons: bool,
     /// Whether panels start out showing files whose names begin with a dot. Default: `true`.
     pub show_hidden: bool,
+    /// Whether a panel that reads its directory again lights for a moment the rows that came or
+    /// changed, and keeps those that went in place, crossed out. Default: `true`.
+    pub highlight_changes: bool,
     /// How each field that searches matches what is typed the first time it opens while Noon
     /// Commander runs; it then keeps the way it had last. Default: `fzf`.
     pub default_search_mode: SearchMode,
@@ -315,6 +318,7 @@ impl Default for UiConfig {
             borders: Borders::default(),
             icons: true,
             show_hidden: true,
+            highlight_changes: true,
             default_search_mode: SearchMode::default(),
             menu_bar: MenuBar::default(),
             tab_bar: TabBar::default(),
@@ -338,6 +342,9 @@ pub struct AnimationsConfig {
     /// crosses what is still to come; otherwise a still mark stands for the dots and the shine
     /// rests. Default: `true`.
     pub spinners: bool,
+    /// Whether the rows that `ui.highlight_changes` lights fade out, as those that went do;
+    /// otherwise they go at once. Default: `true`.
+    pub changes: bool,
 }
 
 impl Default for AnimationsConfig {
@@ -345,6 +352,7 @@ impl Default for AnimationsConfig {
         Self {
             windows: true,
             spinners: true,
+            changes: true,
         }
     }
 }
@@ -691,6 +699,7 @@ mod tests {
         borders = "single"
         icons = false
         show_hidden = false
+        highlight_changes = false
         default_search_mode = "regex"
         menu_bar = "always"
         tab_bar = "frame"
@@ -703,6 +712,7 @@ mod tests {
         [animations]
         windows = false
         spinners = false
+        changes = false
 
         [transfer]
         atomic_upload = false
@@ -761,6 +771,7 @@ mod tests {
                 borders: Borders::Single,
                 icons: false,
                 show_hidden: false,
+                highlight_changes: false,
                 default_search_mode: SearchMode::Regex,
                 menu_bar: MenuBar::Always,
                 tab_bar: TabBar::Frame,
@@ -773,6 +784,7 @@ mod tests {
             animations: AnimationsConfig {
                 windows: false,
                 spinners: false,
+                changes: false,
             },
             transfer: TransferConfig {
                 atomic_upload: false,
@@ -841,8 +853,10 @@ mod tests {
         assert!(config.ui.terminal_title);
         assert!(config.ui.which_key);
         assert_eq!(config.ui.which_key_delay_ms, 500);
+        assert!(config.ui.highlight_changes);
         assert!(config.animations.windows);
         assert!(config.animations.spinners);
+        assert!(config.animations.changes);
         assert!(config.transfer.atomic_upload);
         assert_eq!(config.transfer.parallel_jobs.get(), 2);
         assert_eq!(config.zoxide.program, Path::new("zoxide"));
@@ -1119,8 +1133,10 @@ mod tests {
         assert!(table["ui"].get("terminal_title").is_some());
         assert!(table["ui"].get("which_key").is_some());
         assert!(table["ui"].get("which_key_delay_ms").is_some());
+        assert!(table["ui"].get("highlight_changes").is_some());
         assert!(table["animations"].get("windows").is_some());
         assert!(table["animations"].get("spinners").is_some());
+        assert!(table["animations"].get("changes").is_some());
         assert!(table["zoxide"].get("program").is_some());
         assert!(table["zoxide"].get("record").is_some());
         assert!(table["shell"].get("run").is_some());

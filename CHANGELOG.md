@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - Panels read their directories again as they change, with the cursor on its entry: what other programs do shows within a second locally, and within about 5 seconds on a network file system or a host; a panel whose directory the system would not watch, past its limits, says so with a crossed eye, `!` without icons, in its title ([ADR 0170](docs/adr/0170-panels-read-their-directories-again-as-they-change.md)).
+- A panel that reads its directory again lights for 3 seconds the rows of the files that came or changed, and keeps those that went in their place, crossed out, which the cursor passes by; with animations they fade, or the light leaves them from left to right in mc-classic and terminal. Tools → Configuration…: Highlight changes, and Animations → Changes ([ADR 0171](docs/adr/0171-panels-light-what-changed-in-their-directories.md)).
 
 ### Fixed
 

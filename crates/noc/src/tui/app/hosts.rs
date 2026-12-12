@@ -497,10 +497,12 @@ impl App {
         result: Result<Listed, ListError>,
     ) -> Vec<Effect> {
         self.sync_connected();
+        let lights = self.config.ui.highlight_changes;
         let Some(tab) = self.tab_mut(panel) else {
             return Vec::new();
         };
         let before = tab.panel.location().clone();
+        tab.panel.light_changes(lights);
         let failure = tab.panel.listed(generation, result);
         let location = tab.panel.location().clone();
         if location != before {

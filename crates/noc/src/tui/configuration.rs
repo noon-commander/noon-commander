@@ -48,6 +48,7 @@ enum Key {
     Icons,
     ShowHidden,
     NaturalSort,
+    HighlightChanges,
     DefaultSearchMode,
     Mouse,
     Wheel,
@@ -58,6 +59,7 @@ enum Key {
     TabBar,
     AnimateWindows,
     Spinners,
+    FadeChanges,
     AtomicUpload,
     ParallelJobs,
     SshProgram,
@@ -190,6 +192,7 @@ impl Setting {
             Key::Icons => ui.icons = self.on(),
             Key::ShowHidden => ui.show_hidden = self.on(),
             Key::NaturalSort => ui.natural_sort = self.on(),
+            Key::HighlightChanges => ui.highlight_changes = self.on(),
             Key::DefaultSearchMode => {
                 ui.default_search_mode = match text {
                     "plain" => SearchMode::Plain,
@@ -231,6 +234,7 @@ impl Setting {
             }
             Key::AnimateWindows => config.animations.windows = self.on(),
             Key::Spinners => config.animations.spinners = self.on(),
+            Key::FadeChanges => config.animations.changes = self.on(),
             Key::AtomicUpload => transfer.atomic_upload = self.on(),
             Key::SshProgram | Key::ZoxideProgram | Key::SearchProgram | Key::FdProgram => {
                 self.apply_program(config)?;
@@ -1407,6 +1411,7 @@ fn interface(config: &Config, themes: &[&str]) -> Category {
         ),
     ]);
     settings.extend(bars(ui));
+    settings.push(highlight_changes(ui));
     Category {
         icon: categories::INTERFACE,
         title: fl!("config-interface"),
@@ -1431,6 +1436,18 @@ fn region(ui: &UiConfig) -> [Setting; 2] {
             text(&ui.formats),
         ),
     ]
+}
+
+/// The setting of the light on what changed in a panel.
+fn highlight_changes(ui: &UiConfig) -> Setting {
+    Setting::new(
+        Key::HighlightChanges,
+        (
+            fl!("config-highlight-changes"),
+            fl!("config-highlight-changes-hint"),
+        ),
+        Value::Toggle(ui.highlight_changes),
+    )
 }
 
 /// The settings of the menu bar and the tab bar.
@@ -1491,6 +1508,14 @@ fn animations(config: &Config) -> Category {
                     fl!("config-animations-spinners-hint"),
                 ),
                 Value::Toggle(animations.spinners),
+            ),
+            Setting::new(
+                Key::FadeChanges,
+                (
+                    fl!("config-animations-changes"),
+                    fl!("config-animations-changes-hint"),
+                ),
+                Value::Toggle(animations.changes),
             ),
         ],
     }
@@ -2046,8 +2071,12 @@ mod tests {
         dialog.handle(action(Action::Down));
         dialog.handle(action(Action::Toggle));
         dialog.handle(action(Action::End));
+        dialog.handle(action(Action::Toggle));
+        dialog.handle(action(Action::Up));
         dialog.handle(action(Action::Left));
         category(&mut dialog, 1);
+        dialog.handle(action(Action::Toggle));
+        dialog.handle(action(Action::Down));
         dialog.handle(action(Action::Toggle));
         dialog.handle(action(Action::Down));
         dialog.handle(action(Action::Toggle));
@@ -2103,7 +2132,9 @@ mod tests {
         expected.ui.borders = Borders::Single;
         expected.animations.windows = false;
         expected.animations.spinners = false;
+        expected.animations.changes = false;
         expected.ui.icons = false;
+        expected.ui.highlight_changes = false;
         expected.ui.tab_bar = TabBar::Frame;
         expected.ui.mouse = false;
         expected.ui.wheel = Wheel::Page;
@@ -2258,14 +2289,14 @@ mod tests {
         dialog.handle(action(Action::End));
         let short = draw(&mut dialog, 72, 9);
         assert!(
-            short.contains("Menu bar") && !short.contains("Language"),
+            short.contains("Highlight changes") && !short.contains("Language"),
             "{short}"
         );
         assert!(short.contains('█') && short.contains('░'), "{short}");
         dialog.handle(action(Action::Home));
         let top = draw(&mut dialog, 72, 9);
         assert!(
-            top.contains("Language") && !top.contains("Menu bar"),
+            top.contains("Language") && !top.contains("Highlight changes"),
             "{top}"
         );
         assert!(top.contains("Takes effect after a restart"), "{top}");

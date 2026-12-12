@@ -1,6 +1,6 @@
 # 0013. just as the task runner, resvg for logo PNGs
 
-- Status: Accepted; amended by [ADR 0062](0062-forwarding-is-never-allowed.md): `clippy` and `test` run once, and `clippy-with` and `test-with` are gone
+- Status: Accepted; amended by [ADR 0062](0062-forwarding-is-never-allowed.md): `clippy` and `test` run once, and `clippy-with` and `test-with` are gone; and by [ADR 0173](0173-ci-runs-again-the-jobs-that-got-no-runner.md): `rerun.yml` re-runs the jobs of a run of CI that got no runner, with no recipe
 - Date: 2026-10-03
 
 ## Context

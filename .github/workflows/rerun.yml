@@ -1,0 +1,66 @@
+name: Rerun
+
+# GitHub cancels a job that no hosted runner takes within about 15 minutes, as macOS runners run
+# short, and no setting waits longer. A run of CI whose failed jobs all got no runner is run again
+# once, for those jobs alone (ADR 0173). Runs of release.yml are re-run by hand.
+#
+# workflow_run runs with a token that can write, whoever started CI: this workflow checks nothing
+# out and runs nothing of the run it looks at, of which it takes only the ID, workflow, branch, and
+# event.
+on:
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: rerun-${{ github.event.workflow_run.id }}
+  cancel-in-progress: true
+
+jobs:
+  rerun:
+    name: re-run the jobs that got no runner
+    # A re-run is attempt 2 or later, so a run is re-run once at most, and not after one by hand.
+    if: >-
+      github.event.workflow_run.conclusion != 'success' &&
+      github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write # list the jobs of the run and re-run the failed ones
+      checks: read # read the annotations of the jobs
+    steps:
+      # A re-run joins the concurrency group of ci.yml, so it would cancel a newer run there.
+      - name: Re-run the failed jobs if none of them got a runner
+        run: |
+          newest=$(gh api --method GET "repos/$GH_REPO/actions/workflows/$WORKFLOW_ID/runs" \
+            -f branch="$BRANCH" -f event="$EVENT" -F per_page=1 --jq '.workflow_runs[0].id')
+          if [ "$newest" != "$RUN_ID" ]; then
+            echo "Run $newest of $BRANCH is newer; a re-run would cancel it"
+            exit 0
+          fi
+          failed=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/1/jobs" \
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled"
+              or .conclusion == "timed_out") | .id')
+          if [ -z "$failed" ]; then
+            echo "No job failed"
+            exit 0
+          fi
+          for job in $failed; do
+            messages=$(gh api "repos/$GH_REPO/check-runs/$job/annotations" --jq '.[].message')
+            case $messages in
+              *"was not acquired by Runner"*) ;;
+              *)
+                echo "Job $job ran, or was cancelled for another reason; nothing is re-run"
+                exit 0
+                ;;
+            esac
+          done
+          gh run rerun "$RUN_ID" --failed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          EVENT: ${{ github.event.workflow_run.event }}

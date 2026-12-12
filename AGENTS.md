@@ -48,7 +48,7 @@ Two-panel, Midnight Commander-style terminal file manager for macOS and Linux. A
 - **Never** commit, push, tag, branch, or rewrite history unless explicitly asked. Commits use Conventional Commits, one logical change each.
 - Run `just ci` before every commit.
   <!-- >>> custom workflow -->
-- CI runs only `just` recipes (ADR 0013): a new check is a recipe called from `ci.yml`. Exception: `release.yml` builds from a signed `v*` tag (ADR 0014); package templates live in `packaging/`.
+- CI runs only `just` recipes (ADR 0013): a new check is a recipe called from `ci.yml`. Exceptions: `release.yml` builds from a signed `v*` tag (ADR 0014); package templates live in `packaging/`. `rerun.yml` re-runs the jobs of a run of CI that got no runner (ADR 0173).
 - After editing `assets/icons/logo.svg`, run `just render-logo`. A new PNG gets its own `_render-logo-png` line in the `render-logo` recipe.
 - Platforms: macOS and Linux, both in CI; Windows is out of scope. Unix APIs via `rustix`; `nix` only for the signal mask (ADR 0054), the names of users and groups (ADR 0098), and root's home directory (ADR 0134). Code for one platform goes under `cfg(target_os = "macos")` or `cfg(target_os = "linux")`.
 - Keep `docs/architecture.md`, `docs/roadmap.md`, `docs/keymap-compare.md`, `docs/keymap-non-vim.md` in sync with code.

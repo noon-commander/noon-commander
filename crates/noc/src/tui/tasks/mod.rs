@@ -29,8 +29,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument as _;
 
 use super::app::{
-    CopyRequest, Effect, FindRequest, HistoryChange, PollRequest, ReadRequest, RecentChange,
-    Sniffed, WorkspaceChange, file_name,
+    CopyRequest, Effect, FindRequest, HistoryChange, LinkRequest, PollRequest, ReadRequest,
+    RecentChange, Sniffed, WorkspaceChange, file_name,
 };
 use super::cells;
 use super::describe::{self, Reason};
@@ -58,7 +58,7 @@ mod tests;
 use batching::forward;
 pub(crate) use host::{HostHandle, HostLink, HostRequest, Relink};
 use host::{HostTask, Rejoin, prepare_ssh, resolve_address, share};
-use jobs::{Controls, CopyJob, rename, run_checksum, run_delete, write_file};
+use jobs::{Controls, CopyJob, rename, retarget, run_checksum, run_delete, run_link, write_file};
 use saving::{
     change_history, change_recent, change_workspaces, discard, make_private_dir, save_configs,
     save_hosts,
@@ -204,6 +204,19 @@ pub(crate) enum Done {
         to: Location,
         result: Result<(), Refused>,
     },
+    /// The symlink of [`Effect::Retarget`] holds `text` now, or why not.
+    Retargeted {
+        panel: PanelId,
+        link: Location,
+        text: Vec<u8>,
+        result: Result<(), Reason>,
+    },
+    /// Where the symlink of [`Effect::Follow`] leads, or why that is not known.
+    Followed {
+        panel: PanelId,
+        link: Location,
+        result: Result<Location, Reason>,
+    },
     /// The file of [`Effect::WriteFile`] is written, or why not.
     Written {
         location: Location,
@@ -292,7 +305,8 @@ pub(crate) enum JobEvent {
         reports: Vec<(Instant, Counts)>,
     },
     /// `step` failed at `path`, for `reason`; the job waits for `reply`. Retry would fail
-    /// again unless `retry`, as when the target is the source itself, or in it.
+    /// again unless `retry`, as when the target is the source itself, or in it, or the backend
+    /// cannot do it.
     Failed {
         at: Instant,
         path: Location,
@@ -512,6 +526,7 @@ impl Tasks {
         let _ = self.watches.send(wanted);
     }
 
+    #[expect(clippy::too_many_lines, reason = "an arm for each kind of effect")]
     pub(crate) fn run(&mut self, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
@@ -555,6 +570,14 @@ impl Tasks {
                     pause,
                 } => self.delete(id, targets, host, cancel, pause),
                 Effect::Copy(request) => self.copy(request),
+                Effect::Link(request) => self.link(request),
+                Effect::Retarget {
+                    panel,
+                    link,
+                    text,
+                    host,
+                } => self.retarget(panel, link, text, host),
+                Effect::Follow { panel, link, host } => self.follow(panel, link, host),
                 Effect::Checksum {
                     id,
                     targets,
@@ -650,6 +673,89 @@ impl Tasks {
             }
             .instrument(span),
         );
+    }
+
+    /// Runs the link job of `request` in a task of its own.
+    fn link(&mut self, request: LinkRequest) {
+        let LinkRequest {
+            id,
+            sources,
+            target,
+            kind,
+            host,
+            cancel,
+            pause,
+        } = request;
+        let done = self.done.clone();
+        let controls = self.controls(cancel, pause);
+        self.reap_jobs();
+        let span = tracing::info_span!("job", id, kind = "link");
+        self.jobs.spawn(
+            async move {
+                let finished = match (target, host) {
+                    (Location::Remote { host: on, path }, Some(link)) => {
+                        let sources = sources.into_iter().filter_map(|source| match source {
+                            Location::Remote { path, .. } => Some(path),
+                            Location::Local(_) => None,
+                        });
+                        let location = move |path| Location::Remote {
+                            host: on.clone(),
+                            path,
+                        };
+                        let work = (sources.collect(), path, kind);
+                        run_link(&Rejoin::new(link), work, controls, id, &done, location).await
+                    }
+                    (Location::Local(target), _) => {
+                        let sources = sources.into_iter().filter_map(|source| match source {
+                            Location::Local(path) => Some(path),
+                            Location::Remote { .. } => None,
+                        });
+                        let work = (sources.collect(), target, kind);
+                        run_link(&LocalFs, work, controls, id, &done, Location::Local).await
+                    }
+                    // The app gives a link to the host of a remote target.
+                    (Location::Remote { .. }, None) => finished(id, None),
+                };
+                let _ = done.send(finished);
+            }
+            .instrument(span),
+        );
+    }
+
+    /// Makes the symlink `link` hold `text` in a task of its own, through the session of `host`
+    /// if it is remote; quitting waits for it, as for a rename.
+    fn retarget(
+        &mut self,
+        panel: PanelId,
+        link: Location,
+        text: Vec<u8>,
+        host: Option<HostHandle>,
+    ) {
+        let done = self.done.clone();
+        while self.renames.try_join_next().is_some() {}
+        self.renames.spawn(async move {
+            let result = retarget(&link, &text, host).await;
+            let _ = done.send(Done::Retargeted {
+                panel,
+                link,
+                text,
+                result,
+            });
+        });
+    }
+
+    /// Finds where the symlink `link` leads in a task of its own, through the session of `host`
+    /// if it is remote.
+    fn follow(&self, panel: PanelId, link: Location, host: Option<HostHandle>) {
+        let done = self.done.clone();
+        tokio::spawn(async move {
+            let result = follow(&link, host).await;
+            let _ = done.send(Done::Followed {
+                panel,
+                link,
+                result,
+            });
+        });
     }
 
     /// Renames `from` to `to` in a task of its own, through the session of `host` if they are
@@ -1355,6 +1461,14 @@ fn unsaved(report: Done) -> Option<String> {
             let taken = fl!("rename-taken", name = name);
             on(fl!("rename-error"), &from, refused, taken)
         }
+        Done::Retargeted {
+            link,
+            result: Err(reason),
+            ..
+        } => (
+            fl!("symlink-edit-error") + "\n  " + &location_text(&link),
+            reason,
+        ),
         Done::ConfigSaved {
             result: Err(reason),
             ..
@@ -1632,13 +1746,8 @@ async fn sniff_in<V: Vfs>(vfs: &V, path: &V::Path) -> Result<(Sniffed, Option<V:
     let mut metadata = vfs.symlink_metadata(path).await?;
     let mut real = None;
     if metadata.kind == FileKind::Symlink {
-        let resolved = vfs.canonicalize(path).await?;
-        metadata = vfs.symlink_metadata(&resolved).await?;
-        if metadata.kind == FileKind::Symlink {
-            // A server whose realpath resolves no symlinks, as Go's pkg/sftp.
-            let unresolved = io::Error::other(fl!("edit-link-unresolved"));
-            return Err(VfsError::Io(unresolved));
-        }
+        let (resolved, there) = resolve_link(vfs, path).await?;
+        metadata = there;
         real = Some(resolved);
     }
     // F4 on a host would copy all of it; the editor of a local one says why it cannot edit.
@@ -1668,6 +1777,38 @@ async fn sniff_in<V: Vfs>(vfs: &V, path: &V::Path) -> Result<(Sniffed, Option<V:
         real: None,
     };
     Ok((sniffed, real))
+}
+
+/// Where the symlink `path` leads, the symlinks on the way resolved by the file system or the
+/// host's SFTP server, and what is there, which is no symlink.
+async fn resolve_link<V: Vfs>(vfs: &V, path: &V::Path) -> Result<(V::Path, Metadata), VfsError> {
+    let resolved = vfs.canonicalize(path).await?;
+    let metadata = vfs.symlink_metadata(&resolved).await?;
+    if metadata.kind == FileKind::Symlink {
+        // A server whose realpath resolves no symlinks, as Go's pkg/sftp.
+        let unresolved = io::Error::other(fl!("edit-link-unresolved"));
+        return Err(VfsError::Io(unresolved));
+    }
+    Ok((resolved, metadata))
+}
+
+/// Where the symlink at `link` leads, as [`resolve_link`] finds it, through `host` if it is
+/// remote.
+async fn follow(link: &Location, host: Option<HostHandle>) -> Result<Location, Reason> {
+    let result =
+        match (link, share(host).await) {
+            (Location::Local(path), _) => resolve_link(&LocalFs, path)
+                .await
+                .map(|(real, _)| Location::Local(real)),
+            (Location::Remote { host, path }, Some(Some(fs))) => resolve_link(&*fs, path)
+                .await
+                .map(|(path, _)| Location::Remote {
+                    host: host.clone(),
+                    path,
+                }),
+            _ => return Err(fl!("error-connection-closed").into()),
+        };
+    result.map_err(|error| describe::vfs_reason(&error))
 }
 
 /// Lists a local directory.

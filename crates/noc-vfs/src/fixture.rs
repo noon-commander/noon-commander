@@ -293,6 +293,17 @@ pub(crate) async fn check_links<V: Vfs>(vfs: &V, root: &Path, path: impl Fn(&str
     let err = vfs.read_link(&path("missing")).await.unwrap_err();
     assert_matches!(err, VfsError::NotFound(..));
     assert!(vfs.read_link(&path("file")).await.is_err(), "not a link");
+
+    vfs.hard_link(&path("file"), &path("hard")).await.unwrap();
+    let inode = |name: &str| fs::symlink_metadata(on_disk(name)).unwrap().ino();
+    assert_eq!(inode("hard"), inode("file"));
+    let err = vfs
+        .hard_link(&path("file"), &path("relative"))
+        .await
+        .unwrap_err();
+    assert_matches!(err, VfsError::AlreadyExists(..));
+    let err = vfs.hard_link(&path("missing"), &path("new")).await;
+    assert!(err.is_err(), "nothing to link");
 }
 
 /// `size` bytes that differ from offset to offset, so that a piece in the wrong place shows.

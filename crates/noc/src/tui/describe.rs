@@ -126,6 +126,7 @@ pub(crate) fn vfs_error(error: &VfsError) -> String {
             fl!("transfer-into-itself", path = path)
         }
         VfsError::Changed(_) => fl!("error-changed"),
+        VfsError::Unsupported(_) => fl!("error-unsupported"),
         VfsError::Io(error) => error.to_string(),
         VfsError::Sftp(error) => chain(error),
     }
@@ -305,6 +306,10 @@ mod tests {
         assert_eq!(
             vfs_error(&VfsError::Changed("/x".to_owned())),
             "It is not what the job found there"
+        );
+        assert_eq!(
+            vfs_error(&VfsError::Unsupported("/x".to_owned())),
+            "The SFTP server cannot do this"
         );
         let unsupported = VfsError::Io(io::ErrorKind::Unsupported.into());
         assert_eq!(vfs_error(&unsupported), "unsupported");

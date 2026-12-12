@@ -24,6 +24,9 @@ pub trait VfsPath: Clone + PartialEq + fmt::Debug + Send + Sync + 'static {
 
     /// The path of these bytes, such as one a user typed.
     fn from_bytes(bytes: &[u8]) -> Self;
+
+    /// The bytes of the path, as [`from_bytes`](Self::from_bytes) takes them.
+    fn as_bytes(&self) -> &[u8];
 }
 
 impl VfsPath for PathBuf {
@@ -46,6 +49,10 @@ impl VfsPath for PathBuf {
     fn from_bytes(bytes: &[u8]) -> Self {
         Self::from(OsStr::from_bytes(bytes))
     }
+
+    fn as_bytes(&self) -> &[u8] {
+        self.as_os_str().as_bytes()
+    }
 }
 
 impl VfsPath for RemotePath {
@@ -67,6 +74,10 @@ impl VfsPath for RemotePath {
 
     fn from_bytes(bytes: &[u8]) -> Self {
         Self::new(bytes)
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        Self::as_bytes(self)
     }
 }
 
@@ -218,6 +229,20 @@ pub trait Vfs: Send + Sync {
         target: &[u8],
         path: &Self::Path,
     ) -> impl Future<Output = Result<(), VfsError>> + Send;
+
+    /// Makes `to` another name of the entry at `from`, a hard link: locally of a symlink there
+    /// itself, over SFTP through `hardlink@openssh.com`, as the server's `link` makes it.
+    /// [`VfsError::AlreadyExists`] if the name is taken; [`VfsError::Unsupported`] where the
+    /// backend makes none, as a server without that extension.
+    fn hard_link(
+        &self,
+        from: &Self::Path,
+        to: &Self::Path,
+    ) -> impl Future<Output = Result<(), VfsError>> + Send {
+        let _ = from;
+        let error = VfsError::Unsupported(to.display());
+        async { Err(error) }
+    }
 
     /// Opens the file at `path` for reading, following symlinks.
     fn open_file(

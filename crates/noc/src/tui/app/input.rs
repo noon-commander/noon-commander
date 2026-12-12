@@ -188,9 +188,10 @@ impl App {
             Action::View => return self.view(),
             Action::Edit => return self.edit(),
             Action::SystemOpen => return self.system_open(),
-            Action::Copy => self.ask_transfer(transfer::Kind::Copy),
+            _ if let Some(kind) = transfer::Kind::of(action) => self.ask_transfer(kind),
             Action::Duplicate => self.ask_duplicate(),
-            Action::Move => self.ask_transfer(transfer::Kind::Move),
+            Action::EditSymlink => self.ask_retarget(),
+            Action::FollowSymlink => return self.follow_symlink(),
             Action::Rename => self.start_rename(),
             Action::Select | Action::Unselect => self.ask_pattern(action == Action::Select),
             // Esc closes the whole name below the panels when it waits for no listing.
@@ -353,6 +354,9 @@ impl App {
             Action::Copy
             | Action::Move
             | Action::Delete
+            | Action::Symlink
+            | Action::RelativeSymlink
+            | Action::HardLink
             | Action::Checksum
             | Action::SystemOpen => {
                 panel.mark_visual(true);

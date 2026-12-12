@@ -381,6 +381,15 @@ pub(crate) enum Action {
     /// the item under the cursor. Text fields delete a character with `DeleteChar`, so that a
     /// window whose filter falls back to them tells the two apart.
     Delete,
+    /// Asks where to, and makes symlinks to the marked entries or the one under the cursor,
+    /// holding their absolute paths.
+    Symlink,
+    /// The same, holding their paths from where the links are.
+    RelativeSymlink,
+    /// Asks where to, and makes hard links to the marked entries or the one under the cursor.
+    HardLink,
+    /// Asks what the symlink under the cursor is to hold, as mc's Ctrl+x Ctrl+s.
+    EditSymlink,
     /// Asks for an algorithm, and computes the checksums of the marked files or the one under
     /// the cursor, with the files in marked directories.
     Checksum,
@@ -414,6 +423,8 @@ pub(crate) enum Action {
     Jump,
     /// Asks for a path, as `cd` in a shell takes it, and opens it in the panel.
     GoToDir,
+    /// Opens the directory of where the symlink under the cursor leads, with the cursor on it.
+    FollowSymlink,
     /// Opens the pull-down menu, at the menu of the active panel.
     PullDown,
     /// Opens the pull-down menu on the command of it that ran last.
@@ -757,6 +768,10 @@ impl Action {
         Self::Rename,
         Self::Mkdir,
         Self::Delete,
+        Self::Symlink,
+        Self::RelativeSymlink,
+        Self::HardLink,
+        Self::EditSymlink,
         Self::Checksum,
         Self::Jobs,
         Self::Select,
@@ -772,6 +787,7 @@ impl Action {
         Self::LocationMenu,
         Self::Jump,
         Self::GoToDir,
+        Self::FollowSymlink,
         Self::PullDown,
         Self::PullDownLast,
         Self::NewTab,

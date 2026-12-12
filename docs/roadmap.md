@@ -96,7 +96,8 @@
 - [x] Workspaces: the tabs of both panels saved under a name (t W), restored from their window (t w), by name, which also saves, saves in place of one, renames, and deletes them; `workspaces.toml` ([ADR 0017](adr/0017-workspaces.md), [ADR 0070](adr/0070-workspaces-by-name-and-saved-in-place.md))
 - [ ] Favorites in the location menu: directories the user chooses, local or remote, as bookmarks in its Favorites group
 - [ ] History of the directories visited
-- [ ] chmod and symlinks
+- [ ] chmod
+- [x] Links: `f s`, `f v`, and `f l` make absolute symlinks, relative ones, and hard links in the dialog of F5; `f S` changes what a symlink holds; `g s` goes where one leads ([ADR 0172](adr/0172-links-are-made-in-the-dialog-of-copies.md))
 - [ ] Trash: the marked entries, or the one under the cursor, moved to the trash (`d d`) rather than deleted: `~/.Trash` on macOS, the FreeDesktop trash on Linux. SFTP has no trash, so what hosts do needs an ADR
 - [x] Mouse support ([ADR 0018](adr/0018-mouse-support.md)): panels, tabs, the F-key bar, the viewer, the pull-down menu, dialogs, and every window; `ui.mouse` and `ui.wheel`
 - [x] Scroll bars on the frames wherever rows do not fit, which the mouse presses and drags ([ADR 0024](adr/0024-scroll-bars-on-the-frames.md))

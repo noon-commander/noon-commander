@@ -564,6 +564,21 @@ impl Vfs for SftpFs {
         }
     }
 
+    async fn hard_link(&self, from: &RemotePath, to: &RemotePath) -> Result<(), VfsError> {
+        if !self.sftp.support_hardlink() {
+            return Err(VfsError::Unsupported(to.display().into_owned()));
+        }
+        let linked = self
+            .sftp
+            .fs()
+            .hard_link(wire_path(from), wire_path(to))
+            .await;
+        match linked {
+            Ok(()) => Ok(()),
+            Err(err) => Err(self.naming_error(err, to).await),
+        }
+    }
+
     async fn open_file_range(
         &self,
         path: &RemotePath,

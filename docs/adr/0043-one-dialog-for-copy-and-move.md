@@ -1,6 +1,6 @@
 # 0043. One dialog for copy and move
 
-- Status: Accepted
+- Status: Accepted; amended by [ADR 0172](0172-links-are-made-in-the-dialog-of-copies.md), links in the same dialog, without Preserve attributes
 - Date: 2026-10-24
 
 ## Context

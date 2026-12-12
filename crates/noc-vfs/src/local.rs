@@ -300,6 +300,13 @@ impl Vfs for LocalFs {
             .map_err(|err| VfsError::local(err, path))
     }
 
+    async fn hard_link(&self, from: &PathBuf, to: &PathBuf) -> Result<(), VfsError> {
+        // `linkat` without `AT_SYMLINK_FOLLOW`, on Linux and macOS alike.
+        tokio::fs::hard_link(from, to)
+            .await
+            .map_err(|err| VfsError::local(err, to))
+    }
+
     async fn open_file_range(
         &self,
         path: &PathBuf,

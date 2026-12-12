@@ -186,6 +186,7 @@ pub(super) const PRESET: Preset = &[
                     (Action::Jump, &["g z"]),
                     (Action::GoToDir, &["g d"]),
                     (Action::LocationMenu, &["g l"]),
+                    (Action::FollowSymlink, &["g s"]),
                 ],
             ),
             (
@@ -201,6 +202,11 @@ pub(super) const PRESET: Preset = &[
                     (Action::Rename, &["r", "shift-f6"]),
                     (Action::Mkdir, &["shift-a", "f7"]),
                     (Action::Delete, &["d shift-d", "f8"]),
+                    // mc's Ctrl+x s, Ctrl+x v, Ctrl+x l, and Ctrl+x Ctrl+s.
+                    (Action::Symlink, &["f s"]),
+                    (Action::RelativeSymlink, &["f v"]),
+                    (Action::HardLink, &["f l"]),
+                    (Action::EditSymlink, &["f shift-s"]),
                     (Action::Checksum, &["f #"]),
                     (Action::Jobs, &["f j"]),
                 ],
@@ -271,6 +277,9 @@ pub(super) const PRESET: Preset = &[
                     (Action::Move, &["x", "f6"]),
                     // As vim's `D` and `X`, which delete the lines selected.
                     (Action::Delete, &["d", "shift-d", "shift-x", "f8"]),
+                    (Action::Symlink, &["f s"]),
+                    (Action::RelativeSymlink, &["f v"]),
+                    (Action::HardLink, &["f l"]),
                     (Action::Checksum, &["f #"]),
                     (Action::SystemOpen, &["g x"]),
                     (Action::View, &["f3"]),

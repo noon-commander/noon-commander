@@ -171,6 +171,27 @@ pub(crate) async fn rename_aside<V: Vfs>(
     result
 }
 
+/// Puts back `aside`, what a rename put aside under a name beside its own, with that name, as
+/// [`Aside::Left`] tells, once its failure is answered. If that fails too, it stays in `aside`
+/// for the next answer, unless it is gone or its name is taken, which the log tells.
+pub(crate) async fn put_back<V: Vfs>(vfs: &V, aside: &mut Option<(V::Path, V::Path)>) {
+    let Some((at, name)) = aside.take() else {
+        return;
+    };
+    match vfs.rename(&at, &name, false).await {
+        Ok(()) => {}
+        Err(error @ (VfsError::NotFound(..) | VfsError::AlreadyExists(..))) => {
+            tracing::warn!(
+                path = %at.display(),
+                target = %name.display(),
+                ?error,
+                "cannot put back what a failed rename was to replace"
+            );
+        }
+        Err(_) => *aside = Some((at, name)),
+    }
+}
+
 /// Logs where what a rename replaces may be, unless it is taken away first: the future of the
 /// rename was dropped, as a cancelled job is after its grace, while that may be aside, where
 /// it stays in sight beside its name.

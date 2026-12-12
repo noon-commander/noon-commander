@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use noc_config::{Config, Recent};
-use noc_vfs::{LateAnswer, Location};
+use noc_vfs::{FileKind, LateAnswer, Location};
 
 use crate::about::Tool;
 use crate::i18n::fl;
@@ -241,7 +241,12 @@ impl App {
         let active = self.panel(self.active);
         Status {
             enabled: match action {
-                Action::Checksum => !active.chosen().1.is_empty(),
+                Action::Checksum | Action::Symlink | Action::RelativeSymlink | Action::HardLink => {
+                    !active.chosen().1.is_empty()
+                }
+                Action::EditSymlink | Action::FollowSymlink => active
+                    .under_cursor()
+                    .is_some_and(|(_, entry)| entry.metadata.kind == FileKind::Symlink),
                 Action::SystemOpen => {
                     matches!(active.location(), Location::Local(_)) && !active.chosen().1.is_empty()
                 }

@@ -40,7 +40,7 @@ The panels group keys of noc's own under a first key, as vim groups its own unde
 
 - `t`: the tabs and the workspaces. vim's `t` goes to before a character in the line.
 - `o`: the order of the rows, as ranger's sort keys, the hidden names, and, doubled, the Configuration dialog. vim's `o` opens a line below.
-- `f`: the file operations. It stands for mc's Ctrl+x and keeps its letters for mc's commands: `c` chmod, `o` chown, `e` chattr, `l`, `s`, and `v` links, `j` the jobs. mc has no checksums, so they take `#`, for a hash; the search of the files below takes `/` and `f`, which mc's Ctrl+x does not use either. vim's `f` goes to a character in the line.
+- `f`: the file operations. It stands for mc's Ctrl+x and keeps its letters for mc's commands: `c` chmod, `o` chown, `e` chattr, `l`, `s`, and `v` links, `j` the jobs; `S` changes what a symlink holds, as mc's Ctrl+x Ctrl+s, since Ctrl and a letter after `f` would leave the group's letters. mc has no checksums, so they take `#`, for a hash; the search of the files below takes `/` and `f`, which mc's Ctrl+x does not use either. vim's `f` goes to a character in the line.
 
 ## Everywhere (`global`, every mode)
 
@@ -78,6 +78,7 @@ The panels group keys of noc's own under a first key, as vim groups its own unde
 | g z | `jump` | noc | g z (noc) | Same | z for zoxide, whose command is z. vim binds no g z. |
 | g d | `go_to_dir` | noc | g d (noc) | Same | d for directory: go to one typed as for cd. vim's g d goes to a declaration, which a listing has not. |
 | g l | `location_menu` | noc | g l (noc) | Same | The location menu of the panel, its home, volumes, and hosts, as Far's Alt+F1 and Alt+F2 change the drive of a panel ([ADR 0021](adr/0021-location-menu-replaces-the-virtual-root.md)); Ctrl+x g l, the other panel's, and the keys come back ([ADR 0051](adr/0051-ctrl-x-sends-a-command-to-the-other-panel.md)). l for location, beside g d and g z, which also choose where the panel goes. vim binds no g l; ranger's resolves the symlinks of this directory. Alt+F1 and Alt+F2, which desktops take, are not bound ([ADR 0049](adr/0049-menus-of-a-panel-keep-the-active-panel.md)). |
+| g s | `follow_symlink` | noc | g s (noc) | Same | To the directory of where the symlink under the cursor leads, with the cursor on it ([ADR 0172](adr/0172-links-are-made-in-the-dialog-of-copies.md)). s for symlink, beside g d, g l, and g z, which also choose where the panel goes. vim's g s sleeps, which a listing has no use for. yazi follows with g f, which views here, as vim's goes to the file under the cursor, and ranger with g L. |
 | F3 | `view` | mc | g f (vim) | Same | mc's key to view. |
 | e<br>F4 | `edit` | noc, mc | e (noc) | Same | e for edit, as ranger's E; F4 is mc's. vim's e goes to the end of a word. |
 | F5 | `copy` | mc | Y, y y (vim) | Same | mc's key to copy. |
@@ -86,6 +87,7 @@ The panels group keys of noc's own under a first key, as vim groups its own unde
 | r<br>Shift+F6 | `rename` | yazi, mc | r (yazi) | Same | yazi renames with r, and mc with Shift+F6. vim's r replaces the character under the cursor; this r replaces the name, in its row. |
 | A<br>F7 | `mkdir` | noc, mc | A (noc) | Same | A adds a directory, as yazi's a adds an entry; F7 is mc's. vim's A appends at the end of the line. |
 | d D<br>F8 | `delete` | ranger, mc | d D (ranger) | Same | ranger's d D; F8 is mc's. A lone d waits for what follows, as vim's operator does, and d d is kept for the trash ([roadmap](roadmap.md)). |
+| f s<br>f v<br>f l<br>f S | `symlink`<br>`relative_symlink`<br>`hard_link`<br>`edit_symlink` | mc, noc | f s (mc)<br>f v (mc)<br>f l (mc)<br>f S (noc) | Same | Group `f`: mc's Ctrl+x s, Ctrl+x v, and Ctrl+x l, an absolute symlink, a relative one, and a hard link, in the dialog of F5; S for mc's Ctrl+x Ctrl+s, which changes what a symlink holds ([ADR 0172](adr/0172-links-are-made-in-the-dialog-of-copies.md)). |
 | f #<br>f j | `checksum`<br>`jobs` | noc, mc | f # (noc)<br>f j (mc) | Same | Group `f`: # for a hash, which mc has not, and j, mc's Ctrl+x j. |
 | g ?<br>F1 | `help` | noc, mc | g ? (noc) | Same | F1 is mc's. ? is ranger's help, and alone vim's search up, so help goes under g, where vim's g ? encodes text in rot13. |
 | F10 | `quit` | mc | Z Z (vim) | Same | mc's key to quit. |
@@ -98,6 +100,7 @@ The panels group keys of noc's own under a first key, as vim groups its own unde
 | F5 | `copy` | mc | y (vim) | Same | As in Normal mode, on the rows selected. |
 | x<br>F6 | `move` | yazi, mc | x (yazi) | Same | As in Normal mode, on the rows selected. vim's x deletes what Visual mode selects. |
 | F8 | `delete` | mc | d, D, X (vim) | Same | As in Normal mode, on the rows selected. |
+| f s<br>f v<br>f l | `symlink`<br>`relative_symlink`<br>`hard_link` | mc | f s (mc)<br>f v (mc)<br>f l (mc) | Same | As in Normal mode, on the rows selected. |
 | f # | `checksum` | noc | f # (noc) | Same | As in Normal mode, on the rows selected. |
 | F1<br>F3<br>F4<br>Shift+F5<br>Shift+F6<br>F7<br>Shift+F7<br>F9<br>Shift+F9<br>F10 | `help`<br>`view`<br>`edit`<br>`duplicate`<br>`rename`<br>`mkdir`<br>`next_match`<br>`pull_down`<br>`pull_down_last`<br>`quit` | mc | — | Same | mc's F-keys work in Visual mode too ([ADR 0022](adr/0022-vim-modes.md)). These do not act on the rows selected, so they end Visual mode, then do what they do in Normal mode. |
 | Tab | `switch_panel` | mc, Far | Ctrl+w w, Ctrl+w Ctrl+w, Ctrl+w p (vim) | Nothing, as Ctrl+i in Visual mode, as in vim | As in Normal mode. Visual mode does not end: the panel left keeps it, as it keeps its cursor, and has it again with the keys ([ADR 0066](adr/0066-visual-mode-stays-with-its-tab.md)). |

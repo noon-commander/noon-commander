@@ -20,8 +20,8 @@ use crate::tui::transfer::{self, Sources};
 use crate::tui::window::Tone;
 
 use super::{
-    Again, Answer, App, Change, CopyRequest, Effect, Job, JobKind, Open, Purpose, Then, Way,
-    file_name, files_and_dirs, within,
+    Again, Answer, App, Change, CopyRequest, Effect, Job, JobKind, LinkRequest, Open, Purpose,
+    Then, Way, file_name, files_and_dirs, within,
 };
 
 impl App {
@@ -123,8 +123,9 @@ impl App {
         Some(self.absolute(target))
     }
 
-    /// Starts copying or moving `names` from `dir` to `target`, and shows its progress; a
-    /// target that is one of the sources, or in one, is an error.
+    /// Starts copying or moving `names` from `dir` to `target`, or making links to them there,
+    /// and shows its progress; a target that is one of the sources is an error, and so is one in
+    /// a source for a copy or a move, and one on another machine for links.
     pub(super) fn start_transfer(
         &mut self,
         kind: transfer::Kind,
@@ -139,8 +140,21 @@ impl App {
             self.show_problem_way(&error(fl!("transfer-same")), Way::Change(typed));
             return Vec::new();
         }
-        if let Some(source) = sources.iter().find(|source| within(source, &target)) {
+        let link = kind.link();
+        if link.is_none()
+            && let Some(source) = sources.iter().find(|source| within(source, &target))
+        {
             let reason = fl!("transfer-into-itself", path = location_text(source));
+            self.show_problem_way(&error(reason), Way::Change(typed));
+            return Vec::new();
+        }
+        let elsewhere = match (&dir, &target) {
+            (Location::Local(_), Location::Local(_)) => false,
+            (Location::Remote { host, .. }, Location::Remote { host: other, .. }) => host != other,
+            _ => true,
+        };
+        if link.is_some() && elsewhere {
+            let reason = fl!("transfer-link-elsewhere");
             self.show_problem_way(&error(reason), Way::Change(typed));
             return Vec::new();
         }
@@ -179,7 +193,7 @@ impl App {
         };
         let moved = match kind {
             transfer::Kind::Move => self.shown_among(&sources),
-            transfer::Kind::Copy => Vec::new(),
+            _ => Vec::new(),
         };
         let job = Job::new(id, job_kind, changes, cancel.clone()).followed(moved);
         let job = match names {
@@ -192,30 +206,45 @@ impl App {
             remove_sources: kind == transfer::Kind::Move,
             overwrite: false,
         };
-        let effect = Effect::Copy(CopyRequest {
-            id,
-            sources,
-            target,
-            hosts: (from, to),
-            options,
-            make_dir: None,
-            cancel,
-            pause: job.pause.subscribe(),
-        });
+        let pause = job.pause.subscribe();
+        let effect = match link {
+            Some(kind) => Effect::Link(LinkRequest {
+                id,
+                sources,
+                target,
+                kind,
+                host: from,
+                cancel,
+                pause,
+            }),
+            None => Effect::Copy(CopyRequest {
+                id,
+                sources,
+                target,
+                hosts: (from, to),
+                options,
+                make_dir: None,
+                cancel,
+                pause,
+            }),
+        };
         let mut effects = self.launch(job, effect);
         effects.extend(noted);
         effects
     }
 
-    /// Asks what to do about `asked`, a taken name in the copy job `id` (ADR 0060), with Skip as
-    /// the default. A job of one entry has no Skip, which would do what Abort does, and Abort is
-    /// the default; at its last entry, no combo box asks about the names taken after it.
+    /// Asks what to do about `asked`, a taken name in the copy or link job `id` (ADR 0060), with
+    /// Skip as the default. A job of one entry has no Skip, which would do what Abort does, and
+    /// Abort is the default; at its last entry, no combo box asks about the names taken after
+    /// it. Links, which have no size or time of their own, have it ask the same of each or not.
     pub(super) fn ask_conflict(&mut self, id: u64, asked: TakenName) {
-        let (single, more) = self
+        let (single, more, links) = self
             .jobs
             .iter()
             .find(|job| job.id == id)
-            .map_or((false, true), |job| (job.view.single(), job.view.more()));
+            .map_or((false, true, false), |job| {
+                (job.view.single(), job.view.more(), job.kind.links())
+            });
         let mut buttons = vec![Button::Overwrite];
         if !single {
             buttons.push(Button::Skip);
@@ -232,14 +261,15 @@ impl App {
             default,
         );
         if more {
-            let rests = [
-                fl!("copy-exists-ask"),
-                fl!("copy-exists-same"),
-                fl!("copy-exists-older"),
-                fl!("copy-exists-smaller"),
-                fl!("copy-exists-larger"),
-                fl!("copy-exists-size-differs"),
-            ];
+            let mut rests = vec![fl!("copy-exists-ask"), fl!("copy-exists-same")];
+            if !links {
+                rests.extend([
+                    fl!("copy-exists-older"),
+                    fl!("copy-exists-smaller"),
+                    fl!("copy-exists-larger"),
+                    fl!("copy-exists-size-differs"),
+                ]);
+            }
             dialog = dialog
                 .with_line()
                 .with_combo_box(&fl!("copy-exists-rest"), &rests, 0);
@@ -554,6 +584,6 @@ fn rest_of(dialog: &Dialog) -> Rest {
 
 /// A name for the prompt of a dialog, where `&` marks the letter of the field; a name's is a
 /// character.
-fn prompt_name(name: &[u8]) -> String {
+pub(super) fn prompt_name(name: &[u8]) -> String {
     label::escape(&cells::sanitize(name))
 }

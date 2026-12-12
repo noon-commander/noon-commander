@@ -225,6 +225,17 @@ fn take_done(app: &mut App, tasks: &mut Tasks, done: Done) -> bool {
             to,
             result,
         } => tasks.run(app.entry_renamed(panel, &from, &to, result)),
+        Done::Retargeted {
+            panel,
+            link,
+            text,
+            result,
+        } => tasks.run(app.retargeted(panel, &link, text, result)),
+        Done::Followed {
+            panel,
+            link,
+            result,
+        } => tasks.run(app.followed(panel, &link, result)),
         // The listing it leads to draws.
         Done::Changed(dir) => {
             app.dir_changed(&dir);

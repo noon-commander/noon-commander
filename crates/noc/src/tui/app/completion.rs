@@ -30,6 +30,15 @@ impl App {
                 });
             }
             Purpose::Mkdir { panel } => (*panel, Offer::Dirs, FieldHosts::None),
+            // From the directory of the symlink, as its target is read.
+            Purpose::Retarget { link, .. } => {
+                return Some(FieldCompletion {
+                    here: link.parent()?,
+                    last_local: None,
+                    offer: Offer::Any,
+                    hosts: FieldHosts::None,
+                });
+            }
             Purpose::SaveFile { dir, .. } => {
                 return Some(FieldCompletion {
                     here: dir.clone(),
@@ -92,6 +101,10 @@ impl App {
             return Vec::new();
         };
         let before = open.dialog.around_cursor().0.to_owned();
+        // A symlink holds `~` as typed, which leads to no home directory.
+        if matches!(open.purpose, Purpose::Retarget { .. }) && before.starts_with('~') {
+            return Vec::new();
+        }
         if before == "~" && pick != Pick::None {
             open.dialog.replace_before_cursor("~/");
             return Vec::new();

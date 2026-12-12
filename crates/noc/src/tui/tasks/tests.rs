@@ -322,6 +322,34 @@ async fn f4_reads_the_start_of_regular_files_alone_and_follows_symlinks() {
 }
 
 #[tokio::test]
+async fn g_s_finds_where_a_symlink_leads_through_every_symlink_on_the_way() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir(root.join("dir")).unwrap();
+    std::fs::write(root.join("dir/file"), "x").unwrap();
+    std::os::unix::fs::symlink("dir", root.join("via")).unwrap();
+    std::os::unix::fs::symlink("via/file", root.join("link")).unwrap();
+    std::os::unix::fs::symlink("nowhere", root.join("dangling")).unwrap();
+    let canonical = std::fs::canonicalize(root).unwrap();
+    let found = follow(&Location::Local(root.join("link")), None).await;
+    assert_eq!(found, Ok(Location::Local(canonical.join("dir/file"))));
+    let dangling = follow(&Location::Local(root.join("dangling")), None).await;
+    assert!(dangling.is_err());
+    let Some((_child, fs)) = local_sftp(root).await else {
+        return;
+    };
+    let (real, metadata) = resolve_link(&fs, &RemotePath::from("link")).await.unwrap();
+    let file = canonical.join("dir/file");
+    assert_eq!(real, RemotePath::from(file.to_str().unwrap()));
+    assert_eq!(metadata.kind, FileKind::File);
+    assert!(
+        resolve_link(&fs, &RemotePath::from("dangling"))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn a_host_whose_sftp_server_says_nothing_is_asked_about_at_each_timeout() {
     let Some(mut host) = Stoppable::connect().await else {
         return;

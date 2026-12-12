@@ -12,7 +12,7 @@ use crate::job::{
     Choice, Conflict, Decision, Event, Outcome, Progress, Reporter, Rest, Step, Tally, file_size,
 };
 use crate::open_dirs::{Held, OpenDirs};
-use crate::rename::{Aside, rename_aside};
+use crate::rename::{Aside, put_back, rename_aside};
 use crate::spelling::{alike_names, spelled_otherwise};
 
 /// How to copy.
@@ -1941,21 +1941,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
     /// it so. If that fails too, it stays aside for the next answer, unless it is gone or its
     /// name is taken.
     async fn put_back(&mut self) {
-        let Some((aside, target)) = self.aside.take() else {
-            return;
-        };
-        match self.to.vfs.rename(&aside, &target, false).await {
-            Ok(()) => {}
-            Err(error @ (VfsError::NotFound(..) | VfsError::AlreadyExists(..))) => {
-                tracing::warn!(
-                    path = %aside.display(),
-                    target = %target.display(),
-                    ?error,
-                    "cannot put back what a failed rename was to replace"
-                );
-            }
-            Err(_) => self.aside = Some((aside, target)),
-        }
+        put_back(self.to.vfs, &mut self.aside).await;
     }
 
     /// Opens the file to write for `target`: a temporary name next to it if `atomic`, or the

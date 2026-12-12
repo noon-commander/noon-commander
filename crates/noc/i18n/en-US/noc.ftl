@@ -167,6 +167,8 @@ error-same-file = It is the source itself
 # A path that leads to another file than a job counted or read there, as one an editor saved anew,
 # or a directory put in its place since.
 error-changed = It is not what the job found there
+# A server without the extension it needs, as hardlink@openssh.com for hard links.
+error-unsupported = The SFTP server cannot do this
 
 ## The dialog after a failed connection (src/tui/app): Retry tries again, Cancel leaves the
 ## panels where they were. Prefix: reconnect-. Why it failed goes on a line of its own.
@@ -496,6 +498,13 @@ pulldown-move = Re&name/Move…
 pulldown-rename = &Rename in place…
 pulldown-mkdir = &Mkdir…
 pulldown-delete = &Delete
+# f s, f v, and f l: links to the marked entries, or the one under the cursor, in the other panel
+# by default. A relative symlink holds the path from where it is.
+pulldown-symlink = Sym&link…
+pulldown-relative-symlink = Rel&ative symlink…
+pulldown-hard-link = &Hard link…
+# f S: what the symlink under the cursor holds.
+pulldown-edit-symlink = Edit s&ymlink…
 pulldown-select = &Select group…
 pulldown-unselect = &Unselect group…
 pulldown-invert = &Invert selection
@@ -518,6 +527,8 @@ pulldown-disconnect-host = Dis&connect host
 pulldown-goto = &Go to directory…
 # Opens the zoxide window.
 pulldown-jump = &Jump to a directory (zoxide)…
+# g s: to the directory of where the symlink under the cursor leads, with the cursor on it.
+pulldown-follow-symlink = Follow &symlink
 # Ctrl+o and Ctrl+i: back and forward through the jump list, as vim's, which holds the moves of
 # the cursor within a directory (G, g g) as well as the directories.
 pulldown-jump-back = Jump &back
@@ -1005,6 +1016,9 @@ help-visual-move = Move or rename the rows selected
 help-visual-delete = Delete the rows selected
 help-visual-checksum = Checksums of the files selected
 help-visual-system-open = Open the rows selected with the programs of the desktop
+help-visual-symlink = Symlinks to the rows selected, by their absolute paths
+help-visual-relative-symlink = Symlinks to the rows selected, by their paths from where the links go
+help-visual-hard-link = Hard links to the rows selected
 help-switch-panel = The other panel
 help-focus-left = The left panel
 help-focus-right = The right panel
@@ -1037,12 +1051,17 @@ help-move = Move or rename the marked entries, or the one under the cursor
 help-rename = Rename the entry under the cursor in its row
 help-mkdir = Make a directory
 help-delete = Delete the marked entries, or the one under the cursor
+help-symlink = Symlinks to the marked entries, or the one under the cursor, by their absolute paths
+help-relative-symlink = Symlinks to the marked entries, or the one under the cursor, by their paths from where the links go
+help-hard-link = Hard links to the marked entries, or the one under the cursor
+help-edit-symlink = Change what the symlink under the cursor points to
 help-jobs = The running jobs: bring one to the front, or abort it
 help-checksum = Checksums of the marked files, or the one under the cursor
 help-other-panel = Before a command: run it in the other panel, then come back here
 help-location-menu = Change the panel's location: a volume or a host
 help-goto = Go to a directory by its path: ~, .., - (the previous one), host:path
 help-jump-open = Jump to a directory that zoxide ranks, in this panel
+help-follow-symlink = Go where the symlink under the cursor leads, with the cursor on it
 help-jump-go = Open the directory in the active panel
 help-find-view = View the file, from the line
 help-find-edit = Edit the file, at the line
@@ -1480,38 +1499,58 @@ delete-deleting = Deleting
 # Over the path and why, each on a line of its own.
 delete-error = Cannot delete
 
-## Copying and moving, F5, F6, and Shift+F5 (src/tui/transfer, src/tui/app): one dialog, as in
-## mc, whose words alone differ. Prefix: transfer-. $kind is copy or move.
+## Copying, moving, and making links, F5, F6, Shift+F5, f s, f v, and f l (src/tui/transfer,
+## src/tui/app): one dialog, as in mc, whose words alone differ. Prefix: transfer-. $kind is copy,
+## move, symlink, relative-symlink (a symlink that holds the path from where it is), or hard-link.
 
 transfer-title = { $kind ->
         [move] Move
+        [symlink] Symlink
+        [relative-symlink] Relative symlink
+        [hard-link] Hard link
        *[copy] Copy
     }
 # Above the target field, which opens with the other panel's directory, or with the name itself
-# after Shift+F5; the & marks its letter. A new name in the field of a move renames.
+# after Shift+F5; the & marks its letter. A new name in the field of a move renames; that of a
+# link names the link.
 transfer-one = { $kind ->
-        [move] &Move
-       *[copy] &Copy
-    } "{ $name }" to:
+        [move] &Move "{ $name }" to:
+        [symlink] &Symlink to "{ $name }" at:
+        [relative-symlink] &Relative symlink to "{ $name }" at:
+        [hard-link] &Hard link to "{ $name }" at:
+       *[copy] &Copy "{ $name }" to:
+    }
 transfer-many = { $kind ->
-        [move] &Move
-       *[copy] &Copy
-    } { marked-entries } to:
-# The check box under the field, for moves too: where a move copies, between file systems.
+        [move] &Move { marked-entries } to:
+        [symlink] &Symlinks to { marked-entries } at:
+        [relative-symlink] &Relative symlinks to { marked-entries } at:
+        [hard-link] &Hard links to { marked-entries } at:
+       *[copy] &Copy { marked-entries } to:
+    }
+# The check box under the field, for moves too: where a move copies, between file systems. Links
+# have none.
 transfer-preserve = &Preserve attributes
 # Above the entry the job works on.
 transfer-working = { $kind ->
         [move] Moving
+        [symlink] Linking
+        [relative-symlink] Linking
+        [hard-link] Linking
        *[copy] Copying
     }
-# Over the target and why a copy or a move cannot start, each on a line of its own.
+# Over the target and why a copy, a move, or links cannot start, each on a line of its own.
 transfer-error = { $kind ->
         [move] Cannot move to
+        [symlink] Cannot make a symlink at
+        [relative-symlink] Cannot make a symlink at
+        [hard-link] Cannot make a hard link at
        *[copy] Cannot copy to
     }
 transfer-same = The source and the target are the same
 # The target is in a source directory.
 transfer-into-itself = It is in { $path }
+# A link to a local file on a host, or the other way round.
+transfer-link-elsewhere = A link goes on the machine of what it leads to
 
 ## What a job could not do to a path, over the path and why, each on a line of its own
 ## (src/tui/app). Prefix: step-.
@@ -1591,6 +1630,21 @@ rename-taken = "{ $name }" already exists
 # A name with a slash, or . or ..: renaming only gives a new name in the same directory.
 rename-invalid = "{ $name }" cannot be a name: renaming does not move
 rename-not-utf8 = "{ $name }" cannot be edited: the name is not valid UTF-8; F6 can rename it
+
+## Symlinks (src/tui/app): changing what one holds, f S, as mc's Ctrl+x Ctrl+s, and going where
+## one leads, g s. Prefix: symlink-.
+
+symlink-edit-title = Edit symlink
+# Above the field, which opens with what the symlink holds, as stored: a path, absolute or from
+# the directory of the symlink.
+symlink-edit-prompt = &Symlink "{ $name }" points to:
+# Over the path of the symlink and why, each on a line of its own.
+symlink-edit-error = Cannot change the symlink
+symlink-edit-not-utf8 = "{ $name }" cannot be edited: what it holds is not valid UTF-8
+# Over the path of the symlink and why, each on a line of its own.
+symlink-follow-error = Cannot follow the symlink
+# f S or g s on an entry that is not a symlink.
+symlink-not = "{ $name }" is not a symlink
 
 ## Checksums, f # (src/tui/app, src/tui/sums). Prefix: checksum-.
 

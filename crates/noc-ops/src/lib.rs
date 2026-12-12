@@ -1,13 +1,14 @@
 //! File operation engine for Noon Commander: jobs that work on any [`Vfs`](noc_vfs::Vfs) backend,
 //! report their progress, ask what to do when something fails, and stop when cancelled.
 //!
-//! Copying, moving, renaming, deleting, writing a file, and checksums are here.
+//! Copying, moving, renaming, deleting, making links, writing a file, and checksums are here.
 
 mod checksum;
 mod copy;
 mod delete;
 mod free_name;
 mod job;
+mod link;
 mod open_dirs;
 mod rename;
 mod spelling;
@@ -23,5 +24,6 @@ pub use job::{
     Choice, Conflict, Decision, Event, Later, Outcome, Progress, Reporter, Resolution, Rest, Step,
     Tally, in_time,
 };
+pub use link::{LinkKind, link, retarget};
 pub use rename::{RenameError, rename};
 pub use write::write;

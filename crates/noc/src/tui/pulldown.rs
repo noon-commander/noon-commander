@@ -172,6 +172,11 @@ fn file_menu(title: Label) -> Menu {
             Some((fl!("pulldown-mkdir"), Action::Mkdir)),
             Some((fl!("pulldown-delete"), Action::Delete)),
             None,
+            Some((fl!("pulldown-symlink"), Action::Symlink)),
+            Some((fl!("pulldown-relative-symlink"), Action::RelativeSymlink)),
+            Some((fl!("pulldown-hard-link"), Action::HardLink)),
+            Some((fl!("pulldown-edit-symlink"), Action::EditSymlink)),
+            None,
             Some((fl!("pulldown-select"), Action::Select)),
             Some((fl!("pulldown-unselect"), Action::Unselect)),
             Some((fl!("pulldown-invert"), Action::InvertMarks)),
@@ -210,6 +215,7 @@ fn menus() -> Vec<Menu> {
                 None,
                 Some((fl!("pulldown-goto"), Action::GoToDir)),
                 Some((fl!("pulldown-jump"), Action::Jump)),
+                Some((fl!("pulldown-follow-symlink"), Action::FollowSymlink)),
                 None,
                 Some((fl!("pulldown-jump-back"), Action::JumpBack)),
                 Some((fl!("pulldown-jump-forward"), Action::JumpForward)),
@@ -918,7 +924,7 @@ mod tests {
         }
         assert_eq!(
             chosen(&menu),
-            Some(Action::Select),
+            Some(Action::Symlink),
             "past Delete and the separator"
         );
         menu.handle(action(Action::Up), &status);
@@ -1011,7 +1017,7 @@ mod tests {
         // One that cannot run now is passed by.
         let delete = Some(Action::Delete);
         let menu = PullDown::new(delete, &status);
-        assert_eq!(chosen(&menu), Some(Action::Select));
+        assert_eq!(chosen(&menu), Some(Action::Symlink));
     }
 
     #[test]
@@ -1152,7 +1158,7 @@ mod tests {
         );
     }
 
-    /// File on a screen 10 lines tall: 7 of its 17 rows show.
+    /// File on a screen 10 lines tall: 7 of its 22 rows show.
     fn draw_short(menu: &PullDown) -> String {
         draw_in(menu, &Theme::terminal(), 10)
     }
@@ -1191,8 +1197,8 @@ mod tests {
         assert!(menu.cursor >= menu.offset.get(), "on the screen");
         assert_eq!(
             chosen(&menu),
-            Some(Action::Select),
-            "past Delete, which cannot run"
+            Some(Action::EditSymlink),
+            "the first on the screen"
         );
         menu.scroll(Scroll::To(0), &status);
         assert!(draw_short(&menu).contains("Open externally"));

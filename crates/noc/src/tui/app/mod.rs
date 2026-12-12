@@ -10,7 +10,7 @@ use jiff::tz::TimeZone;
 use noc_config::{
     Config, HistoryEntry, HostConfig, Hosts, LogConfig, Recent, UiConfig, Workspace, Workspaces,
 };
-use noc_ops::{Algorithm, Conflict, CopyOptions, Resolution, Sum};
+use noc_ops::{Algorithm, Conflict, CopyOptions, LinkKind, Resolution, Sum};
 use noc_vfs::{DirEntry, Location, RemotePath, Volume};
 use noc_viewer::{Command as ViewerCommand, Stamp, Styles as ViewerStyles, Viewer, Want};
 use ratatui::Frame;
@@ -64,6 +64,7 @@ mod hosts;
 mod input;
 mod jobs;
 mod keys;
+mod links;
 mod menus;
 mod pointer;
 mod render;
@@ -193,6 +194,23 @@ pub(crate) enum Effect {
     },
     /// Run the copy or move job of the request, and report to [`App::job_event`].
     Copy(CopyRequest),
+    /// Run the link job of the request, and report to [`App::job_event`].
+    Link(LinkRequest),
+    /// Make the symlink at `link` hold `text`, through `host` if it is remote, and report to
+    /// [`App::retargeted`].
+    Retarget {
+        panel: PanelId,
+        link: Location,
+        text: Vec<u8>,
+        host: Option<HostHandle>,
+    },
+    /// Find where the symlink at `link` leads, the symlinks on the way resolved, through `host`
+    /// if it is remote, and report to [`App::followed`].
+    Follow {
+        panel: PanelId,
+        link: Location,
+        host: Option<HostHandle>,
+    },
     /// Run the checksum job `id` on `targets`, groups of locations that are all local or all on
     /// the host of their handle, and report to [`App::job_event`]; `cancel` stops it, and
     /// `pause` holds it.
@@ -322,6 +340,19 @@ pub(crate) struct CopyRequest {
     pub(crate) hosts: (Option<HostLink>, Option<HostLink>),
     pub(crate) options: CopyOptions,
     pub(crate) make_dir: Option<PathBuf>,
+    pub(crate) cancel: CancellationToken,
+    pub(crate) pause: watch::Receiver<bool>,
+}
+
+/// The link job `id`, which makes links of `kind` to `sources` at `target`, all local or all on
+/// the host of `host`; `cancel` stops it, and `pause` holds it.
+#[derive(Debug)]
+pub(crate) struct LinkRequest {
+    pub(crate) id: u64,
+    pub(crate) sources: Vec<Location>,
+    pub(crate) target: Location,
+    pub(crate) kind: LinkKind,
+    pub(crate) host: Option<HostLink>,
     pub(crate) cancel: CancellationToken,
     pub(crate) pause: watch::Receiver<bool>,
 }
@@ -522,9 +553,9 @@ enum Purpose {
     Mkdir { panel: PanelId },
     /// F8 in a panel on `dir`, for the entries `names`.
     Delete { dir: Location, names: Vec<Vec<u8>> },
-    /// F5, F6, or Shift+F5 (by `kind`) in `panel`, which shows `dir`, for the entries `names`.
-    /// The field opened with `offered`, the text for the other panel's location, if it shows
-    /// one.
+    /// F5, F6, Shift+F5, `f s`, `f v`, or `f l` (by `kind`) in `panel`, which shows `dir`, for
+    /// the entries `names`. The field opened with `offered`, the text for the other panel's
+    /// location, if it shows one.
     Transfer {
         kind: transfer::Kind,
         panel: PanelId,
@@ -569,6 +600,8 @@ enum Purpose {
     SaveFile { dir: Location, bytes: Vec<u8> },
     /// Go to directory in `panel`: OK opens the path typed there.
     GoToDir { panel: PanelId },
+    /// `f S` in `panel` on the symlink `link`: OK makes it hold the text typed.
+    Retarget { panel: PanelId, link: Location },
     /// A question about workspaces.
     Workspace(WorkspaceQuestion),
     /// Connecting to `host` failed for `reason`, or its connection was lost: Retry tries
@@ -645,7 +678,8 @@ enum Again {
         dir: Location,
         names: Vec<Vec<u8>>,
     },
-    /// F5 or F6, by `kind`, takes `names` in `dir` to `target`; `typed` is the dialog again.
+    /// F5, F6, `f s`, `f v`, or `f l`, by `kind`, takes `names` in `dir` to `target`, or links
+    /// them there; `typed` is the dialog again.
     Transfer {
         kind: transfer::Kind,
         dir: Location,
@@ -684,6 +718,17 @@ enum Again {
         panel: PanelId,
         from: Location,
         to: Location,
+    },
+    /// `f S` makes the symlink `link` hold `text` for `panel`.
+    Retarget {
+        panel: PanelId,
+        link: Location,
+        text: Vec<u8>,
+    },
+    /// `g s` takes `panel` where the symlink `link` leads.
+    Follow {
+        panel: PanelId,
+        link: Location,
     },
     /// The dialog that saves a file writes `bytes` to `location`.
     Write {
@@ -735,7 +780,9 @@ impl Again {
             }
             Self::CreateDir { location, .. }
             | Self::Write { location, .. }
-            | Self::View(location, _) => vec![location],
+            | Self::View(location, _)
+            | Self::Retarget { link: location, .. }
+            | Self::Follow { link: location, .. } => vec![location],
             Self::Rename { from, .. } => vec![from],
             Self::Edit(editing) => editing.remote.iter().collect(),
             Self::SendBack { remote, .. } => vec![remote],
@@ -768,8 +815,8 @@ enum Change {
         from: Location,
         text: String,
     },
-    /// F5, F6, or Shift+F5, by `kind`, in `panel` on `dir`, for `names`, which the prompt names
-    /// as `sources`.
+    /// F5, F6, Shift+F5, `f s`, `f v`, or `f l`, by `kind`, in `panel` on `dir`, for `names`,
+    /// which the prompt names as `sources`.
     Transfer {
         kind: transfer::Kind,
         panel: PanelId,
@@ -917,6 +964,14 @@ enum JobKind {
     Checksum,
 }
 
+impl JobKind {
+    /// Whether it makes links, which have no size or time of their own to weigh against what
+    /// has their names.
+    fn links(&self) -> bool {
+        matches!(self, Self::Transfer { kind, .. } if kind.link().is_some())
+    }
+}
+
 /// What follows a job of F4 on a host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Then {
@@ -1017,6 +1072,7 @@ enum Shown {
 #[derive(Debug)]
 struct Job {
     id: u64,
+    kind: JobKind,
     background: bool,
     /// What starts the job when its turn comes, while it waits.
     queued: Option<Effect>,
@@ -1034,9 +1090,9 @@ struct Job {
     /// The answer to the failure it asked about while a host it works on was away, which
     /// Retry gives once the host connects again.
     held: Option<oneshot::Sender<Resolution>>,
-    /// F5, F6, or Shift+F5 of one entry, by its kind, to its target, from the dialog typed in,
-    /// until the job first reports: a failure that the target is the source or in it, which
-    /// comes before, goes back to that dialog, as where the path shows it.
+    /// F5, F6, Shift+F5, or a link of one entry, by its kind, to its target, from the dialog
+    /// typed in, until the job first reports: a failure that the target is the source or in it,
+    /// which comes before, goes back to that dialog, as where the path shows it.
     typed: Option<(transfer::Kind, Location, Change)>,
     cancel: CancellationToken,
     /// Holds the job between operations while `true`; its request takes a receiver.
@@ -1072,16 +1128,24 @@ impl Job {
                 Location::Local(_) => None,
             })
             .collect();
-        let view = match kind {
+        let view = match &kind {
             JobKind::Delete => {
                 JobView::new(fl!("delete-title"), fl!("delete-deleting")).paced_by_entries()
             }
-            JobKind::Transfer { kind, from, to } => JobView::new(kind.title(), kind.working())
-                .between(location_text(&from), location_text(&to)),
+            JobKind::Transfer { kind, from, to } => {
+                let view = JobView::new(kind.title(), kind.working())
+                    .between(location_text(from), location_text(to));
+                if kind.link().is_some() {
+                    view.paced_by_entries()
+                } else {
+                    view
+                }
+            }
             JobKind::Checksum => JobView::new(fl!("checksum-title"), fl!("checksum-hashing")),
         };
         Self {
             id,
+            kind,
             background: false,
             queued: None,
             then: None,

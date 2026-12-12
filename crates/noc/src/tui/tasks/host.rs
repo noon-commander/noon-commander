@@ -263,6 +263,10 @@ impl Vfs for Rejoin {
         self.fs().await?.create_symlink(target, path).await
     }
 
+    async fn hard_link(&self, from: &RemotePath, to: &RemotePath) -> Result<(), VfsError> {
+        self.fs().await?.hard_link(from, to).await
+    }
+
     async fn open_file_range(
         &self,
         path: &RemotePath,

@@ -4,7 +4,9 @@ use std::path::PathBuf;
 #[cfg(debug_assertions)]
 use std::time::Duration;
 
-use noc_ops::{Algorithm, Checksum, CopyOptions, Endpoint, Event, Files, RenameError, Reporter};
+use noc_ops::{
+    Algorithm, Checksum, CopyOptions, Endpoint, Event, Files, LinkKind, RenameError, Reporter,
+};
 use noc_vfs::{
     FileKind, FileWriter as _, LocalFs, Location, RemotePath, Vfs, VfsError, VfsPath as _,
 };
@@ -12,7 +14,7 @@ use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::i18n::fl;
-use crate::tui::describe;
+use crate::tui::describe::{self, Reason};
 
 use super::{
     Done, HostHandle, HostLink, JobEvent, Refused, Rejoin, TakenFile, finished, forward, share,
@@ -52,6 +54,27 @@ pub(super) async fn run_delete<V: Vfs>(
     let work = async move {
         let mut reporter = reporter;
         noc_ops::delete(vfs, targets, &mut reporter).await
+    };
+    let work = noc_ops::in_time(&controls.cancel, work);
+    let (outcome, ()) = tokio::join!(work, forward(incoming, id, done, location));
+    finished(id, outcome)
+}
+
+/// Runs the link job `id`, of `kind` to `sources` at `target` with `vfs`, passing its reports
+/// on to `done` with paths made locations by `location`, and returns its end.
+pub(super) async fn run_link<V: Vfs>(
+    vfs: &V,
+    (sources, target, kind): (Vec<V::Path>, V::Path, LinkKind),
+    controls: Controls,
+    id: u64,
+    done: &mpsc::UnboundedSender<Done>,
+    location: impl Fn(V::Path) -> Location,
+) -> Done {
+    let (events, incoming) = mpsc::unbounded_channel();
+    let reporter = controls.reporter(events);
+    let work = async move {
+        let mut reporter = reporter;
+        noc_ops::link(vfs, sources, target, kind, &mut reporter).await
     };
     let work = noc_ops::in_time(&controls.cancel, work);
     let (outcome, ()) = tokio::join!(work, forward(incoming, id, done, location));
@@ -240,6 +263,30 @@ pub(super) async fn rename_on<V: Vfs>(
     match noc_ops::rename(vfs, from, to, replace).await {
         Ok(()) => Ok(()),
         Err(error) => Err(refused(vfs, Some(from), to, error).await),
+    }
+}
+
+/// Makes the symlink at `location` hold `text`, through the session of `host` if it is remote.
+pub(super) async fn retarget(
+    location: &Location,
+    text: &[u8],
+    host: Option<HostHandle>,
+) -> Result<(), Reason> {
+    match (location, share(host).await) {
+        (Location::Local(path), _) => retarget_on(&LocalFs, path, text).await,
+        (Location::Remote { path, .. }, Some(Some(fs))) => retarget_on(&*fs, path, text).await,
+        _ => Err(fl!("error-connection-closed").into()),
+    }
+}
+
+async fn retarget_on<V: Vfs>(vfs: &V, path: &V::Path, text: &[u8]) -> Result<(), Reason> {
+    match noc_ops::retarget(vfs, path, text).await {
+        Ok(()) => Ok(()),
+        Err(error) => Err(match refused(vfs, None, path, error).await {
+            Refused::Failed(reason) => reason,
+            // A rename that replaces is refused only by a directory, which `refused` words.
+            Refused::Taken(_) => fl!("error-already-exists").into(),
+        }),
     }
 }
 

@@ -51,6 +51,7 @@ mod hosts;
 mod jobs;
 mod key_hints;
 mod keys;
+mod links;
 mod menus;
 mod mode_line;
 mod other_panel;

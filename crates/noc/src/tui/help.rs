@@ -1641,6 +1641,11 @@ pub(crate) fn describe_in((mode, context): (Mode, Context), action: Action) -> O
         (Mode::Visual, Context::Panel, Action::Delete) => fl!("help-visual-delete"),
         (Mode::Visual, Context::Panel, Action::Checksum) => fl!("help-visual-checksum"),
         (Mode::Visual, Context::Panel, Action::SystemOpen) => fl!("help-visual-system-open"),
+        (Mode::Visual, Context::Panel, Action::Symlink) => fl!("help-visual-symlink"),
+        (Mode::Visual, Context::Panel, Action::RelativeSymlink) => {
+            fl!("help-visual-relative-symlink")
+        }
+        (Mode::Visual, Context::Panel, Action::HardLink) => fl!("help-visual-hard-link"),
         (Mode::Visual, Context::CommandLine, Action::Up) => fl!("help-command-visual-up"),
         (Mode::Visual, Context::CommandLine, Action::Down) => fl!("help-command-visual-down"),
         // The filter of the help's search.
@@ -1832,6 +1837,11 @@ fn describe_panel(context: Context, action: Action) -> Option<String> {
         Action::Rename => fl!("help-rename"),
         Action::Mkdir => fl!("help-mkdir"),
         Action::Delete => fl!("help-delete"),
+        Action::Symlink => fl!("help-symlink"),
+        Action::RelativeSymlink => fl!("help-relative-symlink"),
+        Action::HardLink => fl!("help-hard-link"),
+        Action::EditSymlink => fl!("help-edit-symlink"),
+        Action::FollowSymlink => fl!("help-follow-symlink"),
         Action::Jobs => fl!("help-jobs"),
         Action::Checksum => fl!("help-checksum"),
         Action::OtherPanel => fl!("help-other-panel"),

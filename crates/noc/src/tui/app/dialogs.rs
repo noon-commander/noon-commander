@@ -274,6 +274,7 @@ impl App {
     }
 
     /// Does what a dialog was for, once `event` closed it.
+    #[expect(clippy::too_many_lines, reason = "an arm for each purpose")]
     fn dialog_closed(
         &mut self,
         dialog: &Dialog,
@@ -303,7 +304,9 @@ impl App {
                 sources,
                 offered,
             } if ok => {
-                self.copy_choices.preserve = transfer::preserve(dialog);
+                if kind.link().is_none() {
+                    self.copy_choices.preserve = transfer::preserve(dialog);
+                }
                 let target = match offered {
                     Some((text, location)) if text == dialog.text() => Some(location),
                     _ => self.resolve_target(&dir, dialog.text()),
@@ -345,6 +348,9 @@ impl App {
                 return self.write_file(location, bytes, false);
             }
             Purpose::GoToDir { panel } if ok => return self.cd(panel, dialog.text()),
+            Purpose::Retarget { panel, link } if ok && !dialog.text().is_empty() => {
+                return self.retarget(panel, link, dialog.text().as_bytes().to_vec());
+            }
             Purpose::Workspace(question) => {
                 return self.workspace_dialog_closed(dialog.text(), question, event);
             }
@@ -369,6 +375,7 @@ impl App {
             | Purpose::Abort { .. }
             | Purpose::EditHost { .. }
             | Purpose::GoToDir { .. }
+            | Purpose::Retarget { .. }
             | Purpose::Checksum { .. }
             | Purpose::SaveFile { .. }
             | Purpose::Pattern { .. }
@@ -551,6 +558,8 @@ impl App {
             } => self.run_in(&dir, command, prompt),
             Again::CreateDir { panel, location } => self.create_dir(panel, location),
             Again::Rename { panel, from, to } => self.rename_entry(panel, from, to, false),
+            Again::Retarget { panel, link, text } => self.retarget(panel, link, text),
+            Again::Follow { panel, link } => self.follow(panel, link),
             Again::Write { location, bytes } => self.write_file(location, bytes, false),
             Again::View(location, neighbours) => {
                 let dir = location.parent().unwrap_or_else(|| location.clone());

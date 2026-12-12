@@ -319,7 +319,7 @@ mod tests {
         assert_eq!(Some(fg(&more)), theme.dialog_more().0.fg);
         assert_ne!(
             fg(&more),
-            fg("+16 keys"),
+            fg("+17 keys"),
             "apart from the rows of keys that follow"
         );
     }

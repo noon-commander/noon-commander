@@ -146,7 +146,7 @@ impl App {
     }
 
     /// `panel` waits for work that makes `location`, with dots on its title, as for a listing.
-    fn begin_work(&mut self, panel: PanelId, location: &Location) {
+    pub(super) fn begin_work(&mut self, panel: PanelId, location: &Location) {
         if let Some(tab) = self.tab_mut(panel) {
             tab.panel.begin_work(location.clone());
         }
@@ -154,7 +154,7 @@ impl App {
 
     /// `panel` no longer waits for the work that made `location`; called after the listing its
     /// result asks for, so that the dots go on until that comes.
-    fn end_work(&mut self, panel: PanelId, location: &Location) {
+    pub(super) fn end_work(&mut self, panel: PanelId, location: &Location) {
         if let Some(tab) = self.tab_mut(panel) {
             tab.panel.end_work(location);
         }
@@ -162,7 +162,7 @@ impl App {
 
     /// Panels on the directory that holds the new `location`, and going nowhere else, read it
     /// again, `panel` with the cursor on it, and hidden tabs once they show.
-    fn show_new(&mut self, panel: PanelId, location: &Location) -> Vec<Effect> {
+    pub(super) fn show_new(&mut self, panel: PanelId, location: &Location) -> Vec<Effect> {
         let parent = location.parent();
         let name = file_name(location);
         let mut effects = Vec::new();

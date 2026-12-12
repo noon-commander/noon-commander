@@ -143,7 +143,14 @@ fn every_element_of_the_transfer_dialog_has_a_letter_of_its_own() {
 
     let one = Sources::One("R&&D".to_owned());
     let many = Sources::Many { files: 1, dirs: 1 };
-    for kind in [Kind::Copy, Kind::Move] {
+    let kinds = [
+        Kind::Copy,
+        Kind::Move,
+        Kind::Symlink,
+        Kind::RelativeSymlink,
+        Kind::HardLink,
+    ];
+    for kind in kinds {
         for sources in [&one, &many] {
             let dialog = transfer::dialog(kind, sources, ("", 0), true);
             let name = format!("{kind:?} {sources:?}");
@@ -185,6 +192,10 @@ fn every_element_of_the_apps_dialogs_has_a_letter_of_its_own() {
         ("mkdir", form(fl!("mkdir-prompt"), &[])),
         ("go to directory", form(fl!("goto-prompt"), &[])),
         ("save a file", form(fl!("save-prompt"), &[])),
+        (
+            "edit symlink",
+            form(fl!("symlink-edit-prompt", name = "x"), &[]),
+        ),
         ("save workspace", form(fl!("workspaces-save-prompt"), &[])),
         (
             "rename workspace",

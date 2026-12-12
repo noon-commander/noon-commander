@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Panels read their directories again as they change, with the cursor on its entry: what other programs do shows within a second locally, and within about 5 seconds on a network file system or a host ([ADR 0170](docs/adr/0170-panels-read-their-directories-again-as-they-change.md)).
+
 ### Fixed
 
 - A command of the command line or the editor of F4 that stops itself as it starts shows `[stopped]` rather than being continued unseen ([ADR 0169](docs/adr/0169-a-job-takes-the-terminal-before-its-program-runs.md)).

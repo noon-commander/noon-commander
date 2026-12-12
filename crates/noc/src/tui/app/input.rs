@@ -194,7 +194,7 @@ impl App {
             Action::Rename => self.start_rename(),
             Action::Select | Action::Unselect => self.ask_pattern(action == Action::Select),
             // Esc closes the whole name below the panels when it waits for no listing.
-            Action::Cancel if self.panel(self.active).pending_request().is_none() => {
+            Action::Cancel if !self.panel(self.active).waits_for_listing() => {
                 self.whole = Whole::Cut;
             }
             Action::Cancel => self.cancel(self.active),

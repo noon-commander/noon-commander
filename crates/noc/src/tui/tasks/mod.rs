@@ -50,6 +50,7 @@ mod host;
 mod jobs;
 mod saving;
 mod searching;
+mod watching;
 
 #[cfg(test)]
 mod tests;
@@ -63,6 +64,7 @@ use saving::{
     save_hosts,
 };
 use searching::{Batches, FIND_REPORTS, Named, Searched};
+pub(crate) use watching::{Wanted, Watched};
 
 /// How long quitting waits for the jobs to clean up, the files to be saved, and the renames to
 /// end, and then for the connections to shut down and the changes of the state files to be made.
@@ -265,6 +267,8 @@ pub(crate) enum Done {
     /// The path of [`Effect::Open`] that did not open, and why; the ones after it were not
     /// tried.
     OpenFailed { path: PathBuf, reason: Reason },
+    /// Something changed in a directory of [`Tasks::watch`].
+    Changed(Location),
 }
 
 /// A report from a job, with its paths as locations and its errors in words. Reports of how
@@ -399,6 +403,8 @@ pub(crate) struct Tasks {
     zoxide_query: Option<AbortHandle>,
     /// New working directories for the process, which one task changes to in turn.
     work_dirs: mpsc::UnboundedSender<PathBuf>,
+    /// The directories to watch, all of them each time.
+    watches: mpsc::UnboundedSender<Wanted>,
     /// The listing of the places, until the volumes it listed without their answers have
     /// answered; a newer one replaces it.
     places: Option<AbortHandle>,
@@ -435,6 +441,7 @@ impl Tasks {
             change_history(context.paths.history_file(), done.clone(), &mut saving);
         let recent_changes = change_recent(context.paths.recent_file(), done.clone(), &mut saving);
         let zoxide_adds = add_to_zoxide(Arc::clone(&context));
+        let watches = watching::watch_dirs(done.clone());
         Self {
             context,
             done,
@@ -454,6 +461,7 @@ impl Tasks {
             zoxide_adds,
             zoxide_query: None,
             work_dirs: change_work_dirs(),
+            watches,
             places: None,
             resolve: None,
             #[cfg(debug_assertions)]
@@ -494,6 +502,11 @@ impl Tasks {
     /// Makes `dir` the working directory of the process, after the changes before.
     pub(crate) fn change_work_dir(&self, dir: PathBuf) {
         let _ = self.work_dirs.send(dir);
+    }
+
+    /// Watches `wanted`, and no other directories, for changes, which come as [`Done::Changed`].
+    pub(crate) fn watch(&self, wanted: Wanted) {
+        let _ = self.watches.send(wanted);
     }
 
     pub(crate) fn run(&mut self, effects: Vec<Effect>) {

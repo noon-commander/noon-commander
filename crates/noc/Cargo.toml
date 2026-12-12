@@ -30,6 +30,7 @@ i18n-embed-fl.workspace = true
 jiff.workspace = true
 mio.workspace = true
 nix = { workspace = true, features = ["user"] }
+notify.workspace = true
 nucleo-matcher.workspace = true
 ratatui.workspace = true
 regex.workspace = true

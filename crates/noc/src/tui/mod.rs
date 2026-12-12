@@ -125,6 +125,7 @@ fn take_all_done(
 
 /// Hands finished background work to the app, and runs what the app asks for next. Whether
 /// the screen changes with it: not with every report of a job in the background.
+#[expect(clippy::too_many_lines, reason = "an arm for each kind of result")]
 fn take_done(app: &mut App, tasks: &mut Tasks, done: Done) -> bool {
     match done {
         Done::Listed {
@@ -224,6 +225,11 @@ fn take_done(app: &mut App, tasks: &mut Tasks, done: Done) -> bool {
             to,
             result,
         } => tasks.run(app.entry_renamed(panel, &from, &to, result)),
+        // The listing it leads to draws.
+        Done::Changed(dir) => {
+            app.dir_changed(&dir);
+            return false;
+        }
     }
     true
 }
@@ -648,8 +654,9 @@ async fn edit(
 ///
 /// Meanwhile the app takes the reports of how far its jobs are from `done` as they come,
 /// without drawing them: a copy makes thousands a second, which would pile up until the
-/// terminal came back, and then all be counted at once. The rest of what background work sends
-/// waits, in the order it came, until the app has taken the program's end.
+/// terminal came back, and then all be counted at once; and so the changes of the directories
+/// that panels show. The rest of what background work sends waits, in the order it came, until
+/// the app has taken the program's end.
 async fn hand_over(
     (terminal, asked, told): (&mut Tty, &mut Asked, &mut Told),
     events: EventStream,
@@ -673,6 +680,11 @@ async fn hand_over(
     let mut take = |result: Done| match result {
         Done::Job { id, event } if event.is_progress() => {
             tasks.run(app.job_event(id, event));
+            None
+        }
+        // Only marks the panels, which read their directories once the terminal is back.
+        Done::Changed(dir) => {
+            app.dir_changed(&dir);
             None
         }
         other => Some(other),
@@ -855,12 +867,17 @@ struct Asked {
 }
 
 /// Does what the app asks of the tasks between events: the work directory of the process, which
-/// follows the active panel, the places used last, to save, and `ssh -G` for the host under the
-/// cursor of the location menu, however the cursor got there.
+/// follows the active panel, the directories to watch and those to read again as they changed,
+/// the places used last, to save, and `ssh -G` for the host under the cursor of the location
+/// menu, however the cursor got there.
 fn take_requests(app: &mut App, tasks: &mut Tasks) {
     if let Some(dir) = app.take_work_dir() {
         tasks.change_work_dir(dir);
     }
+    if let Some(wanted) = app.take_watched() {
+        tasks.watch(wanted);
+    }
+    tasks.run(app.take_refreshes());
     if let Some(recent) = app.take_recent() {
         tasks.run(vec![app::Effect::Recent(app::RecentChange::Save(recent))]);
     }

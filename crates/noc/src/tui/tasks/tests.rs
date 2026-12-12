@@ -39,7 +39,7 @@ fn sftp_server() -> Option<PathBuf> {
 }
 
 /// A session with a local `sftp-server` that starts in `dir`; `None` without one.
-async fn local_sftp(dir: &Path) -> Option<(tokio::process::Child, SftpFs)> {
+pub(super) async fn local_sftp(dir: &Path) -> Option<(tokio::process::Child, SftpFs)> {
     let mut child = Command::new(sftp_server()?)
         .arg("-e")
         .arg("-d")
@@ -57,7 +57,7 @@ async fn local_sftp(dir: &Path) -> Option<(tokio::process::Child, SftpFs)> {
 }
 
 /// A handle to a host whose task shares `fs`, until the handle and its copies go.
-fn sharing(fs: SftpFs) -> HostHandle {
+pub(super) fn sharing(fs: SftpFs) -> HostHandle {
     let (handle, mut requests) = HostHandle::channel();
     let fs = Arc::new(fs);
     tokio::spawn(async move {

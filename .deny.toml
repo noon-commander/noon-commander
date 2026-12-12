@@ -29,6 +29,8 @@ allow = [
     "Unlicense",
     "Zlib",
     # >>> custom licenses_allow
+    # xxhash-rust, through notify; OSI and FSF approved, compatible with the GPL.
+    "BSL-1.0",
     # <<< custom licenses_allow
 ]
 unused-allowed-license = "allow"

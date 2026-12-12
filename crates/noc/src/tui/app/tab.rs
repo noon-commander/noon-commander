@@ -70,7 +70,8 @@ impl App {
             tab.stale = false;
             return self.route(id, request);
         }
-        if !std::mem::take(&mut tab.stale) {
+        // A host given up connects again only once asked, as in a panel that shows.
+        if !std::mem::take(&mut tab.stale) || tab.panel.not_connected().is_some() {
             return Vec::new();
         }
         let here = tab.panel.here();

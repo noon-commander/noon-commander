@@ -44,7 +44,7 @@ use super::spinner::{Spin, Wait};
 use super::sums::SumsWindow;
 use super::tab_menu::TabMenu;
 use super::tabs::{PanelId, Tab, Tabs};
-use super::tasks::{HostHandle, HostLink, Relink};
+use super::tasks::{HostHandle, HostLink, Relink, Watched};
 use super::theme::{ColorDepth, Theme};
 use super::transfer::{self, Sources};
 use super::window::Tone;
@@ -70,6 +70,7 @@ mod render;
 mod searching;
 mod tab;
 mod viewer;
+mod watching;
 mod workspace;
 
 #[cfg(test)]
@@ -1375,6 +1376,8 @@ pub(crate) struct App {
     message: Option<Message>,
     /// The working directory last handed to the event loop.
     work_dir: Option<PathBuf>,
+    /// The directories last handed to the event loop to watch.
+    watched: Vec<Watched>,
     /// Where copies of remote files for the editor go.
     runtime_dir: PathBuf,
     /// The id of the last job started.
@@ -1586,6 +1589,7 @@ impl App {
             finds: 0,
             message: None,
             work_dir: None,
+            watched: Vec::new(),
             runtime_dir: std::env::temp_dir(),
             last_job: 0,
             parallel_jobs: transfer.parallel_jobs.get(),

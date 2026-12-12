@@ -58,6 +58,7 @@ mod pointer;
 mod searching;
 mod tab;
 mod viewer;
+mod watching;
 mod workspace;
 mod zoxide;
 

@@ -337,6 +337,9 @@ struct Pending {
     jumped: Option<Destination>,
     /// The panel goes up to the nearest directory that is there.
     climbing: bool,
+    /// It reads the directory shown again as it changed, which the user did not ask for: the
+    /// title turns no dots, and the cursor stays on the entry it is on when the rows come.
+    quiet: bool,
 }
 
 /// Where a panel can go: a location, and the row to put the cursor on there.
@@ -410,6 +413,10 @@ struct Renaming {
 
 /// One listing with a cursor.
 #[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent states of a panel, not one state machine"
+)]
 pub(crate) struct Panel {
     /// What is shown; a requested location replaces it once its listing arrives.
     location: Location,
@@ -445,6 +452,8 @@ pub(crate) struct Panel {
     bar: Option<Bar>,
     generation: u64,
     pending: Option<Pending>,
+    /// The directory changed since it was read, which [`refresh`](Self::refresh) reads again.
+    changed: bool,
     /// Listings that came; none until the first, as the panel has no rows of its own before.
     listings: u64,
     /// What the user does in the panel, such as F7, by what it makes, until it is done: its
@@ -522,6 +531,7 @@ impl Panel {
             bar: None,
             generation: 0,
             pending: None,
+            changed: false,
             listings: 0,
             working: Vec::new(),
             wait: Wait::default(),
@@ -565,6 +575,7 @@ impl Panel {
             bar: None,
             generation: 0,
             pending: None,
+            changed: self.changed,
             listings: self.listings,
             working: Vec::new(),
             wait: Wait::default(),
@@ -581,10 +592,14 @@ impl Panel {
             names: (Decor::new(false), 0),
             layout: self.layout.clone(),
         };
+        // A listing the user did not ask for is asked again as quietly, once the tab shows.
+        let quiet = self.pending.as_ref().is_some_and(|pending| pending.quiet);
         let request = self
             .pending
             .as_ref()
+            .filter(|_| !quiet)
             .map(|pending| panel.open(pending.location.clone(), pending.focus.clone()));
+        panel.changed |= quiet;
         (panel, request)
     }
 
@@ -599,12 +614,15 @@ impl Panel {
         if !self.waits() {
             self.wait = Wait::default();
         }
+        // The listing reads what changed.
+        self.changed = false;
         self.pending = Some(Pending {
             generation: self.generation,
             location: location.clone(),
             focus,
             jumped: None,
             climbing: false,
+            quiet: false,
         });
         ListRequest {
             generation: self.generation,
@@ -624,6 +642,11 @@ impl Panel {
             .pending
             .take_if(|pending| pending.generation == generation)?;
         match result {
+            // Quick search goes by rows; it reads the directory again once it ends.
+            Ok(_) if pending.quiet && self.search.is_some() => {
+                self.changed = true;
+                None
+            }
             Ok(Listed {
                 location,
                 listing,
@@ -631,6 +654,11 @@ impl Panel {
                 space,
                 owners,
             }) => {
+                let focus = if pending.quiet {
+                    self.focus()
+                } else {
+                    pending.focus
+                };
                 // Reading the same directory again keeps the rows on screen and the marks on
                 // names still there.
                 if location != self.location {
@@ -650,12 +678,14 @@ impl Panel {
                 self.disconnected = false;
                 self.listings += 1;
                 self.arrange();
-                self.cursor = self.row_of(&pending.focus);
+                self.cursor = self.row_of(&focus);
                 self.restore_visual(visual);
                 self.keep_renaming();
                 None
             }
             Err(mut error) => {
+                // What changed was where it did not get to, or the dialog says what is wrong.
+                self.changed = false;
                 if pending.jumped.is_some()
                     && self.jump == self.jumps.len()
                     && self.jumps.last() == pending.jumped.as_ref()
@@ -729,7 +759,44 @@ impl Panel {
     }
 
     fn waits(&self) -> bool {
-        self.pending.is_some() || !self.working.is_empty()
+        self.waits_for_listing() || !self.working.is_empty()
+    }
+
+    /// Whether the panel waits for a listing that the user asked for, not one of
+    /// [`refresh`](Self::refresh).
+    pub(crate) fn waits_for_listing(&self) -> bool {
+        self.pending.as_ref().is_some_and(|pending| !pending.quiet)
+    }
+
+    /// Takes a change of `dir`, if the panel shows it or goes to it: a listing on its way may
+    /// have read it before, so [`refresh`](Self::refresh) reads it again once it is shown.
+    pub(crate) fn mark_changed(&mut self, dir: &Location) {
+        let heading = self
+            .pending
+            .as_ref()
+            .map_or(&self.location, |pending| &pending.location);
+        self.changed |= heading == dir;
+    }
+
+    /// Whether the directory shown changed since it was read.
+    pub(crate) fn changed(&self) -> bool {
+        self.changed
+    }
+
+    /// Reads the directory shown again as it changed, once nothing holds it back: a listing it
+    /// waits for, which may have read it before the change, quick search, which goes by rows,
+    /// or a host not connected. The title turns no dots, and the cursor stays on the entry it
+    /// is on when the rows come.
+    pub(crate) fn refresh(&mut self) -> Option<ListRequest> {
+        if !self.changed || self.pending.is_some() || self.search.is_some() || self.disconnected {
+            return None;
+        }
+        // Where the cursor is, for Retry should it fail; the rows put it where it is then.
+        let request = self.open(self.location.clone(), self.focus());
+        if let Some(pending) = &mut self.pending {
+            pending.quiet = true;
+        }
+        Some(request)
     }
 
     /// Whether the panel waits for rows that are not those it shows: those of another
@@ -1162,8 +1229,8 @@ impl Panel {
     /// one it shows; and the name of the entry the cursor is on, or goes to, there.
     pub(crate) fn heading(&self) -> (Location, Option<Vec<u8>>) {
         let (location, focus) = match &self.pending {
-            Some(pending) => (pending.location.clone(), pending.focus.clone()),
-            None => (self.location.clone(), self.focus()),
+            Some(pending) if !pending.quiet => (pending.location.clone(), pending.focus.clone()),
+            _ => (self.location.clone(), self.focus()),
         };
         let name = match focus {
             Focus::Name(name) | Focus::Near { name, .. } => Some(name),

@@ -109,7 +109,7 @@ impl Panel {
 
     /// Goes to `to` without a new jump: within this location at once, else by its listing.
     fn travel(&mut self, to: Destination) -> Option<ListRequest> {
-        if to.location == self.location && self.pending.is_none() {
+        if to.location == self.location && !self.waits_for_listing() {
             self.cursor = self.row_of(&to.focus);
             return None;
         }

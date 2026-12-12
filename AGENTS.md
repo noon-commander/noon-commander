@@ -101,7 +101,7 @@ Two-panel, Midnight Commander-style terminal file manager for macOS and Linux. A
 - Icons: Nerd Fonts v3 as literal glyphs in Rust and TOML, never escape sequences. Without icons: `/` directory, `*` executable, `@` symlink, `~` symlink to a directory
 - Themes: one function over named palette roles per family. Without truecolor, map to indexes 16–255 only, never the low 16 (ADR 0010).
 - Fuzzy matching: `nucleo-matcher` only, only in `crates/noc/src/tui/fuzzy.rs` (ADR 0016).
-- Dots in front of a title (`window::draw_title_dots`; in a panel or the viewer, in place of the icon) say that the window waits for what it shows: its list, directory, or file has not come yet, as it opens or reloads it whole. What answers input in the window, a list's keywords or a dialog's fields, waits where it comes and leaves the title still: a skeleton in place of the rows, and while more rows come, dots in front of their count (ADR 0149).
+- Dots in front of a title (`window::draw_title_dots`; in a panel or the viewer, in place of the icon) say that the window waits for what it shows: its list, directory, or file has not come yet, as it opens or reloads it whole. What answers input in the window, a list's keywords or a dialog's fields, waits where it comes and leaves the title still: a skeleton in place of the rows, and while more rows come, dots in front of their count (ADR 0149). A panel that reads its directory again as it changed, unasked, turns none (ADR 0170).
 - A list whose rows come late shows the skeleton (`window::draw_skeleton`) for as many rows as it had last time; never an empty box, a growing box, or a text that says it waits (ADR 0037).
 
 ### Line of the mode

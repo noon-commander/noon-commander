@@ -1,7 +1,7 @@
 //! What changed in the directory a panel shows, as it read it again (ADR 0171): the rows of the
 //! files that came or changed light for a while, and the rows of those that went stay where they
-//! were, crossed out, which the cursor, the mouse, and the commands pass by. Those rows stand
-//! among the rows on screen, which the window scrolls over as lines.
+//! were, on a light of their own, which the cursor, the mouse, and the commands pass by. Those
+//! rows stand among the rows on screen, which the window scrolls over as lines.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -252,21 +252,22 @@ fn left(since: Option<Instant>, at: Instant, fades: bool) -> u16 {
     u16::try_from(rest * 1000 / FADE.as_millis()).unwrap_or(1000)
 }
 
-/// What shows of `style`, which keeps `left` per mille of its light, over `panel`, on a row
-/// `width` cells wide: its colors laid at that much over the panel's background, from the first
+/// What shows of `style`, which keeps `left` per mille of its light, over `under`, on a row
+/// `width` cells wide: each of its colors laid at that much over the color of `under` in its
+/// place, the text's over the text's and the background over the background, from the first
 /// cell; or, where the theme names its colors, which the terminal decides and so do not blend,
 /// or has none, the style itself, from the cell that the light has left the row up to, as it
 /// leaves it from left to right.
-pub(crate) fn fade(style: Style, panel: Style, left: u16, width: u16) -> (Style, u16) {
+pub(crate) fn fade(style: Style, under: Style, left: u16, width: u16) -> (Style, u16) {
     if left >= 1000 {
         return (style, 0);
     }
-    let toward = |color: Option<Color>| match (color, panel.bg) {
+    let toward = |color: Option<Color>, under: Option<Color>| match (color, under) {
         (None, _) => Some(None),
-        (Some(color), Some(background)) => theme::blend(color, background, (1000, left)).map(Some),
+        (Some(color), Some(under)) => theme::blend(color, under, (1000, left)).map(Some),
         (Some(_), None) => None,
     };
-    match (toward(style.fg), toward(style.bg)) {
+    match (toward(style.fg, under.fg), toward(style.bg, under.bg)) {
         (Some(fg), Some(bg)) if style.fg.is_some() || style.bg.is_some() => {
             (Style { fg, bg, ..style }, 0)
         }
@@ -459,13 +460,26 @@ mod tests {
         let (half, from) = fade(lit, panel, 500, 40);
         assert_eq!((half.bg, from), (Some(Color::Rgb(100, 50, 0)), 0));
         let gone = Style::new().fg(Color::Rgb(200, 0, 0)).crossed_out();
-        let (half, _) = fade(gone, panel, 500, 40);
+        let into = Style::new().fg(Color::Rgb(0, 0, 0));
+        let (half, _) = fade(gone, into, 500, 40);
         assert_eq!(half, Style::new().fg(Color::Rgb(100, 0, 0)).crossed_out());
+        // The text toward the cursor's text, the background toward its background.
+        let cursor = Style::new()
+            .fg(Color::Rgb(0, 0, 0))
+            .bg(Color::Rgb(0, 0, 200));
+        let lit = Style::new()
+            .fg(Color::Rgb(200, 200, 200))
+            .bg(Color::Rgb(0, 200, 0));
+        let half = Style::new()
+            .fg(Color::Rgb(100, 100, 100))
+            .bg(Color::Rgb(0, 100, 100));
+        assert_eq!(fade(lit, cursor, 500, 40), (half, 0));
 
         // Named colors, or none: the style as it is, from where the light has left the row.
         let named = Style::new().bg(Color::Green);
         assert_eq!(fade(named, panel, 250, 40), (named, 30));
         let named_panel = Style::new().bg(Color::Blue);
+        let lit = Style::new().bg(Color::Rgb(200, 100, 0));
         assert_eq!(fade(lit, named_panel, 500, 40), (lit, 20));
         let plain = Style::new().underlined();
         assert_eq!(fade(plain, Style::new(), 500, 40), (plain, 20));

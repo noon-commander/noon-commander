@@ -40,7 +40,16 @@ pub(crate) struct Theme {
     /// the theme has colors to spare.
     pub(crate) added: Style,
     pub(crate) changed: Style,
-    /// The row of a file that went, which stays in its place for a while: the whole row.
+    /// The same rows under the cursor of the active panel, drawn over `cursor`, and of the
+    /// inactive one, drawn over `cursor_inactive`: apart from the cursor and from the rows lit
+    /// around it, and in the active panel from what a search found, which shows on it.
+    pub(crate) cursor_added: Style,
+    pub(crate) cursor_changed: Style,
+    pub(crate) cursor_inactive_added: Style,
+    pub(crate) cursor_inactive_changed: Style,
+    /// The row of a file that went, which stays in its place for a while: the whole row, its
+    /// text in one color, which fades into the panel with it, on a background of its own as the
+    /// rows that came or changed have theirs, red, apart from theirs and the marks'.
     pub(crate) gone: Style,
     /// What a search found: in the lines of the search of a tree, and in the names that quick
     /// search matches. Apart from the cursor, so that it shows on the cursor's row too, and from
@@ -308,7 +317,13 @@ impl Theme {
             // Black reads on both, as it does on the warnings.
             added: on(Color::Black, Color::Green),
             changed: on(Color::Black, Color::Yellow),
-            gone: fg(Color::LightRed).crossed_out(),
+            // Brighter than the rows lit around it; underlined in the inactive panel.
+            cursor_added: on(Color::Black, Color::LightGreen),
+            cursor_changed: on(Color::Black, Color::LightYellow),
+            cursor_inactive_added: on(Color::Black, Color::Green).underlined(),
+            cursor_inactive_changed: on(Color::Black, Color::Yellow).underlined(),
+            // Light, as the cursor where the user is root is red.
+            gone: on(Color::Black, Color::LightRed),
             // As mc's editor shows a bookmark found (`bookmarkfound`).
             find_match: on(Color::Black, Color::Green),
             file: fg(Color::Gray),
@@ -437,7 +452,12 @@ impl Theme {
             // Without colors, lines alone.
             added: plain.underlined(),
             changed: plain.underlined().italic(),
-            gone: plain.crossed_out().dim(),
+            // Over the cursor's reverse video.
+            cursor_added: plain.underlined(),
+            cursor_changed: plain.underlined().italic(),
+            cursor_inactive_added: plain.underlined(),
+            cursor_inactive_changed: plain.underlined().italic(),
+            gone: plain.dim(),
             // Reversed is the cursor; this shows on it.
             find_match: plain.bold().underlined(),
             file: plain,
@@ -543,12 +563,17 @@ impl Theme {
             header: on(p.lavender, p.base),
             cursor,
             cursor_inactive: Style::new().bg(p.surface0),
-            marked: tint(p.mauve, p.base),
+            marked: over(p.mauve, p.base, TINT),
             mark: on(p.mauve, p.base),
             root_cursor: on(p.base, p.red),
-            added: lit(p.green, p.base),
-            changed: lit(p.yellow, p.base),
-            gone: fg(p.red).crossed_out(),
+            added: over(p.green, p.base, LIT),
+            changed: over(p.yellow, p.base, LIT),
+            // The cursor's text stays; yellow is what a search found.
+            cursor_added: Style::new().bg(p.green),
+            cursor_changed: Style::new().bg(p.peach),
+            cursor_inactive_added: over(p.green, p.surface0, FAINT_LIT),
+            cursor_inactive_changed: over(p.yellow, p.surface0, FAINT_LIT),
+            gone: over(p.red, p.base, GONE).fg(p.text),
             find_match: on(p.base, p.yellow),
             file: fg(p.text),
             directory: fg(p.blue).bold(),
@@ -648,6 +673,10 @@ impl Theme {
     /// logo's selection and frame, with cream text in the dark variant and navy
     /// in the light one, where they are brighter; navy panels in the dark variant, cream ones
     /// with navy text in the light one.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "a line for each role, with why where it is so"
+    )]
     fn noon(p: &Noon) -> Self {
         let on = |fg: Color, bg: Color| Style::new().fg(fg).bg(bg);
         let fg = |fg: Color| Style::new().fg(fg);
@@ -661,12 +690,17 @@ impl Theme {
             cursor,
             // The line of tabs', as if the row showed through to it.
             cursor_inactive: Style::new().bg(p.deep),
-            marked: tint(p.mark, p.panel),
+            marked: over(p.mark, p.panel, TINT),
             mark: on(p.mark, p.panel),
             root_cursor: on(p.ink, p.danger),
-            added: lit(p.green, p.panel),
-            changed: lit(p.accent, p.panel),
-            gone: fg(p.red).crossed_out(),
+            added: over(p.green, p.panel, LIT),
+            changed: over(p.accent, p.panel, LIT),
+            // The cursor's text stays.
+            cursor_added: Style::new().bg(p.cursor_came),
+            cursor_changed: Style::new().bg(p.cursor_changed),
+            cursor_inactive_added: over(p.green, p.deep, FAINT_LIT),
+            cursor_inactive_changed: over(p.accent, p.deep, FAINT_LIT),
+            gone: on(p.ink, p.gone),
             // The golds are the cursor's and the menu bar's.
             find_match: on(p.panel, p.teal),
             file: fg(p.text),
@@ -907,7 +941,7 @@ impl Theme {
         };
         let bar = self.callout_bars[index];
         let background = match (bar.fg, self.dialog.bg) {
-            (Some(color), Some(dialog)) => tint(color, dialog),
+            (Some(color), Some(dialog)) => over(color, dialog, TINT),
             _ => Style::new(),
         };
         if background.bg == self.dialog_input.bg {
@@ -1089,6 +1123,13 @@ struct Noon {
     amber: Color,
     /// Text on `sun` and `amber`: cream in the dark variant, navy in the light one.
     ink: Color,
+    /// Behind `ink` under the cursor on a file that came, and on one that changed, in place of
+    /// `sun`, so that the text stays. In the dark variant a green and a gold darker than `sun`,
+    /// which `ink` reads on better still: apart from it by their light, not by a hue alone,
+    /// which red-green color blindness takes away, and apart from the dark orange of warnings.
+    /// In the light one the green and the mark of the dark variant, as light as `sun`.
+    cursor_came: Color,
+    cursor_changed: Color,
     /// Headers, titles, the F-key numbers, and connecting hosts: a gold that reads on `panel`,
     /// `surface`, and `deep`.
     accent: Color,
@@ -1106,6 +1147,12 @@ struct Noon {
     /// The color of the 256 that stands for `warning`, where the nearest is that of `sun` or
     /// `amber`: a warning must not look like the cursor or the menu bar.
     warning_indexed: Option<Color>,
+    /// Behind the row of a file that went, under `ink`: a red stronger than the light of the
+    /// rows that came or changed, and apart from `danger`, the cursor's where the user is root.
+    gone: Color,
+    /// The color of the 256 that stands for `gone`, where the nearest is that of the light of a
+    /// change, and a blend over the panel that of `danger`.
+    gone_indexed: Option<Color>,
     /// Shades of `danger` and `warning`, for the dialogs in them: behind their text fields,
     /// darker in the dark variant and lighter in the light one; and behind what has the focus,
     /// the other way, apart from `sun` and `amber`. Each is the text on the other.
@@ -1133,6 +1180,8 @@ impl Noon {
         sun: Color::from_u32(0x00a4_6d00),
         amber: Color::from_u32(0x0099_6400),
         ink: Color::from_u32(0x00ff_fbea),
+        cursor_came: Color::from_u32(0x0027_6019),
+        cursor_changed: Color::from_u32(0x006b_5200),
         accent: Color::from_u32(0x00ff_c24a),
         mark: Color::from_u32(0x00ff_9447),
         green: Color::from_u32(0x009b_d67e),
@@ -1142,6 +1191,8 @@ impl Noon {
         warning: Color::from_u32(0x008f_4f0c),
         // The nearest is `amber`'s, and the next `sun`'s.
         warning_indexed: Some(Color::Indexed(166)),
+        gone: Color::from_u32(0x0091_4e57),
+        gone_indexed: Some(Color::Indexed(88)),
         danger_field: Color::from_u32(0x005e_1f1a),
         danger_focus: Color::from_u32(0x00f2_a39a),
         warning_field: Color::from_u32(0x005c_2c08),
@@ -1163,6 +1214,8 @@ impl Noon {
         sun: Color::from_u32(0x00ff_c24a),
         amber: Color::from_u32(0x00ff_b833),
         ink: Color::from_u32(0x0013_2040),
+        cursor_came: Color::from_u32(0x009b_d67e),
+        cursor_changed: Color::from_u32(0x00ff_9447),
         accent: Color::from_u32(0x00a3_5400),
         mark: Color::from_u32(0x00c4_501a),
         green: Color::from_u32(0x003a_8a2c),
@@ -1171,6 +1224,8 @@ impl Noon {
         danger: Color::from_u32(0x00f2_a39a),
         warning: Color::from_u32(0x00f9_955f),
         warning_indexed: None,
+        gone: Color::from_u32(0x00da_787b),
+        gone_indexed: None,
         danger_field: Color::from_u32(0x00ff_e0dc),
         danger_focus: Color::from_u32(0x00b8_2a26),
         warning_field: Color::from_u32(0x00ff_e4c0),
@@ -1194,6 +1249,8 @@ impl Noon {
             sun: indexed(self.sun),
             amber: indexed(self.amber),
             ink: indexed(self.ink),
+            cursor_came: indexed(self.cursor_came),
+            cursor_changed: indexed(self.cursor_changed),
             accent: indexed(self.accent),
             mark: indexed(self.mark),
             green: indexed(self.green),
@@ -1204,6 +1261,8 @@ impl Noon {
                 .warning_indexed
                 .unwrap_or_else(|| indexed(self.warning)),
             warning_indexed: None,
+            gone: self.gone_indexed.unwrap_or_else(|| indexed(self.gone)),
+            gone_indexed: None,
             danger_field: indexed(self.danger_field),
             danger_focus: indexed(self.danger_focus),
             warning_field: indexed(self.warning_field),
@@ -1271,22 +1330,24 @@ pub(crate) fn blend(color: Color, background: Color, (gain, alpha): (u16, u16)) 
     })
 }
 
-/// The background of a marked row: `mark` faint over `panel`, apart from it and from the
-/// inactive cursor in 256 colors too, and quiet enough that names of every kind read on it.
-fn tint(mark: Color, panel: Color) -> Style {
-    match blend(mark, panel, (1000, 180)) {
-        Some(color) => Style::new().bg(color),
-        None => Style::new(),
-    }
-}
+/// A mark over the panel behind a marked row: faint, apart from the panel and from the inactive
+/// cursor in 256 colors too, and quiet enough that names of every kind read on it.
+const TINT: u16 = 180;
+/// The light of a row that came or changed: stronger than a mark's, as it shows for a moment
+/// alone, and so apart from the marks and the cursor in 256 colors too.
+const LIT: u16 = 400;
+/// The light of a row that went: stronger still, where red at [`LIT`] comes down in 256 colors to
+/// the gold of a change.
+const GONE: u16 = 550;
+/// The light under the inactive cursor: fainter over it than over the panel for the rows lit
+/// around it, so that it stands apart from them in 256 colors too, where both kinds may come
+/// down to one gray.
+const FAINT_LIT: u16 = 200;
 
-/// The background of a row that came or changed: `color` over `panel`, stronger than a mark's,
-/// as it shows for a moment alone, and so apart from the marks and the cursor in 256 colors too.
-fn lit(color: Color, panel: Color) -> Style {
-    match blend(color, panel, (1000, 400)) {
-        Some(color) => Style::new().bg(color),
-        None => Style::new(),
-    }
+/// A background of `color` laid at `alpha` per mille over `under`; none where either is a color
+/// the terminal's palette decides.
+fn over(color: Color, under: Color, alpha: u16) -> Style {
+    blend(color, under, (1000, alpha)).map_or_else(Style::new, |color| Style::new().bg(color))
 }
 
 /// The red, green, and blue of `color`: of an RGB color, or of one of the 6×6×6 cube or the
@@ -1754,20 +1815,88 @@ mod tests {
             for depth in [ColorDepth::TrueColor, ColorDepth::Indexed] {
                 let theme = Theme::by_name(name, depth).unwrap();
                 let tinted = name.starts_with("noon") || name.starts_with("catppuccin");
-                assert!(theme.added != theme.changed, "{name} {depth:?}");
-                for lit in [theme.added, theme.changed] {
+                let lights = [theme.added, theme.changed, theme.gone];
+                for (index, lit) in lights.into_iter().enumerate() {
                     assert!(theme.panel.patch(lit) != theme.panel, "{name} {depth:?}");
+                    assert!(lights[..index].iter().all(|other| *other != lit), "{name}");
+                    assert!(lit != theme.root_cursor, "{name} {depth:?}");
                     if tinted {
-                        assert_eq!(lit.fg, None, "{name}: keeps the names' colors");
-                        let others = [theme.panel.bg, theme.marked.bg, theme.cursor_inactive.bg];
+                        let others = [
+                            theme.panel.bg,
+                            theme.marked.bg,
+                            theme.cursor_inactive.bg,
+                            theme.root_cursor.bg,
+                        ];
                         assert!(lit.bg.is_some(), "{name} {depth:?}");
                         assert!(!others.contains(&lit.bg), "{name} {depth:?}");
+                        let before = lights[..index].iter().map(|other| other.bg);
+                        assert!(
+                            !before.collect::<Vec<_>>().contains(&lit.bg),
+                            "{name} {depth:?}"
+                        );
+                    }
+                    if let (Some(fg), Some(bg)) = (lit.fg, lit.bg) {
+                        assert_ne!(fg, bg, "{name} {depth:?}");
                     }
                 }
+                if tinted {
+                    for lit in [theme.added, theme.changed] {
+                        assert_eq!(lit.fg, None, "{name}: keeps the names' colors");
+                    }
+                    // Faded into the panel with the light, as nothing of it is there.
+                    assert!(theme.gone.fg.is_some(), "{name}");
+                }
                 assert!(
-                    theme.gone.add_modifier.contains(Modifier::CROSSED_OUT),
+                    !theme.gone.add_modifier.contains(Modifier::CROSSED_OUT),
                     "{name}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn the_cursors_light_what_changed_apart_from_themselves_and_the_rows_lit_around_them() {
+        for name in Theme::NAMES {
+            for depth in [ColorDepth::TrueColor, ColorDepth::Indexed] {
+                let theme = Theme::by_name(name, depth).unwrap();
+                let tinted = name.starts_with("noon") || name.starts_with("catppuccin");
+                let active = theme.panel.patch(theme.cursor);
+                let inactive = theme.panel.patch(theme.cursor_inactive);
+                let lights = [
+                    (theme.added, theme.cursor_added, theme.cursor_inactive_added),
+                    (
+                        theme.changed,
+                        theme.cursor_changed,
+                        theme.cursor_inactive_changed,
+                    ),
+                ];
+                for (row, on_active, on_inactive) in lights {
+                    let row = theme.panel.patch(row);
+                    let (lit, idle) = (active.patch(on_active), inactive.patch(on_inactive));
+                    for (cursor, lit) in [(active, lit), (inactive, idle)] {
+                        assert!(lit != cursor && lit != row, "{name} {depth:?}");
+                        if let (Some(fg), Some(bg)) = (lit.fg, lit.bg) {
+                            assert_ne!(fg, bg, "{name} {depth:?}");
+                        }
+                        if tinted {
+                            assert!(lit.bg != cursor.bg && lit.bg != row.bg, "{name} {depth:?}");
+                        }
+                    }
+                    if theme.find_match.bg.is_some() {
+                        assert_ne!(lit.bg, theme.find_match.bg, "{name} {depth:?}");
+                    }
+                    if tinted {
+                        assert_eq!(on_active.fg, None, "{name}: keeps the cursor's text");
+                        assert_eq!(on_inactive.fg, None, "{name}: keeps the names' colors");
+                    }
+                }
+                assert!(theme.cursor_added != theme.cursor_changed, "{name}");
+                if depth == ColorDepth::TrueColor {
+                    assert!(
+                        theme.cursor_inactive_added != theme.cursor_inactive_changed,
+                        "{name}"
+                    );
+                }
             }
         }
     }

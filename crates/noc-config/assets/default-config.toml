@@ -67,7 +67,7 @@ icons = true
 show_hidden = true
 # When a panel reads its directory again, as it changed, after R, or after a copy, light for 3
 # seconds the rows of the files that came or changed in what the panel shows of them, and keep
-# the rows of those that went in place, crossed out, which the cursor passes by.
+# the rows of those that went in place, lit too, which the cursor passes by.
 highlight_changes = true
 # How each field that searches matches what is typed the first time it opens while Noon
 # Commander runs: quick search, the filters of the lists (the location menu, the tab menu, the

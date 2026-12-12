@@ -48,6 +48,16 @@ fn lines(panel: &Panel) -> Vec<String> {
 /// Draws `panel` 40 cells wide and `height` high, active, in `theme`, as of `at`; what changed
 /// fades if `fades`.
 fn draw_at(panel: &mut Panel, height: u16, theme: &Theme, (at, fades): (Instant, bool)) -> Buffer {
+    draw_as(panel, (height, true), theme, (at, fades))
+}
+
+/// [`draw_at`], the panel `active` or not.
+fn draw_as(
+    panel: &mut Panel,
+    (height, active): (u16, bool),
+    theme: &Theme,
+    (at, fades): (Instant, bool),
+) -> Buffer {
     let mut terminal = Terminal::new(TestBackend::new(40, height)).unwrap();
     let hosts = |_: &str| HostState::default();
     let view = View {
@@ -63,7 +73,7 @@ fn draw_at(panel: &mut Panel, height: u16, theme: &Theme, (at, fades): (Instant,
         identity: None,
     };
     terminal
-        .draw(|frame| panel.render(frame, frame.area(), true, &view))
+        .draw(|frame| panel.render(frame, frame.area(), active, &view))
         .unwrap();
     terminal.backend().buffer().clone()
 }
@@ -125,7 +135,7 @@ fn nothing_lights_in_another_directory_for_a_hidden_file_or_without_the_setting(
 }
 
 #[test]
-fn what_went_shows_in_its_place_crossed_out_until_its_time_is_over() {
+fn what_went_shows_in_its_place_on_its_light_until_its_time_is_over() {
     let mut panel = lights(vec![file("a", 1), file("b", 2), file("c", 3)]);
     again(&mut panel, vec![file("a", 1), file("c", 3), file("d", 4)]);
     let theme = Theme::terminal();
@@ -134,9 +144,9 @@ fn what_went_shows_in_its_place_crossed_out_until_its_time_is_over() {
     insta::assert_snapshot!(TestBackend::with_lines(
         (0..10).map(|y| row_text(&buffer, y))
     ));
-    let crossed =
-        |buffer: &Buffer, y: u16| (buffer[(1, y)].modifier).contains(Modifier::CROSSED_OUT);
-    assert!(crossed(&buffer, 4) && !crossed(&buffer, 3) && !crossed(&buffer, 5));
+    // Dim in terminal, which has no colors for a background.
+    let gone = |buffer: &Buffer, y: u16| (buffer[(1, y)].modifier).contains(Modifier::DIM);
+    assert!(gone(&buffer, 4) && !gone(&buffer, 3) && !gone(&buffer, 5));
     assert!(
         row_text(&buffer, 4).contains("b "),
         "{}",
@@ -147,10 +157,7 @@ fn what_went_shows_in_its_place_crossed_out_until_its_time_is_over() {
 
     let almost = start + LIT.saturating_sub(Duration::from_millis(1));
     let buffer = draw_at(&mut panel, 10, &theme, (almost, false));
-    assert!(
-        crossed(&buffer, 4) && lit(&buffer, 6),
-        "whole until the end"
-    );
+    assert!(gone(&buffer, 4) && lit(&buffer, 6), "whole until the end");
     let buffer = draw_at(&mut panel, 10, &theme, (start + LIT, false));
     assert!(
         row_text(&buffer, 4).contains("c "),
@@ -257,13 +264,68 @@ fn what_changed_fades_over_the_panel_or_leaves_the_row_from_the_left() {
 }
 
 #[test]
-fn the_cursor_keeps_its_colors_over_what_changed() {
+fn the_cursor_of_either_panel_takes_the_light_of_what_changed_under_its_text() {
+    let theme = Theme::by_name("noon-dark", ColorDepth::TrueColor).unwrap();
+    let start = Instant::now();
+    let halfway = start + HOLD + FADE / 2;
+    // The frame, the header, `..`, a, then b, which came, under the cursor.
+    let cell = |buffer: &Buffer| (Some(buffer[(1, 4)].fg), Some(buffer[(1, 4)].bg));
+    let name = theme.entry(&file("b", 2)).fg;
+    let cases = [
+        (true, theme.cursor_added, theme.cursor),
+        (false, theme.cursor_inactive_added, theme.cursor_inactive),
+    ];
+    for (active, lit, cursor) in cases {
+        let mut panel = lights(vec![file("a", 1)]);
+        again(&mut panel, vec![file("a", 1), file("b", 2)]);
+        panel.put_cursor_on(b"b");
+        let mut draw = |at| cell(&draw_as(&mut panel, (10, active), &theme, (at, true)));
+        // The cursor's text all along, or the colors of the names under the inactive one.
+        let text = if active { cursor.fg } else { name };
+        assert_eq!(draw(start), (text, lit.bg), "active: {active}");
+        let (fg, half) = draw(halfway);
+        assert_eq!(fg, text, "active: {active}");
+        assert!(
+            half != lit.bg && half != cursor.bg,
+            "active: {active}: {half:?}"
+        );
+        assert_eq!(draw(start + LIT), (text, cursor.bg), "active: {active}");
+    }
+
     let mut panel = lights(vec![file("a", 1)]);
     again(&mut panel, vec![file("a", 1), file("b", 2)]);
     panel.put_cursor_on(b"b");
     let theme = Theme::mc_classic();
+    draw_at(&mut panel, 10, &theme, (start, true));
+    let faded = draw_at(&mut panel, 10, &theme, (halfway, true));
+    assert_eq!(faded[(1, 4)].bg, Color::Cyan, "left behind");
+    assert_eq!(faded[(38, 4)].bg, Color::LightGreen, "still to go");
+}
+
+#[test]
+fn what_quick_search_found_shows_over_the_light_of_what_changed() {
+    let mut panel = lights(vec![file("x", 1)]);
+    again(
+        &mut panel,
+        vec![file("ab1", 1), file("ab2", 1), file("x", 1)],
+    );
+    panel.search_down(1, quick(Way::Plain));
+    for c in "ab".chars() {
+        panel.search_type(c);
+    }
+    assert_eq!(under_cursor(&panel), "ab1");
+    let theme = Theme::by_name("noon-dark", ColorDepth::TrueColor).unwrap();
     let buffer = draw_at(&mut panel, 10, &theme, (Instant::now(), false));
-    assert_eq!(Some(buffer[(1, 4)].bg), theme.cursor.bg);
+    for (y, lit) in [(3, theme.cursor_added), (4, theme.added)] {
+        let on = |style: Style| {
+            (1..39)
+                .filter(|&x| Some(buffer[(x, y)].bg) == style.bg)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+        };
+        assert_eq!(on(theme.find_match), "ab", "{y}");
+        assert!(on(lit).contains('1') || on(lit).contains('2'), "{y}");
+    }
 }
 
 #[test]
@@ -325,4 +387,43 @@ fn what_went_above_the_window_goes_without_moving_the_rows_on_screen() {
     assert_eq!(after, before);
     assert_eq!(under_cursor(&panel), "f24");
     assert!(panel.changes.is_empty());
+}
+
+#[test]
+fn the_mark_of_a_name_cut_short_reads_over_a_light_that_sets_the_text() {
+    let mut panel = lights(Vec::new());
+    again(&mut panel, vec![file(&"long".repeat(20), 1)]);
+    panel.cursor = 0;
+    let theme = Theme::mc_classic();
+    let start = Instant::now();
+    let buffer = draw_at(&mut panel, 10, &theme, (start, true));
+    // The frame, the header, `..`, then the file that came.
+    let x = (1..39).find(|&x| buffer[(x, 3)].symbol() == "»").unwrap();
+    let mark = |buffer: &Buffer| (buffer[(x, 3)].fg, buffer[(x, 3)].bg);
+    assert_eq!(mark(&buffer), (Color::LightYellow, Color::Black));
+    assert_eq!(buffer[(2, 3)].bg, Color::Green);
+    // Once the light has left it, as on any row.
+    let buffer = draw_at(&mut panel, 10, &theme, (start + HOLD + FADE / 2, true));
+    assert!(x < 19, "{x}");
+    assert_eq!(mark(&buffer), (Color::LightYellow, Color::Blue));
+}
+
+#[test]
+fn what_went_fades_with_its_light_into_the_panel() {
+    let mut panel = lights(vec![file("a", 1), file("b", 2), file("c", 3)]);
+    again(&mut panel, vec![file("a", 1), file("c", 3)]);
+    let theme = Theme::by_name("noon-dark", ColorDepth::TrueColor).unwrap();
+    let start = Instant::now();
+    // The frame, the header, `..`, a, then b, which went.
+    let cell = |buffer: &Buffer| {
+        let cell = &buffer[(2, 4)];
+        (cell.symbol().to_owned(), Some(cell.fg), Some(cell.bg))
+    };
+    let buffer = draw_at(&mut panel, 10, &theme, (start, true));
+    let whole = ("b".to_owned(), theme.gone.fg, theme.gone.bg);
+    assert_eq!(cell(&buffer), whole);
+    assert!(!buffer[(2, 4)].modifier.contains(Modifier::CROSSED_OUT));
+    let buffer = draw_at(&mut panel, 10, &theme, (start + HOLD + FADE / 2, true));
+    let (_, fg, bg) = cell(&buffer);
+    assert!(fg != theme.gone.fg && bg != theme.gone.bg && bg != theme.panel.bg);
 }

@@ -281,8 +281,8 @@ pub struct UiConfig {
     pub icons: bool,
     /// Whether panels start out showing files whose names begin with a dot. Default: `true`.
     pub show_hidden: bool,
-    /// Whether a panel that reads its directory again lights for a moment the rows that came or
-    /// changed, and keeps those that went in place, crossed out. Default: `true`.
+    /// Whether a panel that reads its directory again lights for a moment the rows that came,
+    /// changed, or went, which stay in place. Default: `true`.
     pub highlight_changes: bool,
     /// How each field that searches matches what is typed the first time it opens while Noon
     /// Commander runs; it then keeps the way it had last. Default: `fzf`.

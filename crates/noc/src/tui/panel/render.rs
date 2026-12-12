@@ -178,19 +178,27 @@ impl Panel {
                 (Some(finder), Some(name)) => finder.positions(&name),
                 _ => Vec::new(),
             };
-            let text = row_style(
+            let light = match row {
+                Row::Entry(entry) if !selected => {
+                    self.changes.lit(&entry.name, view.spin.at(), view.fades)
+                }
+                _ => None,
+            };
+            let (text, unlit) = row_style(
                 columns.row(row, (self.shift, &found), (view, owners)),
                 cursor,
-                (marked, selected),
-                theme,
+                (marked, selected, light),
+                (theme, at.width),
             );
             frame.render_widget(self.toned(text), at);
-            // The cursor shows where it is.
-            if let Row::Entry(entry) = row
-                && cursor.is_none()
-                && !selected
-            {
-                self.light(frame, at, entry, view);
+            if let Some((text, width)) = unlit {
+                // On the panel again, as before the light; the same characters stay, a wide
+                // one across the edge whole.
+                let left = Rect { width, ..at };
+                frame
+                    .buffer_mut()
+                    .set_style(left, Style::reset().patch(theme.panel));
+                frame.render_widget(self.toned(text), left);
             }
             if marked {
                 let style = theme.panel_border.patch(theme.mark).patch(theme.marked);
@@ -200,7 +208,7 @@ impl Panel {
         }
     }
 
-    /// The row of a file that went, at `area`, as `columns` show it, crossed out, as it fades.
+    /// The row of a file that went, at `area`, as `columns` show it, on its light, as it fades.
     fn render_gone(
         &self,
         frame: &mut Frame<'_>,
@@ -212,7 +220,12 @@ impl Panel {
         let theme = view.theme;
         let shown = columns.row(Row::Entry(&gone.entry), (self.shift, &[]), (view, owners));
         let left = gone.left(view.spin.at(), view.fades);
-        let (style, from) = changes::fade(theme.gone, theme.panel, left, area.width);
+        // Its text goes into the panel's background.
+        let into = Style {
+            fg: theme.panel.bg,
+            ..theme.panel
+        };
+        let (style, from) = changes::fade(theme.gone, into, left, area.width);
         frame.render_widget(gone_row(shown, style), area);
         let blank = Rect {
             width: from,
@@ -220,25 +233,6 @@ impl Panel {
         };
         frame.render_widget(Clear, blank);
         frame.buffer_mut().set_style(blank, theme.panel);
-    }
-
-    /// Lights the row of `entry` at `area` while it shows that its file came or changed.
-    fn light(&self, frame: &mut Frame<'_>, area: Rect, entry: &DirEntry, view: &View<'_>) {
-        let Some((change, left)) = self.changes.lit(&entry.name, view.spin.at(), view.fades) else {
-            return;
-        };
-        let theme = view.theme;
-        let style = match change {
-            Change::Added => theme.added,
-            Change::Changed => theme.changed,
-        };
-        let (style, from) = changes::fade(style, theme.panel, left, area.width);
-        let lit = Rect {
-            x: area.x + from,
-            width: area.width - from,
-            ..area
-        };
-        frame.buffer_mut().set_style(lit, style);
     }
 
     /// Whether the panel would draw otherwise on a frame for time alone, or must draw on every
@@ -1420,17 +1414,20 @@ fn selection(style: Style) -> Style {
     }
 }
 
-/// `shown` as a row under the cursor, `Some(true)` in the active panel, `marked`, and `selected`
-/// by Visual mode. The cursor replaces the colors of the row, as in mc, and a selection reverses
-/// them; a mark and the cursor of the inactive panel only put a background under them, and the
-/// bar in the frame shows the mark. The marks of a name cut short keep an accent over them, and
-/// what quick search found its own colors.
+/// `shown` as a row `width` cells wide under the cursor, `Some(true)` in the active panel,
+/// `marked`, `selected` by Visual mode, and lit by `light`, how its file came or changed and how
+/// much of its light is left. The cursor replaces the colors of the row, as in mc, and a
+/// selection reverses them; a mark and the cursor of the inactive panel only put a background
+/// under them, and the bar in the frame shows the mark. The light goes over those colors and
+/// fades into them; where it leaves the row from the left instead, the row comes without it too,
+/// with the cells it left. The marks of a name cut short keep an accent over them, and what quick
+/// search found its own colors.
 fn row_style(
     shown: Shown,
     cursor: Option<bool>,
-    (marked, selected): (bool, bool),
-    theme: &Theme,
-) -> Line<'static> {
+    (marked, selected, light): (bool, bool, Option<(Change, u16)>),
+    (theme, width): (&Theme, u16),
+) -> (Line<'static>, Option<(Line<'static>, u16)>) {
     let Shown {
         line: mut text,
         marks,
@@ -1457,15 +1454,56 @@ fn row_style(
     } else {
         theme.truncated
     };
-    for index in marks {
-        if let Some(span) = text.spans.get_mut(index) {
-            span.style = span.style.patch(mark);
+    let (mut text, mut unlit, lit_mark) = match light {
+        None => (text, None, mark),
+        Some((change, left)) => {
+            let (added, changed) = match cursor {
+                Some(true) => (theme.cursor_added, theme.cursor_changed),
+                Some(false) => (theme.cursor_inactive_added, theme.cursor_inactive_changed),
+                None => (theme.added, theme.changed),
+            };
+            let style = match change {
+                Change::Added => added,
+                Change::Changed => changed,
+            };
+            let (style, from) = changes::fade(style, theme.panel.patch(text.style), left, width);
+            let lit = |mut line: Line<'static>| {
+                // Its text in a color of its own over the colors of the names, as the cursor's.
+                if style.fg.is_some() {
+                    for span in &mut line.spans {
+                        span.style.fg = None;
+                    }
+                }
+                line.patch_style(style)
+            };
+            // Over text in a color of its own, the marks as on the cursor.
+            let lit_mark = if style.fg.is_some() {
+                theme.truncated_cursor
+            } else {
+                mark
+            };
+            if from > 0 {
+                (lit(text.clone()), Some((text, from)), lit_mark)
+            } else {
+                (lit(text), None, lit_mark)
+            }
         }
-    }
-    for index in found {
-        if let Some(span) = text.spans.get_mut(index) {
-            span.style = span.style.patch(theme.find_match);
+    };
+    let accent = |line: &mut Line<'static>, mark: Style| {
+        for &index in &marks {
+            if let Some(span) = line.spans.get_mut(index) {
+                span.style = span.style.patch(mark);
+            }
         }
+        for &index in &found {
+            if let Some(span) = line.spans.get_mut(index) {
+                span.style = span.style.patch(theme.find_match);
+            }
+        }
+    };
+    accent(&mut text, lit_mark);
+    if let Some((line, _)) = &mut unlit {
+        accent(line, mark);
     }
-    text
+    (text, unlit)
 }

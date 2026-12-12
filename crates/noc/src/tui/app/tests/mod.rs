@@ -42,6 +42,7 @@ mod checksums;
 mod command_line;
 mod completion;
 mod copying;
+mod diffing;
 mod editing;
 mod files;
 mod finding;

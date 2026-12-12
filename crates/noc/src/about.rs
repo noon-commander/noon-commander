@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use noc_locale::{Formats, Origin};
 use noc_tools::ToolError;
+use noc_tools::diff::Diff;
 use noc_tools::editor::Editor;
 use noc_tools::fd::Fd;
 use noc_tools::ripgrep::Ripgrep;
@@ -44,8 +45,9 @@ impl Build {
     }
 }
 
-/// What a fact of the report is about; the help shows each under a title of its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a fact of the report is about; the help shows each under a title of its own, in this
+/// order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Topic {
     /// The name and the version, which the help has in its first title.
     App,
@@ -88,10 +90,12 @@ pub(crate) enum Fact {
     ZoxidePath,
     RipgrepPath,
     FdPath,
+    Diff,
+    DiffPath,
 }
 
 impl Fact {
-    pub(crate) const ALL: [Self; 25] = [
+    pub(crate) const ALL: [Self; 27] = [
         Self::Name,
         Self::Version,
         Self::Commit,
@@ -117,6 +121,8 @@ impl Fact {
         Self::ZoxidePath,
         Self::RipgrepPath,
         Self::FdPath,
+        Self::Diff,
+        Self::DiffPath,
     ];
 
     /// Its key in `noc debug version`.
@@ -147,16 +153,19 @@ impl Fact {
             Self::ZoxidePath => "zoxide-path",
             Self::RipgrepPath => "ripgrep-path",
             Self::FdPath => "fd-path",
+            Self::Diff => "diff",
+            Self::DiffPath => "diff-path",
         }
     }
 
-    /// Where the program of this fact is, which the report has at its end, the help under it.
+    /// Where the program of this fact is, which the report has after it, the help under it.
     pub(crate) fn path(self) -> Option<Self> {
         match self {
             Self::Editor => Some(Self::EditorPath),
             Self::Zoxide => Some(Self::ZoxidePath),
             Self::Ripgrep => Some(Self::RipgrepPath),
             Self::Fd => Some(Self::FdPath),
+            Self::Diff => Some(Self::DiffPath),
             _ => None,
         }
     }
@@ -183,7 +192,9 @@ impl Fact {
             | Self::EditorPath
             | Self::ZoxidePath
             | Self::RipgrepPath
-            | Self::FdPath => Topic::Tools,
+            | Self::FdPath
+            | Self::Diff
+            | Self::DiffPath => Topic::Tools,
             Self::Language | Self::Formats => Topic::Region,
         }
     }
@@ -226,6 +237,8 @@ pub(crate) struct Report {
     pub(crate) ripgrep: Program,
     /// The fd of `f f`, likewise.
     pub(crate) fd: Program,
+    /// delta or diff, which `f d` runs.
+    pub(crate) diff: Program,
     /// The language of the messages, as [`crate::i18n::selected`] tells it.
     pub(crate) language: Option<String>,
     /// Where the formats of dates, numbers, and names come from, as [`formats_text`] tells it.
@@ -243,6 +256,7 @@ impl Report {
             zoxide: Program::default(),
             ripgrep: Program::default(),
             fd: Program::default(),
+            diff: Program::default(),
             language: None,
             formats: None,
         }
@@ -255,6 +269,7 @@ impl Report {
             Tool::Zoxide => self.zoxide = program,
             Tool::Ripgrep => self.ripgrep = program,
             Tool::Fd => self.fd = program,
+            Tool::Diff => self.diff = program,
         }
     }
 
@@ -301,6 +316,8 @@ impl Report {
             Fact::ZoxidePath => self.zoxide.path.value(),
             Fact::RipgrepPath => self.ripgrep.path.value(),
             Fact::FdPath => self.fd.path.value(),
+            Fact::Diff => self.diff.version.value(),
+            Fact::DiffPath => self.diff.path.value(),
         }
     }
 }
@@ -436,6 +453,7 @@ pub(crate) enum Tool {
     Zoxide,
     Ripgrep,
     Fd,
+    Diff,
 }
 
 /// What an external program says it is, and where it is.
@@ -508,6 +526,11 @@ pub(crate) async fn detect_ripgrep(ripgrep: &Ripgrep) -> Program {
 /// Asks `fd` what it is, and finds it.
 pub(crate) async fn detect_fd(fd: &Fd) -> Program {
     Program::detect("fd", fd.program(), fd.version()).await
+}
+
+/// Asks the program of `f d` what it is, and finds it.
+pub(crate) async fn detect_diff(diff: &Diff) -> Program {
+    Program::detect("diff", diff.program(), diff.version()).await
 }
 
 /// Where the program of `editor` is. Blocks.
@@ -676,11 +699,17 @@ mod tests {
             Fact::ZoxidePath => 22,
             Fact::RipgrepPath => 23,
             Fact::FdPath => 24,
+            Fact::Diff => 25,
+            Fact::DiffPath => 26,
         };
         for (index, fact) in Fact::ALL.into_iter().enumerate() {
             assert_eq!(place(fact), index, "{fact:?}");
         }
-        assert_eq!(place(Fact::FdPath) + 1, Fact::ALL.len(), "the last is last");
+        assert_eq!(
+            place(Fact::DiffPath) + 1,
+            Fact::ALL.len(),
+            "the last is last"
+        );
     }
 
     #[test]

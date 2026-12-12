@@ -195,6 +195,7 @@ impl App {
             (Tool::Zoxide, old.zoxide.program != new.zoxide.program),
             (Tool::Ripgrep, old.search.program != new.search.program),
             (Tool::Fd, old.search.fd != new.search.fd),
+            (Tool::Diff, old.diff.program != new.diff.program),
         ];
         let mut effects = vec![Effect::SaveConfig {
             old: Box::new(old),
@@ -251,6 +252,7 @@ impl App {
                 Action::SystemOpen => {
                     matches!(active.location(), Location::Local(_)) && !active.chosen().1.is_empty()
                 }
+                Action::Diff => self.compared().is_ok(),
                 Action::CloseTab | Action::NextTab | Action::PrevTab => {
                     self.tabs(self.active).len() > 1
                 }

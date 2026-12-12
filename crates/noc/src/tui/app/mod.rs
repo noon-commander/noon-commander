@@ -57,6 +57,7 @@ mod command_line;
 mod completion;
 mod copying;
 mod dialogs;
+mod diffing;
 mod editing;
 mod files;
 mod finding;
@@ -167,6 +168,17 @@ pub(crate) enum Effect {
     /// Remove a copy that F4 made, if it is there, and then its directory, which is its own,
     /// if nothing else is left in it.
     Discard(PathBuf),
+    /// Remove the directories that copies for `f d` went into, with all in them.
+    RemoveCopies(Vec<PathBuf>),
+    /// Find where the symlink at `location` leads, through `host`, for the comparison `id` of
+    /// `f d`, and pass it to [`App::link_resolved`].
+    ResolveLink {
+        id: u64,
+        location: Location,
+        host: Option<HostHandle>,
+    },
+    /// Run the program of `f d` for the request, and pass what it printed to [`App::diffed`].
+    Diff(DiffRequest),
     /// Make the directory at `location` and report to [`App::created`]. Remote ones go to the
     /// task of their host.
     CreateDir {
@@ -355,6 +367,18 @@ pub(crate) struct LinkRequest {
     pub(crate) host: Option<HostLink>,
     pub(crate) cancel: CancellationToken,
     pub(crate) pause: watch::Receiver<bool>,
+}
+
+/// The comparison `id` of `f d` of the local `left` and `right`, both files or both directories;
+/// `copies` are the directories of the copies of what is on a host among them, which go once it
+/// ends, or once `cancel` stops it.
+#[derive(Debug)]
+pub(crate) struct DiffRequest {
+    pub(crate) id: u64,
+    pub(crate) left: PathBuf,
+    pub(crate) right: PathBuf,
+    pub(crate) copies: Vec<PathBuf>,
+    pub(crate) cancel: CancellationToken,
 }
 
 /// A look at how the file of the viewer `id` at `location` is now, through `host` if it is
@@ -741,6 +765,8 @@ enum Again {
     ViewLog,
     /// The viewer reads the part it stopped at.
     ReadMore,
+    /// `f d` compares the two again.
+    Diff([DiffSide; 2]),
     /// F4 runs the editor again; Cancel ends the edit as if the file did not change.
     Edit(Editing),
     /// The edited `copy` of `remote`, which was `was` before the editor, goes back; `dir` is
@@ -784,6 +810,7 @@ impl Again {
             | Self::Retarget { link: location, .. }
             | Self::Follow { link: location, .. } => vec![location],
             Self::Rename { from, .. } => vec![from],
+            Self::Diff(sides) => sides.iter().map(|side| &side.shown).collect(),
             Self::Edit(editing) => editing.remote.iter().collect(),
             Self::SendBack { remote, .. } => vec![remote],
             Self::ViewLog
@@ -972,11 +999,14 @@ impl JobKind {
     }
 }
 
-/// What follows a job of F4 on a host.
+/// What follows a job of F4 or `f d` on a host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Then {
     /// The copy for the editor is there: open it.
     Edit,
+    /// The copy at `copy` of a side of the comparison `id` of `f d` is there: copy the other
+    /// side, or compare.
+    Diff { id: u64, copy: PathBuf },
     /// The edited `copy` went back to `remote`, whose directory `dir` panels read again: remove
     /// it. It replaces `remote` without asking only while that is as the copy was before the
     /// editor, `was`.
@@ -1035,6 +1065,27 @@ struct Sniffing {
     dir: Location,
     name: Vec<u8>,
     line: Option<u64>,
+}
+
+/// A side of what `f d` compares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DiffSide {
+    /// Where it is, as the panel shows it, which the title of the viewer names.
+    shown: Location,
+    /// It is a symlink on a host: a copy of it would be one, so what it leads to is copied.
+    link: bool,
+}
+
+/// What `f d` compares, `id`, while it gets the sides ready: where a symlink on a host leads,
+/// and a copy here of what is on a host.
+#[derive(Debug)]
+struct Diffing {
+    id: u64,
+    sides: [DiffSide; 2],
+    /// Where each side is, once known: a symlink on a host resolved.
+    real: [Option<Location>; 2],
+    /// The local path the program takes for each side: where it is, or its copy, once made.
+    paths: [Option<PathBuf>; 2],
 }
 
 /// A file in the editor of F4.
@@ -1189,6 +1240,14 @@ enum Source {
         bytes: Vec<u8>,
         results: Option<Box<Results>>,
     },
+    /// What the program of `f d` printed of the comparison `id` of `name`, in the colors it asks
+    /// for; `None` until it ends, which the viewer waits for, and which `cancel` stops.
+    Diff {
+        id: u64,
+        name: String,
+        output: Option<Vec<u8>>,
+        cancel: CancellationToken,
+    },
 }
 
 /// A viewer, on screen or under another, the part it reads, and what stops it loading.
@@ -1253,6 +1312,7 @@ impl Viewing {
         match &self.source {
             Source::File { location, .. } => location_text(location),
             Source::Text { name, .. } => cells::sanitize(name.as_bytes()),
+            Source::Diff { name, .. } => name.clone(),
         }
     }
 
@@ -1289,6 +1349,8 @@ impl Viewing {
         let name = match &self.source {
             Source::File { location, .. } => file_name(location).unwrap_or_default(),
             Source::Text { name, .. } => name.clone().into_bytes(),
+            // The icon of a patch, which its extension tells.
+            Source::Diff { .. } => b".diff".to_vec(),
         };
         let icon = spin
             .wait_dots(&self.wait)
@@ -1425,6 +1487,8 @@ pub(crate) struct App {
     /// The file F4 is to edit while its start and its size are read, which tell whether it
     /// asks first.
     sniffing: Option<Sniffing>,
+    /// What `f d` compares while it gets the sides ready.
+    diffing: Option<Diffing>,
     /// What the event loop is to hand the terminal to next.
     handover: Option<Handover>,
     /// The command line of `!` and `:`, above the F-key bar.
@@ -1647,6 +1711,7 @@ impl App {
             viewing: None,
             editing: None,
             sniffing: None,
+            diffing: None,
             handover: None,
             command_line: None,
             history: Vec::new(),

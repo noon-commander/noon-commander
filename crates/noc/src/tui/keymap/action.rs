@@ -393,6 +393,9 @@ pub(crate) enum Action {
     /// Asks for an algorithm, and computes the checksums of the marked files or the one under
     /// the cursor, with the files in marked directories.
     Checksum,
+    /// Shows in the viewer what differs between what is under the cursors of both panels, two
+    /// files or two directories, as delta or diff tells it; on `..`, the directory shown.
+    Diff,
     /// Lists the running jobs.
     Jobs,
     /// Asks for a pattern and marks the entries whose names match it.
@@ -773,6 +776,7 @@ impl Action {
         Self::HardLink,
         Self::EditSymlink,
         Self::Checksum,
+        Self::Diff,
         Self::Jobs,
         Self::Select,
         Self::Unselect,

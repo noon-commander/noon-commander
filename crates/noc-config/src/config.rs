@@ -41,6 +41,8 @@ pub struct Config {
     pub viewer: ViewerConfig,
     /// `[edit]`: when F4 asks before it edits a file.
     pub edit: EditConfig,
+    /// `[diff]`: the program that `f d` compares files and directories with.
+    pub diff: DiffConfig,
     /// `[log]`: what the TUI writes to its log.
     pub log: LogConfig,
 }
@@ -145,6 +147,16 @@ impl Default for EditConfig {
             large_mib: 64,
         }
     }
+}
+
+/// The `[diff]` section: `f d` shows what differs between the files or directories under the
+/// cursors of the panels, in the viewer.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DiffConfig {
+    /// The program: a name looked up in `PATH`, or a path; delta where its name is `delta`,
+    /// else a `diff`. Empty: `delta`, or else `diff`, as `PATH` has them. Default: empty.
+    pub program: PathBuf,
 }
 
 /// The `[search]` section: the search of a whole tree with ripgrep, or of the names in it with
@@ -615,13 +627,15 @@ impl Config {
 
     /// Expands a leading `~` or `~/` to `home` in [`SshConfig::program`],
     /// [`SshConfig::config_file`], [`ZoxideConfig::program`], [`SearchConfig::program`],
-    /// [`SearchConfig::fd`], and the program of [`EditConfig::editor`]. `~user` is left alone.
+    /// [`SearchConfig::fd`], [`DiffConfig::program`], and the program of
+    /// [`EditConfig::editor`]. `~user` is left alone.
     pub fn expand_tilde(&mut self, home: &Path) {
         expand_tilde_in(&mut self.ssh.program, home);
         expand_tilde_in(&mut self.ssh.config_file, home);
         expand_tilde_in(&mut self.zoxide.program, home);
         expand_tilde_in(&mut self.search.program, home);
         expand_tilde_in(&mut self.search.fd, home);
+        expand_tilde_in(&mut self.diff.program, home);
         if let Some(program) = self.edit.editor.first_mut() {
             let mut path = PathBuf::from(&*program);
             expand_tilde_in(&mut path, home);
@@ -666,9 +680,9 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        AnimationsConfig, Borders, Config, DEFAULT_CONFIG, DiscoveryConfig, EditConfig, LogConfig,
-        LogLevel, MenuBar, Pause, SearchConfig, SearchMode, ShellConfig, SshConfig, TabBar,
-        TransferConfig, UiConfig, ViewerConfig, VolumesConfig, Wheel, ZoxideConfig,
+        AnimationsConfig, Borders, Config, DEFAULT_CONFIG, DiffConfig, DiscoveryConfig, EditConfig,
+        LogConfig, LogLevel, MenuBar, Pause, SearchConfig, SearchMode, ShellConfig, SshConfig,
+        TabBar, TransferConfig, UiConfig, ViewerConfig, VolumesConfig, Wheel, ZoxideConfig,
     };
     use crate::{ConfigError, Run, write_default_config};
 
@@ -755,6 +769,9 @@ mod tests {
         editor = ["code", "-w"]
         large_mib = 16
 
+        [diff]
+        program = "/usr/bin/diff"
+
         [log]
         level = "debug"
         filter = "info,noc_ssh=trace"
@@ -834,6 +851,9 @@ mod tests {
                 editor: strings(&["code", "-w"]),
                 large_mib: 16,
             },
+            diff: DiffConfig {
+                program: PathBuf::from("/usr/bin/diff"),
+            },
             log: LogConfig {
                 level: LogLevel::Debug,
                 filter: "info,noc_ssh=trace".to_owned(),
@@ -890,6 +910,7 @@ mod tests {
         assert_eq!(config.viewer.window_mib.get(), 128);
         assert_eq!(config.edit.editor, [] as [String; 0]);
         assert_eq!(config.edit.large_mib, 64);
+        assert_eq!(config.diff.program, Path::new(""));
         assert_eq!(config.log.level, LogLevel::Info);
         assert_eq!(config.log.filter, "");
         assert_eq!(config.log.keep_days, 7);
@@ -1059,6 +1080,7 @@ mod tests {
         config.zoxide.program = PathBuf::from("~/.cargo/bin/zoxide");
         config.search.program = PathBuf::from("~/.cargo/bin/rg");
         config.search.fd = PathBuf::from("~/.cargo/bin/fd");
+        config.diff.program = PathBuf::from("~/.cargo/bin/delta");
         config.edit.editor = strings(&["~/bin/hx", "~/notes"]);
         config.expand_tilde(Path::new("/home/u"));
         assert_eq!(config.ssh.program.as_os_str(), "/home/u/bin/ssh");
@@ -1092,6 +1114,9 @@ mod tests {
                 edit: EditConfig {
                     editor: strings(&["/home/u/bin/hx", "~/notes"]),
                     ..full().edit
+                },
+                diff: DiffConfig {
+                    program: PathBuf::from("/home/u/.cargo/bin/delta"),
                 },
                 ..full()
             }
@@ -1179,6 +1204,7 @@ mod tests {
         assert!(table["viewer"].get("window_mib").is_some());
         assert!(table["edit"].get("editor").is_some());
         assert!(table["edit"].get("large_mib").is_some());
+        assert!(table["diff"].get("program").is_some());
         assert!(table["log"].get("level").is_some());
         assert!(table["log"].get("filter").is_some());
         assert!(table["log"].get("keep_days").is_some());

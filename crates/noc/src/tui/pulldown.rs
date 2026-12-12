@@ -164,6 +164,7 @@ fn file_menu(title: Label) -> Menu {
             Some((fl!("pulldown-edit"), Action::Edit)),
             Some((fl!("pulldown-system-open"), Action::SystemOpen)),
             Some((fl!("pulldown-checksum"), Action::Checksum)),
+            Some((fl!("pulldown-diff"), Action::Diff)),
             None,
             Some((fl!("pulldown-copy"), Action::Copy)),
             Some((fl!("pulldown-duplicate"), Action::Duplicate)),
@@ -919,7 +920,7 @@ mod tests {
         assert_eq!(menu.selected, 0, "round the bar");
         assert_eq!(menu.menu().title.text, "File");
         assert_eq!(chosen(&menu), Some(Action::View));
-        for _ in 0..9 {
+        for _ in 0..10 {
             menu.handle(action(Action::Down), &status);
         }
         assert_eq!(
@@ -1085,17 +1086,17 @@ mod tests {
         assert_eq!(menu.menu().title.text, "File");
         assert!(menu.open);
         assert_eq!(
-            press(&mut menu, Press::Click, 5, 12),
+            press(&mut menu, Press::Click, 5, 13),
             PullDownEvent::Pending,
             "Delete cannot run"
         );
-        press(&mut menu, Press::WheelUp, 5, 12);
+        press(&mut menu, Press::WheelUp, 5, 13);
         assert!(menu.open, "the wheel stops at the first command");
         assert_eq!(chosen(&menu), Some(Action::View));
-        press(&mut menu, Press::WheelDown, 5, 12);
+        press(&mut menu, Press::WheelDown, 5, 13);
         assert_eq!(chosen(&menu), Some(Action::Edit));
         assert_eq!(
-            press(&mut menu, Press::Click, 5, 11),
+            press(&mut menu, Press::Click, 5, 12),
             PullDownEvent::Run(Action::Mkdir)
         );
         assert_eq!(chosen(&menu), Some(Action::Mkdir));

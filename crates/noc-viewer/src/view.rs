@@ -1,6 +1,7 @@
 //! The viewer on screen: a file's text, scrolled, with long lines wrapped or cut.
 
 use std::cell::RefCell;
+use std::ops::Range;
 use std::rc::Rc;
 
 use noc_scroll::scrollbar::{self, Bar, BarGlyphs};
@@ -13,9 +14,10 @@ use ratatui::text::{Line, Span};
 
 use crate::i18n::fl;
 use crate::kept::{Change, Kept};
+use crate::paint::Paint;
 use crate::parts::{Known, Parts};
 use crate::read::{Part, Stamp, Want};
-use crate::text::{Columns, cut, row_of, row_starts, rows_of_lines, width};
+use crate::text::{Columns, cut, row_range, row_starts, rows_of_lines, width};
 
 /// Lines of more bytes have their cells counted once, as [`Columns`], rather than for each
 /// frame.
@@ -146,6 +148,8 @@ enum State {
     Text {
         /// The lines of the held parts: terminal-safe, tabs expanded.
         lines: Vec<String>,
+        /// How each of them looks, where the text is painted; else none.
+        paint: Vec<Paint>,
     },
 }
 
@@ -397,7 +401,7 @@ impl Viewer {
             && !self.parts.held().contains(&index)
             && self.serves(index)
         {
-            self.place(index, part.lines);
+            self.place(index, part.lines, part.paint);
         }
         self.settle();
         Taken::Read
@@ -431,7 +435,10 @@ impl Viewer {
             }
             if self.loading() {
                 // Stopped before a line came.
-                self.state = State::Text { lines: Vec::new() };
+                self.state = State::Text {
+                    lines: Vec::new(),
+                    paint: Vec::new(),
+                };
             }
             return;
         }
@@ -446,7 +453,7 @@ impl Viewer {
         };
         // The parts on the way to a line are only counted.
         if self.loading() || jump || self.serves(index) {
-            self.place(index, part.lines);
+            self.place(index, part.lines, part.paint);
         }
     }
 
@@ -591,26 +598,31 @@ impl Viewer {
         }
     }
 
-    /// Holds the lines of known part `index`: after the held parts, before them, or in their
-    /// place.
-    fn place(&mut self, index: usize, new: Vec<String>) {
+    /// Holds the lines of known part `index`, and how they look: after the held parts, before
+    /// them, or in their place.
+    fn place(&mut self, index: usize, new: Vec<String>, new_paint: Vec<Paint>) {
         let held = self.parts.held();
         let (follows, precedes) = (self.parts.follows(index), self.parts.precedes(index));
         let change = match &mut self.state {
-            State::Text { lines } if follows => {
+            State::Text { lines, paint } if follows => {
                 lines.extend(new);
+                paint.extend(new_paint);
                 self.parts.set_held(held.start..index + 1);
                 Change::After
             }
-            State::Text { lines } if precedes => {
+            State::Text { lines, paint } if precedes => {
                 let count = new.len();
                 self.top.0 += count;
                 lines.splice(0..0, new);
+                paint.splice(0..0, new_paint);
                 self.parts.set_held(index..held.end);
                 Change::Before(count)
             }
             _ => {
-                self.state = State::Text { lines: new };
+                self.state = State::Text {
+                    lines: new,
+                    paint: new_paint,
+                };
                 self.top = (0, 0);
                 self.parts.set_held(index..index + 1);
                 Change::All
@@ -688,16 +700,18 @@ impl Viewer {
             let front = self.parts[held.start].lines;
             let back = self.parts[held.end - 1].lines;
             let bottom = self.bottom().0;
-            let State::Text { lines } = &mut self.state else {
+            let State::Text { lines, paint } = &mut self.state else {
                 return;
             };
             let change = if self.top.0 >= front && self.pull != Some(Pull::Back) {
                 lines.drain(..front);
+                paint.drain(..front.min(paint.len()));
                 self.top.0 -= front;
                 self.parts.set_held(held.start + 1..held.end);
                 Change::FirstWent(front)
             } else if bottom + back < lines.len() && self.pull != Some(Pull::Forward) {
                 lines.truncate(lines.len() - back);
+                paint.truncate(lines.len());
                 self.parts.set_held(held.start..held.end - 1);
                 Change::RestWent(lines.len())
             } else {
@@ -764,6 +778,14 @@ impl Viewer {
         match &self.state {
             State::Text { lines, .. } => lines,
             State::Loading => &[],
+        }
+    }
+
+    /// How line `index` looks, where the text is painted.
+    fn paint(&self, index: usize) -> Option<&Paint> {
+        match &self.state {
+            State::Text { paint, .. } => paint.get(index),
+            State::Loading => None,
         }
     }
 
@@ -1012,21 +1034,27 @@ impl Viewer {
                 frame.render_widget(line, text_row(y));
                 break;
             };
-            let text = if self.wrap {
-                let text = match self.row_starts(position.0) {
-                    Some(starts) => row_of(line, &starts, position.1).to_owned(),
-                    None if position.1 == 0 => line.clone(),
-                    None => String::new(),
+            let paint = self.paint(position.0);
+            let mut text = if self.wrap {
+                let range = match self.row_starts(position.0) {
+                    Some(starts) => row_range(line, &starts, position.1),
+                    None if position.1 == 0 => 0..line.len(),
+                    None => line.len()..line.len(),
                 };
                 let mut spans = Vec::new();
                 if position.1 > 0 && breaks(self.width) {
                     spans.push(Span::styled(styles.marks.after, styles.mark));
                 }
-                push_text(&mut spans, text, styles);
+                push_painted(&mut spans, (line, range), paint, styles);
                 Line::from(spans)
             } else {
                 self.cut_line(position.0, line, styles)
             };
+            // What an erase to the end of the line painted, after the text.
+            if let Some(fill) = paint.and_then(|paint| paint.fill) {
+                let rest = self.width.saturating_sub(text.width());
+                text.push_span(Span::styled(" ".repeat(rest), fill));
+            }
             frame.render_widget(text, text_row(y));
             let next = self.after(position, 1);
             if next == position {
@@ -1055,14 +1083,19 @@ impl Viewer {
         }
         let skip = self.column + usize::from(precedes);
         let (byte, before) = columns.map_or((0, 0), |columns| columns.before(skip));
-        let mut text = cut(&line[byte..], skip - before, room);
+        let (spaces, range) = cut(&line[byte..], skip - before, room);
+        let range = byte + range.start..byte + range.end;
+        if spaces > 0 {
+            spans.push(Span::raw(" ".repeat(spaces)));
+        }
+        let shown = spaces + width(&line[range.clone()]);
+        push_painted(&mut spans, (line, range), self.paint(index), styles);
         if extends {
             // A wide character that does not fit leaves a gap before the mark at the edge.
-            let gap = room.saturating_sub(width(&text));
-            text.extend(std::iter::repeat_n(' ', gap));
-        }
-        push_text(&mut spans, text, styles);
-        if extends {
+            let gap = room.saturating_sub(shown);
+            if gap > 0 {
+                spans.push(Span::raw(" ".repeat(gap)));
+            }
             spans.push(Span::styled(marks.after, mark));
         }
         Line::from(spans)
@@ -1189,18 +1222,48 @@ fn fitted_line(fitted: Fitted, (style, mark): (Style, Style), marks: Marks) -> L
     Line::from(spans)
 }
 
-/// Pushes `text` to `spans`, each U+FFFD in it as [`Styles::hidden`].
-fn push_text(spans: &mut Vec<Span<'static>>, text: String, styles: &Styles) {
+/// Pushes the bytes `range` of `line` to `spans`, in the styles of `paint` where it is painted.
+fn push_painted(
+    spans: &mut Vec<Span<'static>>,
+    (line, range): (&str, Range<usize>),
+    paint: Option<&Paint>,
+    styles: &Styles,
+) {
+    let Some(paint) = paint else {
+        push_text(spans, &line[range], Style::default(), styles);
+        return;
+    };
+    // The run the range starts in, then those that start in it.
+    let after = paint.runs.partition_point(|&(at, _)| at <= range.start);
+    let mut style = after
+        .checked_sub(1)
+        .map_or_else(Style::default, |run| paint.runs[run].1);
+    let mut start = range.start;
+    for &(at, next) in paint.runs[after..]
+        .iter()
+        .take_while(|&&(at, _)| at < range.end)
+    {
+        push_text(spans, &line[start..at], style, styles);
+        (start, style) = (at, next);
+    }
+    push_text(spans, &line[start..range.end], style, styles);
+}
+
+/// Pushes `text` to `spans` in `style`, each U+FFFD in it as [`Styles::hidden`].
+fn push_text(spans: &mut Vec<Span<'static>>, text: &str, style: Style, styles: &Styles) {
     if !text.contains(char::REPLACEMENT_CHARACTER) {
-        spans.push(Span::raw(text));
+        if !text.is_empty() {
+            spans.push(Span::styled(text.to_owned(), style));
+        }
         return;
     }
+    let hidden = style.patch(styles.hidden_style);
     for (index, piece) in text.split(char::REPLACEMENT_CHARACTER).enumerate() {
         if index > 0 {
-            spans.push(Span::styled(styles.hidden, styles.hidden_style));
+            spans.push(Span::styled(styles.hidden, hidden));
         }
         if !piece.is_empty() {
-            spans.push(Span::raw(piece.to_owned()));
+            spans.push(Span::styled(piece.to_owned(), style));
         }
     }
 }
@@ -2580,5 +2643,110 @@ mod tests {
         feed(&mut viewer, &text);
         let top = draw(&mut viewer, 20, 6);
         assert!(top.contains("1/24") && top.contains("l001"), "{top}");
+    }
+
+    #[test]
+    fn painted_lines_keep_their_colors_as_parts_come_and_go() {
+        use std::fmt::Write as _;
+
+        use ratatui::style::Color;
+
+        /// Reads what `viewer` wants of `text`, draws it, and checks that each line on screen,
+        /// `lNN`, is in its color; how many it checked.
+        fn checked(viewer: &mut Viewer, text: &[u8]) -> usize {
+            let mut terminal = Terminal::new(TestBackend::new(20, 6)).unwrap();
+            for _ in 0..3 {
+                for _ in 0..100 {
+                    let Some(want) = viewer.want() else {
+                        break;
+                    };
+                    viewer.take(crate::read::part_of_painted(text, want));
+                }
+                terminal
+                    .draw(|frame| viewer.render(frame, frame.area(), &STYLES, '*', &bytes, &pair))
+                    .unwrap();
+            }
+            let buffer = terminal.backend().buffer();
+            let mut count = 0;
+            for y in 1..6 {
+                let digits: String = (1..3).map(|x| buffer[(x, y)].symbol()).collect();
+                if let Ok(n) = digits.parse::<u8>() {
+                    assert_eq!(buffer[(0, y)].fg, Color::Indexed(n % 7 + 1), "line {n}");
+                    count += 1;
+                }
+            }
+            count
+        }
+
+        let mut text = String::new();
+        for n in 0..60 {
+            writeln!(text, "\x1b[3{}ml{n:02}\x1b[0m", n % 7 + 1).unwrap();
+        }
+        let sizes = Sizes {
+            part: 64,
+            window: 256,
+            ahead: 0,
+        };
+        let mut viewer = Viewer::new("diff".to_owned(), sizes);
+        assert!(checked(&mut viewer, text.as_bytes()) > 0);
+        // A jump to the end, then back up through the parts before it, and down again: the
+        // window drops parts on either side.
+        viewer.handle(Command::Scroll(Motion::End));
+        assert!(checked(&mut viewer, text.as_bytes()) > 0);
+        for _ in 0..12 {
+            viewer.handle(Command::Scroll(Motion::PageUp));
+            assert!(checked(&mut viewer, text.as_bytes()) > 0);
+        }
+        for _ in 0..12 {
+            viewer.handle(Command::Scroll(Motion::PageDown));
+            assert!(checked(&mut viewer, text.as_bytes()) > 0);
+        }
+        viewer.handle(Command::Scroll(Motion::Home));
+        assert!(checked(&mut viewer, text.as_bytes()) > 0);
+    }
+
+    #[test]
+    fn painted_text_keeps_its_colors_wrapped_cut_and_past_its_end() {
+        use ratatui::style::Color;
+        let text = b"\x1b[31m-red\x1b[0m \x1b[48;5;22m+green\x1b[0K\x1b[0m\nplain\n";
+        let mut viewer = Viewer::new("diff".to_owned(), SIZES);
+        while let Some(want) = viewer.want() {
+            viewer.take(crate::read::part_of_painted(text, want));
+        }
+        let red = Style::default().fg(Color::Indexed(1));
+        let green = Style::default().bg(Color::Indexed(22));
+        let cells = |viewer: &mut Viewer, width: u16| {
+            let mut terminal = Terminal::new(TestBackend::new(width, 5)).unwrap();
+            terminal
+                .draw(|frame| viewer.render(frame, frame.area(), &STYLES, '*', &bytes, &pair))
+                .unwrap();
+            let buffer = terminal.backend().buffer().clone();
+            move |x: u16, y: u16| {
+                let cell = &buffer[(x, y)];
+                (cell.symbol().to_owned(), cell.style().fg, cell.style().bg)
+            }
+        };
+        // A cell keeps the terminal's own colors as Reset.
+        let style = |text: &str, style: Style| {
+            let or_reset = |color: Option<Color>| color.or(Some(Color::Reset));
+            (text.to_owned(), or_reset(style.fg), or_reset(style.bg))
+        };
+        let at = cells(&mut viewer, 20);
+        assert_eq!(at(0, 1), style("-", red));
+        assert_eq!(at(4, 1), style(" ", Style::default()));
+        assert_eq!(at(5, 1), style("+", green));
+        assert_eq!(at(19, 1), style(" ", green), "the erase fills the row");
+        assert_eq!(at(0, 2), style("p", Style::default()));
+        // Wrapped, the second row of the line goes on in green.
+        let at = cells(&mut viewer, 8);
+        assert_eq!(at(5, 1), style("+", green));
+        assert_eq!((at(0, 2).0.as_str(), at(1, 2)), ("»", style("e", green)));
+        // Cut, the mark over the third column.
+        viewer.handle(Command::ToggleWrap);
+        viewer.handle(Command::ScrollRight(2));
+        let at = cells(&mut viewer, 8);
+        assert_eq!(at(0, 1).0, "«");
+        assert_eq!((at(1, 1), at(3, 1)), (style("d", red), style("+", green)));
+        assert_eq!(at(7, 1).0, "»");
     }
 }

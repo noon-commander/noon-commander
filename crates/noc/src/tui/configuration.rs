@@ -84,6 +84,7 @@ enum Key {
     ViewerWindow,
     Editor,
     EditLarge,
+    DiffProgram,
     LogLevel,
     LogFilter,
     LogKeep,
@@ -237,9 +238,11 @@ impl Setting {
             Key::Spinners => config.animations.spinners = self.on(),
             Key::FadeChanges => config.animations.changes = self.on(),
             Key::AtomicUpload => transfer.atomic_upload = self.on(),
-            Key::SshProgram | Key::ZoxideProgram | Key::SearchProgram | Key::FdProgram => {
-                self.apply_program(config);
-            }
+            Key::SshProgram
+            | Key::ZoxideProgram
+            | Key::SearchProgram
+            | Key::FdProgram
+            | Key::DiffProgram => self.apply_program(config),
             Key::SshConfigFile | Key::SshArgs | Key::Multiplex | Key::SftpTimeout => {
                 self.apply_ssh(config)?;
             }
@@ -288,6 +291,7 @@ impl Setting {
             Key::SshProgram => &mut config.ssh.program,
             Key::ZoxideProgram => &mut config.zoxide.program,
             Key::SearchProgram => &mut config.search.program,
+            Key::DiffProgram => &mut config.diff.program,
             _ => &mut config.search.fd,
         };
         *program = PathBuf::from(self.text().trim());
@@ -1762,8 +1766,9 @@ fn log(config: &Config) -> Category {
     }
 }
 
-/// View and edit, `[viewer]` and `[edit]`: how much of a file F3 reads at once, and how much it
-/// keeps; and the editor of F4, and the files it asks about first.
+/// View and edit, `[viewer]`, `[edit]`, and `[diff]`: how much of a file F3 reads at once, and
+/// how much it keeps; the editor of F4, and the files it asks about first; and the program of
+/// `f d`.
 fn viewer(config: &Config, home: &Path) -> Category {
     let viewer = &config.viewer;
     Category {
@@ -1800,6 +1805,11 @@ fn viewer(config: &Config, home: &Path) -> Category {
                 Key::EditLarge,
                 (fl!("config-edit-large"), fl!("config-edit-large-hint")),
                 text(&config.edit.large_mib.to_string()),
+            ),
+            Setting::new(
+                Key::DiffProgram,
+                (fl!("config-diff-program"), fl!("config-diff-program-hint")),
+                path_text(&config.diff.program, home),
             ),
         ],
     }

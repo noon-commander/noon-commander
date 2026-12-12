@@ -88,7 +88,7 @@ The panels group keys of noc's own under a first key, as vim groups its own unde
 | A<br>F7 | `mkdir` | noc, mc | A (noc) | Same | A adds a directory, as yazi's a adds an entry; F7 is mc's. vim's A appends at the end of the line. |
 | d D<br>F8 | `delete` | ranger, mc | d D (ranger) | Same | ranger's d D; F8 is mc's. A lone d waits for what follows, as vim's operator does, and d d is kept for the trash ([roadmap](roadmap.md)). |
 | f s<br>f v<br>f l<br>f S | `symlink`<br>`relative_symlink`<br>`hard_link`<br>`edit_symlink` | mc, noc | f s (mc)<br>f v (mc)<br>f l (mc)<br>f S (noc) | Same | Group `f`: mc's Ctrl+x s, Ctrl+x v, and Ctrl+x l, an absolute symlink, a relative one, and a hard link, in the dialog of F5; S for mc's Ctrl+x Ctrl+s, which changes what a symlink holds ([ADR 0172](adr/0172-links-are-made-in-the-dialog-of-copies.md)). |
-| f #<br>f j | `checksum`<br>`jobs` | noc, mc | f # (noc)<br>f j (mc) | Same | Group `f`: # for a hash, which mc has not, and j, mc's Ctrl+x j. |
+| f #<br>f d<br>f j | `checksum`<br>`diff`<br>`jobs` | noc, mc | f # (noc)<br>f d (mc)<br>f j (mc) | Same | Group `f`: # for a hash, which mc has not; d, mc's Ctrl+x d and Ctrl+x Ctrl+d, which compare directories and files ([ADR 0175](adr/0175-f-d-shows-what-differs-in-the-viewer.md)); and j, mc's Ctrl+x j. |
 | g ?<br>F1 | `help` | noc, mc | g ? (noc) | Same | F1 is mc's. ? is ranger's help, and alone vim's search up, so help goes under g, where vim's g ? encodes text in rot13. |
 | F10 | `quit` | mc | Z Z (vim) | Same | mc's key to quit. |
 

@@ -1,0 +1,284 @@
+use std::assert_matches;
+
+use noc_tools::diff::Compared;
+
+use super::*;
+
+/// An app on `/srv`, which holds the directory `d` and the files `a` and `b`, with the cursor
+/// of the left panel on `a`, and of the right one on `b`.
+fn on_two_files() -> App {
+    let (mut app, effects) = App::new(Path::new("/srv"), Path::new("/home/me"), &config());
+    let entries = vec![file("a", 1), file("b", 2), dir("d")];
+    answer(&mut app, effects, &Listing::Dir(entries));
+    keys(&mut app, &["j", "j"]);
+    app.active = Side::Right;
+    keys(&mut app, &["j", "j", "j"]);
+    app.active = Side::Left;
+    app
+}
+
+/// The only effect, which must run the program of `f d`.
+fn diff_request(effects: Vec<Effect>) -> DiffRequest {
+    match one(effects) {
+        Effect::Diff(request) => request,
+        other => panic!("expected a comparison, got {other:?}"),
+    }
+}
+
+/// What the program printed: `output`, and nothing on stderr.
+fn printed(output: &[u8]) -> Compared {
+    Compared {
+        output: output.to_vec(),
+        trouble: None,
+    }
+}
+
+#[test]
+fn f_d_shows_what_differs_between_the_entries_under_both_cursors_in_their_colors() {
+    let mut app = on_two_files();
+    let request = diff_request(keys(&mut app, &["f", "d"]));
+    assert_eq!(
+        (request.left, request.right, request.copies),
+        (PathBuf::from("/srv/a"), PathBuf::from("/srv/b"), Vec::new())
+    );
+    assert_eq!(app.context(), Context::Viewer);
+    let text = screen_of(&mut app, 12);
+    assert!(text.contains("/srv/a ↔ /srv/b"), "{text}");
+    assert!(app.read_more().is_empty(), "it waits for the program");
+    let output = b"--- /srv/a\n+++ /srv/b\n\x1b[31m-one\x1b[0m\n\x1b[32m+two\x1b[0m\x1b[K\n";
+    assert!(app.diffed(request.id, Ok(printed(output))).is_empty());
+    let text = screen_of(&mut app, 12);
+    assert!(text.contains("-one") && text.contains("+two"), "{text}");
+    assert!(
+        !text.contains("[31m") && !text.contains('\u{fffd}'),
+        "{text}"
+    );
+    app.handle(action(Action::Cancel));
+    assert_eq!(app.context(), Context::Panel);
+    assert!(
+        request.cancel.is_cancelled(),
+        "closed, it stops nothing more"
+    );
+}
+
+#[test]
+fn esc_while_it_waits_stops_the_program_and_its_answer_goes_nowhere() {
+    let mut app = on_two_files();
+    let request = diff_request(keys(&mut app, &["f", "d"]));
+    app.handle(action(Action::Cancel));
+    assert!(request.cancel.is_cancelled());
+    assert_eq!(app.context(), Context::Panel);
+    assert!(app.diffed(request.id, Ok(printed(b"-a\n"))).is_empty());
+    assert_eq!(app.context(), Context::Panel);
+}
+
+#[test]
+fn the_same_close_the_viewer_and_a_failure_says_why() {
+    let mut app = on_two_files();
+    let request = diff_request(keys(&mut app, &["f", "d"]));
+    app.diffed(request.id, Ok(printed(b"")));
+    assert_eq!(app.context(), Context::Panel);
+    assert!(screen(&mut app).contains("No differences."));
+
+    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let reason = "delta is not installed".to_owned().into();
+    app.diffed(request.id, Err(reason));
+    let text = screen_of(&mut app, 12);
+    assert!(
+        shows_problem(
+            &text,
+            "Cannot compare",
+            Some("/srv/a ↔ /srv/b"),
+            "delta is not installed"
+        ),
+        "{text}"
+    );
+
+    app.handle(action(Action::Cancel));
+    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let partly = Ok(Compared {
+        output: b"-a\n".to_vec(),
+        trouble: Some("diff: /srv/b/x: Permission denied\x1b[2J".to_owned()),
+    });
+    app.diffed(request.id, partly);
+    assert_eq!(app.context(), Context::Viewer);
+    let text = screen_of(&mut app, 12);
+    assert!(
+        text.contains("Not all compared: diff: /srv/b/x: Permission denied?[2J"),
+        "{text}"
+    );
+}
+
+#[test]
+fn under_the_log_it_shows_what_came_or_goes_where_nothing_did() {
+    let mut app = on_two_files();
+    app.about.files = Some(crate::tui::help::Files {
+        home: PathBuf::from("/home/me"),
+        config: PathBuf::from("/home/me/.config/noc/config.toml"),
+        hosts: PathBuf::from("/home/me/.config/noc/hosts.toml"),
+        workspaces: PathBuf::from("/home/me/.local/share/noc/workspaces.toml"),
+        history: PathBuf::from("/home/me/.local/state/noc/history.toml"),
+        recent: PathBuf::from("/home/me/.local/state/noc/recent.toml"),
+        log: Ok(PathBuf::from("/home/me/.local/state/noc/logs/noc.log")),
+    });
+    for (output, after) in [(&b""[..], Context::Panel), (b"-a\n", Context::Viewer)] {
+        let request = diff_request(keys(&mut app, &["f", "d"]));
+        app.handle(action(Action::ViewLog));
+        assert!(app.diffed(request.id, Ok(printed(output))).is_empty());
+        app.handle(action(Action::Cancel));
+        assert_eq!(app.context(), after, "{output:?}");
+        app.handle(action(Action::Cancel));
+    }
+}
+
+#[test]
+fn another_comparison_aborts_the_copy_of_the_one_before() {
+    let mut app = on_a_host_and_here();
+    let Effect::Copy(CopyRequest { id, cancel, .. }) = one(keys(&mut app, &["f", "d"])) else {
+        panic!("expected a copy job");
+    };
+    app.diff();
+    assert!(cancel.is_cancelled());
+    let effects = app.job_event(id, JobEvent::Finished { complete: false });
+    assert_matches!(&effects[..], [Effect::RemoveCopies(_)]);
+}
+
+#[test]
+fn only_two_files_or_two_directories_compare_and_ctrl_x_takes_the_other_first() {
+    let mut app = on_two_files();
+    keys(&mut app, &["k"]);
+    assert!(
+        keys(&mut app, &["f", "d"]).is_empty(),
+        "a directory and a file"
+    );
+    assert!(screen(&mut app).contains("Diff compares two files, or two directories."));
+    assert!(!app.command_status(Action::Diff).enabled);
+    keys(&mut app, &["k"]);
+    assert!(keys(&mut app, &["f", "d"]).is_empty(), "nothing on ..");
+    assert!(screen(&mut app).contains("Nothing to compare"));
+    // A directory with a directory, and with Ctrl+x, the other panel's first.
+    keys(&mut app, &["j"]);
+    app.active = Side::Right;
+    keys(&mut app, &["g", "g", "j"]);
+    app.active = Side::Left;
+    assert!(app.command_status(Action::Diff).enabled);
+    let request = diff_request(on_other(&mut app, Action::Diff));
+    assert_eq!(
+        (request.left, request.right),
+        (PathBuf::from("/srv/d"), PathBuf::from("/srv/d"))
+    );
+}
+
+/// An app whose left panel is on `web:/home/deploy`, which holds `notes` and `current`, a
+/// symlink to a directory, and whose right panel is on `/`, which holds `notes` and `app`.
+fn on_a_host_and_here() -> App {
+    let (mut app, _) = on_a_host();
+    app.active = Side::Right;
+    let effects = app.handle(action(Action::Reload));
+    answer(
+        &mut app,
+        effects,
+        &Listing::Dir(vec![dir("app"), file("notes", 3)]),
+    );
+    keys(&mut app, &["j", "j"]);
+    app.active = Side::Left;
+    app
+}
+
+#[test]
+fn what_is_on_a_host_is_copied_first_and_the_copies_go_once_it_is_compared() {
+    let mut app = on_a_host_and_here();
+    let (id, sources, target, ends, options) = copy_job(keys(&mut app, &["f", "d"]));
+    assert_eq!(sources, [remote("web", "/home/deploy/notes")]);
+    let own = format!("/run/noc/diff-{}-{id}-web/notes", std::process::id());
+    assert_eq!(target, local(&own));
+    assert_eq!(ends, (true, false));
+    assert!(options.preserve && options.overwrite && !options.remove_sources);
+    let request = diff_request(app.job_event(id, JobEvent::Finished { complete: true }));
+    assert_eq!(
+        (request.left, request.right),
+        (PathBuf::from(&own), PathBuf::from("/notes"))
+    );
+    let dir = PathBuf::from(&own).parent().unwrap().to_path_buf();
+    assert_eq!(request.copies, [dir]);
+    let text = screen_of(&mut app, 12);
+    assert!(text.contains("web:/home/deploy/notes ↔ /notes"), "{text}");
+}
+
+#[test]
+fn a_copy_that_did_not_finish_goes_and_nothing_is_compared() {
+    let mut app = on_a_host_and_here();
+    let (id, _, target, _, _) = copy_job(keys(&mut app, &["f", "d"]));
+    let effects = app.job_event(id, JobEvent::Finished { complete: false });
+    let Location::Local(copy) = target else {
+        panic!("expected a local copy");
+    };
+    assert_matches!(
+        &effects[..],
+        [Effect::RemoveCopies(dirs)] if dirs[..] == [copy.parent().unwrap().to_path_buf()]
+    );
+    assert_eq!(app.context(), Context::Panel);
+}
+
+#[test]
+fn a_symlink_on_a_host_is_compared_as_where_it_leads() {
+    let (mut app, _) = on_a_host();
+    let mut link = file("current", 9);
+    link.metadata.kind = FileKind::Symlink;
+    link.target_kind = Some(FileKind::Dir);
+    let effects = app.handle(action(Action::Reload));
+    let Effect::List { panel, request, .. } = one(effects) else {
+        panic!("expected a listing");
+    };
+    let listed = Listed {
+        location: remote("web", "/home/deploy"),
+        listing: Listing::Dir(vec![link]),
+        this: None,
+        space: None,
+        owners: Names::default(),
+    };
+    app.listed(panel, request.generation, Ok(listed));
+    app.active = Side::Right;
+    let effects = app.handle(action(Action::Reload));
+    answer(&mut app, effects, &Listing::Dir(vec![dir("app")]));
+    keys(&mut app, &["j"]);
+    app.active = Side::Left;
+    keys(&mut app, &["g", "g", "j"]);
+    let Effect::ResolveLink { id, location, host } = one(keys(&mut app, &["f", "d"])) else {
+        panic!("expected where the symlink leads first");
+    };
+    assert_eq!(
+        (location, host.is_some()),
+        (remote("web", "/home/deploy/current"), true)
+    );
+    let real = remote("web", "/srv/releases/42");
+    let (job, sources, target, _, _) = copy_job(app.link_resolved(id, Ok(real.clone())));
+    assert_eq!(sources, [real]);
+    let own = format!("/run/noc/diff-{}-{job}-web/current", std::process::id());
+    assert_eq!(target, local(&own), "under the name shown");
+    let effects = app.job_event(job, JobEvent::Finished { complete: false });
+    assert_matches!(&effects[..], [Effect::RemoveCopies(_)]);
+
+    // Where it leads cannot be told: Retry asks again.
+    let Effect::ResolveLink { id, .. } = one(keys(&mut app, &["f", "d"])) else {
+        panic!("expected where the symlink leads first");
+    };
+    let reason = "The host does not tell where the symlink leads."
+        .to_owned()
+        .into();
+    assert!(app.link_resolved(id, Err(reason)).is_empty());
+    let text = screen_of(&mut app, 12);
+    assert!(
+        shows_problem(
+            &text,
+            "Cannot compare",
+            Some("web:/home/deploy/current"),
+            "The host does not tell"
+        ),
+        "{text}"
+    );
+    assert_matches!(
+        &app.handle(action(Action::Confirm))[..],
+        [Effect::ResolveLink { .. }]
+    );
+}

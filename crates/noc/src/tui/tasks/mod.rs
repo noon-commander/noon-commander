@@ -16,6 +16,7 @@ use noc_config::{Config, HistoryEntry, HostConfig, Hosts, Recent, Run, Workspace
 use noc_locale::Formats;
 use noc_ops::{Algorithm, Conflict, Outcome, Resolution, Step, Sum};
 use noc_ssh::askpass::AskpassServer;
+use noc_tools::diff::Compared;
 use noc_tools::opener::Opener;
 use noc_tools::zoxide::Scored;
 use noc_vfs::{
@@ -29,8 +30,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument as _;
 
 use super::app::{
-    CopyRequest, Effect, FindRequest, HistoryChange, LinkRequest, PollRequest, ReadRequest,
-    RecentChange, Sniffed, WorkspaceChange, file_name,
+    CopyRequest, DiffRequest, Effect, FindRequest, HistoryChange, LinkRequest, PollRequest,
+    ReadRequest, RecentChange, Sniffed, WorkspaceChange, file_name,
 };
 use super::cells;
 use super::describe::{self, Reason};
@@ -60,8 +61,8 @@ pub(crate) use host::{HostHandle, HostLink, HostRequest, Relink};
 use host::{HostTask, Rejoin, prepare_ssh, resolve_address, share};
 use jobs::{Controls, CopyJob, rename, retarget, run_checksum, run_delete, run_link, write_file};
 use saving::{
-    change_history, change_recent, change_workspaces, discard, make_private_dir, save_configs,
-    save_hosts,
+    change_history, change_recent, change_workspaces, discard, make_private_dir, remove_copies,
+    save_configs, save_hosts,
 };
 use searching::{Batches, FIND_REPORTS, Named, Searched};
 pub(crate) use watching::{Wanted, Watched};
@@ -216,6 +217,16 @@ pub(crate) enum Done {
         panel: PanelId,
         link: Location,
         result: Result<Location, Reason>,
+    },
+    /// Where the symlink of [`Effect::ResolveLink`] leads, or why that is not known.
+    LinkResolved {
+        id: u64,
+        result: Result<Location, Reason>,
+    },
+    /// What the program of [`Effect::Diff`] printed, or why it could not compare.
+    Diffed {
+        id: u64,
+        result: Result<Compared, Reason>,
     },
     /// The file of [`Effect::WriteFile`] is written, or why not.
     Written {
@@ -563,6 +574,13 @@ impl Tasks {
                     host,
                 } => self.rename(panel, from, to, replace, host),
                 Effect::Discard(path) => discard(path),
+                Effect::RemoveCopies(dirs) => {
+                    tokio::spawn(remove_copies(dirs));
+                }
+                Effect::ResolveLink { id, location, host } => {
+                    self.resolve_link(id, location, host);
+                }
+                Effect::Diff(request) => self.diff(request),
                 Effect::Read(request) => self.read(request),
                 Effect::Poll(request) => self.poll(request),
                 Effect::ListSiblings { id, dir, host } => self.list_siblings(id, dir, host),
@@ -763,6 +781,52 @@ impl Tasks {
         });
     }
 
+    /// Finds where the symlink at `location` leads in a task of its own, through the session of
+    /// `host` if it is remote, for the comparison `id` of `f d`.
+    fn resolve_link(&self, id: u64, location: Location, host: Option<HostHandle>) {
+        let done = self.done.clone();
+        tokio::spawn(async move {
+            let result = follow(&location, host).await;
+            let _ = done.send(Done::LinkResolved { id, result });
+        });
+    }
+
+    /// Runs the program of `f d` for `request` in a task of its own, the lines of delta as wide
+    /// as the viewer, and removes the copies it compares once it ends, or `cancel` stops it.
+    fn diff(&self, request: DiffRequest) {
+        let DiffRequest {
+            id,
+            left,
+            right,
+            copies,
+            cancel,
+        } = request;
+        let (context, done) = (Arc::clone(&self.context), self.done.clone());
+        // shortcut: quitting drops it, and the copies it compares stay in the runtime directory;
+        // join it as the renames are if they pile up there.
+        tokio::spawn(async move {
+            let compare = async {
+                let diff = tokio::task::spawn_blocking(move || context.diff())
+                    .await
+                    .map_err(|error| describe::reason(&error))?;
+                // The whole screen, but the scroll bar of the viewer.
+                let width = crossterm::terminal::size().map_or(80, |(columns, _)| columns);
+                diff.compare(&left, &right, width.saturating_sub(1).max(1))
+                    .await
+                    .map_err(|error| describe::diff_error(&error))
+            };
+            let result = tokio::select! {
+                biased;
+                () = cancel.cancelled() => None,
+                result = compare => Some(result),
+            };
+            remove_copies(copies).await;
+            if let Some(result) = result {
+                let _ = done.send(Done::Diffed { id, result });
+            }
+        });
+    }
+
     /// Renames `from` to `to` in a task of its own, through the session of `host` if they are
     /// remote.
     fn rename(
@@ -915,6 +979,13 @@ impl Tasks {
             Tool::Fd => async move {
                 match tokio::task::spawn_blocking(move || context.fd()).await {
                     Ok(fd) => about::detect_fd(&fd).await,
+                    Err(_) => Program::default(),
+                }
+            }
+            .boxed(),
+            Tool::Diff => async move {
+                match tokio::task::spawn_blocking(move || context.diff()).await {
+                    Ok(diff) => about::detect_diff(&diff).await,
                     Err(_) => Program::default(),
                 }
             }

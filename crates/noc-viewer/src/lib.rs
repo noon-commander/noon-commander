@@ -6,15 +6,17 @@
 //! `i18n/`. It knows nothing of the app's keymap, theme, or tasks: the app maps its keys to
 //! [`Command`]s, gives [`Styles`] from its theme, reads the parts [`Viewer::want`] asks for
 //! with [`read_part`] where it runs its tasks, or cuts them from text it holds with [`part_of`],
-//! and closes the viewer itself.
+//! or [`part_of_painted`] for the output of a program in the colors it asks a terminal for, and
+//! closes the viewer itself.
 
 mod i18n;
 mod kept;
+mod paint;
 mod parts;
 mod read;
 mod text;
 mod view;
 
 pub use i18n::{end_mark, select_language};
-pub use read::{Part, Progress, Stamp, Want, part_of, read_part};
+pub use read::{Part, Progress, Stamp, Want, part_of, part_of_painted, read_part};
 pub use view::{Checked, Command, Sizes, Styles, Taken, Viewer};

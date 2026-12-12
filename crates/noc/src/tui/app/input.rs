@@ -184,6 +184,7 @@ impl App {
             }
             Action::Mkdir => self.ask_mkdir(),
             Action::Checksum => self.ask_checksum(),
+            Action::Diff => return self.diff(),
             Action::Delete => self.ask_delete(),
             Action::View => return self.view(),
             Action::Edit => return self.edit(),

@@ -14,6 +14,7 @@ depends=('glibc' 'libgcc' 'openssh')
 makedepends=('cargo')
 optdepends=(
   'fd: find files by name (f f)'
+  'git-delta: show what differs with syntax highlighting (f d)'
   'ripgrep: search the text of files (f /)'
   'xdg-utils: open files in their applications (g x)'
   'zoxide: jump to frequent directories (g z)'

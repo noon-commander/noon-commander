@@ -5,6 +5,7 @@ use std::time::SystemTime;
 
 use noc_vfs::{FileKind, FileReader as _, Vfs, VfsError};
 
+use crate::paint::{Paint, painted_lines_of};
 use crate::text::lines_of;
 
 /// A part of a file the viewer asks for.
@@ -65,6 +66,8 @@ pub struct Part {
     /// The bytes read.
     pub(crate) len: u64,
     pub(crate) lines: Vec<String>,
+    /// How each line looks, where the text is painted ([`part_of_painted`]); else none.
+    pub(crate) paint: Vec<Paint>,
     /// Whether it starts the file, and its start is of a binary file
     /// ([`noc_text::is_binary`]).
     pub(crate) binary: bool,
@@ -83,22 +86,29 @@ impl Part {
     /// The part of `bytes` read for `want`, from where it asks on, its lines made at once: in
     /// a part of megabytes that takes long enough to be kept away from the screen.
     pub fn new(want: Want, bytes: &[u8], ends: (bool, bool), stamp: Stamp) -> Self {
-        Self::at(want.offset, want, bytes, ends, stamp)
+        Self::at((want.offset, false), want, bytes, ends, stamp)
     }
 
-    /// The part of `bytes`, which start at `offset`, read for `want`.
+    /// The part of `bytes`, which start at `offset`, read for `want`; with the colors of their
+    /// escape sequences where `painted`.
     fn at(
-        offset: u64,
+        (offset, painted): (u64, bool),
         want: Want,
         bytes: &[u8],
         (end, stopped): (bool, bool),
         stamp: Stamp,
     ) -> Self {
+        let (lines, paint) = if painted {
+            painted_lines_of(bytes)
+        } else {
+            (lines_of(bytes), Vec::new())
+        };
         Self {
             want,
             offset,
             len: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
-            lines: lines_of(bytes),
+            lines,
+            paint,
             binary: offset == 0 && noc_text::is_binary(bytes),
             open: bytes.last().is_some_and(|&byte| byte != b'\n'),
             end,
@@ -189,15 +199,28 @@ pub async fn read_part<V: Vfs, F: Future<Output = ControlFlow<()>>>(
     let read = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     let end = !over && (eof || size.is_some_and(|size| start + read >= size));
     let (offset, kept) = cut(want, start, &bytes, end);
-    tokio::task::spawn_blocking(move || Part::at(offset, want, &bytes[kept], (end, stopped), stamp))
-        .await
-        .map_err(|error| VfsError::Io(std::io::Error::other(error)))
+    tokio::task::spawn_blocking(move || {
+        Part::at((offset, false), want, &bytes[kept], (end, stopped), stamp)
+    })
+    .await
+    .map_err(|error| VfsError::Io(std::io::Error::other(error)))
 }
 
 /// The part of `text`, held whole in memory rather than read from a file, that `want` asks
 /// for, cut as a part of a file is. Its lines are made at once, on the thread that asks: for
 /// text such as the lines of a checksum file, small next to a file of megabytes.
 pub fn part_of(text: &[u8], want: Want) -> Part {
+    text_part(text, want, false)
+}
+
+/// [`part_of`] for text that a program wrote for a terminal, such as the output of delta: its
+/// lines in the colors that its SGR sequences ask for, without its other escape sequences.
+pub fn part_of_painted(text: &[u8], want: Want) -> Part {
+    text_part(text, want, true)
+}
+
+/// [`part_of`], with colors where `painted`.
+fn text_part(text: &[u8], want: Want, painted: bool) -> Part {
     let first = start_of(want);
     let start = usize::try_from(first).unwrap_or(usize::MAX).min(text.len());
     let before = usize::try_from(want.offset - first).unwrap_or(usize::MAX);
@@ -215,7 +238,7 @@ pub fn part_of(text: &[u8], want: Want) -> Part {
         size: Some(u64::try_from(text.len()).unwrap_or(u64::MAX)),
         modified: None,
     };
-    Part::at(offset, want, &bytes[kept], (end, false), stamp)
+    Part::at((offset, painted), want, &bytes[kept], (end, false), stamp)
 }
 
 /// How many of `bytes`, which start `before` bytes before the part, a part of `limit` bytes

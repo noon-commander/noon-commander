@@ -384,12 +384,12 @@ fn a_copy_s_directory_names_its_host_within_the_longest_name() {
     use crate::tui::app::editing::copy_path;
 
     let pid = std::process::id();
-    let path = copy_path(Path::new("/run/noc"), 3, "a/b", b".bashrc");
+    let path = copy_path(Path::new("/run/noc"), ("edit", 3), "a/b", b".bashrc");
     let own = format!("/run/noc/edit-{pid}-3-a_b/.bashrc");
     assert_eq!(path, Path::new(&own));
 
     let host = "é".repeat(200);
-    let path = copy_path(Path::new("/run/noc"), 3, &host, b"notes");
+    let path = copy_path(Path::new("/run/noc"), ("edit", 3), &host, b"notes");
     let dir = path.parent().and_then(Path::file_name).unwrap();
     assert!(dir.len() <= 255, "{}", dir.len());
     assert!(

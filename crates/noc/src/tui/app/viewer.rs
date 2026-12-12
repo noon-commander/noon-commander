@@ -6,7 +6,7 @@ use noc_scroll::Motion;
 use noc_vfs::{DirEntry, Location};
 use noc_viewer::{
     Checked, Command as ViewerCommand, Part as ViewerPart, Progress as ReadProgress,
-    Sizes as ViewerSizes, Stamp, Taken, Viewer, part_of,
+    Sizes as ViewerSizes, Stamp, Taken, Viewer, Want, part_of, part_of_painted,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -220,7 +220,7 @@ impl App {
     /// and holds: `viewer.part_mib` and `viewer.window_mib`; and how much it reads ahead of the
     /// screen. On a host, where every part read is sent, a part is `viewer.host_part_kib`, and
     /// it reads nothing ahead.
-    fn viewer_sizes(&self, location: Option<&Location>) -> ViewerSizes {
+    pub(super) fn viewer_sizes(&self, location: Option<&Location>) -> ViewerSizes {
         let bytes = |count: std::num::NonZeroUsize, unit: u64| {
             u64::try_from(count.get())
                 .unwrap_or(u64::MAX)
@@ -242,7 +242,7 @@ impl App {
     /// Shows `viewer` on `source`, among `neighbours`, over the viewer on screen, if any, which
     /// is there again once it closes; in front of the location menu if that is open, which is
     /// not drawn under a viewer.
-    fn open_viewer(&mut self, viewer: Viewer, source: Source, neighbours: Neighbours) {
+    pub(super) fn open_viewer(&mut self, viewer: Viewer, source: Source, neighbours: Neighbours) {
         let under = self.viewing.take().map(|covered| self.cover(covered));
         self.last_job += 1;
         self.viewing = Some(Viewing {
@@ -280,7 +280,7 @@ impl App {
 
     /// Reads the part the viewer wants next, unless it reads one already; while it follows the
     /// file and wants none, looks at the file again a moment later. Text that the app holds
-    /// gives every part it wants at once.
+    /// gives every part it wants at once; the output of `f d`, once it came, in its colors.
     pub(super) fn read_more(&mut self) -> Vec<Effect> {
         let Some(viewing) = &mut self.viewing else {
             return Vec::new();
@@ -291,14 +291,17 @@ impl App {
         let (location, host) = match &viewing.source {
             Source::File { location, host } => (location, host),
             Source::Text { bytes, .. } => {
-                // A part it takes and wants again would come round for ever.
-                let mut last = None;
-                while let Some(want) = viewing.viewer.want().filter(|want| Some(*want) != last) {
-                    viewing.viewer.take(part_of(bytes, want));
-                    last = Some(want);
-                }
+                take_parts(&mut viewing.viewer, |want| part_of(bytes, want));
                 return Vec::new();
             }
+            Source::Diff {
+                output: Some(bytes),
+                ..
+            } => {
+                take_parts(&mut viewing.viewer, |want| part_of_painted(bytes, want));
+                return Vec::new();
+            }
+            Source::Diff { output: None, .. } => return Vec::new(),
         };
         let Some(want) = viewing.viewer.want() else {
             if !viewing.viewer.following() || viewing.polling {
@@ -352,7 +355,7 @@ impl App {
                     let neighbours = viewing.neighbours;
                     let location = match &viewing.source {
                         Source::File { location, .. } => Some(location.clone()),
-                        Source::Text { .. } => None,
+                        Source::Text { .. } | Source::Diff { .. } => None,
                     };
                     let effects = self.close_viewer();
                     let problem = Problem::new(fl!("viewer-error"), reason).at(path);
@@ -651,12 +654,15 @@ impl App {
 
     /// Closes the viewer on screen; the window of checksums whose lines it showed, or the
     /// question whose file it showed, goes back in front, and the viewer it was over is on
-    /// screen again, and reads what it wants.
+    /// screen again, and reads what it wants. The program of `f d` that it waits for stops.
     pub(super) fn close_viewer(&mut self) -> Vec<Effect> {
         let Some(viewing) = self.viewing.take() else {
             return Vec::new();
         };
         viewing.cancel.cancel();
+        if let Source::Diff { cancel, .. } = &viewing.source {
+            cancel.cancel();
+        }
         if let Source::Text {
             results: Some(results),
             ..
@@ -669,5 +675,15 @@ impl App {
         }
         self.viewing = viewing.under.map(|under| *under);
         self.read_more()
+    }
+}
+
+/// Gives `viewer` every part it wants of text that the app holds, as `part` cuts it.
+fn take_parts(viewer: &mut Viewer, part: impl Fn(Want) -> ViewerPart) {
+    // A part it takes and wants again would come round for ever.
+    let mut last = None;
+    while let Some(want) = viewer.want().filter(|want| Some(*want) != last) {
+        viewer.take(part(want));
+        last = Some(want);
     }
 }

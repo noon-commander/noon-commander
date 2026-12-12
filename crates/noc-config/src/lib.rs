@@ -23,8 +23,8 @@ mod workspaces;
 mod write;
 
 pub use config::{
-    AnimationsConfig, Borders, Config, DEFAULT_CONFIG, DiscoveryConfig, EditConfig, LogConfig,
-    LogLevel, MenuBar, Pause, SearchConfig, SearchMode, ShellConfig, SshConfig, TabBar,
+    AnimationsConfig, Borders, Config, DEFAULT_CONFIG, DiffConfig, DiscoveryConfig, EditConfig,
+    LogConfig, LogLevel, MenuBar, Pause, SearchConfig, SearchMode, ShellConfig, SshConfig, TabBar,
     TransferConfig, UiConfig, ViewerConfig, VolumesConfig, Wheel, ZoxideConfig,
     write_default_config,
 };

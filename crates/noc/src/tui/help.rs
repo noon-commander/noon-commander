@@ -389,10 +389,15 @@ fn about_entries(about: &About) -> Vec<Entry> {
         ),
     ];
     let mut topic = None;
-    // Where a program is, under it, though the report has it at its end.
-    let facts = Fact::ALL
+    // Each under the title of its topic, though the report adds new ones at its end; where a
+    // program is, under it.
+    let mut facts: Vec<Fact> = Fact::ALL
         .into_iter()
         .filter(|fact| !fact.is_path())
+        .collect();
+    facts.sort_by_key(|fact| fact.topic());
+    let facts = facts
+        .into_iter()
         .flat_map(|fact| std::iter::once(fact).chain(fact.path()));
     for each in facts {
         let Some(name) = fact_name(each) else {
@@ -462,6 +467,8 @@ fn fact_name(fact: Fact) -> Option<String> {
         Fact::ZoxidePath => fl!("help-about-zoxide-path"),
         Fact::RipgrepPath => fl!("help-about-ripgrep-path"),
         Fact::FdPath => fl!("help-about-fd-path"),
+        Fact::Diff => fl!("help-about-diff"),
+        Fact::DiffPath => fl!("help-about-diff-path"),
     })
 }
 
@@ -1844,6 +1851,7 @@ fn describe_panel(context: Context, action: Action) -> Option<String> {
         Action::FollowSymlink => fl!("help-follow-symlink"),
         Action::Jobs => fl!("help-jobs"),
         Action::Checksum => fl!("help-checksum"),
+        Action::Diff => fl!("help-diff"),
         Action::OtherPanel => fl!("help-other-panel"),
         Action::LocationMenu => fl!("help-location-menu"),
         Action::Jump => fl!("help-jump-open"),
@@ -3442,6 +3450,10 @@ mod tests {
             fd: Program {
                 version: Detected::Found("fd 10.5.0".to_owned()),
                 path: Detected::Found("/home/me/.cargo/bin/fd".to_owned()),
+            },
+            diff: Program {
+                version: Detected::Found("delta 0.18.2".to_owned()),
+                path: Detected::Found("/usr/bin/delta".to_owned()),
             },
             language: Some("en-US".to_owned()),
             formats: Some("iso".to_owned()),

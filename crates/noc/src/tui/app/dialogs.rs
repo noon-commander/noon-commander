@@ -566,6 +566,7 @@ impl App {
                 self.view_file(location, &dir, None, neighbours)
             }
             Again::ViewLog => self.view_log(),
+            Again::Diff(sides) => self.start_diff(sides),
             Again::ReadMore => {
                 if let Some(viewing) = &mut self.viewing {
                     viewing.viewer.resume();

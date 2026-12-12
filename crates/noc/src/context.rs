@@ -7,6 +7,7 @@ use color_eyre::eyre::{Result, WrapErr as _, bail};
 use noc_config::{Config, ConfigError, Hosts, Paths, SshConfig};
 use noc_ssh::SshSettings;
 use noc_ssh::discovery::{Discovery, DiscoveryOptions, DiscoveryWarning, discover};
+use noc_tools::diff::{self, Diff};
 use noc_tools::editor::Editor;
 use noc_tools::fd::{self, Fd};
 use noc_tools::ripgrep::{self, Ripgrep};
@@ -135,6 +136,13 @@ impl Context {
     /// Blocking, as it may look in `PATH`: call it from a blocking thread.
     pub(crate) fn editor(&self) -> Editor {
         Editor::resolve(&self.config().edit.editor)
+    }
+
+    /// The program of `f d` now.
+    ///
+    /// Blocking, as it may look in `PATH`: call it from a blocking thread.
+    pub(crate) fn diff(&self) -> Diff {
+        Diff::new(noc_tools::resolve(&self.config().diff.program, diff::NAMES))
     }
 
     /// The host settings as they are now.

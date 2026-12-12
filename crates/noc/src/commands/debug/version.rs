@@ -17,11 +17,12 @@ use crate::about::{
 };
 use crate::tty::changed_modes;
 
-/// Prints the report, with `editor`, what zoxide, ripgrep, and fd said they are, and where they
-/// are. Blocks while the terminal is asked, and while the editor's program is found.
+/// Prints the report, with `editor`, what zoxide, ripgrep, fd, and the program of `f d` said
+/// they are, and where they are. Blocks while the terminal is asked, and while the editor's
+/// program is found.
 pub(super) fn print(
     editor: &Editor,
-    (zoxide, ripgrep, fd): (Program, Program, Program),
+    (zoxide, ripgrep, fd, diff): (Program, Program, Program, Program),
     formats: &Formats,
 ) -> ExitCode {
     // The terminal is in raw mode while it is asked, so the report is ready before printing.
@@ -37,6 +38,7 @@ pub(super) fn print(
         zoxide,
         ripgrep,
         fd,
+        diff,
         language: Some(crate::i18n::selected()),
         formats: Some(formats_text(formats)),
         ..Report::new(Build::current())
@@ -242,6 +244,7 @@ mod tests {
             zoxide: found("zoxide 0.9.8", "/usr/bin/zoxide"),
             ripgrep: found("ripgrep 15.2.0", "/opt/homebrew/bin/rg"),
             fd: found("fd 10.5.0", "/home/me/.cargo/bin/fd"),
+            diff: found("delta 0.18.2", "/usr/bin/delta"),
             language: Some("en-US".to_owned()),
             formats: Some("iso".to_owned()),
         };
@@ -257,7 +260,8 @@ mod tests {
             },
             zoxide: missing.clone(),
             ripgrep: missing.clone(),
-            fd: missing,
+            fd: missing.clone(),
+            diff: missing,
             ..report
         };
         assert!(
@@ -270,7 +274,7 @@ mod tests {
         assert!(
             text(&missing).ends_with(
                 "editor-path   not found\nzoxide-path   not found\nripgrep-path  not found\n\
-                 fd-path       not found\n"
+                 fd-path       not found\ndiff          not found\ndiff-path     not found\n"
             ),
             "{}",
             text(&missing)

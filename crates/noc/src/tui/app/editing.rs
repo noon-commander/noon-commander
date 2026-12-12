@@ -174,7 +174,7 @@ impl App {
         };
         self.last_job += 1;
         let id = self.last_job;
-        let file = copy_path(&self.runtime_dir, id, host, name);
+        let file = copy_path(&self.runtime_dir, ("edit", id), host, name);
         let cancel = CancellationToken::new();
         let kind = JobKind::Transfer {
             kind: transfer::Kind::Copy,
@@ -378,11 +378,16 @@ pub(super) fn as_it_came(was: Stamp, there: &Metadata) -> bool {
     known && was.size == there.size && seconds(was.modified) == seconds(there.modified)
 }
 
-/// Where F4 copies the file `name` of `host` for job `id`: `edit-PID-N-host/name` in
-/// `runtime_dir`. The file keeps its own name, by which editors know its kind, in a directory
-/// of its own, which names the host.
-pub(super) fn copy_path(runtime_dir: &Path, id: u64, host: &str, name: &[u8]) -> PathBuf {
-    let mut dir = format!("edit-{}-{id}-", std::process::id());
+/// Where F4, or `f d`, by `purpose`, copies the file `name` of `host` for job `id`:
+/// `edit-PID-N-host/name` in `runtime_dir`, or `diff-PID-N-host/name`. The file keeps its own
+/// name, by which editors know its kind, in a directory of its own, which names the host.
+pub(super) fn copy_path(
+    runtime_dir: &Path,
+    (purpose, id): (&str, u64),
+    host: &str,
+    name: &[u8],
+) -> PathBuf {
+    let mut dir = format!("{purpose}-{}-{id}-", std::process::id());
     let host = host.replace('/', "_");
     let mut end = host.len().min(NAME_MAX.saturating_sub(dir.len()));
     while !host.is_char_boundary(end) {

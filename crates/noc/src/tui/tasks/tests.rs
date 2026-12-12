@@ -1636,6 +1636,76 @@ async fn the_copy_of_f4_has_a_private_directory_that_goes_with_it_once_empty() {
 }
 
 #[tokio::test]
+async fn f_d_runs_its_program_and_removes_the_copies_it_compared_once_it_ends_or_stops() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let (context, _runtime) = context_under(&root);
+    let mut config = Config::default();
+    config.diff.program = PathBuf::from("diff");
+    context.set_config(config);
+    let (done, mut reports) = mpsc::unbounded_channel();
+    let mut tasks = Tasks::start(context, done).await;
+    let copies = root.join("diff-1-2-web");
+    let request = |cancel: CancellationToken| {
+        std::fs::create_dir(&copies).unwrap();
+        std::fs::write(copies.join("a"), "one\n").unwrap();
+        Effect::Diff(DiffRequest {
+            id: 7,
+            left: copies.join("a"),
+            right: root.join("b"),
+            copies: vec![copies.clone()],
+            cancel,
+        })
+    };
+    std::fs::write(root.join("b"), "two\n").unwrap();
+    tasks.run(vec![request(CancellationToken::new())]);
+    let (id, result) = next(&mut reports, |done| match done {
+        Done::Diffed { id, result } => Some((id, result)),
+        _ => None,
+    })
+    .await;
+    assert_eq!(id, 7);
+    let text = String::from_utf8(result.unwrap().output).unwrap();
+    assert!(text.contains("-one") && text.contains("+two"), "{text}");
+    assert!(!copies.exists(), "the copies go");
+
+    let stopped = CancellationToken::new();
+    stopped.cancel();
+    tasks.run(vec![request(stopped)]);
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while copies.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn the_copies_of_f_d_go_with_the_read_only_directories_their_sources_had() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let copies = tmp.path().join("diff-1-2-web");
+    let sub = copies.join("tree/sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(sub.join("f"), b"a").unwrap();
+    // A symlink to a directory outside is not followed, which stays as it was.
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o555)).unwrap();
+    std::os::unix::fs::symlink(&outside, copies.join("tree/link")).unwrap();
+    for dir in [&sub, &copies.join("tree")] {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    remove_copies(vec![copies.clone()]).await;
+    assert!(!copies.exists());
+    let mode = std::fs::metadata(&outside).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o555);
+    std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[tokio::test]
 async fn a_save_removes_what_one_before_left_and_asks_about_a_taken_name() {
     let tmp = tempfile::tempdir().unwrap();
     let leftover = tmp.path().join(".SUMS.noc-1-1");

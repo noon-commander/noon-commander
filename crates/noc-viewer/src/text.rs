@@ -1,5 +1,7 @@
 //! A file's bytes as lines for the screen, and the cells of a line that show.
 
+use std::ops::Range;
+
 use unicode_width::UnicodeWidthChar as _;
 
 /// The lines of `bytes`, as UTF-8: `\r\n` ends a line too, tabs go to the next stop, and
@@ -30,13 +32,13 @@ const PIECE: usize = 1 << 20;
 
 /// The threads to share the work on `bytes` bytes between: one for each [`PIECE`], at most one
 /// for each processor.
-fn threads_for(bytes: usize) -> usize {
+pub(crate) fn threads_for(bytes: usize) -> usize {
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     threads.min(bytes / PIECE).max(1)
 }
 
 /// `work` done on each of `pieces`, each on a thread of its own if there are more than one.
-fn in_parallel<P: Sync, T: Send>(pieces: &[P], work: impl Fn(&P) -> T + Sync) -> Vec<T> {
+pub(crate) fn in_parallel<P: Sync, T: Send>(pieces: &[P], work: impl Fn(&P) -> T + Sync) -> Vec<T> {
     if pieces.len() < 2 {
         return pieces.iter().map(&work).collect();
     }
@@ -57,7 +59,7 @@ fn in_parallel<P: Sync, T: Send>(pieces: &[P], work: impl Fn(&P) -> T + Sync) ->
 }
 
 /// `bytes` in about `count` pieces of whole lines, without the line feeds between them.
-fn pieces(bytes: &[u8], count: usize) -> Vec<&[u8]> {
+pub(crate) fn pieces(bytes: &[u8], count: usize) -> Vec<&[u8]> {
     let mut pieces = Vec::with_capacity(count);
     let mut rest = bytes;
     for left in (1..count).rev() {
@@ -99,13 +101,13 @@ pub(crate) fn row_starts(line: &str, first: usize, rest: usize) -> Vec<usize> {
     starts
 }
 
-/// The row `row` of `line`, whose rows start at `starts`; empty past the last.
-pub(crate) fn row_of<'a>(line: &'a str, starts: &[usize], row: usize) -> &'a str {
+/// The bytes of row `row` of `line`, whose rows start at `starts`; none past the last.
+pub(crate) fn row_range(line: &str, starts: &[usize], row: usize) -> Range<usize> {
     let Some(&start) = starts.get(row) else {
-        return "";
+        return line.len()..line.len();
     };
     let end = starts.get(row + 1).copied().unwrap_or(line.len());
-    &line[start..end]
+    start..end
 }
 
 /// How many rows [`row_starts`] breaks `line` into, without keeping where.
@@ -183,33 +185,36 @@ impl Columns {
     }
 }
 
-/// The cells `skip` … `skip + width` of `line`; a wide character cut in two shows as a space.
-pub(crate) fn cut(line: &str, skip: usize, width: usize) -> String {
-    let mut text = String::new();
-    let (mut column, mut used) = (0, 0);
-    for c in line.chars() {
+/// The cells `skip` … `skip + width` of `line`: as many spaces as the cells of a wide character
+/// cut in two that show, then the bytes of the characters that show whole.
+pub(crate) fn cut(line: &str, skip: usize, width: usize) -> (usize, Range<usize>) {
+    let (mut column, mut used, mut spaces) = (0, 0, 0);
+    let (mut start, mut end) = (None, line.len());
+    for (index, c) in line.char_indices() {
         let char_width = c.width().unwrap_or(0);
-        let start = column;
+        let first = column;
         column += char_width;
         if column <= skip {
             continue;
         }
-        let shown = if start < skip {
+        let shown = if first < skip {
             column - skip
         } else {
             char_width
         };
         if used + shown > width {
+            end = index;
             break;
         }
         if shown < char_width {
-            text.push_str(&" ".repeat(shown));
+            spaces = shown;
         } else {
-            text.push(c);
+            start.get_or_insert(index);
         }
         used += shown;
     }
-    text
+    let start = start.unwrap_or(end);
+    (spaces, start..end.max(start))
 }
 
 #[cfg(test)]
@@ -223,8 +228,14 @@ mod tests {
     fn rows_in(line: &str, first: usize, rest: usize) -> Vec<&str> {
         let starts = row_starts(line, first, rest);
         (0..starts.len())
-            .map(|row| row_of(line, &starts, row))
+            .map(|row| &line[row_range(line, &starts, row)])
             .collect()
+    }
+
+    /// What [`cut`] shows of `line`.
+    fn cut_text(line: &str, skip: usize, width: usize) -> String {
+        let (spaces, range) = cut(line, skip, width);
+        " ".repeat(spaces) + &line[range]
     }
 
     #[test]
@@ -266,13 +277,15 @@ mod tests {
             ["文"],
             "a character wider than a row gets one"
         );
-        assert_eq!(cut("abcdef", 2, 3), "cde");
+        assert_eq!(cut_text("abcdef", 2, 3), "cde");
         assert_eq!(
-            cut("文文文", 1, 4),
+            cut_text("文文文", 1, 4),
             " 文",
             "a cut half is a space, and what does not fit is left out"
         );
-        assert_eq!(cut("ab", 5, 3), "");
+        assert_eq!(cut("文文文", 1, 4), (1, 3..6));
+        assert_eq!(cut_text("ab", 5, 3), "");
+        assert_eq!(cut("文b", 1, 1), (1, 3..3), "a half and no more");
     }
 
     #[test]
@@ -317,8 +330,8 @@ mod tests {
             let (byte, before) = columns.before(skip);
             assert!(before <= skip && line.is_char_boundary(byte));
             assert_eq!(
-                cut(&line[byte..], skip - before, 20),
-                cut(&line, skip, 20),
+                cut_text(&line[byte..], skip - before, 20),
+                cut_text(&line, skip, 20),
                 "from cell {skip}"
             );
         }

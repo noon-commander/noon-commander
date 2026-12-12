@@ -210,6 +210,43 @@ pub(super) async fn remove_copy(copy: &Path) {
     }
 }
 
+/// Removes `dirs`, of the copies that `f d` compared, with all in them, in a blocking task.
+pub(super) async fn remove_copies(dirs: Vec<PathBuf>) {
+    let _ = tokio::task::spawn_blocking(move || {
+        for dir in dirs {
+            if let Err(error) = remove_tree(&dir) {
+                tracing::warn!(path = %dir.display(), %error, "cannot remove");
+            }
+        }
+    })
+    .await;
+}
+
+/// Removes `dir` with all in it, the directories of it that a copy kept read-only, as their
+/// sources were, opened up first.
+fn remove_tree(dir: &Path) -> std::io::Result<()> {
+    if std::fs::remove_dir_all(dir).is_ok() {
+        return Ok(());
+    }
+    open_up(dir);
+    std::fs::remove_dir_all(dir)
+}
+
+/// Lets this user change `dir` and every directory in it, symlinks not followed.
+fn open_up(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            open_up(&entry.path());
+        }
+    }
+}
+
 /// Makes `dir`, closed to group and others, for a copy that F4 edits. A failure shows when the
 /// copy cannot be written there.
 pub(super) async fn make_private_dir(dir: &Path) {

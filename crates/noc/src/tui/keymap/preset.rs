@@ -208,6 +208,8 @@ pub(super) const PRESET: Preset = &[
                     (Action::HardLink, &["f l"]),
                     (Action::EditSymlink, &["f shift-s"]),
                     (Action::Checksum, &["f #"]),
+                    // mc's Ctrl+x d and Ctrl+x Ctrl+d, which compare directories and files.
+                    (Action::Diff, &["f d"]),
                     (Action::Jobs, &["f j"]),
                 ],
             ),

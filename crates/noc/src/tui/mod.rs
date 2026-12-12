@@ -235,6 +235,8 @@ fn take_done(app: &mut App, tasks: &mut Tasks, done: Done) -> bool {
             link,
             result,
         } => tasks.run(app.followed(panel, &link, result)),
+        Done::LinkResolved { id, result } => tasks.run(app.link_resolved(id, result)),
+        Done::Diffed { id, result } => tasks.run(app.diffed(id, result)),
         // The listing it leads to draws.
         Done::Changed(dir) => {
             app.dir_changed(&dir);
@@ -577,7 +579,14 @@ fn start_app(
     effects.push(app::Effect::Recent(app::RecentChange::Load));
     // No menu asks for this generation.
     effects.push(app::Effect::ListPlaces { generation: 0 });
-    effects.extend([Tool::Editor, Tool::Zoxide, Tool::Ripgrep, Tool::Fd].map(app::Effect::Detect));
+    let tools = [
+        Tool::Editor,
+        Tool::Zoxide,
+        Tool::Ripgrep,
+        Tool::Fd,
+        Tool::Diff,
+    ];
+    effects.extend(tools.map(app::Effect::Detect));
     app.set_color_depth(theme::ColorDepth::detect());
     app.set_keyboard(keyboard);
     app.set_time_zone(tz.clone());

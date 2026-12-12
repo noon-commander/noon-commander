@@ -489,6 +489,8 @@ pulldown-edit = &Edit
 # g x: with the program the desktop has for the file, as a double click (open, xdg-open).
 pulldown-system-open = &Open externally
 pulldown-checksum = Chec&ksums…
+# f d: what differs between the files, or the directories, under the cursors of both panels.
+pulldown-diff = Di&ff
 pulldown-copy = &Copy…
 # Shift+F5: the entry under the cursor only, by default beside itself under a new name.
 pulldown-duplicate = Du&plicate…
@@ -709,6 +711,8 @@ config-editor-hint = The editor of F4 and e, and its arguments, such as code -w;
 config-edit-large = &Edit asks above, MiB
 config-edit-large-hint = F4 and e ask first before they edit a larger file, as they do for one that looks binary; 0 never asks for the size.
 config-edit-large-invalid = "{ $text }" is not a number of MiB: it takes a whole number, 0 or more.
+config-diff-program = Di&ff program
+config-diff-program-hint = The program of f d, which shows what differs between the files, or the directories, under the cursors: a name in PATH, or a path; one named delta shows what diff prints, any other runs as diff. Empty: delta in PATH, or else diff.
 config-log = Log
 config-log-level = &Level
 config-log-level-hint = The least severe events the log of this run gets, in a file of its own under ~/.local/state/noc/logs. Debug and Trace say much more, to find out what went wrong, and every program run with its arguments, commands of the command line among them.
@@ -850,6 +854,9 @@ help-about-ripgrep = ripgrep
 help-about-ripgrep-path = ripgrep path
 help-about-fd = fd
 help-about-fd-path = fd path
+# The program of f d, delta or diff: what it says it is, and where it is.
+help-about-diff = Diff
+help-about-diff-path = Diff path
 # The language of the interface, and where the formats of dates, numbers, and the order of
 # names come from: ui.formats, a variable such as LC_TIME, or the settings of the system.
 help-about-region = Language and formats
@@ -1056,6 +1063,7 @@ help-hard-link = Hard links to the marked entries, or the one under the cursor
 help-edit-symlink = Change what the symlink under the cursor points to
 help-jobs = The running jobs: bring one to the front, or abort it
 help-checksum = Checksums of the marked files, or the one under the cursor
+help-diff = What differs between the files, or the directories, under the cursors of both panels
 help-other-panel = Before a command: run it in the other panel, then come back here
 help-location-menu = Change the panel's location: a volume or a host
 help-goto = Go to a directory by its path: ~, .., - (the previous one), host:path
@@ -1706,6 +1714,25 @@ viewer-reading = Reading
 # 32.0M/100M.
 viewer-read-at = At { $place }
 viewer-read-at-unknown = At { $offset }
+
+## Comparing, f d (src/tui/app): what differs between the files, or the directories, under the
+## cursors of both panels, in the viewer, as the program of [diff] program tells it, delta or
+## diff. Prefix: diff-.
+
+# The title of the viewer: the path under the cursor of the active panel, then of the other.
+diff-title = { $left } ↔ { $right }
+# On the line of the mode, where a panel has nothing under its cursor.
+diff-nothing = Nothing to compare under the cursors of both panels.
+# On the line of the mode, where the two are not both files or both directories.
+diff-kinds = Diff compares two files, or two directories.
+# On the line of the mode, where the program found no difference; the viewer closes.
+diff-same = No differences.
+# On the line of the mode, over what the program printed, where it went wrong after it printed
+# something, such as a file in a directory that it could not read.
+diff-trouble = Not all compared: { $reason }
+# Over the path and why, each on a line of its own.
+diff-error = Cannot compare
+diff-not-installed = { $program } is not installed: f d runs diff, and shows what it prints with delta (https://github.com/dandavison/delta) where PATH has it. Set the program in Tools → Configuration.
 
 ## Editing, F4 (src/tui). Prefix: edit-. The editor of [edit] editor, else of $VISUAL or $EDITOR, or another in PATH.
 

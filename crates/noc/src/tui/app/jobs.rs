@@ -529,12 +529,13 @@ impl App {
         effects
     }
 
-    /// Does what follows a job of F4 once it ends, `complete` if it did all it was asked: opens
-    /// the editor on a copy that came, or removes a copy that went back, and the viewer on the
-    /// file reads it again. A partial copy goes; an edited one that did not go back stays, and
-    /// the user hears where.
+    /// Does what follows a job of F4 or `f d` once it ends, `complete` if it did all it was
+    /// asked: opens the editor on a copy that came, or removes a copy that went back, and the
+    /// viewer on the file reads it again; or goes on comparing. A partial copy goes; an edited
+    /// one that did not go back stays, and the user hears where.
     fn follow_up(&mut self, then: Then, complete: bool) -> Vec<Effect> {
         match (then, complete) {
+            (Then::Diff { id, copy }, complete) => self.copied_for_diff(id, copy, complete),
             (Then::Edit, true) => {
                 self.handover = self.editing.as_ref().map(|editing| Handover::Edit {
                     file: editing.file.clone(),

@@ -197,6 +197,15 @@ editor = []
 # its first 8000 bytes, as git tells one.
 large_mib = 64
 
+[diff]
+# f d shows in the viewer what differs between the files, or the directories, under the cursors
+# of both panels, with delta (https://github.com/dandavison/delta), or with diff, in color.
+# The program: a name looked up in PATH, or a path; a leading ~/ stands for the home directory.
+# A program whose file is named delta shows what diff -r -u prints, the diff in PATH; any other
+# runs as diff -r -u --color=always, or without --color where it has none. Empty, delta in
+# PATH, or else diff.
+program = ""
+
 [log]
 # Each run of Noon Commander writes a log of its own in the logs directory under the state
 # directory (~/.local/state/noc/logs), named for the time it started (UTC) and its process ID.

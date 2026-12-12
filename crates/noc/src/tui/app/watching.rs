@@ -1,6 +1,8 @@
 //! The directories that the panels show are watched, and read again once they change
 //! (ADR 0170).
 
+use std::path::PathBuf;
+
 use noc_vfs::{Location, VolumeKind};
 
 use super::{App, Effect, Host, within};
@@ -29,8 +31,22 @@ impl App {
         if watched == self.watched {
             return None;
         }
+        self.unwatched.retain(|dir| {
+            let here = |it: &Watched| matches!(it, Watched::Local { dir: at, .. } if at == dir);
+            watched.iter().any(here)
+        });
         self.watched = watched;
         Some(wanted)
+    }
+
+    /// Takes word of whether the changes of the local directory `dir` are seen; whether that
+    /// changes what the panels show.
+    pub(crate) fn dir_watched(&mut self, dir: PathBuf, seen: bool) -> bool {
+        if seen {
+            self.unwatched.remove(&dir)
+        } else {
+            self.unwatched.insert(dir)
+        }
     }
 
     /// How to watch `location`: through the connection of its host, if it is connected.

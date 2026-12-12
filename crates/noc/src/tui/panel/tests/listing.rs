@@ -372,6 +372,7 @@ fn a_wait_shows_nothing_for_its_first_moment() {
     let now = Instant::now();
     let view = View {
         hosts: &hosts,
+        unwatched: &HashSet::new(),
         decor: Decor::new(false),
         theme: &theme,
         spin: Spin::new(now, now, true, theme.glyphs.dots),

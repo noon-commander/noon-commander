@@ -1378,6 +1378,8 @@ pub(crate) struct App {
     work_dir: Option<PathBuf>,
     /// The directories last handed to the event loop to watch.
     watched: Vec<Watched>,
+    /// The local ones of them whose changes are not seen, which their panels mark.
+    unwatched: HashSet<PathBuf>,
     /// Where copies of remote files for the editor go.
     runtime_dir: PathBuf,
     /// The id of the last job started.
@@ -1590,6 +1592,7 @@ impl App {
             message: None,
             work_dir: None,
             watched: Vec::new(),
+            unwatched: HashSet::new(),
             runtime_dir: std::env::temp_dir(),
             last_job: 0,
             parallel_jobs: transfer.parallel_jobs.get(),

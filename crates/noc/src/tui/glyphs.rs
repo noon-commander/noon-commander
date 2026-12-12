@@ -120,6 +120,9 @@ pub(crate) struct Glyphs {
     pub(crate) found: char,
     /// On the line of the mode while Noon Commander runs as root.
     pub(crate) root: char,
+    /// In a panel's title, in place of the icon of its directory, whose changes it does not see,
+    /// as the system would not watch it.
+    pub(crate) unwatched: char,
     pub(crate) scroll_bar: BarGlyphs,
     /// The marks of text cut short or going on past the screen.
     pub(crate) marks: Marks,
@@ -190,6 +193,8 @@ impl Glyphs {
         found: '󰍉',
         // nf-md-shield_account.
         root: '󰢏',
+        // nf-md-eye_off.
+        unwatched: '󰈉',
         scroll_bar: BarGlyphs {
             up: "",
             down: "",
@@ -287,6 +292,8 @@ impl Glyphs {
         found: '#',
         // The prompt of root's shell.
         root: '#',
+        // As the warning of a callout.
+        unwatched: '!',
         scroll_bar: BarGlyphs {
             up: "▲",
             down: "▼",
@@ -503,6 +510,13 @@ mod tests {
     }
 
     #[test]
+    fn a_directory_not_watched_is_a_crossed_eye_or_a_warning() {
+        // nf-md-eye_off, nf-md-eye crossed, as the Viewer's category.
+        assert_eq!(u32::from(Glyphs::NERD.unwatched), 0xf0209);
+        assert_eq!(Glyphs::PLAIN.unwatched, Glyphs::PLAIN.callouts.warning);
+    }
+
+    #[test]
     fn what_a_search_found_is_a_magnifier_or_a_number_sign() {
         // nf-md-magnify.
         assert_eq!(u32::from(Glyphs::NERD.found), 0xf0349);
@@ -567,6 +581,7 @@ mod tests {
             }
             assert_eq!(noc_text::width(glyphs.marks.after), 1);
             assert_eq!(noc_text::width(&glyphs.root.to_string()), 1);
+            assert_eq!(noc_text::width(&glyphs.unwatched.to_string()), 1);
             assert_eq!(noc_text::width(&glyphs.found.to_string()), 1);
             assert_eq!(noc_text::width(&glyphs.bullet.to_string()), 1);
             assert_eq!(noc_text::width(&glyphs.combo_box.to_string()), 1);

@@ -20,6 +20,7 @@ fn k_shows_the_whole_name_on_two_rows_of_the_status_line() {
     let mut screen = |panel: &mut Panel| {
         let view = View {
             hosts: &hosts,
+            unwatched: &HashSet::new(),
             decor: Decor::new(false),
             theme: &theme,
             spin: Spin::new(Instant::now(), Instant::now(), false, theme.glyphs.dots),
@@ -157,6 +158,7 @@ fn a_skeleton_stands_for_the_rows_of_another_location_once_the_wait_shows() {
     let mut screen = |at: Instant| {
         let view = View {
             hosts: &hosts,
+            unwatched: &HashSet::new(),
             decor: Decor::new(false),
             theme: &theme,
             spin: Spin::new(at, start, false, theme.glyphs.dots),
@@ -983,6 +985,7 @@ fn emphasis(panel: &mut Panel, identity: Option<&Identity>, (y, text): (u16, &st
     let mut terminal = Terminal::new(TestBackend::new(50, 8)).unwrap();
     let view = View {
         hosts: &hosts,
+        unwatched: &HashSet::new(),
         decor: Decor::new(false),
         theme: &theme,
         spin: Spin::new(Instant::now(), Instant::now(), false, theme.glyphs.dots),

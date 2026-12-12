@@ -18,7 +18,7 @@ use crate::tui::picker::FULL_ROWS;
 use crate::tui::search::{GlyphSpots, Prompt};
 use crate::tui::spinner::Shine;
 use crate::tui::theme::Theme;
-use crate::tui::window;
+use crate::tui::window::{self, Callout};
 
 use super::layout::{self, Around, Detail};
 use super::{
@@ -178,8 +178,9 @@ impl Panel {
     }
 
     /// The title on the frame: the location, or the one being listed, after one cell that keeps
-    /// the path in place: the icon of a directory, or of a host in the color of its status; and
-    /// while it is listed, dots that turn, in the color of a host it connects to.
+    /// the path in place: the icon of a directory, or a crossed eye in the color of warnings where
+    /// its changes are not seen, or of a host in the color of its status; and while it is listed,
+    /// dots that turn, in the color of a host it connects to.
     fn title(&self, width: u16, active: bool, view: &View<'_>) -> Line<'static> {
         let theme = view.theme;
         let (style, mark) = if active {
@@ -193,8 +194,12 @@ impl Panel {
             .map_or(&self.location, |pending| &pending.location);
         let dots = self.wait().and_then(|wait| view.spin.wait_dots(wait));
         let (icon, color) = match location {
-            Location::Local(_) => match dots {
+            Location::Local(dir) => match dots {
                 Some(dots) => (dots, Some(theme.busy)),
+                None if view.unwatched.contains(dir) => {
+                    let (warning, _) = theme.callout(Callout::Warning);
+                    (theme.glyphs.unwatched, Some(warning))
+                }
                 None => (view.decor.directory(), None),
             },
             Location::Remote { host, .. } => {

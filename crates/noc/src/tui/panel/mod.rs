@@ -248,6 +248,8 @@ pub(crate) struct SearchEnd {
 pub(crate) struct View<'a> {
     /// What the app knows about a host.
     pub(crate) hosts: &'a dyn Fn(&str) -> HostState,
+    /// The local directories whose changes are not seen, as the system would not watch them.
+    pub(crate) unwatched: &'a HashSet<PathBuf>,
     pub(crate) decor: Decor,
     pub(crate) theme: &'a Theme,
     /// What spinners look like in this frame.

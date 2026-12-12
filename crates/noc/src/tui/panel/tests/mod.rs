@@ -165,6 +165,7 @@ fn render_themed(
     for at in [start, start + spinner::DELAY] {
         let view = View {
             hosts,
+            unwatched: &HashSet::new(),
             decor,
             theme,
             spin: Spin::new(at, start, false, theme.glyphs.dots),

@@ -230,6 +230,7 @@ fn take_done(app: &mut App, tasks: &mut Tasks, done: Done) -> bool {
             app.dir_changed(&dir);
             return false;
         }
+        Done::Watching { dir, seen } => return app.dir_watched(dir, seen),
     }
     true
 }

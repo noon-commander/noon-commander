@@ -245,6 +245,30 @@ fn panels_in_what_a_job_deletes_follow_it_rather_than_read_it_again() {
 }
 
 #[test]
+fn a_directory_whose_changes_are_not_seen_is_marked_in_its_title_while_it_shows() {
+    let mut app = two_directories();
+    let _watched = app.take_watched();
+    let right = || PathBuf::from("/srv/right");
+    let titled = |app: &mut App, glyph: char| {
+        screen_of(app, 12).contains(&format!("╔ {glyph} /srv/right ═"))
+    };
+    assert!(app.dir_watched(right(), false));
+    assert!(!app.dir_watched(right(), false), "no change");
+    let (unwatched, folder) = (app.theme.glyphs.unwatched, app.theme.glyphs.kinds.dir);
+    assert!(titled(&mut app, unwatched));
+    assert!(app.dir_watched(right(), true));
+    assert!(titled(&mut app, folder));
+
+    // Out of the panels, it is forgotten: watched again, it is seen until told otherwise.
+    app.dir_watched(right(), false);
+    app.active = Side::Right;
+    let effects = app.handle(action(Action::Parent));
+    answer(&mut app, effects, &Listing::Dir(vec![dir("right")]));
+    assert!(app.take_watched().is_some());
+    assert!(!app.dir_watched(right(), true), "forgotten");
+}
+
+#[test]
 fn panels_watch_their_directories_local_by_their_volumes_and_on_connected_hosts() {
     let mut app = loaded();
     let srv = |network| Watched::Local {

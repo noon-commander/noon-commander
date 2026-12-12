@@ -269,6 +269,9 @@ pub(crate) enum Done {
     OpenFailed { path: PathBuf, reason: Reason },
     /// Something changed in a directory of [`Tasks::watch`].
     Changed(Location),
+    /// Whether the changes of a local directory of [`Tasks::watch`] are seen: told as it starts
+    /// to be watched, and each time that changes.
+    Watching { dir: PathBuf, seen: bool },
 }
 
 /// A report from a job, with its paths as locations and its errors in words. Reports of how

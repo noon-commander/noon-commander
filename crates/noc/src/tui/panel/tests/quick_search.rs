@@ -279,6 +279,7 @@ fn found(panel: &mut Panel, width: u16) -> Vec<String> {
     let hosts = |_: &str| HostState::default();
     let view = View {
         hosts: &hosts,
+        unwatched: &HashSet::new(),
         decor: Decor::new(false),
         theme: &theme,
         spin: Spin::new(Instant::now(), Instant::now(), false, theme.glyphs.dots),

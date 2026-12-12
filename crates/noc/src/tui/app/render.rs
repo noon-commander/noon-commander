@@ -189,6 +189,7 @@ impl App {
         let spin = self.spin(at);
         let view = View {
             hosts: &hosts,
+            unwatched: &self.unwatched,
             decor: self.decor,
             theme: &self.theme,
             spin,

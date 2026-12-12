@@ -2,7 +2,9 @@
 //! (ADR 0170). A local directory has a thread of its own, which watches it through inotify or
 //! `FSEvents`, as `notify` has them, and on a network file system also looks at it every
 //! [`POLL`]: changes made on the server or by other clients tell nothing here. A directory on a
-//! host is looked at every [`POLL`] through its connection, as SFTP tells of no changes.
+//! host is looked at every [`POLL`] through its connection, as SFTP tells of no changes. The app
+//! hears whether the changes of a local directory are seen, which they are not where the system
+//! would not watch it, as past its limits, nor look at it.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -11,7 +13,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self as sync_mpsc, RecvTimeoutError};
+use std::sync::mpsc::{self as sync_mpsc, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, SystemTime};
 
 use noc_vfs::{Location, Metadata, Vfs as _, VfsError};
@@ -32,6 +34,11 @@ const GAP: Duration = Duration::from_secs(1);
 /// How often a directory on a network file system or a host is looked at, as KDE's
 /// `NFSPollInterval`.
 const POLL: Duration = Duration::from_secs(5);
+/// Whether a thread tries every [`POLL`] to watch a directory the system would not watch: on
+/// Linux, whose limits count the inotify instances of every program of the user. The limit of
+/// `notify` on macOS counts its watchers in this process alone, and `notify` logs an error at
+/// each refusal: there a thread tries again only once another let go of its watcher.
+const RETRY: bool = cfg!(target_os = "linux");
 
 /// A directory to watch.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -58,22 +65,29 @@ pub(crate) type Wanted = Vec<(Watched, Option<HostHandle>)>;
 #[derive(Debug)]
 enum Note {
     /// The thread of a local directory came back from starting to watch it, which may hang on a
-    /// file system that does not answer: it watches it now, or could not.
-    Started(Watched),
+    /// file system that does not answer, and whether it sees its changes.
+    Started(Watched, bool),
+    /// The thread of a local directory sees its changes now, after it did not, or the other way.
+    Watching(Watched, bool),
     /// Something changed in the directory.
     Changed(Watched),
+    /// The thread of a local directory ended, and let go of its watcher.
+    Released,
 }
 
 /// What watches a directory.
 #[derive(Debug)]
 enum Watch {
-    /// The thread of a local directory, which ends once `_stop` goes.
+    /// The thread of a local directory, which ends once `stop` goes, and tries again to watch it
+    /// on what `stop` sends.
     Thread {
-        _stop: sync_mpsc::Sender<()>,
+        stop: sync_mpsc::Sender<()>,
         /// It came back from starting to watch.
         started: bool,
         /// The app still wants the directory watched.
         wanted: bool,
+        /// It told that it sees the changes of its directory.
+        seen: bool,
     },
     /// The task that looks at a directory on a host.
     Task(AbortHandle),
@@ -132,10 +146,28 @@ async fn coordinate<S>(
                 throttles.retain(|watched, _| active.get(watched).is_some_and(Watch::wanted));
             }
             Some(note) = inbox.recv() => match note {
-                Note::Started(watched) => started(&mut active, &watched),
+                Note::Started(watched, seen) => {
+                    started(&mut active, &watched);
+                    if !take_seen(&mut active, &watched, seen, &done) {
+                        return;
+                    }
+                }
+                Note::Watching(watched, seen) => {
+                    if !take_seen(&mut active, &watched, seen, &done) {
+                        return;
+                    }
+                }
                 Note::Changed(watched) => {
                     if active.get(&watched).is_some_and(Watch::wanted) {
                         throttles.entry(watched).or_default().changed(Instant::now());
+                    }
+                }
+                // What it let go of, the system may give another.
+                Note::Released => {
+                    for watch in active.values() {
+                        if let Watch::Thread { stop, seen: false, .. } = watch {
+                            let _ = stop.send(());
+                        }
                     }
                 }
             },
@@ -209,13 +241,16 @@ fn want<S>(
                     Ok(()) => false,
                     Err(error) => {
                         tracing::warn!(dir = %dir.display(), %error, "cannot watch a directory");
+                        let _ = notes.send(Note::Watching(watched.clone(), false));
                         true
                     }
                 };
+                // Until it tells, as it may have been refused what another lets go of meanwhile.
                 Watch::Thread {
-                    _stop: stop,
+                    stop,
                     started,
                     wanted: true,
+                    seen: false,
                 }
             }
         };
@@ -236,6 +271,24 @@ fn started(active: &mut HashMap<Watched, Watch>, watched: &Watched) {
     } else {
         active.remove(watched);
     }
+}
+
+/// Takes the word of the thread of `watched` whether it sees the changes of its directory, and
+/// tells `done` while the directory is wanted; whether `done` still listens.
+fn take_seen(
+    active: &mut HashMap<Watched, Watch>,
+    watched: &Watched,
+    now: bool,
+    done: &mpsc::UnboundedSender<Done>,
+) -> bool {
+    let (Some(Watch::Thread { seen, wanted, .. }), Watched::Local { dir, .. }) =
+        (active.get_mut(watched), watched)
+    else {
+        return true;
+    };
+    *seen = now;
+    let dir = dir.clone();
+    !*wanted || done.send(Done::Watching { dir, seen: now }).is_ok()
 }
 
 /// When to tell of a directory that changed: [`SETTLE`] after its change, so that a burst goes as
@@ -271,34 +324,78 @@ fn spawn_thread(
 ) -> io::Result<()> {
     std::thread::Builder::new()
         .name("noc-watch".to_owned())
-        .spawn(move || watch_here(&watched, &notes, &stop, POLL))
+        .spawn(move || watch_here(&watched, &notes, &stop, POLL, start_watcher))
         .map(drop)
 }
 
-/// Watches the local directory of `watched` until `stop` goes. Starting may hang on a file
-/// system that does not answer: `notes` hears when it is over. Every `every` it looks whether
-/// the directory at its path is still the one watched, as inotify watches what it found there,
-/// which a directory removed and made again, or renamed, or a volume unmounted leaves behind,
-/// and starts again if not; and on a network file system whether it is as it was.
-fn watch_here(
+/// Watches the local directory of `watched` through what `start` starts, until `stop` goes.
+/// Starting may hang on a file system that does not answer: `notes` hears when it is over, and
+/// whether it sees its changes, and again each time that changes, and once it ended. Every
+/// `every`, or as `stop` sends, it looks whether the directory at its path is still the one
+/// watched, as inotify watches what it found there, which a directory removed and made again, or
+/// renamed, or a volume unmounted leaves behind, and starts again if not; and on a network file
+/// system whether it is as it was. One the system would not watch, as past its limits, it tries
+/// again as `stop` sends, and with [`RETRY`] at each look.
+fn watch_here<W, S>(
     watched: &Watched,
     notes: &mpsc::UnboundedSender<Note>,
     stop: &sync_mpsc::Receiver<()>,
     every: Duration,
-) {
+    start: S,
+) where
+    S: Fn(&Path, &Watched, &mpsc::UnboundedSender<Note>, &Arc<AtomicBool>) -> notify::Result<W>,
+{
     let Watched::Local { dir, network } = watched else {
         return;
     };
     let lost = Arc::new(AtomicBool::new(false));
-    let mut notifier = start_watcher(dir, watched, notes, &lost);
-    if notes.send(Note::Started(watched.clone())).is_err() {
+    let mut notifier = None;
+    // The watcher it drops first lets go of what it took of the system for the next. A gone
+    // directory is watched in a way: the looks see it come back.
+    let mut rewatch = |watching: bool| {
+        drop(notifier.take());
+        match start(dir, watched, notes, &lost) {
+            Ok(started) => {
+                notifier = Some(started);
+                true
+            }
+            Err(error) if matches!(error.kind, notify::ErrorKind::PathNotFound) => {
+                tracing::debug!(dir = %dir.display(), %error, "cannot watch a directory");
+                true
+            }
+            Err(error) => {
+                if watching {
+                    tracing::warn!(dir = %dir.display(), %error, "cannot watch a directory");
+                } else {
+                    tracing::debug!(dir = %dir.display(), %error, "cannot watch a directory");
+                }
+                false
+            }
+        }
+    };
+    let mut watching = rewatch(true);
+    let mut seen = watching || *network;
+    if notes.send(Note::Started(watched.clone(), seen)).is_err() {
         return;
     }
     // shortcut: a change between the panel's listing and these first looks goes unseen until
     // the next; upgrade by taking them with the listing if users hit it.
     let (mut was, first) = look_here(dir);
-    let mut seen = if *network { first } else { None };
-    while stop.recv_timeout(every) == Err(RecvTimeoutError::Timeout) {
+    let mut before = if *network { first } else { None };
+    let mut nudged = false;
+    loop {
+        // A nudge taken after the last try is not waited for.
+        if !nudged {
+            match stop.recv_timeout(every) {
+                Ok(()) => nudged = true,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        let Some(more) = nudges(stop) else {
+            break;
+        };
+        nudged |= more;
         let (is, look) = look_here(dir);
         // A look that cannot tell, as a mount that does not answer for a moment, is no change.
         let other = look.is_some() && is != was;
@@ -307,28 +404,55 @@ fn watch_here(
         }
         // Its inode may go to the directory made in its place: the watcher tells it went too.
         let mut changed = lost.swap(false, Ordering::Relaxed) || other;
-        if changed {
-            drop(notifier.take());
-            notifier = start_watcher(dir, watched, notes, &lost);
+        if changed || !watching && (nudged || RETRY) {
+            let now = rewatch(watching);
+            // What changed while it was not watched shows once it is.
+            changed |= now && !watching;
+            watching = now;
         }
         if *network && let Some(look) = look {
-            changed |= moved_on(&mut seen, look);
+            changed |= moved_on(&mut before, look);
+        }
+        // Starting again may hang, while the directory goes out of the panels.
+        let Some(more) = nudges(stop) else {
+            break;
+        };
+        nudged = more;
+        if (watching || *network) != seen {
+            seen = !seen;
+            if notes.send(Note::Watching(watched.clone(), seen)).is_err() {
+                return;
+            }
         }
         if changed && notes.send(Note::Changed(watched.clone())).is_err() {
             return;
         }
     }
+    drop(notifier);
+    let _ = notes.send(Note::Released);
+}
+
+/// Takes the nudges that `stop` holds, which go as one: whether there was any; `None` once
+/// `stop` went, whatever it held.
+fn nudges(stop: &sync_mpsc::Receiver<()>) -> Option<bool> {
+    let mut nudged = false;
+    loop {
+        match stop.try_recv() {
+            Ok(()) => nudged = true,
+            Err(TryRecvError::Empty) => return Some(nudged),
+            Err(TryRecvError::Disconnected) => return None,
+        }
+    }
 }
 
 /// A watcher of `dir` alone, not of its subdirectories, which tells `notes` of its changes as
-/// those of `key`, and sets `lost` once `dir` itself is removed or renamed; `None` if it could
-/// not start, which the log says.
+/// those of `key`, and sets `lost` once `dir` itself is removed or renamed.
 fn start_watcher(
     dir: &Path,
     key: &Watched,
     notes: &mpsc::UnboundedSender<Note>,
     lost: &Arc<AtomicBool>,
-) -> Option<notify::RecommendedWatcher> {
+) -> notify::Result<notify::RecommendedWatcher> {
     let (changed, notes, lost, watched) = (
         key.clone(),
         notes.clone(),
@@ -350,22 +474,11 @@ fn start_watcher(
     };
     // Without access: reading changes nothing, and on Linux every listing opens the directory.
     let config = Config::default().with_event_kinds(EventKindMask::CORE);
-    let started = notify::RecommendedWatcher::new(handler, config).and_then(|mut notifier| {
+    notify::RecommendedWatcher::new(handler, config).and_then(|mut notifier| {
         notifier
             .watch(dir, RecursiveMode::NonRecursive)
             .map(|()| notifier)
-    });
-    match started {
-        Ok(notifier) => Some(notifier),
-        Err(error) if matches!(error.kind, notify::ErrorKind::PathNotFound) => {
-            tracing::debug!(dir = %dir.display(), %error, "cannot watch a directory");
-            None
-        }
-        Err(error) => {
-            tracing::warn!(dir = %dir.display(), %error, "cannot watch a directory");
-            None
-        }
-    }
+    })
 }
 
 /// Looks at the directory of `watched` every `every`, as `look` does, and tells `notes` when it
@@ -436,6 +549,7 @@ fn seen(metadata: Result<Metadata, VfsError>) -> Option<Seen> {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
+    use std::sync::atomic::AtomicUsize;
 
     use noc_vfs::RemotePath;
 
@@ -527,7 +641,11 @@ mod tests {
         };
 
         // `/hangs` never comes back from starting; `/fine` is told of all the same.
-        notes.send(Note::Started(fine.clone())).unwrap();
+        notes.send(Note::Started(fine.clone(), true)).unwrap();
+        let Some(Done::Watching { dir, seen: true }) = told.recv().await else {
+            panic!("expected it seen");
+        };
+        assert_eq!(dir, PathBuf::from("/fine"));
         let start = Instant::now();
         notes.send(Note::Changed(fine.clone())).unwrap();
         notes.send(Note::Changed(fine.clone())).unwrap();
@@ -548,7 +666,8 @@ mod tests {
 
         // Once it comes back no longer wanted, it ends, and may start again.
         dirs.send(wanted(&[&fine])).unwrap();
-        notes.send(Note::Started(hangs.clone())).unwrap();
+        settle().await;
+        notes.send(Note::Started(hangs.clone(), true)).unwrap();
         settle().await;
         assert_eq!(
             threads.lock().unwrap()[1].2.try_recv(),
@@ -562,6 +681,54 @@ mod tests {
         dirs.send(wanted(&[&hangs])).unwrap();
         notes.send(Note::Changed(fine)).unwrap();
         let quiet = tokio::time::timeout(GAP * 5, told.recv()).await;
+        assert!(quiet.is_err(), "{quiet:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn whether_a_directory_is_seen_is_told_while_it_is_wanted() {
+        let threads = Threads::default();
+        let record = Arc::clone(&threads);
+        let (fine, full) = (local("/fine"), local("/full"));
+        let no_thread = full.clone();
+        let (dirs, wanted_by) = mpsc::unbounded_channel();
+        let (done, mut told) = mpsc::unbounded_channel();
+        tokio::spawn(coordinate(wanted_by, done, move |watched, notes, stop| {
+            if watched == no_thread {
+                return Err(io::Error::other("no more threads"));
+            }
+            record.lock().unwrap().push((watched, notes, stop));
+            Ok(())
+        }));
+        let mut next = async || match told.recv().await {
+            Some(Done::Watching { dir, seen }) => (dir, seen),
+            other => panic!("expected whether it is seen, got {other:?}"),
+        };
+
+        dirs.send(wanted(&[&fine, &full])).unwrap();
+        assert_eq!(next().await, (PathBuf::from("/full"), false), "no thread");
+        let notes = threads.lock().unwrap()[0].1.clone();
+        let nudged = || threads.lock().unwrap()[0].2.try_recv();
+        // One that has not told yet may have been refused what another let go of meanwhile.
+        notes.send(Note::Released).unwrap();
+        settle().await;
+        assert_eq!(nudged(), Ok(()));
+        notes.send(Note::Started(fine.clone(), false)).unwrap();
+        assert_eq!(next().await, (PathBuf::from("/fine"), false));
+
+        // Another thread let go of its watcher: the one that sees nothing tries again.
+        notes.send(Note::Released).unwrap();
+        settle().await;
+        assert_eq!(nudged(), Ok(()));
+        notes.send(Note::Watching(fine.clone(), true)).unwrap();
+        assert_eq!(next().await, (PathBuf::from("/fine"), true));
+        notes.send(Note::Released).unwrap();
+        settle().await;
+        assert_eq!(nudged(), Err(sync_mpsc::TryRecvError::Empty), "it sees");
+
+        dirs.send(wanted(&[&full])).unwrap();
+        settle().await;
+        notes.send(Note::Watching(fine, false)).unwrap();
+        let quiet = tokio::time::timeout(GAP, told.recv()).await;
         assert!(quiet.is_err(), "{quiet:?}");
     }
 
@@ -663,8 +830,10 @@ mod tests {
         let (stop, stopped) = sync_mpsc::channel();
         let every = Duration::from_millis(20);
         let watching = watched.clone();
-        let thread = std::thread::spawn(move || watch_here(&watching, &notes, &stopped, every));
-        assert!(matches!(next_note(inbox), Some(Note::Started(_))));
+        let thread = std::thread::spawn(move || {
+            watch_here(&watching, &notes, &stopped, every, start_watcher);
+        });
+        assert!(matches!(next_note(inbox), Some(Note::Started(_, true))));
         std::thread::sleep(every * 10);
         (stop, thread)
     }
@@ -692,6 +861,84 @@ mod tests {
         std::fs::remove_dir(&dir).unwrap();
         std::fs::create_dir(&dir).unwrap();
         assert!(drain(&mut inbox, Duration::from_millis(500)), "the change");
+        std::fs::write(dir.join("new"), b"new").unwrap();
+        assert!(
+            matches!(next_note(&mut inbox), Some(Note::Changed(ref changed)) if *changed == watched)
+        );
+
+        drop(stop);
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn a_directory_the_system_would_not_watch_is_tried_again_once_nudged() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("dist");
+        std::fs::create_dir(&dir).unwrap();
+        let watched = local(&dir.to_string_lossy());
+        let tries = AtomicUsize::new(0);
+        // The system takes the third watcher alone.
+        let start =
+            move |_: &Path, _: &Watched, _: &mpsc::UnboundedSender<Note>, _: &Arc<AtomicBool>| {
+                match tries.fetch_add(1, Ordering::Relaxed) {
+                    2 => Ok(()),
+                    _ => Err(notify::Error::new(notify::ErrorKind::MaxFilesWatch)),
+                }
+            };
+        let (notes, mut inbox) = mpsc::unbounded_channel();
+        let (nudge, nudged) = sync_mpsc::channel();
+        let watching = watched.clone();
+        // No looks of its own: it tries on nudges alone.
+        let every = Duration::from_secs(3600);
+        let thread =
+            std::thread::spawn(move || watch_here(&watching, &notes, &nudged, every, start));
+        assert!(matches!(
+            next_note(&mut inbox),
+            Some(Note::Started(_, false))
+        ));
+        nudge.send(()).unwrap();
+        assert!(
+            !drain(&mut inbox, Duration::from_millis(200)),
+            "refused again"
+        );
+        nudge.send(()).unwrap();
+        assert!(matches!(
+            next_note(&mut inbox),
+            Some(Note::Watching(_, true))
+        ));
+        assert!(
+            matches!(next_note(&mut inbox), Some(Note::Changed(_))),
+            "read again"
+        );
+
+        // Another directory at its path, which the system refuses.
+        std::fs::rename(&dir, tmp.path().join("old")).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        nudge.send(()).unwrap();
+        assert!(matches!(
+            next_note(&mut inbox),
+            Some(Note::Watching(_, false))
+        ));
+        assert!(matches!(next_note(&mut inbox), Some(Note::Changed(_))));
+
+        drop(nudge);
+        assert!(matches!(next_note(&mut inbox), Some(Note::Released)));
+        thread.join().unwrap();
+    }
+
+    #[test]
+    fn a_directory_not_there_is_seen_as_it_comes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("dist");
+        let watched = local(&dir.to_string_lossy());
+        let (notes, mut inbox) = mpsc::unbounded_channel();
+        let (stop, thread) = watching(&watched, notes, &mut inbox);
+
+        std::fs::create_dir(&dir).unwrap();
+        assert!(
+            matches!(next_note(&mut inbox), Some(Note::Changed(ref changed)) if *changed == watched)
+        );
+        drain(&mut inbox, Duration::from_millis(200));
         std::fs::write(dir.join("new"), b"new").unwrap();
         assert!(
             matches!(next_note(&mut inbox), Some(Note::Changed(ref changed)) if *changed == watched)

@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- Panels read their directories again as they change, with the cursor on its entry: what other programs do shows within a second locally, and within about 5 seconds on a network file system or a host ([ADR 0170](docs/adr/0170-panels-read-their-directories-again-as-they-change.md)).
+- Panels read their directories again as they change, with the cursor on its entry: what other programs do shows within a second locally, and within about 5 seconds on a network file system or a host; a panel whose directory the system would not watch, past its limits, says so with a crossed eye, `!` without icons, in its title ([ADR 0170](docs/adr/0170-panels-read-their-directories-again-as-they-change.md)).
 
 ### Fixed
 

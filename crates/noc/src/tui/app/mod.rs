@@ -11,6 +11,7 @@ use noc_config::{
     Config, HistoryEntry, HostConfig, Hosts, LogConfig, Recent, UiConfig, Workspace, Workspaces,
 };
 use noc_ops::{Algorithm, Conflict, CopyOptions, LinkKind, Resolution, Sum};
+use noc_tools::diff::Look as DiffLook;
 use noc_vfs::{DirEntry, Location, RemotePath, Volume};
 use noc_viewer::{Command as ViewerCommand, Stamp, Styles as ViewerStyles, Viewer, Want};
 use ratatui::Frame;
@@ -179,12 +180,12 @@ pub(crate) enum Effect {
     },
     /// Run the program of `f d` for the request, and pass what it printed to [`App::diffed`].
     Diff(DiffRequest),
-    /// Show what `diff` printed for the comparison `id` with delta again, side by side where
-    /// `split`, and pass it to [`App::diffed`], unless `cancel` stops it.
+    /// Show what `diff` printed for the comparison `id` with delta again, as `look` says, and
+    /// pass it to [`App::diffed`], unless `cancel` stops it.
     ShowDiff {
         id: u64,
         unified: Vec<u8>,
-        split: bool,
+        look: DiffLook,
         cancel: CancellationToken,
     },
     /// Make the directory at `location` and report to [`App::created`]. Remote ones go to the
@@ -378,14 +379,14 @@ pub(crate) struct LinkRequest {
 }
 
 /// The comparison `id` of `f d` of the local `left` and `right`, both files or both directories,
-/// which delta shows side by side where `split`; `copies` are the directories of the copies of
-/// what is on a host among them, which go once it ends, or once `cancel` stops it.
+/// which delta shows as `look` says; `copies` are the directories of the copies of what is on a
+/// host among them, which go once it ends, or once `cancel` stops it.
 #[derive(Debug)]
 pub(crate) struct DiffRequest {
     pub(crate) id: u64,
     pub(crate) left: PathBuf,
     pub(crate) right: PathBuf,
-    pub(crate) split: bool,
+    pub(crate) look: DiffLook,
     pub(crate) copies: Vec<PathBuf>,
     pub(crate) cancel: CancellationToken,
 }

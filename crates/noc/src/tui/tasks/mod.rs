@@ -16,7 +16,7 @@ use noc_config::{Config, HistoryEntry, HostConfig, Hosts, Recent, Run, Workspace
 use noc_locale::Formats;
 use noc_ops::{Algorithm, Conflict, Outcome, Resolution, Step, Sum};
 use noc_ssh::askpass::AskpassServer;
-use noc_tools::diff::Compared;
+use noc_tools::diff::{Compared, Look};
 use noc_tools::opener::Opener;
 use noc_tools::zoxide::Scored;
 use noc_vfs::{
@@ -584,9 +584,9 @@ impl Tasks {
                 Effect::ShowDiff {
                     id,
                     unified,
-                    split,
+                    look,
                     cancel,
-                } => self.show_diff(id, (unified, split), cancel),
+                } => self.show_diff(id, (unified, look), cancel),
                 Effect::Read(request) => self.read(request),
                 Effect::Poll(request) => self.poll(request),
                 Effect::ListSiblings { id, dir, host } => self.list_siblings(id, dir, host),
@@ -805,7 +805,7 @@ impl Tasks {
             id,
             left,
             right,
-            split,
+            look,
             copies,
             cancel,
         } = request;
@@ -817,7 +817,7 @@ impl Tasks {
                 let diff = tokio::task::spawn_blocking(move || context.diff())
                     .await
                     .map_err(|error| describe::reason(&error))?;
-                diff.compare((&left, &right), diff_width(), split)
+                diff.compare((&left, &right), diff_width(), look)
                     .await
                     .map_err(|error| describe::diff_error(&error))
             };
@@ -833,16 +833,16 @@ impl Tasks {
         });
     }
 
-    /// Shows `unified`, what `diff` printed for the comparison `id`, with delta again, side by
-    /// side where `split`, in a task of its own, unless `cancel` stops it.
-    fn show_diff(&self, id: u64, (unified, split): (Vec<u8>, bool), cancel: CancellationToken) {
+    /// Shows `unified`, what `diff` printed for the comparison `id`, with delta again, as `look`
+    /// says, in a task of its own, unless `cancel` stops it.
+    fn show_diff(&self, id: u64, (unified, look): (Vec<u8>, Look), cancel: CancellationToken) {
         let (context, done) = (Arc::clone(&self.context), self.done.clone());
         tokio::spawn(async move {
             let show = async {
                 let diff = tokio::task::spawn_blocking(move || context.diff())
                     .await
                     .map_err(|error| describe::reason(&error))?;
-                diff.show(unified, diff_width(), split)
+                diff.show(unified, diff_width(), look)
                     .await
                     .map_err(|error| describe::diff_error(&error))
             };

@@ -4,6 +4,7 @@ use std::process::Stdio;
 
 use noc_config::{Config, HostConfig, Hosts, Paths, SftpHost};
 use noc_ops::{Event, Step};
+use noc_tools::diff::{Background, Look};
 use noc_tools::fd;
 use noc_tools::fd::Fd;
 use noc_tools::ripgrep::{Hit, Query, Reading, Ripgrep};
@@ -1653,7 +1654,11 @@ async fn f_d_runs_its_program_and_removes_the_copies_it_compared_once_it_ends_or
             id: 7,
             left: copies.join("a"),
             right: root.join("b"),
-            split: false,
+            look: Look {
+                split: false,
+                background: None,
+                true_color: true,
+            },
             copies: vec![copies.clone()],
             cancel,
         })
@@ -1697,7 +1702,11 @@ async fn delta_shows_what_diff_printed_again_side_by_side() {
     tasks.run(vec![Effect::ShowDiff {
         id: 8,
         unified: b"-a\n+b\n".to_vec(),
-        split: true,
+        look: Look {
+            split: true,
+            background: Some(Background::Light),
+            true_color: false,
+        },
         cancel: CancellationToken::new(),
     }]);
     let (id, result) = next(&mut reports, |done| match done {
@@ -1708,7 +1717,10 @@ async fn delta_shows_what_diff_printed_again_side_by_side() {
     let shown = result.unwrap();
     let text = String::from_utf8(shown.output).unwrap();
     assert_eq!(id, 8);
-    assert!(text.ends_with(" --side-by-side|-a\n+b\n"), "{text}");
+    assert!(
+        text.ends_with(" --true-color=never --light --side-by-side|-a\n+b\n"),
+        "{text}"
+    );
     assert_eq!(shown.unified.as_deref(), Some(&b"-a\n+b\n"[..]));
 }
 

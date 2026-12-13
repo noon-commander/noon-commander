@@ -16,12 +16,13 @@ use crate::tui::describe::Reason;
 use crate::tui::dialog::Problem;
 use crate::tui::panel::{child, location_text};
 use crate::tui::spinner::Wait;
+use crate::tui::theme::ColorDepth;
 use crate::tui::transfer;
 
 use super::editing::copy_path;
 use super::{
-    Again, App, CopyRequest, DiffRequest, DiffSide, Diffing, Effect, Job, JobKind, Message,
-    Neighbours, Source, Then, Viewing, Way, file_name,
+    Again, App, CopyRequest, DiffLook, DiffRequest, DiffSide, Diffing, Effect, Job, JobKind,
+    Message, Neighbours, Source, Then, Viewing, Way, file_name,
 };
 
 impl DiffSide {
@@ -198,10 +199,20 @@ impl App {
             id,
             left,
             right,
-            split,
+            look: self.diff_look(split),
             copies,
             cancel,
         })]
+    }
+
+    /// How delta shows what `f d` compared: side by side where `split`, for the background of
+    /// the theme, in the colors the terminal has.
+    fn diff_look(&self, split: bool) -> DiffLook {
+        DiffLook {
+            split,
+            background: self.theme.background,
+            true_color: self.color_depth == ColorDepth::TrueColor,
+        }
     }
 
     /// Ctrl+w v in the viewer of `f d`: delta shows what `diff` printed again, side by side, or
@@ -209,6 +220,7 @@ impl App {
     /// only delta shows them side by side; while the viewer waits, nothing happens.
     pub(super) fn switch_split(&mut self) -> Vec<Effect> {
         let sizes = self.viewer_sizes(None);
+        let look = self.diff_look(false);
         let Some(viewing) = &mut self.viewing else {
             return Vec::new();
         };
@@ -238,7 +250,10 @@ impl App {
         vec![Effect::ShowDiff {
             id: *id,
             unified: printed,
-            split: *split,
+            look: DiffLook {
+                split: *split,
+                ..look
+            },
             cancel: cancel.clone(),
         }]
     }

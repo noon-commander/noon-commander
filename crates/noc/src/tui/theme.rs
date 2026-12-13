@@ -1,6 +1,7 @@
 //! Colors, text styles, frame lines, and scroll bar arrows of the UI.
 
 use noc_config::Borders;
+use noc_tools::diff::Background;
 use noc_vfs::{DirEntry, FileKind};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::BorderType;
@@ -15,6 +16,9 @@ use super::window::Callout;
 pub(crate) struct Theme {
     /// Panel background and default text.
     pub(crate) panel: Style,
+    /// Whether the panels are light or dark, for what draws on them in colors of its own, as
+    /// delta in the viewer of `f d`; none where they are the terminal's, which noc does not know.
+    pub(crate) background: Option<Background>,
     /// Panel frame lines.
     pub(crate) panel_border: Style,
     /// Title of the active panel; the inactive one's is drawn like its frame.
@@ -303,6 +307,8 @@ impl Theme {
         let fg = |fg: Color| Style::new().fg(fg);
         Self {
             panel: on(Color::Gray, Color::Blue),
+            // Blue is dark in the terminals' palettes, under the gray text of mc.
+            background: Some(Background::Dark),
             panel_border: on(Color::Gray, Color::Blue),
             panel_title_active: on(Color::Black, Color::Cyan),
             header: on(Color::LightYellow, Color::Blue),
@@ -440,6 +446,7 @@ impl Theme {
         let reversed = Style::new().reversed();
         Self {
             panel: plain,
+            background: None,
             panel_border: plain,
             panel_title_active: reversed,
             header: plain,
@@ -552,12 +559,17 @@ impl Theme {
 
     /// Catppuccin in the flavor `p`: panels on the base color, dialogs and menus a surface
     /// above it, accents for names and states; the same roles in every flavor.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "a line for each role, with why where it is so"
+    )]
     fn catppuccin(p: &Palette) -> Self {
         let on = |fg: Color, bg: Color| Style::new().fg(fg).bg(bg);
         let fg = |fg: Color| Style::new().fg(fg);
         let cursor = on(p.base, p.blue);
         Self {
             panel: on(p.text, p.base),
+            background: Some(p.background),
             panel_border: on(p.overlay0, p.base),
             panel_title_active: cursor,
             header: on(p.lavender, p.base),
@@ -684,6 +696,7 @@ impl Theme {
         let bar = on(p.ink, p.amber);
         Self {
             panel: on(p.text, p.panel),
+            background: Some(p.background),
             panel_border: on(p.line, p.panel),
             panel_title_active: cursor,
             header: on(p.accent, p.panel).bold(),
@@ -979,6 +992,8 @@ impl Theme {
 /// (<https://github.com/catppuccin/palette>, v1.8.0), and one of their own.
 #[derive(Debug, Clone, Copy)]
 struct Palette {
+    /// Whether `base` is light or dark: Mocha is dark, Latte light.
+    background: Background,
     pink: Color,
     peach: Color,
     /// Behind warnings, under `base`: `peach`, darkened in Latte, where `base` does not read on
@@ -1014,6 +1029,7 @@ struct Palette {
 
 impl Palette {
     const MOCHA: Self = Self {
+        background: Background::Dark,
         pink: Color::from_u32(0x00f5_c2e7),
         peach: Color::from_u32(0x00fa_b387),
         warning: Color::from_u32(0x00fa_b387),
@@ -1041,6 +1057,7 @@ impl Palette {
     };
 
     const LATTE: Self = Self {
+        background: Background::Light,
         pink: Color::from_u32(0x00ea_76cb),
         peach: Color::from_u32(0x00fe_640b),
         warning: Color::from_u32(0x00be_4b08),
@@ -1070,6 +1087,7 @@ impl Palette {
     /// The nearest colors of the 256-color palette, for terminals without 24-bit color.
     fn indexed(self) -> Self {
         Self {
+            background: self.background,
             pink: indexed(self.pink),
             peach: indexed(self.peach),
             warning: indexed(self.warning),
@@ -1101,6 +1119,8 @@ impl Palette {
 /// The colors of the Noon themes, from the logo (`assets/icons/logo.svg`), by role.
 #[derive(Debug, Clone, Copy)]
 struct Noon {
+    /// Whether `panel` is light or dark: dark in the dark variant, light in the light one.
+    background: Background,
     /// Behind the others: the F-key bar, the line of tabs, the shadow; and the row under the
     /// cursor in the inactive panel.
     deep: Color,
@@ -1168,6 +1188,7 @@ struct Noon {
 
 impl Noon {
     const DARK: Self = Self {
+        background: Background::Dark,
         deep: Color::from_u32(0x000e_1a36),
         panel: Color::from_u32(0x001a_2b4e),
         surface: Color::from_u32(0x0022_3860),
@@ -1202,6 +1223,7 @@ impl Noon {
     };
 
     const LIGHT: Self = Self {
+        background: Background::Light,
         deep: Color::from_u32(0x00cf_d7e6),
         panel: Color::from_u32(0x00ff_fbea),
         surface: Color::from_u32(0x00e8_ecf4),
@@ -1237,6 +1259,7 @@ impl Noon {
     /// The nearest colors of the 256-color palette, for terminals without 24-bit color.
     fn indexed(self) -> Self {
         Self {
+            background: self.background,
             deep: indexed(self.deep),
             panel: indexed(self.panel),
             surface: indexed(self.surface),
@@ -2037,6 +2060,31 @@ mod tests {
             );
         }
         assert_eq!(Theme::by_name("solarized", ColorDepth::TrueColor), None);
+    }
+
+    #[test]
+    fn a_theme_says_its_panels_are_light_or_dark_as_their_color_is() {
+        for name in Theme::NAMES {
+            for depth in [ColorDepth::TrueColor, ColorDepth::Indexed] {
+                let theme = Theme::by_name(name, depth).unwrap();
+                let seen = match theme.panel.bg {
+                    // The luma of Rec. 709, against the middle.
+                    Some(color @ (Color::Rgb(..) | Color::Indexed(_))) => {
+                        let (r, g, b) = rgb(color).unwrap();
+                        let luma = 2126 * u32::from(r) + 7152 * u32::from(g) + 722 * u32::from(b);
+                        Some(if luma > 10_000 * 128 {
+                            Background::Light
+                        } else {
+                            Background::Dark
+                        })
+                    }
+                    Some(Color::Blue) => Some(Background::Dark),
+                    None => None,
+                    other => panic!("{name}: a panel on {other:?}"),
+                };
+                assert_eq!(theme.background, seen, "{name}, {depth:?}");
+            }
+        }
     }
 
     #[test]

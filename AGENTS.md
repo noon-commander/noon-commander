@@ -10,7 +10,7 @@ Two-panel, Midnight Commander-style terminal file manager for macOS and Linux. A
 - Background and philosophy: [README.md](README.md). Design: [docs/architecture.md](docs/architecture.md). Decisions: [docs/adr/](docs/adr/).
 - Crates, their roles, and the allowed dependencies between them: [docs/architecture.md](docs/architecture.md#crates). Add no other `noc-*` dependency.
 - Names: "Noon Commander" in prose only. Everything technical is `noc` (binary, `noc-*` crates, XDG directories, `NOC_*` variables); only packages are `noon-commander`.
-- Significant decisions get an ADR in `docs/adr/`.
+- Significant decisions get an ADR in `docs/adr/`. An ADR that no pushed commit holds yet is edited in place; a pushed one changes only through a new ADR that amends or supersedes it.
 <!-- <<< custom project_description -->
 
 ## Basic

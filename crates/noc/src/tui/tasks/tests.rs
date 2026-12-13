@@ -1,10 +1,12 @@
 use std::assert_matches;
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt as _;
 use std::path::Path;
 use std::process::Stdio;
 
-use noc_config::{Config, HostConfig, Hosts, Paths, SftpHost};
+use noc_config::{Config, DiffTool, HostConfig, Hosts, Paths, SftpHost};
 use noc_ops::{Event, Step};
-use noc_tools::diff::{Background, Look};
+use noc_tools::diff::Look;
 use noc_tools::fd;
 use noc_tools::fd::Fd;
 use noc_tools::ripgrep::{Hit, Query, Reading, Ripgrep};
@@ -1642,7 +1644,7 @@ async fn f_d_runs_its_program_and_removes_the_copies_it_compared_once_it_ends_or
     let root = std::fs::canonicalize(tmp.path()).unwrap();
     let (context, _runtime) = context_under(&root);
     let mut config = Config::default();
-    config.diff.program = PathBuf::from("diff");
+    config.diff.tool = DiffTool::Diff;
     context.set_config(config);
     let (done, mut reports) = mpsc::unbounded_channel();
     let mut tasks = Tasks::start(context, done).await;
@@ -1652,13 +1654,10 @@ async fn f_d_runs_its_program_and_removes_the_copies_it_compared_once_it_ends_or
         std::fs::write(copies.join("a"), "one\n").unwrap();
         Effect::Diff(DiffRequest {
             id: 7,
-            left: copies.join("a"),
-            right: root.join("b"),
-            look: Look {
-                split: false,
-                background: None,
-                true_color: true,
-            },
+            left: Location::Local(copies.join("a")),
+            right: Location::Local(root.join("b")),
+            host: None,
+            look: below(),
             copies: vec![copies.clone()],
             cancel,
         })
@@ -1687,41 +1686,100 @@ async fn f_d_runs_its_program_and_removes_the_copies_it_compared_once_it_ends_or
     .unwrap();
 }
 
+/// How delta shows what `f d` compared: one below the other, as its config says.
+fn below() -> Look {
+    Look {
+        split: false,
+        background: None,
+        true_color: true,
+        syntax_theme: "ansi".to_owned(),
+    }
+}
+
+/// A host that starts each program it is asked to, `diff` in the home directory, here; or runs
+/// `script` in its place where there is one. And the arguments it got, once its handle goes.
+fn host_running(
+    script: Option<&'static str>,
+) -> (HostHandle, tokio::task::JoinHandle<Vec<Vec<OsString>>>) {
+    let (handle, mut requests) = HostHandle::channel();
+    let asked = tokio::spawn(async move {
+        let mut asked = Vec::new();
+        while let Some(HostRequest::Spawn {
+            dir,
+            program,
+            args,
+            reply,
+        }) = requests.recv().await
+        {
+            assert_eq!((dir, program), (RemotePath::default(), "diff"));
+            let script = script.unwrap_or(r#"exec "$0" "$@""#);
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", script, program]).args(&args);
+            command.stdout(Stdio::piped()).stderr(Stdio::piped());
+            let _ = reply.send(noc_process::spawn(&mut command).map_err(|error| error.to_string()));
+            asked.push(args);
+        }
+        asked
+    });
+    (handle, asked)
+}
+
 #[tokio::test]
-async fn delta_shows_what_diff_printed_again_side_by_side() {
+async fn f_d_on_a_host_runs_diff_there_or_says_that_it_has_none() {
     let tmp = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(tmp.path()).unwrap();
     let (context, _runtime) = context_under(&root);
-    let delta = root.join("delta");
-    write_program(&delta, "#!/bin/sh\nprintf '%s|' \"$*\"; cat\n");
     let mut config = Config::default();
-    config.diff.program = delta;
+    config.diff.tool = DiffTool::Diff;
     context.set_config(config);
     let (done, mut reports) = mpsc::unbounded_channel();
     let mut tasks = Tasks::start(context, done).await;
-    tasks.run(vec![Effect::ShowDiff {
-        id: 8,
-        unified: b"-a\n+b\n".to_vec(),
-        look: Look {
-            split: true,
-            background: Some(Background::Light),
-            true_color: false,
-        },
-        cancel: CancellationToken::new(),
-    }]);
+    std::fs::write(root.join("a"), "one\n").unwrap();
+    std::fs::write(root.join("b"), "two\n").unwrap();
+    let on_host = |name: &str| Location::Remote {
+        host: "web".to_owned(),
+        path: RemotePath::new(root.join(name).into_os_string().into_vec()),
+    };
+    let request = |id, host| {
+        Effect::Diff(DiffRequest {
+            id,
+            left: on_host("a"),
+            right: on_host("b"),
+            host: Some(host),
+            look: below(),
+            copies: Vec::new(),
+            cancel: CancellationToken::new(),
+        })
+    };
+    let (host, asked) = host_running(None);
+    tasks.run(vec![request(7, host)]);
     let (id, result) = next(&mut reports, |done| match done {
         Done::Diffed { id, result } => Some((id, result)),
         _ => None,
     })
     .await;
-    let shown = result.unwrap();
-    let text = String::from_utf8(shown.output).unwrap();
+    assert_eq!(id, 7);
+    let text = String::from_utf8(result.unwrap().output).unwrap();
+    assert!(text.contains("-one") && text.contains("+two"), "{text}");
+    let args = ["-r", "-u", "--color=always", "--"]
+        .map(OsString::from)
+        .into_iter()
+        .chain([root.join("a"), root.join("b")].map(OsString::from));
+    assert_eq!(asked.await.unwrap(), [args.collect::<Vec<_>>()]);
+
+    let (host, asked) = host_running(Some("echo 'sh: diff: not found' >&2; exit 127"));
+    tasks.run(vec![request(8, host)]);
+    let id = next(&mut reports, |done| match done {
+        Done::NoDiffOnHost { id } => Some(id),
+        _ => None,
+    })
+    .await;
     assert_eq!(id, 8);
-    assert!(
-        text.ends_with(" --true-color=never --light --side-by-side|-a\n+b\n"),
-        "{text}"
+    assert_eq!(
+        asked.await.unwrap().len(),
+        2,
+        "again without --color, as for any failure"
     );
-    assert_eq!(shown.unified.as_deref(), Some(&b"-a\n+b\n"[..]));
 }
 
 #[tokio::test]

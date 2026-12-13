@@ -1,6 +1,7 @@
 //! `f d`: what differs between the files, or the directories, under the cursors of both
 //! panels, as delta or diff tells it, in the viewer; delta one below the other or side by side,
-//! which Ctrl+w v switches. What is on a host is copied here first.
+//! which Ctrl+w v switches. `diff` runs on the host where both are on one that has it; else
+//! what is on a host is copied here first.
 
 use std::path::{Path, PathBuf};
 
@@ -16,12 +17,13 @@ use crate::tui::describe::Reason;
 use crate::tui::dialog::Problem;
 use crate::tui::panel::{child, location_text};
 use crate::tui::spinner::Wait;
+use crate::tui::tasks::HostHandle;
 use crate::tui::theme::ColorDepth;
 use crate::tui::transfer;
 
 use super::editing::copy_path;
 use super::{
-    Again, App, CopyRequest, DiffLook, DiffRequest, DiffSide, Diffing, Effect, Job, JobKind,
+    Again, App, CopyRequest, DiffLook, DiffRequest, DiffSide, Diffing, Effect, Host, Job, JobKind,
     Message, Neighbours, Source, Then, Viewing, Way, file_name,
 };
 
@@ -36,16 +38,23 @@ impl DiffSide {
 }
 
 impl Diffing {
-    /// The comparison `id` of `sides`, where nothing is known yet but what is local.
-    fn new(id: u64, sides: [DiffSide; 2]) -> Self {
+    /// The comparison `id` of `sides`, where nothing is known yet but what is local; `diff` runs
+    /// on the host of both where it `runs` programs.
+    fn new(id: u64, sides: [DiffSide; 2], runs: impl Fn(&str) -> bool) -> Self {
         let real = sides.clone().map(|side| (!side.link).then_some(side.shown));
         let paths = sides.clone().map(|side| match side.shown {
             Location::Local(path) => Some(path),
             Location::Remote { .. } => None,
         });
+        let on_host = matches!(
+            sides.each_ref().map(|side| &side.shown),
+            [Location::Remote { host, .. }, Location::Remote { host: other, .. }]
+                if host == other && runs(host)
+        );
         Self {
             id,
             sides,
+            on_host,
             real,
             paths,
         }
@@ -116,7 +125,17 @@ impl App {
     pub(super) fn start_diff(&mut self, sides: [DiffSide; 2]) -> Vec<Effect> {
         let mut effects = self.give_up_diff();
         self.last_job += 1;
-        self.diffing = Some(Diffing::new(self.last_job, sides));
+        // A host where `id` ran runs programs; one for SFTP alone would answer for `diff`.
+        let runs = |host: &str| {
+            matches!(
+                self.hosts.get(host),
+                Some(Host::Connected {
+                    identity: Some(_),
+                    ..
+                })
+            )
+        };
+        self.diffing = Some(Diffing::new(self.last_job, sides, runs));
         effects.extend(self.diff_on());
         effects
     }
@@ -146,13 +165,22 @@ impl App {
         vec![Effect::RemoveCopies(copies)]
     }
 
-    /// The next step of what `f d` gets ready: where a symlink on a host leads, then a copy of
-    /// what is on a host, then the program, in the viewer.
+    /// The next step of what `f d` gets ready: `diff` on the host of both, which goes on once
+    /// that has none; or where a symlink on a host leads, then a copy of what is on a host, then
+    /// the program, in the viewer.
     fn diff_on(&mut self) -> Vec<Effect> {
         let Some(diffing) = &self.diffing else {
             return Vec::new();
         };
         let id = diffing.id;
+        if diffing.on_host {
+            let sides = diffing.sides.clone();
+            let Ok(host) = self.handle_for(&sides[0].shown) else {
+                return self.diff_failed(&sides[0].shown, fl!("error-connection-closed").into());
+            };
+            let shown = sides.map(|side| side.shown);
+            return self.run_diff(id, (shown.clone(), shown), host, Vec::new());
+        }
         if let Some(index) = diffing.real.iter().position(Option::is_none) {
             let location = diffing.sides[index].shown.clone();
             let Ok(host) = self.handle_for(&location) else {
@@ -176,13 +204,26 @@ impl App {
         else {
             return Vec::new();
         };
+        self.last_job += 1;
+        let paths = [left, right].map(Location::Local);
+        let shown = sides.map(|side| side.shown);
+        self.run_diff(self.last_job, (shown, paths), None, copies)
+    }
+
+    /// Runs the program of `f d` as the comparison `id` of `paths`, through `host` where they
+    /// are on it, in a viewer titled with where they are `shown`; `copies` go once it ends.
+    fn run_diff(
+        &mut self,
+        id: u64,
+        (shown, [left, right]): ([Location; 2], [Location; 2]),
+        host: Option<HostHandle>,
+        copies: Vec<PathBuf>,
+    ) -> Vec<Effect> {
         let name = fl!(
             "diff-title",
-            left = location_text(&sides[0].shown),
-            right = location_text(&sides[1].shown)
+            left = location_text(&shown[0]),
+            right = location_text(&shown[1])
         );
-        self.last_job += 1;
-        let id = self.last_job;
         let cancel = CancellationToken::new();
         let viewer = Viewer::new(name.clone(), self.viewer_sizes(None));
         let split = self.config.diff.split;
@@ -199,6 +240,7 @@ impl App {
             id,
             left,
             right,
+            host,
             look: self.diff_look(split),
             copies,
             cancel,
@@ -206,12 +248,18 @@ impl App {
     }
 
     /// How delta shows what `f d` compared: side by side where `split`, for the background of
-    /// the theme, in the colors the terminal has.
+    /// the theme, in the colors the terminal has, code in those of `diff.syntax_theme`, or else
+    /// of the theme.
     fn diff_look(&self, split: bool) -> DiffLook {
+        let syntax_theme = match self.config.diff.syntax_theme.as_str() {
+            "" => self.theme.syntax,
+            named => named,
+        };
         DiffLook {
             split,
             background: self.theme.background,
             true_color: self.color_depth == ColorDepth::TrueColor,
+            syntax_theme: syntax_theme.to_owned(),
         }
     }
 
@@ -388,42 +436,10 @@ impl App {
             ),
             Err(reason) => ((Vec::new(), None), Said::Failed(reason)),
         };
-        let waits = |viewing: &Viewing| matches!(&viewing.source, Source::Diff { id: shown, output: None, .. } if *shown == id);
         // Where there is nothing to show, its viewer goes.
         let shows = matches!(said, Said::Nothing | Said::Trouble(_));
-        let (name, effects) = if self.viewing.as_ref().is_some_and(waits) {
-            let name = self.viewing.as_ref().map_or_default(Viewing::name);
-            if shows {
-                if let Some(Viewing { source, .. }) = &mut self.viewing {
-                    set_output(source, output);
-                }
-                (name, self.read_more())
-            } else {
-                (name, self.close_viewer())
-            }
-        } else {
-            // It waits under another viewer while the log covers it.
-            let mut over = self.viewing.as_mut();
-            let mut name = None;
-            while let Some(viewing) = over {
-                if viewing.under.as_deref().is_some_and(waits) {
-                    if let Some(mut under) = viewing.under.take() {
-                        name = Some(under.name());
-                        if shows {
-                            set_output(&mut under.source, output);
-                            viewing.under = Some(under);
-                        } else {
-                            viewing.under = under.under.take();
-                        }
-                    }
-                    break;
-                }
-                over = viewing.under.as_deref_mut();
-            }
-            let Some(name) = name else {
-                return Vec::new();
-            };
-            (name, Vec::new())
+        let Some((name, effects)) = self.end_diff(id, shows.then_some(output)) else {
+            return Vec::new();
         };
         match said {
             Said::Nothing => {}
@@ -437,6 +453,61 @@ impl App {
             }
         }
         effects
+    }
+
+    /// Takes that the host of the comparison `id` has no `diff`: the viewer that waits for it
+    /// goes, and what is there is copied here to compare, as from two hosts.
+    pub(crate) fn no_diff_on_host(&mut self, id: u64) -> Vec<Effect> {
+        if self.diffing.as_ref().is_none_or(|diffing| diffing.id != id) {
+            return Vec::new();
+        }
+        let Some((_, mut effects)) = self.end_diff(id, None) else {
+            return Vec::new();
+        };
+        if let Some(diffing) = &mut self.diffing {
+            diffing.on_host = false;
+        }
+        effects.extend(self.diff_on());
+        effects
+    }
+
+    /// Gives the viewer that waits for the comparison `id`, on screen or under the log,
+    /// `output`: what the program printed, and what `diff` printed for delta; without it, the
+    /// viewer goes. Its name and what comes of it; none where no viewer waits for it.
+    fn end_diff(
+        &mut self,
+        id: u64,
+        output: Option<(Vec<u8>, Option<Vec<u8>>)>,
+    ) -> Option<(String, Vec<Effect>)> {
+        let waits = |viewing: &Viewing| matches!(&viewing.source, Source::Diff { id: shown, output: None, .. } if *shown == id);
+        if self.viewing.as_ref().is_some_and(waits) {
+            let name = self.viewing.as_ref().map_or_default(Viewing::name);
+            let Some(output) = output else {
+                return Some((name, self.close_viewer()));
+            };
+            if let Some(Viewing { source, .. }) = &mut self.viewing {
+                set_output(source, output);
+            }
+            return Some((name, self.read_more()));
+        }
+        // It waits under another viewer while the log covers it.
+        let mut over = self.viewing.as_mut();
+        while let Some(viewing) = over {
+            if viewing.under.as_deref().is_some_and(waits) {
+                let mut under = viewing.under.take()?;
+                let name = under.name();
+                match output {
+                    Some(output) => {
+                        set_output(&mut under.source, output);
+                        viewing.under = Some(under);
+                    }
+                    None => viewing.under = under.under.take(),
+                }
+                return Some((name, Vec::new()));
+            }
+            over = viewing.under.as_deref_mut();
+        }
+        None
     }
 }
 

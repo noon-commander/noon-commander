@@ -195,7 +195,7 @@ impl App {
             (Tool::Zoxide, old.zoxide.program != new.zoxide.program),
             (Tool::Ripgrep, old.search.program != new.search.program),
             (Tool::Fd, old.search.fd != new.search.fd),
-            (Tool::Diff, old.diff.program != new.diff.program),
+            (Tool::Diff, old.diff.tool != new.diff.tool),
         ];
         let mut effects = vec![Effect::SaveConfig {
             old: Box::new(old),

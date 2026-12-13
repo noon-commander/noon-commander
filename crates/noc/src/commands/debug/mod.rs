@@ -10,7 +10,6 @@ use std::process::ExitCode;
 use color_eyre::eyre::Result;
 use noc_config::Paths;
 use noc_ssh::discovery::Discovery;
-use noc_tools::diff::{self, Diff};
 use noc_tools::editor::Editor;
 use noc_tools::fd::{self, Fd};
 use noc_tools::ripgrep::{self, Ripgrep};
@@ -32,11 +31,11 @@ pub(super) async fn run(
             let config = noc_config::Config::load(config_path, &paths.home).unwrap_or_default();
             let zoxide = Zoxide::new(noc_tools::resolve(&config.zoxide.program, zoxide::NAMES));
             let ripgrep = Ripgrep::new(noc_tools::resolve(&config.search.program, ripgrep::NAMES));
-            let configured = (config.search.fd.clone(), config.diff.program.clone());
+            let configured = (config.search.fd.clone(), config.diff.tool);
             let (fd, diff) = tokio::task::spawn_blocking(move || {
                 (
                     Fd::new(noc_tools::resolve(&configured.0, fd::NAMES)),
-                    Diff::new(noc_tools::resolve(&configured.1, diff::NAMES)),
+                    crate::context::diff_with(configured.1),
                 )
             })
             .await?;

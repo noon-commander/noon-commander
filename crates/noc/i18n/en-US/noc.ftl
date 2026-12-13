@@ -711,10 +711,17 @@ config-editor-hint = The editor of F4 and e, and its arguments, such as code -w;
 config-edit-large = &Edit asks above, MiB
 config-edit-large-hint = F4 and e ask first before they edit a larger file, as they do for one that looks binary; 0 never asks for the size.
 config-edit-large-invalid = "{ $text }" is not a number of MiB: it takes a whole number, 0 or more.
-config-diff-program = Di&ff program
-config-diff-program-hint = The program of f d, which shows what differs between the files, or the directories, under the cursors: a name in PATH, or a path; one named delta shows what diff prints, any other runs as diff. Empty: delta in PATH, or else diff.
+config-diff-tool = Di&ff tool
+config-diff-tool-hint = What f d shows what differs between the files, or the directories, under the cursors with: diff in its colors, or what diff prints shown by delta; both as PATH finds them. Where both are on one host that runs programs, diff runs there. Takes effect at the next f d.
+# The values of Diff tool: delta where PATH has it, else diff; diff alone; delta, which shows
+# what diff prints. diff and delta are the names of the programs.
+config-diff-tool-auto = Auto: delta, or else diff
+config-diff-tool-diff = diff
+config-diff-tool-delta = diff and delta
 config-diff-split = Diff &side by side
 config-diff-split-hint = delta shows the two side by side, in two columns, rather than one below the other; Ctrl+w v switches in the viewer. diff shows them one below the other. Takes effect at the next f d.
+config-diff-syntax-theme = Delta syntax &theme
+config-diff-syntax-theme-hint = The colors of the code that delta shows, a name that delta --list-syntax-themes lists; empty: those that go with the theme of Noon Commander. Takes effect at the next f d.
 config-log = Log
 config-log-level = &Level
 config-log-level-hint = The least severe events the log of this run gets, in a file of its own under ~/.local/state/noc/logs. Debug and Trace say much more, to find out what went wrong, and every program run with its arguments, commands of the command line among them.
@@ -1719,8 +1726,8 @@ viewer-read-at = At { $place }
 viewer-read-at-unknown = At { $offset }
 
 ## Comparing, f d (src/tui/app): what differs between the files, or the directories, under the
-## cursors of both panels, in the viewer, as the program of [diff] program tells it, delta or
-## diff. Prefix: diff-.
+## cursors of both panels, in the viewer, as the tool of [diff] tool tells it, diff or delta.
+## Prefix: diff-.
 
 # The title of the viewer: the path under the cursor of the active panel, then of the other.
 diff-title = { $left } ↔ { $right }
@@ -1737,7 +1744,7 @@ diff-trouble = Not all compared: { $reason }
 diff-split-delta = Only delta shows the two side by side.
 # Over the path and why, each on a line of its own.
 diff-error = Cannot compare
-diff-not-installed = { $program } is not installed: f d runs diff, and shows what it prints with delta (https://github.com/dandavison/delta) where PATH has it. Set the program in Tools → Configuration.
+diff-not-installed = { $program } is not installed: f d runs diff, and shows what it prints with delta (https://github.com/dandavison/delta) as Diff tool in Tools → Configuration says.
 
 ## Editing, F4 (src/tui). Prefix: edit-. The editor of [edit] editor, else of $VISUAL or $EDITOR, or another in PATH.
 

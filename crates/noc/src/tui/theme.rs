@@ -19,6 +19,9 @@ pub(crate) struct Theme {
     /// Whether the panels are light or dark, for what draws on them in colors of its own, as
     /// delta in the viewer of `f d`; none where they are the terminal's, which noc does not know.
     pub(crate) background: Option<Background>,
+    /// The colors of code that delta draws on the panels, a name of `delta --list-syntax-themes`,
+    /// unless `diff.syntax_theme` names another.
+    pub(crate) syntax: &'static str,
     /// Panel frame lines.
     pub(crate) panel_border: Style,
     /// Title of the active panel; the inactive one's is drawn like its frame.
@@ -309,6 +312,7 @@ impl Theme {
             panel: on(Color::Gray, Color::Blue),
             // Blue is dark in the terminals' palettes, under the gray text of mc.
             background: Some(Background::Dark),
+            syntax: "ansi",
             panel_border: on(Color::Gray, Color::Blue),
             panel_title_active: on(Color::Black, Color::Cyan),
             header: on(Color::LightYellow, Color::Blue),
@@ -441,12 +445,17 @@ impl Theme {
     }
 
     /// The terminal's own colors, with reverse video where mc uses color.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "a line for each role, with why where it is so"
+    )]
     pub(crate) fn terminal() -> Self {
         let plain = Style::new();
         let reversed = Style::new().reversed();
         Self {
             panel: plain,
             background: None,
+            syntax: "ansi",
             panel_border: plain,
             panel_title_active: reversed,
             header: plain,
@@ -570,6 +579,7 @@ impl Theme {
         Self {
             panel: on(p.text, p.base),
             background: Some(p.background),
+            syntax: p.syntax,
             panel_border: on(p.overlay0, p.base),
             panel_title_active: cursor,
             header: on(p.lavender, p.base),
@@ -697,6 +707,7 @@ impl Theme {
         Self {
             panel: on(p.text, p.panel),
             background: Some(p.background),
+            syntax: p.syntax,
             panel_border: on(p.line, p.panel),
             panel_title_active: cursor,
             header: on(p.accent, p.panel).bold(),
@@ -994,6 +1005,8 @@ impl Theme {
 struct Palette {
     /// Whether `base` is light or dark: Mocha is dark, Latte light.
     background: Background,
+    /// delta's colors of code of the same flavor.
+    syntax: &'static str,
     pink: Color,
     peach: Color,
     /// Behind warnings, under `base`: `peach`, darkened in Latte, where `base` does not read on
@@ -1030,6 +1043,7 @@ struct Palette {
 impl Palette {
     const MOCHA: Self = Self {
         background: Background::Dark,
+        syntax: "Catppuccin Mocha",
         pink: Color::from_u32(0x00f5_c2e7),
         peach: Color::from_u32(0x00fa_b387),
         warning: Color::from_u32(0x00fa_b387),
@@ -1058,6 +1072,7 @@ impl Palette {
 
     const LATTE: Self = Self {
         background: Background::Light,
+        syntax: "Catppuccin Latte",
         pink: Color::from_u32(0x00ea_76cb),
         peach: Color::from_u32(0x00fe_640b),
         warning: Color::from_u32(0x00be_4b08),
@@ -1088,6 +1103,7 @@ impl Palette {
     fn indexed(self) -> Self {
         Self {
             background: self.background,
+            syntax: self.syntax,
             pink: indexed(self.pink),
             peach: indexed(self.peach),
             warning: indexed(self.warning),
@@ -1121,6 +1137,8 @@ impl Palette {
 struct Noon {
     /// Whether `panel` is light or dark: dark in the dark variant, light in the light one.
     background: Background,
+    /// delta's colors of code for that background.
+    syntax: &'static str,
     /// Behind the others: the F-key bar, the line of tabs, the shadow; and the row under the
     /// cursor in the inactive panel.
     deep: Color,
@@ -1189,6 +1207,7 @@ struct Noon {
 impl Noon {
     const DARK: Self = Self {
         background: Background::Dark,
+        syntax: "OneHalfDark",
         deep: Color::from_u32(0x000e_1a36),
         panel: Color::from_u32(0x001a_2b4e),
         surface: Color::from_u32(0x0022_3860),
@@ -1224,6 +1243,7 @@ impl Noon {
 
     const LIGHT: Self = Self {
         background: Background::Light,
+        syntax: "OneHalfLight",
         deep: Color::from_u32(0x00cf_d7e6),
         panel: Color::from_u32(0x00ff_fbea),
         surface: Color::from_u32(0x00e8_ecf4),
@@ -1260,6 +1280,7 @@ impl Noon {
     fn indexed(self) -> Self {
         Self {
             background: self.background,
+            syntax: self.syntax,
             deep: indexed(self.deep),
             panel: indexed(self.panel),
             surface: indexed(self.surface),

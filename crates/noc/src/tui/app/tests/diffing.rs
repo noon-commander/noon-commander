@@ -40,8 +40,9 @@ fn f_d_shows_what_differs_between_the_entries_under_both_cursors_in_their_colors
     let request = diff_request(keys(&mut app, &["f", "d"]));
     assert_eq!(
         (request.left, request.right, request.copies),
-        (PathBuf::from("/srv/a"), PathBuf::from("/srv/b"), Vec::new())
+        (local("/srv/a"), local("/srv/b"), Vec::new())
     );
+    assert!(request.host.is_none());
     assert_eq!(app.context(), Context::Viewer);
     let text = screen_of(&mut app, 12);
     assert!(text.contains("/srv/a ↔ /srv/b"), "{text}");
@@ -86,6 +87,7 @@ fn ctrl_w_v_shows_what_delta_showed_side_by_side_and_back_again() {
         split: true,
         background: Some(Background::Light),
         true_color: false,
+        syntax_theme: "OneHalfLight".to_owned(),
     };
     assert_eq!(
         request.look, light,
@@ -120,14 +122,16 @@ fn ctrl_w_v_shows_what_delta_showed_side_by_side_and_back_again() {
     let text = screen_of(&mut app, 12);
     assert!(text.contains("below") && !text.contains("late"), "{text}");
     keys(&mut app, &["f2"]);
-    // As the theme and the terminal are now.
+    // As the theme, the terminal, and the settings are now.
     app.config.ui.theme = "terminal".to_owned();
+    app.config.diff.syntax_theme = "GitHub".to_owned();
     app.set_color_depth(ColorDepth::TrueColor);
     let (_, unified, look, waiting) = shown_again(keys(&mut app, &["ctrl-w", "v"]));
     let beside = DiffLook {
         split: true,
         background: None,
         true_color: true,
+        syntax_theme: "GitHub".to_owned(),
     };
     assert_eq!((unified.as_slice(), look), (&b"-a\n+b\n"[..], beside));
     assert!(
@@ -259,7 +263,7 @@ fn only_two_files_or_two_directories_compare_and_ctrl_x_takes_the_other_first() 
     let request = diff_request(on_other(&mut app, Action::Diff));
     assert_eq!(
         (request.left, request.right),
-        (PathBuf::from("/srv/d"), PathBuf::from("/srv/d"))
+        (local("/srv/d"), local("/srv/d"))
     );
 }
 
@@ -291,7 +295,7 @@ fn what_is_on_a_host_is_copied_first_and_the_copies_go_once_it_is_compared() {
     let request = diff_request(app.job_event(id, JobEvent::Finished { complete: true }));
     assert_eq!(
         (request.left, request.right),
-        (PathBuf::from(&own), PathBuf::from("/notes"))
+        (local(&own), local("/notes"))
     );
     let dir = PathBuf::from(&own).parent().unwrap().to_path_buf();
     assert_eq!(request.copies, [dir]);
@@ -375,4 +379,75 @@ fn a_symlink_on_a_host_is_compared_as_where_it_leads() {
         &app.handle(action(Action::Confirm))[..],
         [Effect::ResolveLink { .. }]
     );
+}
+
+/// An app with both panels on `web:/home/deploy`, which holds `notes`, and `old`, a symlink to
+/// a file, with the cursor of the left panel on `notes`, and of the right one on `old`; and the
+/// connection to `web`.
+fn both_on_a_host() -> (App, u64) {
+    let mut app = at_slash();
+    let Effect::Connect { connection, .. } = one(enter_host(&mut app, Side::Left, 1)) else {
+        panic!("expected a connection");
+    };
+    enter_host(&mut app, Side::Right, 1);
+    let mut old = file("old", 2);
+    old.metadata.kind = FileKind::Symlink;
+    old.target_kind = Some(FileKind::File);
+    let (handle, _requests) = HostHandle::channel();
+    for effect in app.connected("web", connection, handle) {
+        let Effect::List { panel, request, .. } = effect else {
+            panic!("expected a listing, got {effect:?}");
+        };
+        let listed = Listed {
+            location: remote("web", "/home/deploy"),
+            listing: Listing::Dir(vec![file("notes", 1), old.clone()]),
+            this: None,
+            space: None,
+            owners: Names::default(),
+        };
+        app.listed(panel, request.generation, Ok(listed));
+    }
+    app.set_runtime_dir(PathBuf::from("/run/noc"));
+    keys(&mut app, &["j"]);
+    app.active = Side::Right;
+    keys(&mut app, &["j", "j"]);
+    app.active = Side::Left;
+    (app, connection)
+}
+
+#[test]
+fn on_one_host_diff_runs_there_and_where_it_has_none_they_are_copied_here() {
+    use crate::tui::machine::Identity;
+
+    let (mut app, connection) = both_on_a_host();
+    // Until id ran there, the host may serve SFTP alone, which would answer for diff.
+    assert_matches!(
+        &keys(&mut app, &["f", "d"])[..],
+        [Effect::ResolveLink { .. }]
+    );
+    app.identified("web", connection, Identity::parse(b"1000\n", b"1000\n"));
+    let request = diff_request(keys(&mut app, &["f", "d"]));
+    assert_eq!(
+        (&request.left, &request.right, &request.copies[..]),
+        (
+            &remote("web", "/home/deploy/notes"),
+            &remote("web", "/home/deploy/old"),
+            &[][..]
+        ),
+        "the symlink as it is, which diff follows there"
+    );
+    assert!(request.host.is_some());
+    let text = screen_of(&mut app, 12);
+    assert!(
+        text.contains("web:/home/deploy/notes ↔ web:/home/deploy/old"),
+        "{text}"
+    );
+    // The viewer goes, and where the symlink leads is asked first, as before a copy.
+    let effects = app.no_diff_on_host(request.id);
+    assert_matches!(
+        &effects[..],
+        [Effect::ResolveLink { location, .. }] if *location == remote("web", "/home/deploy/old")
+    );
+    assert_eq!(app.context(), Context::Panel);
+    assert!(app.no_diff_on_host(request.id).is_empty(), "once");
 }

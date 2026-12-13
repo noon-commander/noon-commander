@@ -1,7 +1,7 @@
-//! The program of `f d`, which shows what differs between two files or two directories:
-//! `diff -r -u` in color, or what it prints shown by
-//! [delta](https://github.com/dandavison/delta), one below the other or side by side. It runs in
-//! the background, and the viewer shows what it printed.
+//! What `f d` shows what differs between two files or two directories with: `diff -r -u` in
+//! color, or what it prints shown by [delta](https://github.com/dandavison/delta), one below
+//! the other or side by side. They run in the background, `diff` here or on a host, and the
+//! viewer shows what they printed.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -18,17 +18,17 @@ use crate::{ToolError, process};
 /// How long `--version` may take.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The programs an empty `[diff] program` looks for, the first first.
-pub const NAMES: &[&str] = &["delta", "diff"];
+/// The program that compares, as `PATH` finds it, here or on a host.
+pub const DIFF: &str = "diff";
 
-/// The `diff` that compares for delta, as `PATH` finds it.
-const DIFF: &str = "diff";
+/// The program that shows what `diff` printed, as `PATH` finds it.
+pub const DELTA: &str = "delta";
 
-/// The program of `[diff] program`.
+/// What `f d` shows the differences with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diff {
-    /// A name looked up in `PATH`, or a path.
-    program: PathBuf,
+    /// delta, which shows what `diff` prints; none, `diff` alone, in its colors.
+    delta: Option<PathBuf>,
 }
 
 /// The background that a program's colors show on: delta's `--light` or `--dark`.
@@ -40,12 +40,13 @@ pub enum Background {
 
 /// How delta shows what `diff` printed: side by side where `split`, else one below the other;
 /// in colors for `background`, else as its config says; in 24-bit color where `true_color`,
-/// else in the 256 of the terminal's palette.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// else in the 256 of the terminal's palette; code in the colors of `syntax_theme`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Look {
     pub split: bool,
     pub background: Option<Background>,
     pub true_color: bool,
+    pub syntax_theme: String,
 }
 
 /// What the program printed, and what it said went wrong where it went on.
@@ -62,18 +63,14 @@ pub struct Compared {
 }
 
 impl Diff {
-    pub fn new(program: PathBuf) -> Self {
-        Self { program }
+    /// `diff`, and `delta` to show what it prints, where there is one.
+    pub fn new(delta: Option<PathBuf>) -> Self {
+        Self { delta }
     }
 
+    /// The program that shows the differences: delta, or else `diff`.
     pub fn program(&self) -> &Path {
-        &self.program
-    }
-
-    /// Whether it is delta, which its file is named; any other program takes the arguments of
-    /// `diff`.
-    fn is_delta(&self) -> bool {
-        self.program.file_name() == Some(OsStr::new("delta"))
+        self.delta.as_deref().unwrap_or(Path::new(DIFF))
     }
 
     /// What it says it is, such as `delta 0.18.2` or `diff (GNU diffutils) 3.10`: the first line
@@ -85,60 +82,66 @@ impl Diff {
     /// unsuccessfully, as a `diff` without `--version` does, [`ToolError::Timeout`] if it takes
     /// more than 5 seconds, or [`ToolError::Io`] if reading its output fails.
     pub async fn version(&self) -> Result<String, ToolError> {
-        let output = process::output(&self.program, ["--version"], VERSION_TIMEOUT).await?;
+        let output = process::output(self.program(), ["--version"], VERSION_TIMEOUT).await?;
         let text = String::from_utf8_lossy(&output);
         Ok(text.lines().next().unwrap_or_default().trim().to_owned())
     }
 
-    /// Compares `left` and `right`, both files or both directories, without a shell or input,
-    /// and returns what it printed: nothing where they are the same, as the status 0 of `diff`
-    /// says. delta shows what `diff`, as `PATH` finds it, printed, as [`show`](Self::show)
-    /// does with `width` and `look`. Another program runs as `diff`, in color; one that fails without a word on stdout
-    /// runs again without `--color`, which older and smaller ones refuse. It fails where nothing
-    /// was printed and a program said otherwise. Dropping the future kills them.
+    /// Compares `left` and `right` here, with `diff` as `PATH` finds it, without a shell or
+    /// input, as [`compare_by`](Self::compare_by) does.
     ///
     /// # Errors
     ///
-    /// [`ToolError::Spawn`] if a program cannot be started, [`ToolError::Failed`] with the last
-    /// line of its stderr if one failed without anything printed, or [`ToolError::Io`] if
-    /// reading their output, or writing to delta, fails.
+    /// As [`compare_by`](Self::compare_by), [`ToolError::Spawn`] where `diff` cannot be started.
     pub async fn compare(
         &self,
         (left, right): (&Path, &Path),
         width: u16,
         look: Look,
     ) -> Result<Compared, ToolError> {
-        if self.is_delta() {
-            return self.through_delta((left, right), width, look).await;
-        }
-        let colored = diff_args((left, right), true);
-        let mut output = start(&self.program, &colored, Stdio::null())?
-            .wait_with_output()
-            .await?;
-        if !output.status.success() && output.stdout.is_empty() {
-            let plain = diff_args((left, right), false);
-            output = start(&self.program, &plain, Stdio::null())?
-                .wait_with_output()
-                .await?;
-        }
-        compared(&self.program, output)
+        let here =
+            |args: Vec<OsString>| std::future::ready(start(Path::new(DIFF), &args, Stdio::null()));
+        let paths = (left.as_os_str(), right.as_os_str());
+        self.compare_by(here, paths, width, look).await
     }
 
-    /// `diff -r -u -- left right`, then what it printed shown by delta, which keeps it for
-    /// [`show`](Self::show). The status and the stderr of `diff` tell how it went, unless delta
+    /// Compares `left` and `right`, both files or both directories, with `diff`, which `run`
+    /// starts with the arguments it is given, here or on a host, and returns what it printed:
+    /// nothing where they are the same, as its status 0 says. With delta, `diff -r -u` prints
+    /// without colors, and delta shows it here, as [`show`](Self::show) does with `width` and
+    /// `look`; the status and the stderr of `diff` tell how it went, unless delta fails. Without
+    /// it, `diff` prints in color, and one that fails without a word on stdout runs again
+    /// without `--color`, which older and smaller ones refuse. It fails where nothing was
+    /// printed and a program said otherwise. Dropping the future drops the children.
+    ///
+    /// # Errors
+    ///
+    /// What `run` fails with, [`ToolError::Spawn`] if delta cannot be started,
+    /// [`ToolError::Failed`] with the last line of its stderr if a program failed without
+    /// anything printed, or [`ToolError::Io`] if reading their output, or writing to delta,
     /// fails.
-    async fn through_delta(
+    pub async fn compare_by<E: From<ToolError>, F: Future<Output = Result<Child, E>>>(
         &self,
-        paths: (&Path, &Path),
+        run: impl Fn(Vec<OsString>) -> F,
+        paths: (&OsStr, &OsStr),
         width: u16,
         look: Look,
-    ) -> Result<Compared, ToolError> {
-        let diff = Path::new(DIFF);
-        let printed = start(diff, &diff_args(paths, false), Stdio::null())?
+    ) -> Result<Compared, E> {
+        let color = self.delta.is_none();
+        let mut output = run(diff_args(paths, color))
+            .await?
             .wait_with_output()
-            .await?;
-        let by_diff = compared(diff, printed)?;
-        if by_diff.output.is_empty() {
+            .await
+            .map_err(ToolError::from)?;
+        if color && !output.status.success() && output.stdout.is_empty() {
+            output = run(diff_args(paths, false))
+                .await?
+                .wait_with_output()
+                .await
+                .map_err(ToolError::from)?;
+        }
+        let by_diff = compared(Path::new(DIFF), output)?;
+        if color || by_diff.output.is_empty() {
             return Ok(by_diff);
         }
         let shown = self.show(by_diff.output, width, look).await?;
@@ -148,9 +151,9 @@ impl Diff {
         })
     }
 
-    /// Shows `unified`, what `diff -u` printed, with delta, its lines `width` cells wide, as
-    /// `look` says. What delta says on stderr where it does not fail is no trouble. Dropping the
-    /// future kills it.
+    /// Shows `unified`, what `diff -u` printed, with delta, as `PATH` finds it where there is
+    /// none, its lines `width` cells wide, as `look` says. What delta says on stderr where it
+    /// does not fail is no trouble. Dropping the future kills it.
     ///
     /// # Errors
     ///
@@ -163,7 +166,8 @@ impl Diff {
         width: u16,
         look: Look,
     ) -> Result<Compared, ToolError> {
-        let mut delta = start(&self.program, &delta_args(width, look), Stdio::piped())?;
+        let program = self.delta.as_deref().unwrap_or(Path::new(DELTA));
+        let mut delta = start(program, &delta_args(width, &look), Stdio::piped())?;
         let input = delta.stdin.take();
         let write = async {
             let Some(mut input) = input else {
@@ -177,7 +181,7 @@ impl Diff {
         };
         let ((), output) = tokio::try_join!(write, delta.wait_with_output())?;
         let failed = !output.status.success();
-        let mut shown = compared(&self.program, output)?;
+        let mut shown = compared(program, output)?;
         if !failed {
             shown.trouble = None;
         }
@@ -188,7 +192,7 @@ impl Diff {
 
 /// The arguments of `diff` for `left` and `right`: recursive, in the unified format, and in
 /// color where `color`.
-fn diff_args((left, right): (&Path, &Path), color: bool) -> Vec<OsString> {
+fn diff_args((left, right): (&OsStr, &OsStr), color: bool) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec!["-r".into(), "-u".into()];
     if color {
         args.push("--color=always".into());
@@ -199,12 +203,13 @@ fn diff_args((left, right): (&Path, &Path), color: bool) -> Vec<OsString> {
 
 /// The arguments of delta for lines `width` cells wide as `look` says: flags that override
 /// what its git config says the other way.
-fn delta_args(width: u16, look: Look) -> Vec<OsString> {
+fn delta_args(width: u16, look: &Look) -> Vec<OsString> {
     let true_color = if look.true_color { "always" } else { "never" };
     let mut args: Vec<OsString> = vec![
         "--paging=never".into(),
         format!("--width={width}").into(),
         format!("--true-color={true_color}").into(),
+        format!("--syntax-theme={}", look.syntax_theme).into(),
     ];
     match look.background {
         Some(Background::Light) => args.push("--light".into()),
@@ -259,24 +264,44 @@ mod tests {
 
     use super::*;
 
-    /// One below the other, as delta's config says, in 24-bit color.
-    const BELOW: Look = Look {
-        split: false,
-        background: None,
-        true_color: true,
-    };
+    /// Why a starter of `diff` could not start it, or what a program did.
+    #[derive(Debug, PartialEq)]
+    enum Started {
+        Gone,
+        Tool,
+    }
 
-    /// Side by side, for a dark background, in 256 colors.
-    const BESIDE: Look = Look {
-        split: true,
-        background: Some(Background::Dark),
-        true_color: false,
-    };
+    impl From<ToolError> for Started {
+        fn from(_: ToolError) -> Self {
+            Self::Tool
+        }
+    }
 
-    /// A program in `dir` that runs `script` with the arguments it gets, written by a child:
-    /// this process never has it open for writing, which a test in another thread could pass on
-    /// to its child until that child's exec, and Linux runs no file open for writing (ETXTBSY).
-    fn program(dir: &Path, name: &str, script: &str) -> Diff {
+    /// One below the other, as delta's config says, in 24-bit color, code in the terminal's.
+    fn below() -> Look {
+        Look {
+            split: false,
+            background: None,
+            true_color: true,
+            syntax_theme: "ansi".to_owned(),
+        }
+    }
+
+    /// Side by side, for a dark background, in 256 colors, code in GitHub's colors.
+    fn beside() -> Look {
+        Look {
+            split: true,
+            background: Some(Background::Dark),
+            true_color: false,
+            syntax_theme: "GitHub".to_owned(),
+        }
+    }
+
+    /// A program `name` in `dir` that runs `script` with the arguments it gets, written by a
+    /// child: this process never has it open for writing, which a test in another thread could
+    /// pass on to its child until that child's exec, and Linux runs no file open for writing
+    /// (ETXTBSY).
+    fn program(dir: &Path, name: &str, script: &str) -> PathBuf {
         let path = dir.join(name);
         let mut writer = std::process::Command::new("/bin/sh")
             .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
@@ -290,7 +315,19 @@ mod tests {
             .unwrap();
         drop(stdin);
         assert!(writer.wait().unwrap().success());
-        Diff::new(path)
+        path
+    }
+
+    /// A delta in `dir` that runs `script`.
+    fn fake_delta(dir: &Path, script: &str) -> Diff {
+        Diff::new(Some(program(dir, "delta", script)))
+    }
+
+    /// What `diff`, here `fake` in its place, printed for `/a` and `/b`, as `compare_by` tells.
+    async fn compared_by(fake: &Path) -> Result<Compared, ToolError> {
+        let run = |args: Vec<OsString>| std::future::ready(start(fake, &args, Stdio::null()));
+        let paths = (OsStr::new("/a"), OsStr::new("/b"));
+        Diff::new(None).compare_by(run, paths, 80, below()).await
     }
 
     /// Two files that differ in their second line, `one`, then `two` or `three`.
@@ -303,7 +340,7 @@ mod tests {
 
     #[test]
     fn diff_compares_trees_in_the_unified_format_in_color_where_asked() {
-        let paths = (Path::new("/a/-x"), Path::new("/b/y"));
+        let paths = (OsStr::new("/a/-x"), OsStr::new("/b/y"));
         let strings = |args: Vec<OsString>| -> Vec<String> {
             args.iter()
                 .map(|arg| arg.to_string_lossy().into_owned())
@@ -317,30 +354,23 @@ mod tests {
             strings(diff_args(paths, false)),
             ["-r", "-u", "--", "/a/-x", "/b/y"]
         );
-        for (program, delta) in [
-            ("/opt/bin/delta", true),
-            ("colordiff", false),
-            ("delta-old", false),
-        ] {
-            assert_eq!(
-                Diff::new(PathBuf::from(program)).is_delta(),
-                delta,
-                "{program}"
-            );
-        }
+        assert_eq!(Diff::new(None).program(), Path::new("diff"));
+        let delta = Diff::new(Some(PathBuf::from("/opt/bin/delta")));
+        assert_eq!(delta.program(), Path::new("/opt/bin/delta"));
     }
 
     #[test]
     fn delta_draws_for_the_background_and_in_the_colors_it_is_given() {
         let strings = |look| -> Vec<String> {
-            delta_args(60, look)
+            delta_args(60, &look)
                 .iter()
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect()
         };
         let light = Look {
             background: Some(Background::Light),
-            ..BELOW
+            syntax_theme: "Catppuccin Latte".to_owned(),
+            ..below()
         };
         assert_eq!(
             strings(light),
@@ -348,19 +378,26 @@ mod tests {
                 "--paging=never",
                 "--width=60",
                 "--true-color=always",
+                "--syntax-theme=Catppuccin Latte",
                 "--light"
             ]
         );
         assert_eq!(
-            strings(BELOW),
-            ["--paging=never", "--width=60", "--true-color=always"]
+            strings(below()),
+            [
+                "--paging=never",
+                "--width=60",
+                "--true-color=always",
+                "--syntax-theme=ansi"
+            ]
         );
         assert_eq!(
-            strings(BESIDE),
+            strings(beside()),
             [
                 "--paging=never",
                 "--width=60",
                 "--true-color=never",
+                "--syntax-theme=GitHub",
                 "--dark",
                 "--side-by-side"
             ]
@@ -371,10 +408,10 @@ mod tests {
     async fn the_same_print_nothing_and_what_differs_is_printed() {
         let dir = tempfile::tempdir().unwrap();
         let (a, b) = two_files(dir.path());
-        let diff = Diff::new(PathBuf::from("diff"));
-        let same = diff.compare((&a, &a), 80, BELOW).await.unwrap();
+        let diff = Diff::new(None);
+        let same = diff.compare((&a, &a), 80, below()).await.unwrap();
         assert_eq!((same.output.as_slice(), same.trouble), (&b""[..], None));
-        let differ = diff.compare((&a, &b), 80, BELOW).await.unwrap();
+        let differ = diff.compare((&a, &b), 80, below()).await.unwrap();
         let text = String::from_utf8(differ.output).unwrap();
         assert!(text.contains("-two") && text.contains("+three"), "{text}");
         assert_eq!(differ.trouble, None);
@@ -384,45 +421,47 @@ mod tests {
     async fn delta_shows_what_diff_prints() {
         let dir = tempfile::tempdir().unwrap();
         let (a, b) = two_files(dir.path());
-        let delta = program(
+        let delta = fake_delta(
             dir.path(),
-            "delta",
             r#"input=$(cat); echo 'a warning' >&2; [ -z "$input" ] || printf '%s|%s\n' "$*" "$input""#,
         );
-        let same = delta.compare((&a, &a), 80, BELOW).await.unwrap();
+        let same = delta.compare((&a, &a), 80, below()).await.unwrap();
         assert_eq!(
             (same.output, same.unified),
             (Vec::new(), None),
             "diff printed nothing"
         );
-        let below = delta.compare((&a, &b), 79, BELOW).await.unwrap();
-        let text = String::from_utf8(below.output).unwrap();
+        let shown = delta.compare((&a, &b), 79, below()).await.unwrap();
+        let text = String::from_utf8(shown.output).unwrap();
         assert!(
-            text.starts_with("--paging=never --width=79 --true-color=always|"),
+            text.starts_with("--paging=never --width=79 --true-color=always --syntax-theme=ansi|"),
             "{text}"
         );
         assert!(text.contains("-two\n+three\n"), "plain, for delta: {text}");
-        assert_eq!(below.trouble, None, "what delta says beside it");
-        let unified = below.unified.unwrap();
+        assert_eq!(shown.trouble, None, "what delta says beside it");
+        let unified = shown.unified.unwrap();
         assert!(text.ends_with(&format!("|{}", String::from_utf8_lossy(&unified))));
-        let beside = delta.compare((&a, &b), 79, BESIDE).await.unwrap();
-        assert_eq!(beside.unified.as_ref(), Some(&unified));
-        let text = String::from_utf8(beside.output).unwrap();
+        let shown = delta.compare((&a, &b), 79, beside()).await.unwrap();
+        assert_eq!(shown.unified.as_ref(), Some(&unified));
+        let text = String::from_utf8(shown.output).unwrap();
         assert!(
-            text.starts_with("--paging=never --width=79 --true-color=never --dark --side-by-side|"),
+            text.starts_with(
+                "--paging=never --width=79 --true-color=never --syntax-theme=GitHub --dark \
+                 --side-by-side|"
+            ),
             "{text}"
         );
         // Shown again the other way, from what diff printed.
-        let again = delta.show(unified.clone(), 51, BELOW).await.unwrap();
+        let again = delta.show(unified.clone(), 51, below()).await.unwrap();
         let text = String::from_utf8(again.output).unwrap();
         assert!(
-            text.starts_with("--paging=never --width=51 --true-color=always|-"),
+            text.starts_with("--paging=never --width=51 --true-color=always --syntax-theme=ansi|-"),
             "{text}"
         );
         assert_eq!((again.trouble, again.unified), (None, Some(unified)));
         // What diff says of a path it cannot reach, as diff says it.
         match delta
-            .compare((&a, &dir.path().join("gone")), 80, BELOW)
+            .compare((&a, &dir.path().join("gone")), 80, below())
             .await
         {
             Err(ToolError::Failed {
@@ -433,12 +472,8 @@ mod tests {
             }
             other => panic!("expected the failure of diff, got {other:?}"),
         }
-        let broken = program(
-            dir.path(),
-            "delta",
-            "cat >/dev/null; echo 'bad config' >&2; exit 1",
-        );
-        match broken.compare((&a, &b), 80, BELOW).await {
+        let broken = fake_delta(dir.path(), "cat >/dev/null; echo 'bad config' >&2; exit 1");
+        match broken.compare((&a, &b), 80, below()).await {
             Err(ToolError::Failed {
                 program, stderr, ..
             }) => {
@@ -450,15 +485,15 @@ mod tests {
             other => panic!("expected the failure of delta, got {other:?}"),
         }
         // One that does not read it all fails by its status, not by the pipe it left.
-        let early = program(dir.path(), "delta", "echo 'bad option' >&2; exit 2");
-        match early.show(vec![b'-'; 1 << 20], 80, BESIDE).await {
+        let early = fake_delta(dir.path(), "echo 'bad option' >&2; exit 2");
+        match early.show(vec![b'-'; 1 << 20], 80, beside()).await {
             Err(ToolError::Failed { stderr, .. }) => assert_eq!(stderr, "bad option"),
             other => panic!("expected the failure of delta, got {other:?}"),
         }
     }
 
     #[tokio::test]
-    async fn a_diff_that_refuses_color_runs_again_without_it() {
+    async fn diff_runs_as_it_is_started_and_again_without_color_where_it_refuses_it() {
         let dir = tempfile::tempdir().unwrap();
         let old = program(
             dir.path(),
@@ -466,18 +501,19 @@ mod tests {
             r#"case " $* " in *" --color=always "*) echo 'unrecognized option' >&2; exit 1;; esac
 printf '%s|' "$@"; exit 1"#,
         );
-        let compared = old
-            .compare((Path::new("/a"), Path::new("/b")), 80, BELOW)
-            .await;
-        assert_eq!(compared.unwrap().output, b"-r|-u|--|/a|/b|");
+        assert_eq!(compared_by(&old).await.unwrap().output, b"-r|-u|--|/a|/b|");
+        // Why it could not be started is the starter's own.
+        let gone = |_| std::future::ready(Err::<Child, _>(Started::Gone));
+        let paths = (OsStr::new("/a"), OsStr::new("/b"));
+        let compared = Diff::new(None).compare_by(gone, paths, 80, below()).await;
+        assert_eq!(compared.unwrap_err(), Started::Gone);
     }
 
     #[tokio::test]
     async fn a_failure_without_output_fails_and_one_after_it_is_trouble() {
         let dir = tempfile::tempdir().unwrap();
-        let (a, b) = (Path::new("/a"), Path::new("/b"));
         let failed = program(dir.path(), "fails", "echo \"cannot reach $4\" >&2; exit 1");
-        match failed.compare((a, b), 80, BELOW).await.unwrap_err() {
+        match compared_by(&failed).await.unwrap_err() {
             ToolError::Failed { status, stderr, .. } => {
                 assert_eq!(
                     (status.code(), stderr.as_str()),
@@ -491,20 +527,17 @@ printf '%s|' "$@"; exit 1"#,
             "partly",
             "echo '-a'; echo 'denied: x' >&2; exit 2",
         );
-        let compared = partly.compare((a, b), 80, BELOW).await.unwrap();
+        let compared = compared_by(&partly).await.unwrap();
         assert_eq!(compared.output, b"-a\n");
         assert_eq!(compared.trouble.as_deref(), Some("denied: x"));
         let quiet = program(dir.path(), "quiet", "echo '-a'; exit 1");
-        assert_eq!(
-            quiet.compare((a, b), 80, BELOW).await.unwrap().trouble,
-            None
-        );
+        assert_eq!(compared_by(&quiet).await.unwrap().trouble, None);
         // Started once diff printed something to show.
-        let missing = Diff::new(dir.path().join("delta"));
+        let missing = Diff::new(Some(dir.path().join("delta")));
         let (a, b) = two_files(dir.path());
         assert!(
             missing
-                .compare((&a, &b), 80, BELOW)
+                .compare((&a, &b), 80, below())
                 .await
                 .unwrap_err()
                 .is_not_found()
@@ -514,7 +547,7 @@ printf '%s|' "$@"; exit 1"#,
     #[tokio::test]
     async fn says_what_it_is_in_its_first_line() {
         let dir = tempfile::tempdir().unwrap();
-        let delta = program(dir.path(), "delta", "echo 'delta 0.18.2'; echo more");
+        let delta = fake_delta(dir.path(), "echo 'delta 0.18.2'; echo more");
         assert_eq!(delta.version().await.unwrap(), "delta 0.18.2");
     }
 }

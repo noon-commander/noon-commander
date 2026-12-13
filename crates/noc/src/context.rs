@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use color_eyre::eyre::{Result, WrapErr as _, bail};
-use noc_config::{Config, ConfigError, Hosts, Paths, SshConfig};
+use noc_config::{Config, ConfigError, DiffTool, Hosts, Paths, SshConfig};
 use noc_ssh::SshSettings;
 use noc_ssh::discovery::{Discovery, DiscoveryOptions, DiscoveryWarning, discover};
 use noc_tools::diff::{self, Diff};
@@ -138,11 +138,11 @@ impl Context {
         Editor::resolve(&self.config().edit.editor)
     }
 
-    /// The program of `f d` now.
+    /// What `f d` shows the differences with now.
     ///
     /// Blocking, as it may look in `PATH`: call it from a blocking thread.
     pub(crate) fn diff(&self) -> Diff {
-        Diff::new(noc_tools::resolve(&self.config().diff.program, diff::NAMES))
+        diff_with(self.config().diff.tool)
     }
 
     /// The host settings as they are now.
@@ -175,6 +175,17 @@ impl Context {
 /// The file of `ssh.config_file`, unless it is empty and ssh reads its own.
 fn config_file(ssh: &SshConfig) -> Option<PathBuf> {
     (!ssh.config_file.as_os_str().is_empty()).then(|| ssh.config_file.clone())
+}
+
+/// What `f d` shows the differences with as `tool` says: `diff`, and delta for `auto` where
+/// `PATH` has it. Blocks where it looks.
+pub(crate) fn diff_with(tool: DiffTool) -> Diff {
+    let delta = Path::new(diff::DELTA);
+    Diff::new(match tool {
+        DiffTool::Auto => noc_tools::locate(delta),
+        DiffTool::Diff => None,
+        DiffTool::Delta => Some(delta.to_path_buf()),
+    })
 }
 
 /// A discovery warning in words, for messages and logs.

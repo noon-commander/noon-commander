@@ -2,10 +2,12 @@
 //! host that owns its ssh session and SFTP channel.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::ffi::OsStr;
 use std::io::{self, Write as _};
 use std::ops::ControlFlow;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -16,7 +18,8 @@ use noc_config::{Config, HistoryEntry, HostConfig, Hosts, Recent, Run, Workspace
 use noc_locale::Formats;
 use noc_ops::{Algorithm, Conflict, Outcome, Resolution, Step, Sum};
 use noc_ssh::askpass::AskpassServer;
-use noc_tools::diff::{Compared, Look};
+use noc_tools::ToolError;
+use noc_tools::diff::{Compared, DIFF, Diff, Look};
 use noc_tools::opener::Opener;
 use noc_tools::zoxide::Scored;
 use noc_vfs::{
@@ -64,7 +67,7 @@ use saving::{
     change_history, change_recent, change_workspaces, discard, make_private_dir, remove_copies,
     save_configs, save_hosts,
 };
-use searching::{Batches, FIND_REPORTS, Named, Searched};
+use searching::{Batches, FIND_REPORTS, Named, Searched, remote_spawn};
 pub(crate) use watching::{Wanted, Watched};
 
 /// How long quitting waits for the jobs to clean up, the files to be saved, and the renames to
@@ -228,6 +231,8 @@ pub(crate) enum Done {
         id: u64,
         result: Result<Compared, Reason>,
     },
+    /// The host of the comparison [`Effect::Diff`] `id` has no `diff`.
+    NoDiffOnHost { id: u64 },
     /// The file of [`Effect::WriteFile`] is written, or why not.
     Written {
         location: Location,
@@ -805,6 +810,7 @@ impl Tasks {
             id,
             left,
             right,
+            host,
             look,
             copies,
             cancel,
@@ -814,21 +820,22 @@ impl Tasks {
         // join it as the renames are if they pile up there.
         tokio::spawn(async move {
             let compare = async {
-                let diff = tokio::task::spawn_blocking(move || context.diff())
-                    .await
-                    .map_err(|error| describe::reason(&error))?;
-                diff.compare((&left, &right), diff_width(), look)
-                    .await
-                    .map_err(|error| describe::diff_error(&error))
+                match tokio::task::spawn_blocking(move || context.diff()).await {
+                    Ok(diff) => compare(id, &diff, (left, right), host, look).await,
+                    Err(error) => Done::Diffed {
+                        id,
+                        result: Err(describe::reason(&error)),
+                    },
+                }
             };
-            let result = tokio::select! {
+            let compared = tokio::select! {
                 biased;
                 () = cancel.cancelled() => None,
-                result = compare => Some(result),
+                compared = compare => Some(compared),
             };
             remove_copies(copies).await;
-            if let Some(result) = result {
-                let _ = done.send(Done::Diffed { id, result });
+            if let Some(compared) = compared {
+                let _ = done.send(compared);
             }
         });
     }
@@ -1928,6 +1935,66 @@ async fn follow(link: &Location, host: Option<HostHandle>) -> Result<Location, R
             _ => return Err(fl!("error-connection-closed").into()),
         };
     result.map_err(|error| describe::vfs_reason(&error))
+}
+
+/// Why `diff` on a host compared nothing: why ssh did not start it, or what a program did.
+enum OnHost {
+    Ssh(String),
+    Tool(ToolError),
+}
+
+impl From<ToolError> for OnHost {
+    fn from(error: ToolError) -> Self {
+        Self::Tool(error)
+    }
+}
+
+/// What `diff` makes of `left` and `right`, as the comparison `id`, with delta as `look` says:
+/// here, or on the host of `host`, where both are; or that the host has no `diff`, as its shell
+/// says with 127.
+async fn compare(
+    id: u64,
+    diff: &Diff,
+    (left, right): (Location, Location),
+    host: Option<HostHandle>,
+    look: Look,
+) -> Done {
+    let result = match (left, right, host) {
+        (Location::Local(left), Location::Local(right), _) => diff
+            .compare((&left, &right), diff_width(), look)
+            .await
+            .map_err(|error| describe::diff_error(&error)),
+        (
+            Location::Remote { path: left, .. },
+            Location::Remote { path: right, .. },
+            Some(handle),
+        ) => {
+            let run = |args| {
+                let handle = handle.clone();
+                async move {
+                    remote_spawn(&handle, RemotePath::default(), DIFF, args)
+                        .await
+                        .map_err(OnHost::Ssh)
+                }
+            };
+            let paths = (
+                OsStr::from_bytes(left.as_bytes()),
+                OsStr::from_bytes(right.as_bytes()),
+            );
+            match diff.compare_by(run, paths, diff_width(), look).await {
+                Ok(compared) => Ok(compared),
+                Err(OnHost::Tool(ToolError::Failed {
+                    program, status, ..
+                })) if program == Path::new(DIFF) && status.code() == Some(127) => {
+                    return Done::NoDiffOnHost { id };
+                }
+                Err(OnHost::Tool(error)) => Err(describe::diff_error(&error)),
+                Err(OnHost::Ssh(reason)) => Err(reason.into()),
+            }
+        }
+        _ => Err(fl!("error-connection-closed").into()),
+    };
+    Done::Diffed { id, result }
 }
 
 /// How wide delta draws the lines of `f d`: the whole screen, but the scroll bar of the viewer.

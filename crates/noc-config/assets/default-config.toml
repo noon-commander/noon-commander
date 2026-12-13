@@ -199,15 +199,17 @@ large_mib = 64
 
 [diff]
 # f d shows in the viewer what differs between the files, or the directories, under the cursors
-# of both panels, with delta (https://github.com/dandavison/delta), or with diff, in color.
-# The program: a name looked up in PATH, or a path; a leading ~/ stands for the home directory.
-# A program whose file is named delta shows what diff -r -u prints, the diff in PATH; any other
-# runs as diff -r -u --color=always, or without --color where it has none. Empty, delta in
-# PATH, or else diff.
-program = ""
+# of both panels: "diff" runs diff -r -u --color=always, or without --color where it has none;
+# "delta" shows what diff -r -u prints with delta (https://github.com/dandavison/delta); "auto",
+# delta where PATH has it, else diff. Both are found in PATH. Where both are on one host that
+# runs programs and has diff, it runs there; else what is on a host is copied here first.
+tool = "auto"
 # delta shows the two side by side, in two columns, rather than one below the other; Ctrl+w v
 # switches in the viewer. diff shows them one below the other.
 split = false
+# The colors of the code that delta shows, a name that delta --list-syntax-themes lists; empty,
+# those of ui.theme.
+syntax_theme = ""
 
 [log]
 # Each run of Noon Commander writes a log of its own in the logs directory under the state

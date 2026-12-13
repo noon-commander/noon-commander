@@ -188,17 +188,16 @@ fn debug_version_has_one_line_per_key() {
     );
     let fake_fd = sandbox.path("fd");
     write_executable(&fake_fd, "#!/bin/sh\necho 'fd 10.5.0-fake'\n");
+    // In PATH, beside the editor, where diff.tool, auto, finds it.
     let fake_delta = sandbox.path("delta");
     write_executable(&fake_delta, "#!/bin/sh\necho 'delta 0.18.2-fake'\n");
     let fake_editor = sandbox.path("edit");
     write_executable(&fake_editor, "#!/bin/sh\n");
     sandbox.write_config(&format!(
-        "[ui]\nformats = \"iso\"\n[zoxide]\nprogram = {}\n[search]\nprogram = {}\nfd = {}\n\
-         [diff]\nprogram = {}\n",
+        "[ui]\nformats = \"iso\"\n[zoxide]\nprogram = {}\n[search]\nprogram = {}\nfd = {}\n",
         quote(fake_zoxide),
         quote(fake_rg.to_str().unwrap()),
         quote(fake_fd.to_str().unwrap()),
-        quote(fake_delta.to_str().unwrap())
     ));
     let output = sandbox
         .command()
@@ -279,11 +278,12 @@ fn debug_version_says_which_programs_are_not_found() {
     sandbox.write_config(
         "[zoxide]\nprogram = '/nonexistent/zoxide'\n\
          [search]\nprogram = '/nonexistent/rg'\nfd = '/nonexistent/fd'\n\
-         [diff]\nprogram = '/nonexistent/delta'\n",
+         [diff]\ntool = 'delta'\n",
     );
     let output = sandbox
         .command()
         .args(["debug", "version"])
+        .env("PATH", sandbox.path("nothing"))
         .output()
         .unwrap();
     let text = stdout(&output);

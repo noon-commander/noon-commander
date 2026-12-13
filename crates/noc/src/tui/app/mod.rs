@@ -378,14 +378,16 @@ pub(crate) struct LinkRequest {
     pub(crate) pause: watch::Receiver<bool>,
 }
 
-/// The comparison `id` of `f d` of the local `left` and `right`, both files or both directories,
-/// which delta shows as `look` says; `copies` are the directories of the copies of what is on a
-/// host among them, which go once it ends, or once `cancel` stops it.
+/// The comparison `id` of `f d` of `left` and `right`, both files or both directories: here, or
+/// both on the host of `host`, where `diff` runs; delta shows it here as `look` says. `copies`
+/// are the directories of the copies of what is on a host among them, which go once it ends,
+/// or once `cancel` stops it.
 #[derive(Debug)]
 pub(crate) struct DiffRequest {
     pub(crate) id: u64,
-    pub(crate) left: PathBuf,
-    pub(crate) right: PathBuf,
+    pub(crate) left: Location,
+    pub(crate) right: Location,
+    pub(crate) host: Option<HostHandle>,
     pub(crate) look: DiffLook,
     pub(crate) copies: Vec<PathBuf>,
     pub(crate) cancel: CancellationToken,
@@ -1087,11 +1089,13 @@ struct DiffSide {
 }
 
 /// What `f d` compares, `id`, while it gets the sides ready: where a symlink on a host leads,
-/// and a copy here of what is on a host.
+/// and a copy here of what is on a host; or while `diff` runs on the host of both.
 #[derive(Debug)]
 struct Diffing {
     id: u64,
     sides: [DiffSide; 2],
+    /// Both are on one host that ran `id`, where `diff` runs, until the host says it has none.
+    on_host: bool,
     /// Where each side is, once known: a symlink on a host resolved.
     real: [Option<Location>; 2],
     /// The local path the program takes for each side: where it is, or its copy, once made.

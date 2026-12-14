@@ -45,6 +45,9 @@ fn the_log_shows_from_its_end_in_front_of_what_is_open_which_comes_back() {
         screen.contains("line 40") && !screen.contains("line 1 "),
         "{screen}"
     );
+    let title = "~/.local/state/noc/logs/noc-20261105T120000Z-42.log";
+    assert!(screen.contains(title), "the home directory as ~: {screen}");
+    assert_eq!(app.viewing.as_ref().unwrap().name(), title);
     assert!(
         !screen.contains("Search and renaming"),
         "the help is behind it: {screen}"

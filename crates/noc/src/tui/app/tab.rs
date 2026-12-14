@@ -1,9 +1,10 @@
 //! The tabs of a panel and the tab menu.
 
 use crate::tui::keymap::{Action, Resolved};
+use crate::tui::panel::place_text;
 use crate::tui::search::Slot;
 use crate::tui::tab_menu::{TabMenu, TabMenuEvent};
-use crate::tui::tabs::{self, PanelId, Tab};
+use crate::tui::tabs::{PanelId, Tab};
 
 use super::{App, Effect, Side};
 
@@ -91,7 +92,7 @@ impl App {
     fn tab_titles(&self, side: Side) -> Vec<String> {
         self.tabs(side)
             .iter()
-            .map(|tab| tabs::title(tab.panel.location(), &self.home))
+            .map(|tab| place_text(tab.panel.location(), &self.home))
             .collect()
     }
 

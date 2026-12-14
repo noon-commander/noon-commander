@@ -13,7 +13,7 @@ use crate::i18n::fl;
 use crate::tui::cells::{self};
 use crate::tui::dialog::{Button, Dialog, DialogEvent, Problem, Text};
 use crate::tui::label::{self};
-use crate::tui::panel::{self, child, location_text, stem_chars};
+use crate::tui::panel::{self, child, location_text, place_text, stem_chars};
 use crate::tui::tabs::PanelId;
 use crate::tui::tasks::{TakenFile, TakenName};
 use crate::tui::transfer::{self, Sources};
@@ -135,7 +135,8 @@ impl App {
         typed: Change,
     ) -> Vec<Effect> {
         let sources: Vec<Location> = names.iter().map(|name| child(&dir, name)).collect();
-        let error = |reason: String| Problem::new(kind.error(), reason).at(location_text(&target));
+        let at = place_text(&target, &self.home);
+        let error = |reason: String| Problem::new(kind.error(), reason).at(at.clone());
         if target == dir || sources.contains(&target) {
             self.show_problem_way(&error(fl!("transfer-same")), Way::Change(typed));
             return Vec::new();
@@ -144,7 +145,10 @@ impl App {
         if link.is_none()
             && let Some(source) = sources.iter().find(|source| within(source, &target))
         {
-            let reason = fl!("transfer-into-itself", path = location_text(source));
+            let reason = fl!(
+                "transfer-into-itself",
+                path = place_text(source, &self.home)
+            );
             self.show_problem_way(&error(reason), Way::Change(typed));
             return Vec::new();
         }
@@ -195,7 +199,7 @@ impl App {
             transfer::Kind::Move => self.shown_among(&sources),
             _ => Vec::new(),
         };
-        let job = Job::new(id, job_kind, changes, cancel.clone()).followed(moved);
+        let job = Job::new(id, job_kind, changes, cancel.clone(), &self.home).followed(moved);
         let job = match names {
             [_] => job.typed(kind, target.clone(), typed),
             _ => job,
@@ -298,7 +302,7 @@ impl App {
         let edited = self.file_text(source.size, source.modified);
         let there = &asked.target_metadata;
         let there = self.file_text(there.size, there.modified);
-        let message = [location_text(&asked.target), fl!("edit-changed")].join("\n");
+        let message = [place_text(&asked.target, &self.home), fl!("edit-changed")].join("\n");
         let buttons = vec![Button::Overwrite, Button::Rename, Button::Cancel];
         let copy = cells::sanitize(copy.as_os_str().as_bytes());
         let dialog = Dialog::question(&fl!("edit-ask-title"), &message, buttons, 2, Tone::Warning)
@@ -365,7 +369,7 @@ impl App {
         let existing = self.file_text(existing.size, existing.modified);
         Dialog::question(
             &title,
-            &location_text(target),
+            &place_text(target, &self.home),
             buttons,
             default,
             Tone::Warning,

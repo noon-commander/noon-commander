@@ -730,7 +730,7 @@ impl Panel {
                         .map(|relative| cells::sanitize(relative.as_os_str().as_bytes())),
                     _ => None,
                 };
-                let shown = shown.unwrap_or_else(|| location_text(&location));
+                let shown = shown.unwrap_or_else(|| place_text(&location, &self.home));
                 // The reason may quote ssh, which may quote the server.
                 let reason = cells::sanitize_lines(&error.reason);
                 Some(Failure {
@@ -1536,8 +1536,9 @@ pub(crate) fn resolve(dir: &Location, home: &Path, text: &str) -> Location {
     })
 }
 
-/// A location for the title and messages: a local path, `host:path`, or only `host` for the
-/// remote home directory.
+/// A location whole, as a field, the clipboard, stderr, or Ctrl+g after a count takes it: a
+/// local path, `host:path`, or only `host` for the remote home directory. Titles and messages
+/// show [`place_text`].
 pub(crate) fn location_text(location: &Location) -> String {
     match location {
         Location::Local(path) => cells::sanitize(path.as_os_str().as_bytes()),
@@ -1552,7 +1553,16 @@ pub(crate) fn location_text(location: &Location) -> String {
     }
 }
 
-/// A local directory as titles show it: with `~` for the home directory `home`.
+/// A location as titles and messages show it: as [`location_text`] does, a local path with `~`
+/// for the home directory `home`.
+pub(crate) fn place_text(location: &Location, home: &Path) -> String {
+    match location {
+        Location::Local(path) => home_text(path, home),
+        Location::Remote { .. } => location_text(location),
+    }
+}
+
+/// A local path as titles and messages show it: with `~` for the home directory `home`.
 pub(crate) fn home_text(path: &Path, home: &Path) -> String {
     match path.strip_prefix(home) {
         // A home directory of `/` would put `~` before every path.

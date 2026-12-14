@@ -13,7 +13,7 @@ use ratatui::text::{Line, Span};
 use super::app::Side;
 use super::cells::{self, Align, Cut, Fitted};
 use super::glyphs;
-use super::panel::{ListRequest, Panel, home_text, location_text};
+use super::panel::{ListRequest, Panel, place_text};
 use super::theme::Theme;
 
 /// A panel, by its side and its tab there. Tabs never move between sides and their numbers
@@ -170,20 +170,12 @@ impl Tabs {
             .map(|(index, tab)| {
                 let location = tab.panel.location();
                 if full && index == self.active {
-                    title(location, home)
+                    place_text(location, home)
                 } else {
                     short_name(location, home)
                 }
             })
             .collect()
-    }
-}
-
-/// Where a panel is, as its title shows it, with `~` for the home directory `home`.
-pub(crate) fn title(location: &Location, home: &Path) -> String {
-    match location {
-        Location::Local(path) => home_text(path, home),
-        Location::Remote { .. } => location_text(location),
     }
 }
 

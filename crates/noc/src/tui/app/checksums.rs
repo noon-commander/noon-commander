@@ -11,7 +11,7 @@ use crate::tui::cells::{self};
 use crate::tui::dialog::{Button, Dialog};
 use crate::tui::keymap::{Resolved, Typed};
 use crate::tui::label::{self, Label};
-use crate::tui::panel::{child, location_text};
+use crate::tui::panel::{child, location_text, place_text};
 use crate::tui::save::{self, Save};
 use crate::tui::search::Slot;
 use crate::tui::sums::{Mark, SumRow, SumsEvent, SumsWindow, Verdict};
@@ -57,7 +57,7 @@ impl App {
         let checks: Vec<(String, bool)> = other
             .iter()
             .map(|(location, same)| {
-                let path = label::escape(&location_text(location));
+                let path = label::escape(&place_text(location, &self.home));
                 (fl!("checksum-compare", path = path), *same)
             })
             .collect();
@@ -165,7 +165,13 @@ impl App {
         self.last_job += 1;
         let id = self.last_job;
         let cancel = CancellationToken::new();
-        let mut job = Job::new(id, JobKind::Checksum, Vec::new(), cancel.clone());
+        let mut job = Job::new(
+            id,
+            JobKind::Checksum,
+            Vec::new(),
+            cancel.clone(),
+            &self.home,
+        );
         job.hosts = hosts;
         job.hashing = Some(Hashing {
             algorithm,
@@ -218,7 +224,7 @@ impl App {
                     (Some(_), None) => Mark::None,
                 };
                 let name = if compared {
-                    location_text(&sum.path)
+                    place_text(&sum.path, &self.home)
                 } else {
                     cells::sanitize(&sum.name)
                 };
@@ -457,7 +463,7 @@ impl App {
                 Vec::new()
             }
             Err(Refused::Failed(reason)) => {
-                let problem = save::error(location_text(location), reason.sanitized());
+                let problem = save::error(place_text(location, &self.home), reason.sanitized());
                 let again = Again::Write {
                     location: location.clone(),
                     bytes,

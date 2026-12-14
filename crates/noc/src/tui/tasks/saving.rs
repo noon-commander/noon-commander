@@ -21,9 +21,9 @@ use crate::tui::describe;
 use super::Done;
 
 /// Starts the task, in `saving`, that writes changes to the config file at `path`, one after
-/// another, and reports each; returns where to send them.
+/// another, and reports each, with `~` for the home directory `home`; returns where to send them.
 pub(super) fn save_configs(
-    path: PathBuf,
+    (path, home): (PathBuf, PathBuf),
     done: mpsc::UnboundedSender<Done>,
     saving: &mut JoinSet<()>,
 ) -> mpsc::UnboundedSender<(Config, Config)> {
@@ -35,7 +35,7 @@ pub(super) fn save_configs(
             let (from, to) = (old.clone(), new.clone());
             let saved = tokio::task::spawn_blocking(move || save_config(&path, &from, &to)).await;
             let result = match saved {
-                Ok(result) => result.map_err(|error| describe::reason(&error)),
+                Ok(result) => result.map_err(|error| describe::config_reason(error, &home)),
                 Err(error) => Err(error.to_string().into()),
             };
             if let Err(reason) = &result {
@@ -61,16 +61,18 @@ pub(super) fn save_hosts(
     let (sender, mut changes) = mpsc::unbounded_channel::<(String, Option<HostConfig>)>();
     saving.spawn(async move {
         while let Some((name, host)) = changes.recv().await {
-            let context = Arc::clone(&context);
+            let writer = Arc::clone(&context);
             let (saving, config) = (name.clone(), host.clone());
             let saved = tokio::task::spawn_blocking(move || {
-                save_host(&context.hosts_file, &saving, config.as_ref())?;
-                context.reload_hosts()?;
-                Ok::<_, ConfigError>(context.hosts())
+                save_host(&writer.hosts_file, &saving, config.as_ref())?;
+                writer.reload_hosts()?;
+                Ok::<_, ConfigError>(writer.hosts())
             })
             .await;
             let result = match saved {
-                Ok(result) => result.map_err(|error| describe::reason(&error)),
+                Ok(result) => {
+                    result.map_err(|error| describe::config_reason(error, &context.paths.home))
+                }
                 Err(error) => Err(error.to_string().into()),
             };
             if let Err(reason) = &result {
@@ -86,9 +88,9 @@ pub(super) fn save_hosts(
 }
 
 /// Starts the task, in `saving`, that reads and changes `workspaces.toml` at `path`, in the
-/// order the changes come, and reports each to `done`.
+/// order the changes come, and reports each to `done`, with `~` for the home directory `home`.
 pub(super) fn change_workspaces(
-    path: PathBuf,
+    (path, home): (PathBuf, PathBuf),
     done: mpsc::UnboundedSender<Done>,
     saving: &mut JoinSet<()>,
 ) -> mpsc::UnboundedSender<WorkspaceChange> {
@@ -105,7 +107,7 @@ pub(super) fn change_workspaces(
             })
             .await;
             let result = match result {
-                Ok(result) => result.map_err(|error| describe::reason(&error)),
+                Ok(result) => result.map_err(|error| describe::config_reason(error, &home)),
                 Err(error) => Err(error.to_string().into()),
             };
             if let Err(reason) = &result {
@@ -121,9 +123,9 @@ pub(super) fn change_workspaces(
 }
 
 /// Starts the task, in `saving`, that reads and changes `history.toml` at `path`, in the order
-/// the changes come, and reports each to `done`.
+/// the changes come, and reports each to `done`, with `~` for the home directory `home`.
 pub(super) fn change_history(
-    path: PathBuf,
+    (path, home): (PathBuf, PathBuf),
     done: mpsc::UnboundedSender<Done>,
     saving: &mut JoinSet<()>,
 ) -> mpsc::UnboundedSender<HistoryChange> {
@@ -143,7 +145,7 @@ pub(super) fn change_history(
             let result = match result {
                 Ok(result) => result
                     .map(|history| history.commands)
-                    .map_err(|error| describe::reason(&error)),
+                    .map_err(|error| describe::config_reason(error, &home)),
                 Err(error) => Err(error.to_string().into()),
             };
             if let Err(reason) = &result {

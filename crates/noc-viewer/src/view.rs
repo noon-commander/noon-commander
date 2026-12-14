@@ -248,6 +248,11 @@ impl Viewer {
         }
     }
 
+    /// The title, as it was given.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
     /// The scroll bar of the last render, for the mouse; `None` when the text fit.
     pub fn bar(&self) -> Option<Bar> {
         self.bar

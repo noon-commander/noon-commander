@@ -13,7 +13,7 @@ use crate::i18n::fl;
 use crate::tui::cells::{self};
 use crate::tui::describe::Reason;
 use crate::tui::dialog::{Button, Dialog, Problem};
-use crate::tui::panel::{child, location_text, short_size};
+use crate::tui::panel::{child, home_text, place_text, short_size};
 use crate::tui::transfer::{self};
 use crate::tui::window::Tone;
 
@@ -78,7 +78,7 @@ impl App {
         match result {
             Ok(sniffed) => self.edit_sniffed(dir, name, line, sniffed),
             Err(reason) if matches!(dir, Location::Remote { .. }) => {
-                let path = location_text(&child(&dir, &name));
+                let path = place_text(&child(&dir, &name), &self.home);
                 let problem = Problem::new(fl!("edit-error"), reason.sanitized()).at(path);
                 let again = Again::EditFile { dir, name, line };
                 self.show_problem_way(&problem, Way::Again(again));
@@ -181,7 +181,7 @@ impl App {
             from: location.parent().unwrap_or_else(|| dir.clone()),
             to: Location::Local(file.clone()),
         };
-        let mut job = Job::new(id, kind, Vec::new(), cancel.clone()).then(Then::Edit);
+        let mut job = Job::new(id, kind, Vec::new(), cancel.clone(), &self.home).then(Then::Edit);
         job.hosts.push(on);
         let pause = job.pause.subscribe();
         self.jobs.push(job);
@@ -232,7 +232,7 @@ impl App {
 
     /// Takes the failure of an [`Effect::Open`]: the path that did not open, and why.
     pub(crate) fn open_failed(&mut self, path: &Path, reason: Reason) {
-        let path = location_text(&Location::Local(path.to_path_buf()));
+        let path = home_text(path, &self.home);
         let reason = reason.sanitized();
         self.show_problem(&Problem::new(fl!("open-error"), reason).at(path));
     }
@@ -247,8 +247,8 @@ impl App {
             Ok(changed) => self.finish_edit(editing, changed),
             Err(reason) => {
                 let path = editing.remote.as_ref().map_or_else(
-                    || location_text(&Location::Local(editing.file.clone())),
-                    location_text,
+                    || home_text(&editing.file, &self.home),
+                    |remote| place_text(remote, &self.home),
                 );
                 let problem = Problem::new(fl!("edit-error"), reason.sanitized()).at(path);
                 self.show_problem_way(&problem, Way::Again(Again::Edit(editing)));
@@ -305,7 +305,7 @@ impl App {
         };
         let mut changes = vec![dir];
         changes.extend(remote.parent().filter(|parent| !changes.contains(parent)));
-        let job = Job::new(id, kind, changes, cancel.clone()).then(then);
+        let job = Job::new(id, kind, changes, cancel.clone(), &self.home).then(then);
         let pause = job.pause.subscribe();
         self.jobs.push(job);
         vec![Effect::Copy(CopyRequest {
@@ -337,7 +337,7 @@ impl App {
     ) {
         let shown = cells::sanitize(copy.as_os_str().as_bytes());
         let reason = [why.to_owned(), fl!("edit-kept-copy", copy = shown)].join("\n");
-        let problem = Problem::new(fl!("edit-kept"), reason).at(location_text(&remote));
+        let problem = Problem::new(fl!("edit-kept"), reason).at(place_text(&remote, &self.home));
         let again = Again::SendBack {
             copy,
             remote,

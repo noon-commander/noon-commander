@@ -7,7 +7,7 @@ use crate::i18n::fl;
 use crate::tui::cells::{self};
 use crate::tui::describe::Reason;
 use crate::tui::dialog::{Dialog, Problem};
-use crate::tui::panel::{Destination, child, location_text};
+use crate::tui::panel::{Destination, child, place_text};
 use crate::tui::tabs::PanelId;
 
 use super::copying::prompt_name;
@@ -97,7 +97,7 @@ impl App {
             }
             Err(reason) => {
                 let problem = Problem::new(fl!("symlink-edit-error"), reason.sanitized())
-                    .at(location_text(link));
+                    .at(place_text(link, &self.home));
                 let link = link.clone();
                 self.show_problem_way(&problem, Way::Again(Again::Retarget { panel, link, text }));
                 Vec::new()
@@ -163,7 +163,7 @@ impl App {
             }
             Err(reason) => {
                 let problem = Problem::new(fl!("symlink-follow-error"), reason.sanitized())
-                    .at(location_text(link));
+                    .at(place_text(link, &self.home));
                 let link = link.clone();
                 self.show_problem_way(&problem, Way::Again(Again::Follow { panel, link }));
                 Vec::new()

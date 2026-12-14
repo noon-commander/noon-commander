@@ -27,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - A command of the command line or the editor of F4 that stops itself as it starts shows `[stopped]` rather than being continued unseen ([ADR 0169](docs/adr/0169-a-job-takes-the-terminal-before-its-program-runs.md)).
 - F2 in the viewer reads `Unwrap` on the F-key bar while long lines wrap, as they do from the start, and `Wrap` only while they are cut.
+- The viewer's title, the windows of jobs and checksums, the question about a taken name, and error dialogs and messages, those about `config.toml`, `hosts.toml`, and the other state files too, show a local path under the home directory with `~`, as the panels' titles do.
 
 ## [0.4.0] - 2026-12-11
 

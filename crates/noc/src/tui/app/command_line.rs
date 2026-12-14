@@ -16,7 +16,7 @@ use crate::tui::history::{HistoryEvent, HistoryWindow};
 use crate::tui::key_hints::KeyHintsEvent;
 use crate::tui::keymap::{Action, Resolved, Typed};
 use crate::tui::machine::{self};
-use crate::tui::panel::{home_text, location_text};
+use crate::tui::panel::{home_text, location_text, place_text};
 use crate::tui::search::Slot;
 
 use super::{
@@ -491,9 +491,6 @@ impl App {
 
     /// The directory of the active panel, with `~` for the home directory, or `host:path`.
     fn active_place(&self) -> String {
-        match self.panel(self.active).location() {
-            Location::Local(path) => home_text(path, &self.home),
-            location @ Location::Remote { .. } => location_text(location),
-        }
+        place_text(self.panel(self.active).location(), &self.home)
     }
 }

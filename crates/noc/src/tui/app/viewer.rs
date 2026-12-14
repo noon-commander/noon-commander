@@ -16,7 +16,7 @@ use crate::tui::describe::Reason;
 use crate::tui::dialog::Problem;
 use crate::tui::find::{FindCursor, FindEvent};
 use crate::tui::keymap::{Action, Resolved};
-use crate::tui::panel::{self, child, location_text};
+use crate::tui::panel::{self, child, place_text};
 use crate::tui::reading::Reading;
 use crate::tui::spinner::Wait;
 
@@ -85,7 +85,7 @@ impl App {
         neighbours: Neighbours,
     ) -> Vec<Effect> {
         let sizes = self.viewer_sizes(Some(&location));
-        let mut viewer = Viewer::new(location_text(&location), sizes);
+        let mut viewer = Viewer::new(place_text(&location, &self.home), sizes);
         if let Some(line) = line {
             let line = usize::try_from(line.saturating_sub(1)).unwrap_or(usize::MAX);
             viewer.handle(ViewerCommand::Top(line));
@@ -139,7 +139,7 @@ impl App {
     /// front once the viewer closes.
     pub(super) fn view_for(&mut self, location: Location, question: Open) -> Vec<Effect> {
         let sizes = self.viewer_sizes(Some(&location));
-        let viewer = Viewer::new(location_text(&location), sizes);
+        let viewer = Viewer::new(place_text(&location, &self.home), sizes);
         self.open_viewer(viewer, Source::File(location), Neighbours::Alone);
         if let Some(viewing) = &mut self.viewing {
             viewing.question = Some(Box::new(question));
@@ -185,7 +185,7 @@ impl App {
         };
         let location = Location::Local(path);
         let sizes = self.viewer_sizes(Some(&location));
-        let mut viewer = Viewer::new(location_text(&location), sizes);
+        let mut viewer = Viewer::new(place_text(&location, &self.home), sizes);
         viewer.handle(ViewerCommand::Scroll(Motion::End));
         let replaced = self
             .viewing
@@ -703,7 +703,7 @@ impl App {
         let entries = match result {
             Ok(entries) => entries,
             Err(reason) => {
-                let (path, reason) = (location_text(&dir), reason.sanitized().one_line());
+                let (path, reason) = (place_text(&dir, &self.home), reason.sanitized().one_line());
                 self.message = Some(Message::Warning(fl!(
                     "viewer-list-error",
                     path = path,

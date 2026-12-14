@@ -12,7 +12,7 @@ use crate::tui::cells::{self};
 use crate::tui::dialog::{Button, Dialog, Problem};
 use crate::tui::jobs::{JobsEvent, Row};
 use crate::tui::keymap::{Resolved, Typed};
-use crate::tui::panel::{Destination, Panel, child, location_text};
+use crate::tui::panel::{Destination, Panel, child, place_text};
 use crate::tui::progress::Found;
 use crate::tui::tasks::{HostHandle, HostLink, JobEvent, Relink};
 use crate::tui::window::Tone;
@@ -204,7 +204,7 @@ impl App {
         self.last_job += 1;
         let id = self.last_job;
         let cancel = CancellationToken::new();
-        let job = Job::new(id, JobKind::Delete, vec![dir], cancel.clone())
+        let job = Job::new(id, JobKind::Delete, vec![dir], cancel.clone(), &self.home)
             .followed(self.shown_among(&targets));
         let effect = Effect::Delete {
             id,
@@ -353,9 +353,9 @@ impl App {
                     for &(at, counts) in before {
                         job.view.passed(counts, at);
                     }
-                    let target = target.as_ref().map(location_text);
+                    let target = target.as_ref().map(|target| place_text(target, &self.home));
                     job.view
-                        .working(location_text(&current), target, counts, at);
+                        .working(place_text(&current, &self.home), target, counts, at);
                 }
             }
             JobEvent::Exists { at, taken } => match &job.then {
@@ -401,13 +401,13 @@ impl App {
                     && let Some((kind, target, typed)) = job.typed.take()
                 {
                     let _ = reply.send(Resolution::once(Decision::Abort));
-                    let problem =
-                        Problem::new(kind.error(), reason.sanitized()).at(location_text(&target));
+                    let problem = Problem::new(kind.error(), reason.sanitized())
+                        .at(place_text(&target, &self.home));
                     self.show_problem_way(&problem, Way::Change(typed));
                     return Vec::new();
                 }
-                let problem =
-                    Problem::new(step_text(step), reason.sanitized()).at(location_text(&path));
+                let problem = Problem::new(step_text(step), reason.sanitized())
+                    .at(place_text(&path, &self.home));
                 let (single, more) = (job.view.single(), job.view.more());
                 self.ask_failure(id, &problem, (retry, single, more), reply);
             }

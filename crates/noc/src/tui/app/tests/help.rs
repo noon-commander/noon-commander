@@ -172,7 +172,7 @@ fn says_at_the_start_that_it_cannot_write_the_log() {
     let text = screen_of(&mut app, 24);
     assert!(
         text.contains("Cannot write the log")
-            && text.contains("/home/me/.local/state/noc/logs")
+            && text.contains("~/.local/state/noc/logs")
             && text.contains("permission denied"),
         "{text}"
     );

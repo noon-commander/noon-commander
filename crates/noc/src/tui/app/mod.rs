@@ -36,7 +36,7 @@ use super::key_hints::KeyHintsWindow;
 use super::keymap::{Action, Context, Extra, Hints, KeyState, Keyboard, Keymap, Mode, Resolved};
 use super::machine::{Identity, Machine};
 use super::menu::LocationMenu;
-use super::panel::{Failure, ListRequest, Panel, location_text, short_size};
+use super::panel::{Failure, ListRequest, Panel, location_text, place_text, short_size};
 use super::progress::{JobView, Look, RowLook};
 use super::pulldown::PullDown;
 use super::reading::Reading;
@@ -1192,7 +1192,14 @@ impl Job {
         self
     }
 
-    fn new(id: u64, kind: JobKind, changes: Vec<Location>, cancel: CancellationToken) -> Self {
+    /// The job `id`, whose window names local paths with `~` for the home directory `home`.
+    fn new(
+        id: u64,
+        kind: JobKind,
+        changes: Vec<Location>,
+        cancel: CancellationToken,
+        home: &Path,
+    ) -> Self {
         let hosts = changes
             .iter()
             .filter_map(|location| match location {
@@ -1206,7 +1213,7 @@ impl Job {
             }
             JobKind::Transfer { kind, from, to } => {
                 let view = JobView::new(kind.title(), kind.working())
-                    .between(location_text(from), location_text(to));
+                    .between(place_text(from, home), place_text(to, home));
                 if kind.link().is_some() {
                     view.paced_by_entries()
                 } else {
@@ -1343,13 +1350,10 @@ struct Step {
 }
 
 impl Viewing {
-    /// The path of the file, or the name of the text, terminal-safe, as messages name it.
+    /// The path of the file, or the name of the text, as messages name it: as the title shows
+    /// it.
     fn name(&self) -> String {
-        match &self.source {
-            Source::File(location) => location_text(location),
-            Source::Text { name, .. } => cells::sanitize(name.as_bytes()),
-            Source::Diff { name, .. } => name.clone(),
-        }
+        self.viewer.title().to_owned()
     }
 
     /// The file as F4 edits it, once its start is read: where it is, what its start and its

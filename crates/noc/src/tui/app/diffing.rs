@@ -15,7 +15,7 @@ use crate::i18n::fl;
 use crate::tui::cells;
 use crate::tui::describe::Reason;
 use crate::tui::dialog::{Dialog, Problem};
-use crate::tui::panel::{child, location_text};
+use crate::tui::panel::{child, place_text};
 use crate::tui::spinner::Wait;
 use crate::tui::tasks::HostHandle;
 use crate::tui::theme::ColorDepth;
@@ -150,8 +150,8 @@ impl App {
         let id = self.last_job;
         let name = fl!(
             "diff-title",
-            left = location_text(&sides[0].shown),
-            right = location_text(&sides[1].shown)
+            left = place_text(&sides[0].shown, &self.home),
+            right = place_text(&sides[1].shown, &self.home)
         );
         // A host where `id` ran runs programs; one for SFTP alone would answer for `diff`.
         let runs = |host: &str| {
@@ -355,7 +355,7 @@ impl App {
             id,
             copy: copy.clone(),
         };
-        let mut job = Job::new(job_id, kind, Vec::new(), cancel.clone()).then(then);
+        let mut job = Job::new(job_id, kind, Vec::new(), cancel.clone(), &self.home).then(then);
         job.hosts.push(host);
         let pause = job.pause.subscribe();
         self.jobs.push(job);
@@ -429,8 +429,8 @@ impl App {
     /// Says that what `f d` was getting ready failed at `location`, for `reason`; Retry, or
     /// Connect, resumes that step in the same viewer.
     fn diff_failed(&mut self, id: u64, location: Location, reason: Reason) -> Vec<Effect> {
-        let problem =
-            Problem::new(fl!("diff-error"), reason.sanitized()).at(location_text(&location));
+        let problem = Problem::new(fl!("diff-error"), reason.sanitized())
+            .at(place_text(&location, &self.home));
         self.show_problem_way(&problem, Way::Again(Again::Diff { id, location }));
         Vec::new()
     }

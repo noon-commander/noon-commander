@@ -5,7 +5,6 @@
 //! one: it opens in Insert mode, as `zi` does, and Esc goes to the rows, where `/` types the
 //! keywords again; Enter opens one in that panel.
 
-use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
 use noc_config::SearchMode;
@@ -19,6 +18,7 @@ use super::cells::{self, Align, Cut};
 use super::keymap::{Action, Mode, Resolved};
 use super::loading::Loading;
 use super::mouse::Pointer;
+use super::panel::home_text;
 use super::picker::{Body, MenuLine, Pick, Picker, ShownRow};
 use super::search::{Input, Kind};
 use super::spinner::{Spin, Wait};
@@ -133,7 +133,7 @@ impl JumpMenu {
             }
         }
         let texts = (self.found.iter())
-            .map(|scored| vec![self.path_shown(&scored.path)])
+            .map(|scored| vec![home_text(&scored.path, &self.home)])
             .collect();
         self.picker.set_rows(texts);
         self.picker.focus_best();
@@ -193,21 +193,12 @@ impl JumpMenu {
         self.picker.pointer(pointer)
     }
 
-    /// A directory as the window shows it: under the home directory, from `~`.
-    fn path_shown(&self, path: &Path) -> String {
-        match path.strip_prefix(&self.home) {
-            Ok(rest) if rest.is_empty() => "~".to_owned(),
-            Ok(rest) => format!("~/{}", cells::sanitize(rest.as_os_str().as_bytes())),
-            Err(_) => cells::sanitize(path.as_os_str().as_bytes()),
-        }
-    }
-
     /// Draws the window centered over `area`, the panels: the keywords, then the directories
     /// with their scores, scrolled to the cursor.
     pub(crate) fn render(&mut self, frame: &mut Frame<'_>, area: Rect, theme: &Theme, spin: &Spin) {
         let found = self.picker.shown(&self.found);
         let paths: Vec<String> = (found.iter())
-            .map(|scored| self.path_shown(&scored.path))
+            .map(|scored| home_text(&scored.path, &self.home))
             .collect();
         let formats = noc_locale::current();
         let scores: Vec<String> = (found.iter())

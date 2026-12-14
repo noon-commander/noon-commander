@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 use crate::tui::find::{FindEvent, FindFlags, FindMode, FindSummary, FindWindow, Finding};
 use crate::tui::jump::{JumpEvent, JumpMenu};
 use crate::tui::keymap::{Resolved, Typed};
-use crate::tui::panel::{Destination, child, home_text, location_text};
+use crate::tui::panel::{Destination, child, place_text};
 use crate::tui::search::Slot;
 
 use super::{App, Effect, FindRequest, Neighbours, Side};
@@ -89,10 +89,7 @@ impl App {
     /// time with the hidden files if the panels show them, and lists the files at once.
     pub(super) fn open_find(&mut self, mode: FindMode) -> Vec<Effect> {
         let location = self.panel(self.active).location().clone();
-        let shown = match &location {
-            Location::Local(path) => home_text(path, &self.home),
-            Location::Remote { .. } => location_text(&location),
-        };
+        let shown = place_text(&location, &self.home);
         let search = &self.config.search;
         let flags =
             (self.find_flags.clone()).unwrap_or_else(|| FindFlags::new(self.config.ui.show_hidden));

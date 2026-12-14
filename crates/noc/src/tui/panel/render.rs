@@ -23,8 +23,8 @@ use crate::tui::window::{self, Callout};
 use super::changes::{self, Change, Gone, OnLine};
 use super::layout::{self, Around, Detail};
 use super::{
-    HostStatus, MIN_CUT, MIN_NAME_WIDTH, Panel, Row, Sort, SortKey, View, home_text, location_text,
-    short_size, shown_name,
+    HostStatus, MIN_CUT, MIN_NAME_WIDTH, Panel, Row, Sort, SortKey, View, place_text, short_size,
+    shown_name,
 };
 use crate::tui::machine::{Identity, Names};
 
@@ -292,10 +292,7 @@ impl Panel {
                 (icon, Some(color))
             }
         };
-        let text = match location {
-            Location::Local(path) => home_text(path, &self.home),
-            Location::Remote { .. } => location_text(location),
-        };
+        let text = place_text(location, &self.home);
         let icon_style = color.map_or(style, |color| style.patch(color));
         let lead = [
             Span::styled(" ", style),

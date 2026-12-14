@@ -8,7 +8,7 @@ use crate::tui::cells::{self};
 use crate::tui::describe::Reason;
 use crate::tui::dialog::{Dialog, Problem};
 use crate::tui::keymap::{Action, Resolved};
-use crate::tui::panel::{Panel, child, location_text};
+use crate::tui::panel::{Panel, child, place_text};
 use crate::tui::search::Slot;
 use crate::tui::tabs::PanelId;
 use crate::tui::tasks::{Refused, Unmade};
@@ -111,7 +111,8 @@ impl App {
         result: Result<(), Unmade>,
     ) -> Vec<Effect> {
         let problem = |reason: Reason| {
-            Problem::new(fl!("mkdir-error"), reason.sanitized()).at(location_text(location))
+            Problem::new(fl!("mkdir-error"), reason.sanitized())
+                .at(place_text(location, &self.home))
         };
         let effects = match result {
             Ok(()) => self.show_new(panel, location),
@@ -345,7 +346,8 @@ impl App {
             }
             Err(Refused::Failed(reason)) => {
                 let reason = reason.sanitized();
-                let problem = Problem::new(fl!("rename-error"), reason).at(location_text(from));
+                let problem =
+                    Problem::new(fl!("rename-error"), reason).at(place_text(from, &self.home));
                 let text = String::from_utf8_lossy(&file_name(to).unwrap_or_default()).into_owned();
                 let from = from.clone();
                 let change = Change::Rename { panel, from, text };

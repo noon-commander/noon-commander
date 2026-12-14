@@ -14,7 +14,7 @@ use crate::tui::configuration::run_of;
 use crate::tui::describe;
 use crate::tui::dialog::{Button, Dialog, DialogEvent, Problem};
 use crate::tui::keymap::{Action, Context, Resolved, Typed};
-use crate::tui::panel::{self, location_text};
+use crate::tui::panel::{self, home_text, place_text};
 use crate::tui::search::{Slot, Switch};
 use crate::tui::transfer::{self};
 
@@ -418,7 +418,7 @@ impl App {
     /// Says that the log of this run cannot be written, as `error` at `path` failed.
     pub(crate) fn cannot_log(&mut self, path: &Path, error: &io::Error) {
         let problem = Problem::new(fl!("log-open-error"), describe::reason(error).sanitized())
-            .at(location_text(&Location::Local(path.to_path_buf())));
+            .at(home_text(path, &self.home));
         self.show_problem(&problem);
     }
 
@@ -448,7 +448,7 @@ impl App {
     /// Connect, which connects and does `again` then.
     pub(super) fn show_not_connected(&mut self, head: String, location: &Location, again: Again) {
         let problem =
-            Problem::new(head, fl!("error-connection-closed")).at(location_text(location));
+            Problem::new(head, fl!("error-connection-closed")).at(place_text(location, &self.home));
         self.show_problem_way(&problem, Way::Again(again));
     }
 

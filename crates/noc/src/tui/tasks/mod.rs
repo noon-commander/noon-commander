@@ -471,12 +471,14 @@ impl Tasks {
             tracing::warn!(%reason, "cannot prepare for ssh connections");
         }
         let mut saving = JoinSet::new();
-        let config_saves = save_configs(context.config_file.clone(), done.clone(), &mut saving);
+        let home = &context.paths.home;
+        let config = (context.config_file.clone(), home.clone());
+        let config_saves = save_configs(config, done.clone(), &mut saving);
         let host_saves = save_hosts(Arc::clone(&context), done.clone(), &mut saving);
-        let workspaces = context.paths.workspaces_file();
+        let workspaces = (context.paths.workspaces_file(), home.clone());
         let workspace_changes = change_workspaces(workspaces, done.clone(), &mut saving);
-        let history_changes =
-            change_history(context.paths.history_file(), done.clone(), &mut saving);
+        let history = (context.paths.history_file(), home.clone());
+        let history_changes = change_history(history, done.clone(), &mut saving);
         let recent_changes = change_recent(context.paths.recent_file(), done.clone(), &mut saving);
         let zoxide_adds = add_to_zoxide(Arc::clone(&context));
         let watches = watching::watch_dirs(done.clone());

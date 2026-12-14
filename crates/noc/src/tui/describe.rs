@@ -3,12 +3,15 @@
 use std::error::Error;
 use std::io;
 use std::os::unix::process::ExitStatusExt as _;
+use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 
+use noc_config::ConfigError;
 use noc_ssh::SshError;
 use noc_tools::ToolError;
 use noc_vfs::{Code, VfsError};
 
+use super::panel::home_text;
 use crate::i18n::fl;
 
 /// Why something failed, in words, with the number the system or an SFTP server gave it, which
@@ -102,6 +105,26 @@ pub(crate) fn reason(error: &(dyn Error + 'static)) -> Reason {
         text: parts.join("\n"),
         code,
     }
+}
+
+/// Why a state file could not be read or written, as [`reason`] puts it, with `~` for the home
+/// directory `home` in the path of the file.
+pub(crate) fn config_reason(mut error: ConfigError, home: &Path) -> Reason {
+    match &mut error {
+        ConfigError::NoHomeDir => {}
+        ConfigError::Read { path, .. }
+        | ConfigError::Parse { path, .. }
+        | ConfigError::HostsMoved { path }
+        | ConfigError::InvalidHost { path, .. }
+        | ConfigError::InvalidWorkspace { path, .. }
+        | ConfigError::Edit { path, .. }
+        | ConfigError::AlreadyExists { path }
+        | ConfigError::Write { path, .. }
+        | ConfigError::UnsafeRuntimeDir { path, .. } => {
+            *path = PathBuf::from(home_text(path, home));
+        }
+    }
+    reason(&error)
 }
 
 /// What the system says of `error`, without the code it puts after it, which the dialog shows
@@ -289,8 +312,6 @@ pub(crate) fn last_line(text: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
 
     #[test]
@@ -481,6 +502,36 @@ mod tests {
         );
         let unsafe_text = Reason::from("bad\u{1b}[2J\n  | line".to_owned()).sanitized();
         assert_eq!(unsafe_text.text, "bad?[2J\n  | line", "its lines stay");
+    }
+
+    #[test]
+    fn a_reason_of_a_state_file_has_a_tilde_for_the_home_directory() {
+        let write = |path: &str| ConfigError::Write {
+            path: PathBuf::from(path),
+            source: io::Error::from_raw_os_error(13),
+        };
+        let home = Path::new("/home/me");
+        assert_eq!(
+            config_reason(write("/home/me/.config/noc/config.toml"), home),
+            Reason {
+                text: "cannot write ~/.config/noc/config.toml\nPermission denied".to_owned(),
+                code: Some(Code::Os(13)),
+            }
+        );
+        let elsewhere = config_reason(write("/etc/noc/config.toml"), home);
+        assert_eq!(
+            elsewhere.one_line(),
+            "cannot write /etc/noc/config.toml: Permission denied"
+        );
+        let invalid = ConfigError::InvalidHost {
+            path: PathBuf::from("/home/me/.config/noc/hosts.toml"),
+            host: "web".to_owned(),
+            reason: "no type".to_owned(),
+        };
+        assert_eq!(
+            config_reason(invalid, home).text,
+            "invalid host \"web\" in ~/.config/noc/hosts.toml: no type"
+        );
     }
 
     #[test]

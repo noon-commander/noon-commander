@@ -24,7 +24,7 @@ use super::search::{Case, GlyphSpots, Input, Kind, Prompt, Switch, Way};
 use super::spinner::{Shine, Spin};
 use super::theme::Theme;
 use super::window::{
-    self, Callout, Colors, callout_width, draw_box, draw_callout, draw_separator, draw_skeleton,
+    self, Callout, Colors, WrappedCallout, draw_box, draw_separator, draw_skeleton,
     draw_title_dots, frame_around, heading_line, inner_width, right_frame,
 };
 use crate::i18n::fl;
@@ -105,8 +105,7 @@ pub(crate) struct Body<'a> {
     /// stands in their place, and dots turn in front of the title while the window waits for
     /// them; while it waits for those of what was typed, a skeleton stands for the last ones.
     pub(crate) loading: Option<(&'a Loading, &'a Spin)>,
-    /// Callouts at the bottom of the room of the rows, a line each, cut at its end, such as that
-    /// the search of a tree stopped at its limit.
+    /// Wrapped callouts below the rows, such as why the search of a tree stopped.
     pub(crate) callouts: Vec<(Callout, String)>,
     /// Lines under the rows, apart from them, such as where the command under the cursor ran.
     pub(crate) footer: Vec<Line<'static>>,
@@ -150,11 +149,11 @@ pub(crate) struct Waiting<'a> {
 impl<'a> Body<'a> {
     /// Lines the box has for the rows: those of the skeleton while they are still to come, else
     /// the `message` lines that show in their place, if any.
-    fn shown(&self, message: Option<usize>) -> u16 {
-        let lines = (self.skeleton()).unwrap_or_else(|| {
-            let lines = message.unwrap_or(self.lines.len());
-            u16::try_from(lines).unwrap_or(u16::MAX)
-        });
+    fn shown(&self, message: Option<u16>) -> u16 {
+        let lines = self
+            .skeleton()
+            .or(message)
+            .unwrap_or_else(|| u16::try_from(self.lines.len()).unwrap_or(u16::MAX));
         lines.max(1).min(self.max_lines.unwrap_or(u16::MAX))
     }
 
@@ -217,13 +216,23 @@ impl<'a> Body<'a> {
 
     /// Lines under the rows: the callouts, then a line and the footer or the whole row under
     /// the cursor.
-    fn below(&self) -> u16 {
+    fn below(&self, width: usize) -> (u16, Vec<WrappedCallout>) {
         let footer = match (self.footer.len(), self.full()) {
             (0, Some(_)) => usize::from(FULL_ROWS) + 1,
             (0, None) => 0,
             (footer, _) => footer + 1,
         };
-        u16::try_from(self.callouts.len() + footer).unwrap_or(u16::MAX)
+        let callouts: Vec<_> = self
+            .callouts
+            .iter()
+            .map(|(kind, text)| kind.wrap(text, width))
+            .collect();
+        let height = callouts
+            .iter()
+            .fold(u16::try_from(footer).unwrap_or(u16::MAX), |rows, note| {
+                rows.saturating_add(note.height())
+            });
+        (height, callouts)
     }
 }
 
@@ -789,21 +798,18 @@ impl Picker {
     pub(crate) fn height(&self, body: &Body<'_>, width: usize) -> u16 {
         let message = self
             .message_lines(body, width)
-            .map(|(_, lines)| lines.len());
+            .map(|message| message.height());
         (body.shown(message).saturating_add(self.top()))
-            .saturating_add(body.below())
+            .saturating_add(body.below(width).0)
             .saturating_add(body.waiting_full())
     }
 
     /// The kind and the lines of the callout, `width` cells across, of what shows in place of
     /// the rows: the message of `body`, or what [`nothing`](Self::nothing) says, or none once no
     /// row shows; `None` while rows show.
-    fn message_lines(&self, body: &Body<'_>, width: usize) -> Option<(Callout, Vec<String>)> {
+    fn message_lines(&self, body: &Body<'_>, width: usize) -> Option<WrappedCallout> {
         let message = (body.message.clone()).or_else(|| self.nothing(body.nothing.clone()));
-        match message {
-            Some((kind, message)) => Some((kind, cells::wrap(&message, callout_width(width)))),
-            None => (self.len() == 0).then(|| (Callout::Info, Vec::new())),
-        }
+        message.map(|(kind, text)| kind.wrap(&text, width))
     }
 
     /// Lines over the rows: the filter and the line under it, and over it if lined, or the line
@@ -865,13 +871,14 @@ impl Picker {
         let veiled = body.veiled();
         let shine = body.shine();
         let right_bar = body.right_bar();
-        let below = body.below();
         let top = self.top();
+        let (below, callouts) = body.below(width);
+        let below = below.min(inner.height - top - 1);
         let full = (body.full.as_deref())
             .filter(|_| skeleton.is_none() && body.footer.is_empty() && !lines.is_empty());
         let parts = Below {
             full,
-            callouts: body.callouts,
+            callouts,
             footer: body.footer,
             column: body.footer_column,
             label: body.footer_label,
@@ -914,10 +921,12 @@ impl Picker {
             draw_skeleton(frame, area, (theme, theme.dialog), shine, right_bar);
             return;
         }
-        if let Some((kind, message)) = message {
-            let area = Rect::new(inner.x, inner.y + top, inner.width, room);
-            let styles = (theme.dialog, theme.truncated_dialog);
-            draw_callout(frame, area, kind, &message, styles, theme);
+        if message.is_some() || rows == 0 {
+            if let Some(message) = message {
+                let area = Rect::new(inner.x, inner.y + top, inner.width, room);
+                let styles = (theme.dialog, theme.truncated_dialog);
+                message.draw(frame, area, styles, theme);
+            }
             draw_below(frame, inner, below, parts, theme);
             return;
         }
@@ -1050,7 +1059,7 @@ struct Below<'a> {
     /// The whole text of the row under the cursor, which shows in place of the rest.
     full: Option<&'a str>,
     /// Over the rest.
-    callouts: Vec<(Callout, String)>,
+    callouts: Vec<WrappedCallout>,
     footer: Vec<Line<'static>>,
     /// Where a line parts the footer in two columns.
     column: Option<u16>,
@@ -1061,15 +1070,17 @@ struct Below<'a> {
 /// What goes in the last `below` lines of `inner`, if any: the callouts, then the whole text of
 /// the row under the cursor, if there is one, else the footer, in two columns if it says, and its
 /// label.
-fn draw_below(frame: &mut Frame<'_>, inner: Rect, below: u16, parts: Below<'_>, theme: &Theme) {
-    let top = inner.height.saturating_sub(below);
+fn draw_below(frame: &mut Frame<'_>, inner: Rect, mut below: u16, parts: Below<'_>, theme: &Theme) {
     let styles = (theme.dialog, theme.truncated_dialog);
-    for ((kind, text), y) in parts.callouts.iter().zip(top..inner.height) {
-        let row = Rect::new(inner.x, inner.y + y, inner.width, 1);
-        draw_callout(frame, row, *kind, std::slice::from_ref(text), styles, theme);
+    let mut callouts = parts.callouts.into_iter();
+    while let Some(note) = callouts.next() {
+        // Leave a row for each later message, especially the error after a search limit.
+        let later = u16::try_from(callouts.len()).unwrap_or(u16::MAX);
+        let height = note.height().min(below.saturating_sub(later));
+        let area = Rect::new(inner.x, inner.bottom() - below, inner.width, height);
+        note.draw(frame, area, styles, theme);
+        below -= height;
     }
-    let callouts = u16::try_from(parts.callouts.len()).unwrap_or(u16::MAX);
-    let below = below.saturating_sub(callouts);
     if below == 0 {
         return;
     }
@@ -1213,12 +1224,35 @@ mod tests {
                 ..body
             };
             let screen = drawn(&mut picker(&[], SearchMode::Plain), body);
-            let lines = cells::wrap(text, callout_width(26));
+            let lines = cells::wrap(text, window::callout_width(26));
             assert!(lines.len() > 1, "{lines:?}");
             for line in lines {
                 assert!(screen.contains(&line), "{line:?}: {screen}");
             }
         }
+    }
+
+    #[test]
+    fn wrapped_notes_keep_a_result_visible_and_leave_room_for_each_other() {
+        let mut picker = picker(&["result"], SearchMode::Plain);
+        let body = Body {
+            width: 30,
+            lines: &[MenuLine::Row(0)],
+            callouts: vec![
+                (
+                    Callout::Warning,
+                    "Stopped at the configured limit.".to_owned(),
+                ),
+                (Callout::Error, "Permission denied. ".repeat(20)),
+            ],
+            ..Body::default()
+        };
+        let text = drawn(&mut picker, body);
+        assert!(text.contains("▌ ! Stopped at the"), "{text}");
+        assert!(text.contains("▌   configured limit."), "{text}");
+        assert!(text.contains("▌ ✗ Permission denied."), "{text}");
+        assert!(text.contains("»▐"), "{text}");
+        assert_eq!(picker.drawn.rows.len(), 1);
     }
 
     #[test]

@@ -208,8 +208,7 @@ struct Item {
 pub(crate) enum Text {
     /// A line that loses its middle where too long, such as the name of a file.
     Line(String),
-    /// A line in a callout of its kind, cut at its end where too long, such as that a host does
-    /// not answer, or what the dialog comes to, as that two files are the same.
+    /// A wrapped callout, such as why a host does not answer or whether two files are the same.
     Callout(Callout, String),
     /// A line as [`Text::Line`], faint, for what does nothing and asks nothing, such as that a
     /// job waits its turn.

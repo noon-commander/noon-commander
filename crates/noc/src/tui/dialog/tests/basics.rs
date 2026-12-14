@@ -319,6 +319,29 @@ fn lines_of_text_are_cut_short_or_broken_even_and_the_verdict_stands_apart() {
 }
 
 #[test]
+fn a_wrapped_verdict_leaves_room_for_the_rest_of_the_dialog() {
+    let verdict = Text::Callout(
+        Callout::Success,
+        "The files have the same checksum.".to_owned(),
+    );
+    let dialog = Dialog::question("Sums", "", vec![Button::Ok], 0, Tone::Plain)
+        .with_width(30)
+        .with_text(verdict)
+        .with_text(Text::Line("After".to_owned()));
+    let screen = draw(&dialog, 40, 12).backend().to_string();
+    assert!(screen.contains("▌ ✓ The files have the same▐"), "{screen}");
+    assert!(screen.contains("▌   checksum."), "{screen}");
+    for height in [6, 5] {
+        let short = draw(&dialog, 40, height).backend().to_string();
+        assert!(short.contains("sam»▐"), "{short}");
+        assert!(
+            short.contains("After") && short.contains("{ OK }"),
+            "{short}"
+        );
+    }
+}
+
+#[test]
 fn a_button_in_the_place_of_the_one_with_the_focus_takes_it() {
     let mut dialog = Dialog::question(
         "Job",

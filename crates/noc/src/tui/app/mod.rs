@@ -48,7 +48,7 @@ use super::tabs::{PanelId, Tab, Tabs};
 use super::tasks::{HostHandle, HostLink, Relink, Watched};
 use super::theme::{ColorDepth, Theme};
 use super::transfer::{self, Sources};
-use super::window::{self, Callout, Tone};
+use super::window::{Callout, Tone};
 use super::workspaces::WorkspacesWindow;
 use crate::about::{Build, Program, Tool};
 use crate::i18n::fl;
@@ -1395,21 +1395,13 @@ impl Viewing {
             .wait_dots(&self.wait)
             .filter(|_| loading)
             .unwrap_or_else(|| decor.file(&name));
-        let styles = viewer_styles(theme, callout.is_some());
+        let notice_rows = callout.map_or(0, |(kind, text)| {
+            draw_viewer_notice(frame, area, *kind, text, theme)
+        });
+        let styles = viewer_styles(theme, notice_rows);
         let pair = |first: &str, second: &str| fl!("pair", first = first, second = second);
         self.viewer
             .render(frame, area, &styles, icon, &short_size, &pair);
-        if let Some((kind, text)) = callout
-            && area.height >= 2
-            && area.width >= 2
-        {
-            let row = Rect::new(area.x, area.y + 1, area.width, 1);
-            frame.buffer_mut().set_style(row, theme.dialog);
-            let inner = row.inner(Margin::new(1, 0));
-            let lines = std::slice::from_ref(text);
-            let styles = (theme.dialog, theme.truncated_dialog);
-            window::draw_callout(frame, inner, *kind, lines, styles, theme);
-        }
         if self
             .finished
             .as_ref()
@@ -2143,12 +2135,33 @@ impl App {
     }
 }
 
-/// The colors and glyphs of the viewer in `theme`, with room for a `notice` under its title.
-fn viewer_styles(theme: &Theme, notice: bool) -> ViewerStyles {
+/// Draws a callout under the title and returns its height, leaving a row for the diff if possible.
+fn draw_viewer_notice(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    kind: Callout,
+    text: &str,
+    theme: &Theme,
+) -> u16 {
+    if area.height < 2 || area.width < 2 {
+        return 0;
+    }
+    let callout = kind.wrap(text, usize::from(area.width - 2));
+    let height = callout.height().min((area.height - 2).max(1));
+    let rows = Rect::new(area.x, area.y + 1, area.width, height);
+    frame.buffer_mut().set_style(rows, theme.dialog);
+    let inner = rows.inner(Margin::new(1, 0));
+    let styles = (theme.dialog, theme.truncated_dialog);
+    callout.draw(frame, inner, styles, theme);
+    height
+}
+
+/// The colors and glyphs of the viewer in `theme`, with room for a notice under its title.
+fn viewer_styles(theme: &Theme, notice_rows: u16) -> ViewerStyles {
     ViewerStyles {
         header: theme.cursor,
         header_mark: theme.truncated_cursor,
-        notice,
+        notice_rows,
         text: theme.panel,
         bar: theme.glyphs.scroll_bar,
         line: glyphs::LINE,

@@ -11,8 +11,8 @@ use crate::tui::picker::{Body, ShownRow, draw_label};
 use crate::tui::spinner::{Shine, Spin};
 use crate::tui::theme::Theme;
 use crate::tui::window::{
-    self, Colors, Tone, button_line, button_spots, callout_lines, draw_box, draw_separator,
-    draw_title_dots, gauge, mark_callout, ratio, right_frame, still_gauge, unknown_gauge,
+    self, Colors, Tone, button_line, button_spots, draw_box, draw_separator, draw_title_dots,
+    gauge, mark_callout, ratio, right_frame, still_gauge, unknown_gauge,
 };
 
 use super::{
@@ -173,7 +173,7 @@ impl Dialog {
         } else if fill {
             (width, u16::MAX)
         } else {
-            (width, height + 4)
+            (width, height.saturating_add(4))
         };
         let inner = draw_box(frame, area, size, &self.title, colors, theme);
         let dots = dots.map(|dots| (dots, theme.busy_dialog));
@@ -203,6 +203,9 @@ impl Dialog {
             if let Some(label) = buttons_label {
                 draw_label(frame, inner, inner.y + index, label, cells::Align::Left);
             }
+            index += 1;
+        }
+        if index < inner.height {
             let labels: Vec<Label> = self.buttons.iter().map(|button| button.label()).collect();
             let focus = match self.focus {
                 Focus::Button(index) => Some(index),
@@ -213,9 +216,9 @@ impl Dialog {
                 | Focus::Picker => None,
             };
             let line = button_line(&labels, self.default, focus, colors);
-            let buttons = button_spots(&labels, self.default, row(index + 1));
+            let buttons = button_spots(&labels, self.default, row(index));
             spots.extend((0..).map(Focus::Button).zip(buttons));
-            frame.render_widget(line, row(index + 1));
+            frame.render_widget(line, row(index));
         }
     }
 }
@@ -234,11 +237,8 @@ impl Dialog {
                 Text::Wrap(text) => {
                     u16::try_from(cells::wrap(text, width).len()).unwrap_or(u16::MAX)
                 }
-                Text::Line(_)
-                | Text::Callout(..)
-                | Text::Faint(_)
-                | Text::Spans { .. }
-                | Text::Gauge { .. } => 1,
+                Text::Callout(kind, text) => kind.wrap(text, width).height(),
+                Text::Line(_) | Text::Faint(_) | Text::Spans { .. } | Text::Gauge { .. } => 1,
             },
             Part::Picker => picker,
             Part::ComboBox(_)
@@ -254,7 +254,7 @@ impl Dialog {
     fn text_lines(
         &self,
         index: usize,
-        width: usize,
+        (width, limit): (usize, u16),
         (colors, theme): (Colors, &Theme),
         shine: Option<Shine<'_>>,
     ) -> Vec<Line<'static>> {
@@ -266,13 +266,10 @@ impl Dialog {
         };
         match &self.texts[index] {
             Text::Line(text) => line(text, body),
-            Text::Callout(kind, text) => callout_lines(
-                *kind,
-                std::slice::from_ref(text),
-                width,
-                (body, mark),
-                theme,
-            ),
+            Text::Callout(kind, text) => {
+                kind.wrap(text, width)
+                    .lines((width, limit), (body, mark), theme)
+            }
             Text::Faint(text) => line(text, body.patch(theme.disabled)),
             Text::Spans {
                 parts,
@@ -338,7 +335,7 @@ impl Dialog {
         for labelled in &self.combo_boxes {
             labelled.combo.place(None);
         }
-        for &part in &self.parts {
+        for (at, &part) in self.parts.iter().enumerate() {
             if index >= inner.height {
                 return None;
             }
@@ -362,7 +359,15 @@ impl Dialog {
                 }
                 Part::Text(number) => {
                     let first = index;
-                    for line in self.text_lines(number, room, style, shine) {
+                    let mut limit = inner.height - index;
+                    if matches!(self.texts[number], Text::Callout(..)) {
+                        // Keep the controls below the callout, including the separator and buttons.
+                        let rest = self.parts[at + 1..].iter().fold(2u16, |rows, &part| {
+                            rows.saturating_add(self.part_rows(part, room, 1))
+                        });
+                        limit = limit.saturating_sub(rest).max(1);
+                    }
+                    for line in self.text_lines(number, (room, limit), style, shine) {
                         if index >= inner.height {
                             return None;
                         }

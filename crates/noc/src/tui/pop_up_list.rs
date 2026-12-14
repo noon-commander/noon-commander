@@ -123,7 +123,7 @@ impl PopUpList {
         (colors, theme): (Colors, &Theme),
         mut row: impl FnMut(usize, usize, Style) -> Vec<Span<'static>>,
     ) {
-        let Some(inner) = self.draw_frame(frame, (anchor, area), width, colors) else {
+        let Some(inner) = self.draw_frame(frame, (anchor, area), width, self.rows, colors) else {
             return;
         };
         let outer = self.frame();
@@ -170,7 +170,7 @@ impl PopUpList {
         (colors, theme): (Colors, &Theme),
         shine: Option<Shine<'_>>,
     ) {
-        let Some(inner) = self.draw_frame(frame, place, width, colors) else {
+        let Some(inner) = self.draw_frame(frame, place, width, self.rows, colors) else {
             return;
         };
         let looks = (theme, colors.input_style());
@@ -187,11 +187,16 @@ impl PopUpList {
         (kind, text): (Callout, String),
         (colors, theme): (Colors, &Theme),
     ) {
-        let Some(inner) = self.draw_frame(frame, place, width, colors) else {
+        let (anchor, area) = place;
+        let outer = width.max(anchor.width).min(area.width);
+        let room = outer.saturating_sub(2 + 2 * PAD);
+        let callout = kind.wrap(&text, usize::from(room));
+        let rows = usize::from(callout.height());
+        let Some(inner) = self.draw_frame(frame, place, width, rows, colors) else {
             return;
         };
         let styles = (colors.input_style(), colors.mark);
-        window::draw_callout(frame, padded(inner), kind, &[text], styles, theme);
+        callout.draw(frame, padded(inner), styles, theme);
     }
 
     /// Draws the frame of the list from `anchor` within `area`, as [`render`](Self::render) says,
@@ -202,12 +207,13 @@ impl PopUpList {
         frame: &mut Frame<'_>,
         (anchor, area): (Rect, Rect),
         width: u16,
+        rows: usize,
         colors: Colors,
     ) -> Option<Rect> {
         let mut drawn = self.drawn.borrow_mut();
         *drawn = Drawn::default();
         self.bar.set(None);
-        let height = u16::try_from(self.rows.min(MAX_ROWS)).unwrap_or(0) + 2;
+        let height = u16::try_from(rows.min(MAX_ROWS)).unwrap_or(0) + 2;
         let width = width.max(anchor.width);
         let x = anchor.x.min(area.right().saturating_sub(width)).max(area.x);
         let outer = pop_up(anchor, area, x, (width, height));

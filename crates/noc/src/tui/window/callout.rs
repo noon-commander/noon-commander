@@ -7,6 +7,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::tui::cells::{self, Align, Cut};
 use crate::tui::glyphs;
@@ -26,6 +27,17 @@ pub(crate) enum Callout {
 }
 
 impl Callout {
+    /// Wraps the message in the room inside the margins, leaving the icon on the first row.
+    pub(crate) fn wrap(self, text: &str, width: usize) -> WrappedCallout {
+        let room = callout_width(width);
+        let lines = if room == 0 {
+            vec![String::new()]
+        } else {
+            cells::wrap(text, room)
+        };
+        WrappedCallout { kind: self, lines }
+    }
+
     /// The icon in front of its text.
     fn icon(self, theme: &Theme) -> char {
         let icons = theme.glyphs.callouts;
@@ -52,33 +64,89 @@ pub(crate) fn callout_cells(text: &str) -> usize {
     LEAD + cells::width(text)
 }
 
-/// The lines of a callout of `kind` in `width` cells of the room inside a window, one for each of
-/// `lines`, which are cut at their end where too long: its icon in front of the first, in the
-/// color of its kind, and blanks in front of the others, which line up under it. The text in
-/// `style`, and the marks of text cut short in `mark` over it.
-pub(crate) fn callout_lines(
+/// The same lines determine how much space to reserve and where the next widget starts.
+pub(crate) struct WrappedCallout {
     kind: Callout,
-    lines: &[String],
-    width: usize,
-    (style, mark): (Style, Style),
-    theme: &Theme,
-) -> Vec<Line<'static>> {
-    let (bar, _) = theme.callout(kind);
-    let room = callout_width(width);
-    let fit = (Align::Left, Cut::End);
-    (lines.iter().enumerate())
-        .map(|(index, text)| {
-            let icon = if index == 0 { kind.icon(theme) } else { ' ' };
-            let mut spans = vec![
-                Span::styled(" ", style),
-                Span::styled(icon.to_string(), style.patch(bar)),
-                Span::styled(" ", style),
-            ];
-            let text = cells::fitted(text, room, fit, (style, mark), theme.glyphs.marks);
-            spans.extend(text.spans);
-            Line::from(spans).style(style)
-        })
-        .collect()
+    lines: Vec<String>,
+}
+
+impl WrappedCallout {
+    pub(crate) fn height(&self) -> u16 {
+        u16::try_from(self.lines.len()).unwrap_or(u16::MAX)
+    }
+
+    /// The lines that fit, with a cut mark where further rows would be hidden.
+    pub(crate) fn lines(
+        &self,
+        (width, height): (usize, u16),
+        (style, mark): (Style, Style),
+        theme: &Theme,
+    ) -> Vec<Line<'static>> {
+        let (bar, _) = theme.callout(self.kind);
+        let room = callout_width(width);
+        let fit = (Align::Left, Cut::End);
+        let limit = usize::from(height);
+        self.lines
+            .iter()
+            .take(limit)
+            .enumerate()
+            .map(|(index, text)| {
+                let icon = if index == 0 {
+                    self.kind.icon(theme)
+                } else {
+                    ' '
+                };
+                let mut spans = vec![
+                    Span::styled(" ", style),
+                    Span::styled(icon.to_string(), style.patch(bar)),
+                    Span::styled(" ", style),
+                ];
+                let marks = theme.glyphs.marks;
+                if index + 1 == limit && self.lines.len() > limit && room > 0 {
+                    spans.push(Span::styled(before_mark(text, room - 1), style));
+                    spans.push(Span::styled(marks.after, style.patch(mark)));
+                } else {
+                    spans.extend(cells::fitted(text, room, fit, (style, mark), marks).spans);
+                }
+                Line::from(spans).style(style)
+            })
+            .collect()
+    }
+
+    /// Draws as many rows as fit in `area`, with bars in the margins on either side.
+    pub(crate) fn draw(
+        &self,
+        frame: &mut Frame<'_>,
+        mut area: Rect,
+        styles: (Style, Style),
+        theme: &Theme,
+    ) {
+        area.height = area.height.min(self.height());
+        let lines = self.lines((usize::from(area.width), area.height), styles, theme);
+        for (y, line) in (area.y..).zip(lines) {
+            let row = Rect {
+                y,
+                height: 1,
+                ..area
+            };
+            frame.render_widget(line, row);
+        }
+        mark_callout(frame, area, self.kind, theme);
+    }
+}
+
+/// Ratatui draws whole graphemes. Counting their code points separately can hide the cut mark.
+fn before_mark(text: &str, mut room: usize) -> String {
+    let mut head = String::new();
+    for grapheme in text.graphemes(true) {
+        let Some(left) = room.checked_sub(cells::width(grapheme)) else {
+            break;
+        };
+        head.push_str(grapheme);
+        room = left;
+    }
+    head.push_str(&" ".repeat(room));
+    head
 }
 
 /// Marks the rows of `area`, a part of the room inside a window as wide as it, as a callout of
@@ -106,39 +174,6 @@ pub(crate) fn mark_callout(frame: &mut Frame<'_>, area: Rect, kind: Callout, the
     buffer.set_style(across, tint);
 }
 
-/// Draws a callout of `kind` on the rows of `area`, a part of the room inside a window as wide
-/// as it: as many of `lines` as it has rows, as [`callout_lines`] has them, then its bar and its
-/// background, as [`mark_callout`] puts them.
-pub(crate) fn draw_callout(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    kind: Callout,
-    lines: &[String],
-    styles: (Style, Style),
-    theme: &Theme,
-) {
-    let shown = &lines[..lines.len().min(usize::from(area.height))];
-    let width = usize::from(area.width);
-    for (y, line) in (area.y..).zip(callout_lines(kind, shown, width, styles, theme)) {
-        let row = Rect {
-            y,
-            height: 1,
-            ..area
-        };
-        frame.render_widget(line, row);
-    }
-    let rows = u16::try_from(shown.len()).unwrap_or(u16::MAX);
-    mark_callout(
-        frame,
-        Rect {
-            height: rows,
-            ..area
-        },
-        kind,
-        theme,
-    );
-}
-
 #[cfg(test)]
 mod tests {
     use ratatui::Terminal;
@@ -149,17 +184,31 @@ mod tests {
     use crate::tui::window::{Colors, draw_box};
 
     #[test]
+    fn an_emoji_before_the_cut_leaves_the_last_cell_for_the_mark() {
+        let theme = Theme::terminal();
+        let styles = (theme.dialog, theme.truncated_dialog);
+        let mut terminal = Terminal::new(TestBackend::new(10, 1)).unwrap();
+        let note = Callout::Info.wrap("a#\u{fe0f}b next", 8);
+        terminal
+            .draw(|frame| note.draw(frame, Rect::new(1, 0, 8, 1), styles, &theme))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(7, 0)].symbol(), "b");
+        assert_eq!(buffer[(8, 0)].symbol(), theme.glyphs.marks.after);
+    }
+
+    #[test]
     fn a_callout_keeps_the_colors_of_its_text_between_its_bars_after_its_icon_on_its_background() {
         let theme = Theme::by_name("noon-dark", ColorDepth::TrueColor).unwrap();
         let mut terminal = Terminal::new(TestBackend::new(30, 6)).unwrap();
-        let lines = ["a warning far too long".to_owned(), "goes on".to_owned()];
+        let warning = Callout::Warning.wrap("a warning far too long goes on", 20);
         let mut inner = Rect::default();
         terminal
             .draw(|frame| {
                 let colors = Colors::plain(&theme);
                 inner = draw_box(frame, frame.area(), (24, 4), "Box", colors, &theme);
                 let styles = (theme.dialog, theme.truncated_dialog);
-                draw_callout(frame, inner, Callout::Warning, &lines, styles, &theme);
+                warning.draw(frame, inner, styles, &theme);
             })
             .unwrap();
         let buffer = terminal.backend().buffer();
@@ -169,8 +218,8 @@ mod tests {
                 .map(|x| buffer[(x, y)].symbol())
                 .collect()
         };
-        assert_eq!(row(inner.y), "║▌ ! a warning far to»▐║");
-        assert_eq!(row(inner.y + 1), "║▌   goes on          ▐║");
+        assert_eq!(row(inner.y), "║▌ ! a warning far too▐║");
+        assert_eq!(row(inner.y + 1), "║▌   long goes on     ▐║");
         let (left, right) = (inner.x - 1, inner.right());
         for y in [inner.y, inner.y + 1] {
             for x in [left, right] {

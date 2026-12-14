@@ -264,6 +264,52 @@ fn a_partial_comparison_keeps_its_warning_above_the_text_when_scrolled_or_split(
 }
 
 #[test]
+fn a_long_warning_wraps_above_the_diff_and_its_scroll_bar_as_the_viewer_resizes() {
+    let mut app = on_two_files();
+    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let reason = "diff: /srv/123456789012345678901234567890/private: Permission denied";
+    let partial = Compared {
+        trouble: Some(reason.to_owned()),
+        ..printed(b"-a\n+b\n-c\n+d\n-e\n+f\n")
+    };
+    app.diffed(request.id, Ok(partial));
+    let draw = |app: &mut App, width, height| {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
+            .unwrap();
+        terminal.backend().to_string()
+    };
+    let text = draw(&mut app, 40, 9);
+    let rows: Vec<_> = text.lines().collect();
+    assert!(rows[1].contains("▌ ! Not all compared: diff:"), "{text}");
+    assert!(
+        rows[2].contains("▌   /srv/123456789012345678901234567890▐"),
+        "{text}"
+    );
+    assert!(
+        rows[3].contains("▌   /private: Permission denied"),
+        "{text}"
+    );
+    assert!(rows[4].contains("-a"), "{text}");
+    assert_eq!(app.scroll_bars()[0].1.area().y, 4);
+    keys(&mut app, &["j"]);
+    let scrolled = draw(&mut app, 40, 9);
+    let after: Vec<_> = scrolled.lines().collect();
+    assert_eq!(&rows[1..4], &after[1..4]);
+    assert!(after[4].contains("+b"), "{scrolled}");
+
+    let short = draw(&mut app, 40, 6);
+    assert!(short.lines().nth(2).unwrap().contains("»▐"), "{short}");
+    assert!(short.lines().nth(3).unwrap().contains("+b"), "{short}");
+    let tiny = draw(&mut app, 5, 9);
+    assert!(tiny.lines().nth(2).unwrap().contains("+b"), "{tiny}");
+    let wide = screen(&mut app);
+    assert!(wide.lines().nth(1).unwrap().contains(reason), "{wide}");
+    assert_eq!(app.scroll_bars()[0].1.area().y, 2);
+}
+
+#[test]
 fn a_warning_from_delta_only_lasts_until_it_shows_the_diff_again() {
     for trouble in [None, Some("unreadable file")] {
         let mut app = on_two_files();

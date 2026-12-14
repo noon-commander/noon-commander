@@ -29,14 +29,12 @@ use super::label::{self, Label};
 use super::mouse::{Pointer, Press, Scroll};
 use super::sidebar::{self, Sidebar};
 use super::theme::Theme;
-use super::window::{
-    self, Callout, Colors, callout_width, draw_box, draw_callout, draw_separator, right_frame,
-};
+use super::window::{self, Callout, Colors, draw_box, draw_separator, right_frame};
 use crate::i18n::fl;
 
 /// Cells between a setting's name and its value.
 const LABEL_GAP: usize = 2;
-/// Lines of the hint of the setting under the cursor.
+/// Lines reserved for the hint, more for a callout that wraps.
 const HINT_ROWS: u16 = 2;
 
 /// Which setting of `config.toml` a row shows.
@@ -1137,12 +1135,32 @@ impl Configuration {
         let size = window::large(area);
         let inner = draw_box(frame, area, size, &fl!("config-title"), colors, theme);
         self.drawn = Drawn::default();
-        // The body, a line, and two lines of hint.
+        // Keep at least one setting visible above the separator and the hint.
         if inner.height < HINT_ROWS + 2 || inner.width < 20 {
             return;
         }
+        self.row = self.row.min(self.settings().len().saturating_sub(1));
+        let hint_style = (theme.dialog.patch(theme.disabled), theme.truncated_dialog);
+        let plain = (theme.dialog, theme.truncated_dialog);
+        let (hint, styles, callout) = match (&self.error, self.settings().get(self.row)) {
+            (Some(error), _) => (error.clone(), plain, Some(Callout::Error)),
+            (None, Some(setting)) if self.focus == Focus::Settings && setting.restart => (
+                format!("{} {}", setting.hint, fl!("config-restart")),
+                hint_style,
+                Some(Callout::Info),
+            ),
+            (None, Some(setting)) if self.focus == Focus::Settings => {
+                (setting.hint.clone(), hint_style, None)
+            }
+            _ => (String::new(), plain, None),
+        };
+        let width = usize::from(inner.width);
+        let callout = callout.map(|kind| kind.wrap(&hint, width));
+        let hint_rows = callout.as_ref().map_or(HINT_ROWS, |note| {
+            note.height().clamp(HINT_ROWS, inner.height - 2)
+        });
         let body = Rect {
-            height: inner.height - HINT_ROWS - 1,
+            height: inner.height - hint_rows - 1,
             ..inner
         };
         let names = self.category_labels();
@@ -1163,25 +1181,9 @@ impl Configuration {
             Rect::new(x, body.bottom(), 1, 1),
         );
 
-        let hint_style = (theme.dialog.patch(theme.disabled), theme.truncated_dialog);
-        let plain = (theme.dialog, theme.truncated_dialog);
-        let (hint, styles, callout) = match (&self.error, self.settings().get(self.row)) {
-            (Some(error), _) => (error.clone(), plain, Some(Callout::Error)),
-            (None, Some(setting)) if self.focus == Focus::Settings && setting.restart => (
-                format!("{} {}", setting.hint, fl!("config-restart")),
-                hint_style,
-                Some(Callout::Info),
-            ),
-            (None, Some(setting)) if self.focus == Focus::Settings => {
-                (setting.hint.clone(), hint_style, None)
-            }
-            _ => (String::new(), plain, None),
-        };
-        let width = usize::from(inner.width);
-        if let Some(kind) = callout {
-            let lines = cells::wrap(&hint, callout_width(width));
-            let hint_area = Rect::new(inner.x, body.bottom() + 1, inner.width, HINT_ROWS);
-            draw_callout(frame, hint_area, kind, &lines, styles, theme);
+        if let Some(note) = callout {
+            let hint_area = Rect::new(inner.x, body.bottom() + 1, inner.width, hint_rows);
+            note.draw(frame, hint_area, styles, theme);
         } else {
             for (row, line) in (0..HINT_ROWS).zip(cells::wrap(&hint, width)) {
                 let line = cells::fit(&line, width, Align::Left, styles, theme.glyphs.marks);
@@ -1222,7 +1224,6 @@ impl Configuration {
     ) {
         let page = usize::from(area.height).max(1);
         let total = self.settings().len();
-        self.row = self.row.min(total.saturating_sub(1));
         self.offset = self
             .offset
             .min(self.row)
@@ -2251,6 +2252,16 @@ mod tests {
     }
 
     #[test]
+    fn an_error_can_take_more_than_two_hint_rows_without_hiding_the_setting() {
+        let mut dialog = dialog();
+        dialog.error = Some(format!("Invalid value: {}: out of range", "x".repeat(100)));
+        let screen = draw(&mut dialog, 50, 20);
+        assert!(screen.contains("▌ ✗ Invalid value:"), "{screen}");
+        assert!(screen.contains("out of range"), "{screen}");
+        assert!(screen.contains("Language"), "{screen}");
+    }
+
+    #[test]
     fn an_invalid_text_keeps_the_cursor_and_says_why() {
         let cases: [(usize, usize, &str, &str); 19] = [
             (0, 0, "?", "is not auto or a language tag"),
@@ -2522,8 +2533,8 @@ mod tests {
     fn draws_the_letters_apart() {
         let mut dialog = dialog();
         let mut underlined = |width| {
-            // Tall enough for every setting of the first category.
-            let mut terminal = Terminal::new(TestBackend::new(width, 26)).unwrap();
+            // Tall enough for every setting of the first category and the wrapped restart hint.
+            let mut terminal = Terminal::new(TestBackend::new(width, 30)).unwrap();
             terminal
                 .draw(|frame| dialog.render(frame, frame.area(), &Theme::terminal()))
                 .unwrap();
@@ -2536,10 +2547,10 @@ mod tests {
                 .collect();
             (underlined, terminal.backend().to_string())
         };
-        assert_eq!(underlined(76).0, "1L2F3T4B5I6h7r8s9M0weKdna");
+        assert_eq!(underlined(76).0, "1L2F3T4B5I6h7r8s9M0weKdnac");
         // Names cut short keep the letter before the cut, as Command line its 7 and Show hidden
         // files its h, and lose one after it, as Default search mode its s and Key hints delay
-        // its d.
+        // its d and Highlight changes its c.
         let (letters, screen) = underlined(40);
         assert!(screen.contains(" 7 Co"), "{screen}");
         assert_eq!(letters, "1L2F3T4B5I6h7r89M0weKna", "{screen}");

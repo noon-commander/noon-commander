@@ -1320,6 +1320,18 @@ mod tests {
     }
 
     #[test]
+    fn a_narrow_completion_list_wraps_its_message_above_the_glyphs() {
+        let choices = Choices::nothing();
+        let field = Rect::new(2, 1, 14, 1);
+        let screen = draw_themed(&choices, field, &Theme::terminal())
+            .backend()
+            .to_string();
+        assert!(screen.contains("▌ i Nothing"), "{screen}");
+        assert!(screen.contains("▌   matches."), "{screen}");
+        assert!(screen.contains("Aa = ┘"), "{screen}");
+    }
+
+    #[test]
     fn the_list_is_in_the_colors_of_fields_as_the_list_of_a_combo_box() {
         let choices = chosen(vec![dir("alpha"), dir("beta")], Quote::Plain);
         let theme = Theme::mc_classic();

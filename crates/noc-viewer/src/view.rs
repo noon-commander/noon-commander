@@ -86,8 +86,8 @@ pub struct Styles {
     pub header: Style,
     /// The style of the mark where the title is cut, over `header`.
     pub header_mark: Style,
-    /// The app draws a message on the row below the title, outside the scrolling text.
-    pub notice: bool,
+    /// Rows the app uses for a message below the title, outside the scrolling text.
+    pub notice_rows: u16,
     /// The text, the screen behind it, and the scroll bar; dimmed, the line that ends the text.
     pub text: Style,
     /// The scroll bar.
@@ -990,7 +990,7 @@ impl Viewer {
 
     /// A message in place of empty output needs neither a position nor an end marker.
     fn shows_text(&self, styles: &Styles) -> bool {
-        !(self.loading() || styles.notice && self.size() == Some(0))
+        !(self.loading() || styles.notice_rows > 0 && self.size() == Some(0))
     }
 
     /// Draws the viewer over `area`: a title line, `icon` in front of the path, then the text.
@@ -1011,7 +1011,7 @@ impl Viewer {
         if area.height < 2 || area.width == 0 {
             return;
         }
-        let start = 1 + u16::from(styles.notice);
+        let start = 1 + styles.notice_rows.min(area.height - 1);
         let text_area = Rect::new(area.x, area.y + start, area.width, area.height - start);
         self.width = usize::from(area.width);
         self.page = usize::from(text_area.height.max(1));
@@ -1304,7 +1304,7 @@ mod tests {
     const STYLES: Styles = Styles {
         header: Style::new(),
         header_mark: Style::new(),
-        notice: false,
+        notice_rows: 0,
         text: Style::new(),
         bar: BarGlyphs {
             up: "▲",

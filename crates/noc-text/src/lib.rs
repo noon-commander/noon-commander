@@ -213,7 +213,9 @@ pub fn chop(text: &str, width: usize, after: Option<char>) -> Vec<String> {
     let width = width.max(1);
     let mut rows = Vec::new();
     let mut rest = text;
-    while rest.width() > width {
+    // Measured once, less each row: a line of a minified file may be megabytes.
+    let mut left = rest.width();
+    while left > width && !rest.is_empty() {
         let (head, _) = take_width(rest.chars(), width);
         let mut end = head
             .len()
@@ -225,7 +227,9 @@ pub fn chop(text: &str, width: usize, after: Option<char>) -> Vec<String> {
         {
             end = at + after.len_utf8();
         }
-        rows.push(rest[..end].to_owned());
+        let row = &rest[..end];
+        left = left.saturating_sub(row.width());
+        rows.push(row.to_owned());
         rest = &rest[end..];
     }
     if !rest.is_empty() || rows.is_empty() {
@@ -536,6 +540,12 @@ mod tests {
         );
         assert_eq!(chop("文件文", 3, None), ["文", "件", "文"]);
         assert_eq!(chop("文", 1, None), ["文"]);
+        let long = chop(&"ab ".repeat(100_000), 7, Some(' '));
+        assert_eq!(
+            (long.len(), long[0].as_str()),
+            (50_000, "ab ab "),
+            "at once"
+        );
     }
 
     #[test]

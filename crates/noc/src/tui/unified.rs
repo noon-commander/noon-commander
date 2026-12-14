@@ -132,7 +132,7 @@ fn paint(out: &mut String, style: Style, text: &str) {
 /// What a line of what `diff` printed is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
-    /// Outside the hunks, such as `diff -r -u a b` or `Only in a: x`.
+    /// Outside the hunks, such as `Only in a: x`.
     Other,
     Header,
     Hunk,
@@ -225,10 +225,11 @@ impl Hunk {
 /// The lines of `unified`, each with what it is, and the largest number of a line in a hunk. A
 /// hunk ends after as many lines as its `@@` counts, so that a line taken out that starts with
 /// `--` is no header. A carriage return at the end of a line goes, as the viewer drops it, but
-/// from a line taken out or put in, where it may be what changed.
+/// from a line taken out or put in, where it may be what changed. The command line `diff -r`
+/// repeats before the `---` of each pair goes, as `---` and `+++` name the pair too.
 fn read(unified: &[u8]) -> (Vec<Line<'_>>, u64) {
     let unified = unified.strip_suffix(b"\n").unwrap_or(unified);
-    let mut lines = Vec::new();
+    let mut lines: Vec<Line<'_>> = Vec::new();
     let mut hunk = Hunk::default();
     let mut largest = 0;
     let mut in_hunk = false;
@@ -265,6 +266,14 @@ fn read(unified: &[u8]) -> (Vec<Line<'_>>, u64) {
             Kind::Removed(_) | Kind::Added(_) => raw,
             _ => raw.strip_suffix(b"\r").unwrap_or(raw),
         };
+        if kind == Kind::Header
+            && raw.starts_with(b"--- ")
+            && lines
+                .last()
+                .is_some_and(|last| last.kind == Kind::Other && last.raw.starts_with(b"diff "))
+        {
+            lines.pop();
+        }
         lines.push(Line { raw, kind });
     }
     (lines, largest)
@@ -617,11 +626,10 @@ Only in a: g
 ";
 
     #[test]
-    fn one_below_the_other_it_is_as_diff_printed_it_in_its_colors() {
+    fn one_below_the_other_it_is_as_diff_printed_it_in_its_colors_but_its_command_lines() {
         assert_eq!(
             laid_out(TWO_FILES, 40, false),
             "\
-diff -r -u a/f b/f
 <1m--- a/f 2026-12-14</>
 <1m+++ b/f 2026-12-14</>
 <fg6m@@ -1,3 +1,4 @@</>
@@ -635,6 +643,11 @@ Only in a: g
         );
         let colors = Theme::terminal().diff;
         assert_eq!(lay_out(b"", (40, true), &Formats::iso(), &colors), b"");
+        assert_eq!(
+            laid_out("diff -r -u a/x b/x\nOnly in a: y\n", 40, false),
+            "diff -r -u a/x b/x\nOnly in a: y\n",
+            "only before ---"
+        );
     }
 
     #[test]
@@ -642,7 +655,6 @@ Only in a: g
         assert_eq!(
             laid_out(TWO_FILES, 30, true),
             "\
-diff -r -u a/f b/f
 <1m--- a/f </>      │ <1m+++ b/f </>
 <1m2026-12-14</>    │ <1m2026-12-14</>
 <fg6m@@ -1,3 +1,4 @@</>

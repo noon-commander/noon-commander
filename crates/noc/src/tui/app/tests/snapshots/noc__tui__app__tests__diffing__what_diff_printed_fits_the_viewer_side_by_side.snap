@@ -2,8 +2,7 @@
 source: crates/noc/src/tui/app/tests/diffing.rs
 expression: terminal.backend()
 ---
-"   /srv/a ↔ /srv/b             1/9 100% "
-"diff -r -u /srv/a /srv/b                "
+"   /srv/a ↔ /srv/b            1/8 (END) "
 "--- /srv/a         │ +++ /srv/b         "
 "@@ -98,3 +98,4 @@                       "
 " 98 one            │  98 one            "
@@ -12,5 +11,6 @@ expression: terminal.backend()
 "                   │ 101 a line too     "
 "                   │     long for its   "
 "                   │     column         "
+"──────────────── (EOF) ─────────────────"
 "NORMAL · Viewer                         "
 "1H»p2U»p3Q»t4   5   6   7   8S»t9   10Q»"

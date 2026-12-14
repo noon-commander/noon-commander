@@ -528,6 +528,7 @@ impl App {
             | Action::View
             | Action::Edit => true,
             Action::ToggleWrap => self.viewing.is_some(),
+            Action::ToggleSplit => self.viewing.as_ref().is_some_and(Viewing::splits),
             Action::EditHost => self.chosen_host().is_some(),
             _ => false,
         }

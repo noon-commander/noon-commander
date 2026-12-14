@@ -205,7 +205,7 @@ large_mib = 64
 # runs programs and has diff, it runs there; else what is on a host is copied here first.
 tool = "auto"
 # delta shows the two side by side, in two columns, rather than one below the other; Ctrl+w v
-# switches in the viewer. diff shows them one below the other.
+# and F8 switch in the viewer. diff shows them one below the other.
 split = false
 # The colors of the code that delta shows, a name that delta --list-syntax-themes lists; empty,
 # those of ui.theme.

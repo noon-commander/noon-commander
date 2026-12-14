@@ -1309,6 +1309,7 @@ fn the_viewer_edits_opens_reads_again_goes_to_other_files_and_follows() {
     fkeys[1] = Some(Action::ToggleWrap);
     fkeys[2] = Some(Action::Quit);
     fkeys[3] = Some(Action::Edit);
+    fkeys[7] = Some(Action::ToggleSplit);
     fkeys[9] = Some(Action::Quit);
     assert_eq!(keymap.fkeys(Mode::Normal, Context::Viewer), fkeys);
 }

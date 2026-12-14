@@ -12,6 +12,8 @@ fkey-view = View
 fkey-edit = Edit
 # Wraps long lines in the viewer, or cuts them.
 fkey-wrap = Wrap
+# Shows what f d compared side by side, or one below the other again, in the viewer.
+fkey-split = Split
 fkey-copy = Copy
 fkey-move = RenMov
 # Renames a workspace.
@@ -719,7 +721,7 @@ config-diff-tool-auto = Auto: delta, or else diff
 config-diff-tool-diff = diff
 config-diff-tool-delta = diff and delta
 config-diff-split = Diff &side by side
-config-diff-split-hint = delta shows the two side by side, in two columns, rather than one below the other; Ctrl+w v switches in the viewer. diff shows them one below the other. Takes effect at the next f d.
+config-diff-split-hint = delta shows the two side by side rather than one below the other; Ctrl+w v and F8 switch in the viewer. diff shows them one below the other. Takes effect at the next f d.
 config-diff-syntax-theme = Delta syntax &theme
 config-diff-syntax-theme-hint = The colors of the code that delta shows, a name that delta --list-syntax-themes lists; empty: those that go with the theme of Noon Commander. Takes effect at the next f d.
 config-log = Log
@@ -1741,7 +1743,7 @@ diff-kinds = Diff compares two files, or two directories.
 diff-same = No differences.
 # A warning under the viewer's title, above the differences the program could report.
 diff-trouble = Not all compared: { $reason }
-# On the line of the mode, after Ctrl+w v in the viewer of what diff, not delta, printed.
+# On the line of the mode, after Ctrl+w v or F8 in the viewer of what diff, not delta, printed.
 diff-split-delta = Only delta shows the two side by side.
 # Over the path and why, each on a line of its own.
 diff-error = Cannot compare

@@ -149,6 +149,35 @@ fn ctrl_w_v_shows_what_delta_showed_side_by_side_and_back_again() {
 }
 
 #[test]
+fn f8_switches_as_ctrl_w_v_and_the_bar_shows_it_only_where_delta_can() {
+    let f8 = |app: &App| app.fkey_actions()[7].clone();
+    let mut app = on_two_files();
+    let request = diff_request(keys(&mut app, &["f", "d"]));
+    assert_eq!(f8(&app), None, "it waits");
+    let by_delta = Compared {
+        unified: Some(b"-a\n+b\n".to_vec()),
+        ..printed(b"below\n")
+    };
+    app.diffed(request.id, Ok(by_delta));
+    assert_eq!(f8(&app), Some((Action::ToggleSplit, "Split".to_owned())));
+    assert!(screen_of(&mut app, 12).contains("8Split"));
+    let (_, unified, look, _) = shown_again(keys(&mut app, &["f8"]));
+    assert_eq!((unified.as_slice(), look.split), (&b"-a\n+b\n"[..], true));
+    app.handle(action(Action::Cancel));
+
+    // diff alone, nothing that differs, and a file viewed.
+    for output in [&b"-a\n"[..], b""] {
+        let request = diff_request(keys(&mut app, &["f", "d"]));
+        app.diffed(request.id, Ok(printed(output)));
+        assert_eq!(f8(&app), None, "{output:?}");
+        app.handle(action(Action::Cancel));
+    }
+    keys(&mut app, &["f3"]);
+    assert_eq!(app.context(), Context::Viewer);
+    assert_eq!(f8(&app), None);
+}
+
+#[test]
 fn ctrl_w_v_says_that_only_delta_shows_them_side_by_side() {
     let mut app = on_two_files();
     let request = diff_request(keys(&mut app, &["f", "d"]));

@@ -1,7 +1,7 @@
 //! `f d`: what differs between the files, or the directories, under the cursors of both
 //! panels, as delta or diff tells it, in the viewer; delta one below the other or side by side,
-//! which Ctrl+w v switches. `diff` runs on the host where both are on one that has it; else
-//! what is on a host is copied here first.
+//! which Ctrl+w v and F8 switch. `diff` runs on the host where both are on one that has it;
+//! else what is on a host is copied here first.
 
 use std::path::{Path, PathBuf};
 
@@ -76,6 +76,14 @@ impl Diffing {
 impl Viewing {
     fn waits_for_diff(&self, id: u64) -> bool {
         matches!(&self.source, Source::Diff { id: shown, output: None, .. } if *shown == id)
+    }
+
+    /// Whether Ctrl+w v and F8 have delta show the differences the other way.
+    pub(super) fn splits(&self) -> bool {
+        matches!(
+            &self.source,
+            Source::Diff { output: Some(output), unified: Some(_), .. } if !output.is_empty()
+        )
     }
 }
 
@@ -261,10 +269,10 @@ impl App {
         }
     }
 
-    /// Ctrl+w v in the viewer of `f d`: delta shows what `diff` printed again, side by side, or
-    /// one below the other, from the start, as long lines were. The line of the mode says that
-    /// only delta shows them side by side; while the viewer waits, or where nothing differs,
-    /// nothing happens.
+    /// Ctrl+w v or F8 in the viewer of `f d`: delta shows what `diff` printed again, side by
+    /// side, or one below the other, from the start, as long lines were. The line of the mode
+    /// says that only delta shows them side by side; while the viewer waits, or where nothing
+    /// differs, nothing happens.
     pub(super) fn switch_split(&mut self) -> Vec<Effect> {
         let sizes = self.viewer_sizes(None);
         let look = self.diff_look(false);

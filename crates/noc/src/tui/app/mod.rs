@@ -2386,6 +2386,7 @@ fn fkey_label(action: Action) -> Option<String> {
         Action::View => Some(fl!("fkey-view")),
         Action::Edit => Some(fl!("fkey-edit")),
         Action::ToggleWrap => Some(fl!("fkey-wrap")),
+        Action::ToggleSplit => Some(fl!("fkey-split")),
         Action::Copy => Some(fl!("fkey-copy")),
         Action::Move => Some(fl!("fkey-move")),
         Action::PullDown => Some(fl!("fkey-pulldown")),

@@ -45,6 +45,7 @@ use super::panel::{ListError, ListRequest, Listed, Listing, location_text};
 use super::places::{self, Places};
 use super::progress::{Counts, Found};
 use super::tabs::PanelId;
+use super::theme::DiffColors;
 use crate::about::{self, Program, Tool};
 use crate::context::Context;
 use crate::i18n::fl;
@@ -612,8 +613,9 @@ impl Tasks {
                     id,
                     unified,
                     look,
+                    colors,
                     cancel,
-                } => self.show_diff(id, (unified, look), cancel),
+                } => self.show_diff(id, (unified, look, colors), cancel),
                 Effect::Read(request) => self.read(request),
                 Effect::Poll(request) => self.poll(request),
                 Effect::ListSiblings { id, dir, host } => self.list_siblings(id, dir, host),
@@ -833,7 +835,7 @@ impl Tasks {
         });
     }
 
-    /// Runs the program of `f d` for `request` in a task of its own, the lines of delta as wide
+    /// Runs the program of `f d` for `request` in a task of its own, the lines it shows as wide
     /// as the viewer ([`diff_width`]), and removes the copies it compares once it ends, or
     /// `cancel` stops it.
     fn diff(&self, request: DiffRequest) {
@@ -843,6 +845,7 @@ impl Tasks {
             right,
             host,
             look,
+            colors,
             copies,
             cancel,
         } = request;
@@ -856,7 +859,7 @@ impl Tasks {
                 #[cfg(debug_assertions)]
                 held.await;
                 match tokio::task::spawn_blocking(move || context.diff()).await {
-                    Ok(diff) => compare(id, &diff, (left, right), host, look).await,
+                    Ok(diff) => compare(id, &diff, (left, right), host, (look, colors)).await,
                     Err(error) => Done::Diffed {
                         id,
                         result: Err(describe::reason(&error)),
@@ -875,9 +878,14 @@ impl Tasks {
         });
     }
 
-    /// Shows `unified`, what `diff` printed for the comparison `id`, with delta again, as `look`
-    /// says, in a task of its own, unless `cancel` stops it.
-    fn show_diff(&self, id: u64, (unified, look): (Vec<u8>, Look), cancel: CancellationToken) {
+    /// Shows `unified`, what `diff` printed for the comparison `id`, again, as `look` says,
+    /// `diff` alone in `colors`, in a task of its own, unless `cancel` stops it.
+    fn show_diff(
+        &self,
+        id: u64,
+        (unified, look, colors): (Vec<u8>, Look, DiffColors),
+        cancel: CancellationToken,
+    ) {
         let (context, done) = (Arc::clone(&self.context), self.done.clone());
         #[cfg(debug_assertions)]
         let held = self.slow_tool();
@@ -888,9 +896,7 @@ impl Tasks {
                 let diff = tokio::task::spawn_blocking(move || context.diff())
                     .await
                     .map_err(|error| describe::reason(&error))?;
-                diff.show(unified, diff_width(), look)
-                    .await
-                    .map_err(|error| describe::diff_error(&error))
+                show_unified(&diff, unified, (look, colors)).await
             };
             let result = tokio::select! {
                 biased;
@@ -1994,19 +2000,19 @@ impl From<ToolError> for OnHost {
     }
 }
 
-/// What `diff` makes of `left` and `right`, as the comparison `id`, with delta as `look` says:
-/// here, or on the host of `host`, where both are; or that the host has no `diff`, as its shell
-/// says with 127.
+/// What `diff` makes of `left` and `right`, as the comparison `id`, shown as `look` says, `diff`
+/// alone in `colors` ([`show_unified`]): here, or on the host of `host`, where both are; or that
+/// the host has no `diff`, as its shell says with 127.
 async fn compare(
     id: u64,
     diff: &Diff,
     (left, right): (Location, Location),
     host: Option<HostHandle>,
-    look: Look,
+    (look, colors): (Look, DiffColors),
 ) -> Done {
     let result = match (left, right, host) {
         (Location::Local(left), Location::Local(right), _) => diff
-            .compare((&left, &right), diff_width(), look)
+            .compare((&left, &right), diff_width(), look.clone())
             .await
             .map_err(|error| describe::diff_error(&error)),
         (
@@ -2026,7 +2032,10 @@ async fn compare(
                 OsStr::from_bytes(left.as_bytes()),
                 OsStr::from_bytes(right.as_bytes()),
             );
-            match diff.compare_by(run, paths, diff_width(), look).await {
+            match diff
+                .compare_by(run, paths, diff_width(), look.clone())
+                .await
+            {
                 Ok(compared) => Ok(compared),
                 Err(OnHost::Tool(ToolError::Failed {
                     program, status, ..
@@ -2039,10 +2048,50 @@ async fn compare(
         }
         _ => Err(fl!("error-connection-closed").into()),
     };
+    let result = match result {
+        Ok(printed) if !diff.has_delta() && !printed.output.is_empty() => {
+            show_unified(diff, printed.output, (look, colors))
+                .await
+                .map(|shown| Compared {
+                    trouble: printed.trouble,
+                    ..shown
+                })
+        }
+        result => result,
+    };
     Done::Diffed { id, result }
 }
 
-/// How wide delta draws the lines of `f d`: the whole screen, but the scroll bar of the viewer.
+/// `unified`, what `diff -r -u` printed, as `look` says: shown by delta where `diff` has it,
+/// else laid out here in `colors`, away from the thread that draws (`unified::lay_out`).
+async fn show_unified(
+    diff: &Diff,
+    unified: Vec<u8>,
+    (look, colors): (Look, DiffColors),
+) -> Result<Compared, Reason> {
+    let width = diff_width();
+    if diff.has_delta() {
+        return diff
+            .show(unified, width, look)
+            .await
+            .map_err(|error| describe::diff_error(&error));
+    }
+    let lay_out = move || {
+        let formats = noc_locale::current();
+        let output = super::unified::lay_out(&unified, (width, look.split), &formats, &colors);
+        Compared {
+            output,
+            trouble: None,
+            delta_trouble: None,
+            unified: Some(unified),
+        }
+    };
+    tokio::task::spawn_blocking(lay_out)
+        .await
+        .map_err(|error| describe::reason(&error))
+}
+
+/// How wide the lines of `f d` are drawn: the whole screen, but the scroll bar of the viewer.
 fn diff_width() -> u16 {
     let width = crossterm::terminal::size().map_or(80, |(columns, _)| columns);
     width.saturating_sub(1).max(1)

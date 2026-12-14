@@ -1,7 +1,7 @@
-//! What `f d` shows what differs between two files or two directories with: `diff -r -u` in
-//! color, or what it prints shown by [delta](https://github.com/dandavison/delta), one below
-//! the other or side by side. They run in the background, `diff` here or on a host, and the
-//! viewer shows what they printed.
+//! What `f d` shows what differs between two files or two directories with: `diff -r -u`, or
+//! what it prints shown by [delta](https://github.com/dandavison/delta), one below the other or
+//! side by side. They run in the background, `diff` here or on a host, and the viewer shows
+//! what they printed.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -27,7 +27,7 @@ pub const DELTA: &str = "delta";
 /// What `f d` shows the differences with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diff {
-    /// delta, which shows what `diff` prints; none, `diff` alone, in its colors.
+    /// delta, which shows what `diff` prints; none, `diff` alone.
     delta: Option<PathBuf>,
 }
 
@@ -38,9 +38,10 @@ pub enum Background {
     Dark,
 }
 
-/// How delta shows what `diff` printed: side by side where `split`, else one below the other;
-/// in colors for `background`, else as its config says; in 24-bit color where `true_color`,
-/// else in the 256 of the terminal's palette; code in the colors of `syntax_theme`.
+/// How what `diff` printed shows: side by side where `split`, else one below the other; by
+/// delta in colors for `background`, else as its config says; in 24-bit color where
+/// `true_color`, else in the 256 of the terminal's palette; code in the colors of
+/// `syntax_theme`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Look {
     pub split: bool,
@@ -59,7 +60,8 @@ pub struct Compared {
     /// A failure after partial output from this run of delta only.
     pub delta_trouble: Option<String>,
     /// What `diff -r -u` printed, which delta showed: [`Diff::show`] shows it again, the other
-    /// way. None where it was not delta, or nothing differs.
+    /// way. None where it was not delta, or nothing differs; the caller shows what `diff` alone
+    /// printed and keeps it.
     pub unified: Option<Vec<u8>>,
 }
 
@@ -72,6 +74,11 @@ impl Diff {
     /// The program that shows the differences: delta, or else `diff`.
     pub fn program(&self) -> &Path {
         self.delta.as_deref().unwrap_or(Path::new(DIFF))
+    }
+
+    /// Whether delta shows what `diff` prints, rather than the caller.
+    pub fn has_delta(&self) -> bool {
+        self.delta.is_some()
     }
 
     /// What it says it is, such as `delta 0.18.2` or `diff (GNU diffutils) 3.10`: the first line
@@ -106,14 +113,13 @@ impl Diff {
         self.compare_by(here, paths, width, look).await
     }
 
-    /// Compares `left` and `right`, both files or both directories, with `diff`, which `run`
-    /// starts with the arguments it is given, here or on a host, and returns what it printed:
-    /// nothing where they are the same, as its status 0 says. With delta, `diff -r -u` prints
-    /// without colors, and delta shows it here, as [`show`](Self::show) does with `width` and
-    /// `look`; the status and the stderr of `diff` tell how it went, unless delta fails. Without
-    /// it, `diff` prints in color, and one that fails without a word on stdout runs again
-    /// without `--color`, which older and smaller ones refuse. It fails where nothing was
-    /// printed and a program said otherwise. Dropping the future drops the children.
+    /// Compares `left` and `right`, both files or both directories, with `diff -r -u`, which
+    /// `run` starts with the arguments it is given, here or on a host, and returns what it
+    /// printed, without colors: nothing where they are the same, as its status 0 says. With
+    /// delta, delta shows it here, as [`show`](Self::show) does with `width` and `look`; the
+    /// status and the stderr of `diff` tell how it went, unless delta fails. Without it, what
+    /// `diff` printed is the output, for the caller to show. It fails where nothing was printed
+    /// and a program said otherwise. Dropping the future drops the children.
     ///
     /// # Errors
     ///
@@ -128,21 +134,13 @@ impl Diff {
         width: u16,
         look: Look,
     ) -> Result<Compared, E> {
-        let color = self.delta.is_none();
-        let mut output = run(diff_args(paths, color))
+        let output = run(diff_args(paths))
             .await?
             .wait_with_output()
             .await
             .map_err(ToolError::from)?;
-        if color && !output.status.success() && output.stdout.is_empty() {
-            output = run(diff_args(paths, false))
-                .await?
-                .wait_with_output()
-                .await
-                .map_err(ToolError::from)?;
-        }
         let by_diff = compared(Path::new(DIFF), output)?;
-        if color || by_diff.output.is_empty() {
+        if !self.has_delta() || by_diff.output.is_empty() {
             return Ok(by_diff);
         }
         let shown = self.show(by_diff.output, width, look).await?;
@@ -189,15 +187,13 @@ impl Diff {
     }
 }
 
-/// The arguments of `diff` for `left` and `right`: recursive, in the unified format, and in
-/// color where `color`.
-fn diff_args((left, right): (&OsStr, &OsStr), color: bool) -> Vec<OsString> {
-    let mut args: Vec<OsString> = vec!["-r".into(), "-u".into()];
-    if color {
-        args.push("--color=always".into());
-    }
-    args.extend(["--".into(), left.into(), right.into()]);
-    args
+/// The arguments of `diff` for `left` and `right`: recursive, in the unified format.
+fn diff_args((left, right): (&OsStr, &OsStr)) -> Vec<OsString> {
+    ["-r", "-u", "--"]
+        .map(OsString::from)
+        .into_iter()
+        .chain([left.into(), right.into()])
+        .collect()
 }
 
 /// The arguments of delta for lines `width` cells wide as `look` says: flags that override
@@ -339,24 +335,23 @@ mod tests {
     }
 
     #[test]
-    fn diff_compares_trees_in_the_unified_format_in_color_where_asked() {
+    fn diff_compares_trees_in_the_unified_format() {
         let paths = (OsStr::new("/a/-x"), OsStr::new("/b/y"));
-        let strings = |args: Vec<OsString>| -> Vec<String> {
-            args.iter()
-                .map(|arg| arg.to_string_lossy().into_owned())
-                .collect()
-        };
+        let args: Vec<String> = diff_args(paths)
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, ["-r", "-u", "--", "/a/-x", "/b/y"]);
+        let alone = Diff::new(None);
         assert_eq!(
-            strings(diff_args(paths, true)),
-            ["-r", "-u", "--color=always", "--", "/a/-x", "/b/y"]
+            (alone.program(), alone.has_delta()),
+            (Path::new("diff"), false)
         );
-        assert_eq!(
-            strings(diff_args(paths, false)),
-            ["-r", "-u", "--", "/a/-x", "/b/y"]
-        );
-        assert_eq!(Diff::new(None).program(), Path::new("diff"));
         let delta = Diff::new(Some(PathBuf::from("/opt/bin/delta")));
-        assert_eq!(delta.program(), Path::new("/opt/bin/delta"));
+        assert_eq!(
+            (delta.program(), delta.has_delta()),
+            (Path::new("/opt/bin/delta"), true)
+        );
     }
 
     #[test]
@@ -493,15 +488,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn diff_runs_as_it_is_started_and_again_without_color_where_it_refuses_it() {
+    async fn diff_runs_as_it_is_started_and_prints_for_the_caller_to_show() {
         let dir = tempfile::tempdir().unwrap();
-        let old = program(
-            dir.path(),
-            "diff",
-            r#"case " $* " in *" --color=always "*) echo 'unrecognized option' >&2; exit 1;; esac
-printf '%s|' "$@"; exit 1"#,
+        let fake = program(dir.path(), "diff", r#"printf '%s|' "$@"; exit 1"#);
+        let compared = compared_by(&fake).await.unwrap();
+        assert_eq!(
+            (compared.output.as_slice(), compared.unified),
+            (&b"-r|-u|--|/a|/b|"[..], None)
         );
-        assert_eq!(compared_by(&old).await.unwrap().output, b"-r|-u|--|/a|/b|");
         // Why it could not be started is the starter's own.
         let gone = |_| std::future::ready(Err::<Child, _>(Started::Gone));
         let paths = (OsStr::new("/a"), OsStr::new("/b"));

@@ -48,6 +48,7 @@ mod theme;
 mod title_tabs;
 mod told;
 mod transfer;
+mod unified;
 mod which_key;
 mod window;
 mod workspaces;

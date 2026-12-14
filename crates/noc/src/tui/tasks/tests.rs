@@ -17,6 +17,7 @@ use tokio::process::Command;
 use super::batching::Waiting;
 use super::host::{ping_due, timeouts};
 use super::*;
+use crate::tui::theme::Theme;
 
 const FAKE_SSH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -1658,6 +1659,7 @@ async fn f_d_runs_its_program_and_removes_the_copies_it_compared_once_it_ends_or
             right: Location::Local(root.join("b")),
             host: None,
             look: below(),
+            colors: Theme::terminal().diff,
             copies: vec![copies.clone()],
             cancel,
         })
@@ -1670,9 +1672,39 @@ async fn f_d_runs_its_program_and_removes_the_copies_it_compared_once_it_ends_or
     })
     .await;
     assert_eq!(id, 7);
-    let text = String::from_utf8(result.unwrap().output).unwrap();
-    assert!(text.contains("-one") && text.contains("+two"), "{text}");
+    let compared = result.unwrap();
+    let text = String::from_utf8(compared.output).unwrap();
+    assert!(
+        text.contains("\x1b[38;5;1m-one") && text.contains("+two"),
+        "{text}"
+    );
+    let unified = compared.unified.unwrap();
+    assert!(
+        unified.ends_with(b"-one\n+two\n"),
+        "kept as diff printed it"
+    );
     assert!(!copies.exists(), "the copies go");
+
+    // Side by side, from what diff printed.
+    tasks.run(vec![Effect::ShowDiff {
+        id: 8,
+        unified: unified.clone(),
+        look: Look {
+            split: true,
+            ..below()
+        },
+        colors: Theme::terminal().diff,
+        cancel: CancellationToken::new(),
+    }]);
+    let (id, result) = next(&mut reports, |done| match done {
+        Done::Diffed { id, result } => Some((id, result)),
+        _ => None,
+    })
+    .await;
+    let shown = result.unwrap();
+    let text = String::from_utf8(shown.output).unwrap();
+    assert!(text.contains("\x1b[38;5;1mone\x1b[39m"), "{text}");
+    assert_eq!((id, shown.unified), (8, Some(unified)));
 
     let stopped = CancellationToken::new();
     stopped.cancel();
@@ -1709,6 +1741,7 @@ async fn slow_tools_hold_back_the_program_of_f_d_until_it_stops() {
         right: on_host("b"),
         host: Some(host),
         look: below(),
+        colors: Theme::terminal().diff,
         copies: vec![copies.clone()],
         cancel: cancel.clone(),
     })]);
@@ -1787,6 +1820,7 @@ async fn f_d_on_a_host_runs_diff_there_or_says_that_it_has_none() {
             right: on_host("b"),
             host: Some(host),
             look: below(),
+            colors: Theme::terminal().diff,
             copies: Vec::new(),
             cancel: CancellationToken::new(),
         })
@@ -1801,7 +1835,7 @@ async fn f_d_on_a_host_runs_diff_there_or_says_that_it_has_none() {
     assert_eq!(id, 7);
     let text = String::from_utf8(result.unwrap().output).unwrap();
     assert!(text.contains("-one") && text.contains("+two"), "{text}");
-    let args = ["-r", "-u", "--color=always", "--"]
+    let args = ["-r", "-u", "--"]
         .map(OsString::from)
         .into_iter()
         .chain([root.join("a"), root.join("b")].map(OsString::from));
@@ -1815,11 +1849,7 @@ async fn f_d_on_a_host_runs_diff_there_or_says_that_it_has_none() {
     })
     .await;
     assert_eq!(id, 8);
-    assert_eq!(
-        asked.await.unwrap().len(),
-        2,
-        "again without --color, as for any failure"
-    );
+    assert_eq!(asked.await.unwrap().len(), 1);
 }
 
 #[tokio::test]

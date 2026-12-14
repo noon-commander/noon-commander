@@ -718,14 +718,14 @@ config-edit-large = &Edit asks above, MiB
 config-edit-large-hint = F4 and e ask first before they edit a larger file, as they do for one that looks binary; 0 never asks for the size.
 config-edit-large-invalid = "{ $text }" is not a number of MiB: it takes a whole number, 0 or more.
 config-diff-tool = Di&ff tool
-config-diff-tool-hint = What f d shows what differs between the files, or the directories, under the cursors with: diff in its colors, or what diff prints shown by delta; both as PATH finds them. Where both are on one host that runs programs, diff runs there. Takes effect at the next f d.
+config-diff-tool-hint = What f d shows what differs between the files, or the directories, under the cursors with: diff, in the colors Noon Commander gives it, or what diff prints shown by delta; both as PATH finds them. Where both are on one host that runs programs, diff runs there. Takes effect at the next f d.
 # The values of Diff tool: delta where PATH has it, else diff; diff alone; delta, which shows
 # what diff prints. diff and delta are the names of the programs.
 config-diff-tool-auto = Auto: delta, or else diff
 config-diff-tool-diff = diff
 config-diff-tool-delta = diff and delta
 config-diff-split = Diff &side by side
-config-diff-split-hint = delta shows the two side by side rather than one below the other; Ctrl+w v and F8 switch in the viewer. diff shows them one below the other. Takes effect at the next f d.
+config-diff-split-hint = The two show side by side, each line with its number, rather than one below the other; Ctrl+w v and F8 switch in the viewer. Takes effect at the next f d.
 config-diff-syntax-theme = Delta syntax &theme
 config-diff-syntax-theme-hint = The colors of the code that delta shows, a name that delta --list-syntax-themes lists; empty: those that go with the theme of Noon Commander. Takes effect at the next f d.
 config-log = Log
@@ -992,7 +992,7 @@ help-viewer-scroll-half-right = Half the screen right, when lines are cut
 help-viewer-scroll-start = The start of the lines, when they are cut
 help-viewer-scroll-end = The end of the longest line on screen, when lines are cut
 help-viewer-wrap = Wrap long lines, or cut them
-help-viewer-split = What f d compared, side by side with delta, or one below the other
+help-viewer-split = What f d compared, side by side, or one below the other
 help-viewer-edit = Edit the file in the editor at the line on top, then view it again
 help-viewer-system-open = Open the file with the programs of the desktop; local files only
 help-viewer-reload = Read the file again, up to the line on top
@@ -1747,8 +1747,6 @@ diff-kinds = Diff compares two files, or two directories.
 diff-same = No differences.
 # A warning under the viewer's title, above the differences the program could report.
 diff-trouble = Not all compared: { $reason }
-# On the line of the mode, after Ctrl+w v or F8 in the viewer of what diff, not delta, printed.
-diff-split-delta = Only delta shows the two side by side.
 # Over the path and why, each on a line of its own.
 diff-error = Cannot compare
 diff-not-installed = { $program } is not installed: f d runs diff, and shows what it prints with delta (https://github.com/dandavison/delta) as Diff tool in Tools → Configuration says.

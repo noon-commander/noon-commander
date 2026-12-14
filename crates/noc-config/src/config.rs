@@ -157,9 +157,8 @@ pub struct DiffConfig {
     /// What shows the differences: `diff`, or delta, which shows what `diff` prints. Default:
     /// `auto`.
     pub tool: DiffTool,
-    /// delta shows the two side by side, in two columns, rather than one below the other;
-    /// Ctrl+w v and F8 switch in the viewer. `diff` shows them one below the other. Default:
-    /// `false`.
+    /// The two show side by side, in two columns, rather than one below the other; Ctrl+w v and
+    /// F8 switch in the viewer. Default: `false`.
     pub split: bool,
     /// The colors of the code that delta shows, a name of `delta --list-syntax-themes`; empty,
     /// those of `ui.theme`. Default: empty.
@@ -173,7 +172,7 @@ pub enum DiffTool {
     /// delta where `PATH` has it, else `diff`.
     #[default]
     Auto,
-    /// `diff` alone, in its colors.
+    /// `diff` alone, in the colors noc gives it.
     Diff,
     /// What `diff` prints, shown by delta.
     Delta,

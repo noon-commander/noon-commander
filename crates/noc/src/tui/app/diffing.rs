@@ -1,7 +1,7 @@
 //! `f d`: what differs between the files, or the directories, under the cursors of both
-//! panels, as delta or diff tells it, in the viewer; delta one below the other or side by side,
-//! which Ctrl+w v and F8 switch. `diff` runs on the host where both are on one that has it;
-//! else what is on a host is copied here first.
+//! panels, as delta or diff tells it, in the viewer; one below the other or side by side, which
+//! Ctrl+w v and F8 switch. `diff` runs on the host where both are on one that has it; else what
+//! is on a host is copied here first.
 
 use std::path::{Path, PathBuf};
 
@@ -25,7 +25,7 @@ use crate::tui::window::Callout;
 use super::editing::copy_path;
 use super::{
     Again, App, CopyRequest, DiffLook, DiffRequest, DiffSide, Diffing, Effect, Host, Job, JobKind,
-    Message, Neighbours, Open, Purpose, Source, Then, Viewing, Way, file_name,
+    Neighbours, Open, Purpose, Source, Then, Viewing, Way, file_name,
 };
 
 impl DiffSide {
@@ -78,7 +78,7 @@ impl Viewing {
         matches!(&self.source, Source::Diff { id: shown, output: None, .. } if *shown == id)
     }
 
-    /// Whether Ctrl+w v and F8 have delta show the differences the other way.
+    /// Whether Ctrl+w v and F8 show the differences the other way.
     pub(super) fn splits(&self) -> bool {
         matches!(
             &self.source,
@@ -86,7 +86,7 @@ impl Viewing {
         )
     }
 
-    /// Whether delta shows what `f d` compared side by side.
+    /// Whether what `f d` compared shows side by side.
     pub(super) fn side_by_side(&self) -> bool {
         matches!(
             &self.source,
@@ -260,14 +260,15 @@ impl App {
             right,
             host,
             look: self.diff_look(self.config.diff.split),
+            colors: self.theme.diff,
             copies: diffing.copies(),
             cancel: diffing.cancel.clone(),
         })]
     }
 
-    /// How delta shows what `f d` compared: side by side where `split`, for the background of
-    /// the theme, in the colors the terminal has, code in those of `diff.syntax_theme`, or else
-    /// of the theme.
+    /// How what `f d` compared shows: side by side where `split`; by delta for the background
+    /// of the theme, in the colors the terminal has, code in those of `diff.syntax_theme`, or
+    /// else of the theme.
     fn diff_look(&self, split: bool) -> DiffLook {
         let syntax_theme = match self.config.diff.syntax_theme.as_str() {
             "" => self.theme.syntax,
@@ -281,13 +282,12 @@ impl App {
         }
     }
 
-    /// Ctrl+w v or F8 in the viewer of `f d`: delta shows what `diff` printed again, side by
-    /// side, or one below the other, from the start, as long lines were. The line of the mode
-    /// says that only delta shows them side by side; while the viewer waits, or where nothing
-    /// differs, nothing happens.
+    /// Ctrl+w v or F8 in the viewer of `f d`: what `diff` printed shows again, side by side, or
+    /// one below the other, from the start, as long lines were; while the viewer waits, or where
+    /// nothing differs, nothing happens.
     pub(super) fn switch_split(&mut self) -> Vec<Effect> {
         let sizes = self.viewer_sizes(None);
-        let look = self.diff_look(false);
+        let (look, colors) = (self.diff_look(false), self.theme.diff);
         let Some(viewing) = &mut self.viewing else {
             return Vec::new();
         };
@@ -308,7 +308,6 @@ impl App {
             return Vec::new();
         }
         let Some(printed) = unified.take() else {
-            self.message = Some(Message::Warning(fl!("diff-split-delta")));
             return Vec::new();
         };
         *delta_warning = None;
@@ -327,6 +326,7 @@ impl App {
                 split: *split,
                 ..look
             },
+            colors,
             cancel: cancel.clone(),
         }]
     }

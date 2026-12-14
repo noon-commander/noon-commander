@@ -46,7 +46,7 @@ use super::sums::SumsWindow;
 use super::tab_menu::TabMenu;
 use super::tabs::{PanelId, Tab, Tabs};
 use super::tasks::{HostHandle, HostLink, Relink, Watched};
-use super::theme::{ColorDepth, Theme};
+use super::theme::{ColorDepth, DiffColors, Theme};
 use super::transfer::{self, Sources};
 use super::window::{Callout, Tone};
 use super::workspaces::WorkspacesWindow;
@@ -181,12 +181,13 @@ pub(crate) enum Effect {
     },
     /// Run the program of `f d` for the request, and pass what it printed to [`App::diffed`].
     Diff(DiffRequest),
-    /// Show what `diff` printed for the comparison `id` with delta again, as `look` says, and
-    /// pass it to [`App::diffed`], unless `cancel` stops it.
+    /// Show what `diff` printed for the comparison `id` again, as `look` says, `diff` alone in
+    /// `colors`, and pass it to [`App::diffed`], unless `cancel` stops it.
     ShowDiff {
         id: u64,
         unified: Vec<u8>,
         look: DiffLook,
+        colors: DiffColors,
         cancel: CancellationToken,
     },
     /// Make the directory at `location` and report to [`App::created`]. Remote ones go to the
@@ -380,7 +381,8 @@ pub(crate) struct LinkRequest {
 }
 
 /// The comparison `id` of `f d` of `left` and `right`, both files or both directories: here, or
-/// both on the host of `host`, where `diff` runs; delta shows it here as `look` says. `copies`
+/// both on the host of `host`, where `diff` runs; it shows here as `look` says, `diff` alone in
+/// `colors`. `copies`
 /// are the directories of the copies of what is on a host among them, which go once it ends,
 /// or once `cancel` stops it.
 #[derive(Debug)]
@@ -390,6 +392,7 @@ pub(crate) struct DiffRequest {
     pub(crate) right: Location,
     pub(crate) host: Option<HostHandle>,
     pub(crate) look: DiffLook,
+    pub(crate) colors: DiffColors,
     pub(crate) copies: Vec<PathBuf>,
     pub(crate) cancel: CancellationToken,
 }
@@ -1256,9 +1259,10 @@ enum Source {
         results: Option<Box<Results>>,
     },
     /// What the program of `f d` printed of the comparison `id` of `name`, in the colors it asks
-    /// for; `None` until it ends, which the viewer waits for, and which `cancel` stops. delta
-    /// shows `unified`, what `diff` printed, side by side where `split`. The comparison's
-    /// `callout` survives a change of view; `delta_warning` belongs to just one rendering.
+    /// for; `None` until it ends, which the viewer waits for, and which `cancel` stops. It shows
+    /// `unified`, what `diff` printed, side by side where `split`, by delta or as noc lays it
+    /// out. The comparison's `callout` survives a change of view; `delta_warning` belongs to
+    /// just one rendering.
     Diff {
         id: u64,
         name: String,

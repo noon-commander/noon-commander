@@ -1,0 +1,817 @@
+//! What `diff -r -u` printed, as `f d` shows it without delta (ADR 0175): one below the other,
+//! as `diff` printed it, or side by side, what was taken out on the left and what was put in on
+//! the right, each line with its number; in the colors of the theme, the words that changed in
+//! a line apart, as SGR sequences that the viewer reads as it reads delta's.
+
+use std::fmt::Write as _;
+use std::ops::Range;
+
+use noc_locale::Formats;
+use ratatui::backend::IntoCrossterm as _;
+use ratatui::style::Style;
+use unicode_segmentation::UnicodeSegmentation as _;
+
+use super::cells;
+use super::glyphs;
+use super::theme::DiffColors;
+
+/// The cells between the two sides: the line between columns, a blank on either side of it.
+const SEPARATOR: usize = 3;
+
+/// Most pairs of words that the words of two lines are compared by, between what they start and
+/// end with alike: 16,384, as 128 words of each. Past it, the two show no words apart, as lines
+/// of a minified file, which would take long.
+const MOST_PAIRS: usize = 1 << 14;
+
+/// Most pairs of words that all the lines of a comparison are compared by: past it, the rest
+/// show no words apart, so that a large comparison shows soon.
+const MOST_WORK: usize = 1 << 24;
+
+/// `unified`, what `diff -r -u` printed, as `f d` shows it: where `split`, side by side in lines
+/// `width` cells wide, with numbers in `formats`; else as it is. In `colors`, its escape
+/// sequences and those of the files made safe.
+pub(crate) fn lay_out(
+    unified: &[u8],
+    (width, split): (u16, bool),
+    formats: &Formats,
+    colors: &DiffColors,
+) -> Vec<u8> {
+    if unified.is_empty() {
+        return Vec::new();
+    }
+    let (lines, largest) = read(unified);
+    let mut out = String::with_capacity(unified.len() * 2);
+    if split {
+        let numbers = cells::width(&formats.integer(largest));
+        beside(
+            &lines,
+            (usize::from(width), numbers),
+            (formats, colors),
+            &mut out,
+        );
+    } else {
+        below(&lines, colors, &mut out);
+    }
+    out.into_bytes()
+}
+
+/// What a run of text is, which gives its color.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Paint {
+    Plain,
+    /// `---` and `+++`, which name the two files.
+    Header,
+    /// `@@`, where a hunk starts in each.
+    Hunk,
+    Removed,
+    Added,
+    /// The words that changed in a line taken out, or put in.
+    RemovedWord,
+    AddedWord,
+    /// The number of a line, side by side.
+    Number,
+}
+
+impl Paint {
+    /// How it looks in `colors`: plain text in the viewer's own.
+    fn style(self, colors: &DiffColors) -> Style {
+        match self {
+            Self::Plain => Style::new(),
+            Self::Header => colors.header,
+            Self::Hunk => colors.hunk,
+            Self::Removed => colors.removed,
+            Self::Added => colors.added,
+            Self::RemovedWord => colors.removed_word,
+            Self::AddedWord => colors.added_word,
+            Self::Number => colors.number,
+        }
+    }
+
+    /// How it looks in `colors`, and how the words that changed in text that looks as this do.
+    fn with_words(self, colors: &DiffColors) -> [Style; 2] {
+        let word = match self {
+            Self::Removed => Self::RemovedWord,
+            Self::Added => Self::AddedWord,
+            other => other,
+        };
+        [self.style(colors), word.style(colors)]
+    }
+}
+
+/// Adds `text` to `out` in the first of `styles`, but the bytes of `words` in it, which start
+/// `start` bytes into the line, in the second.
+fn paint_words(
+    out: &mut String,
+    [style, word_style]: [Style; 2],
+    text: &str,
+    (start, words): (usize, &[Range<usize>]),
+) {
+    let mut at = 0;
+    for word in words {
+        let from = word.start.saturating_sub(start).min(text.len());
+        let to = word.end.saturating_sub(start).min(text.len());
+        if from < to {
+            paint(out, style, &text[at..from]);
+            paint(out, word_style, &text[from..to]);
+            at = to;
+        }
+    }
+    paint(out, style, &text[at..]);
+}
+
+/// Adds `text` to `out` in `style`, as SGR sequences, which end with it.
+fn paint(out: &mut String, style: Style, text: &str) {
+    if style == Style::new() || text.is_empty() {
+        out.push_str(text);
+        return;
+    }
+    // Writing to a `String` does not fail.
+    let _ = write!(out, "{}", style.into_crossterm().apply(text));
+}
+
+/// What a line of what `diff` printed is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Outside the hunks, such as `diff -r -u a b` or `Only in a: x`.
+    Other,
+    Header,
+    Hunk,
+    /// In a hunk, in both files, with its number in the old one and in the new.
+    Context(u64, u64),
+    /// Taken out, with its number in the old file.
+    Removed(u64),
+    /// Put in, with its number in the new file.
+    Added(u64),
+    /// `\ No newline at end of file`, of the line before.
+    NoNewline,
+}
+
+/// A line of what `diff` printed, without its line feed, and what it is.
+#[derive(Debug, Clone, Copy)]
+struct Line<'a> {
+    raw: &'a [u8],
+    kind: Kind,
+}
+
+impl Line<'_> {
+    /// The line as the viewer shows it, its mark too: made safe, tabs to their stops.
+    fn text(&self) -> String {
+        cells::file_text(self.raw, &mut 0)
+    }
+
+    /// Whether it is a line of a file in a hunk, after a mark of one byte.
+    fn in_file(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Context(..) | Kind::Removed(_) | Kind::Added(_)
+        )
+    }
+
+    /// The line as it shows in a column: a line of a file without its mark.
+    fn in_column(&self) -> String {
+        if self.in_file() {
+            cells::file_text(self.raw.get(1..).unwrap_or_default(), &mut 0)
+        } else {
+            self.text()
+        }
+    }
+}
+
+/// Where a hunk is in each file: the number of its next line in the old one and in the new, and
+/// how many lines of each are left.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Hunk {
+    old: u64,
+    new: u64,
+    old_left: u64,
+    new_left: u64,
+}
+
+/// The hunk that `line` starts where it is `@@ -a,b +c,d @@`: `b` lines from line `a` of the old
+/// file, and `d` from line `c` of the new; a count left out is 1.
+fn hunk_start(line: &[u8]) -> Option<Hunk> {
+    let rest = line.strip_prefix(b"@@ -")?;
+    let end = rest.windows(3).position(|bytes| bytes == b" @@")?;
+    let (old, new) = std::str::from_utf8(&rest[..end]).ok()?.split_once(" +")?;
+    let range = |text: &str| -> Option<(u64, u64)> {
+        let (start, count) = text.split_once(',').unwrap_or((text, "1"));
+        Some((start.parse().ok()?, count.parse().ok()?))
+    };
+    let ((old, old_left), (new, new_left)) = (range(old)?, range(new)?);
+    Some(Hunk {
+        old,
+        new,
+        old_left,
+        new_left,
+    })
+}
+
+impl Hunk {
+    /// The number of the next line of the old file, which it takes.
+    fn take_old(&mut self) -> u64 {
+        let number = self.old;
+        (self.old, self.old_left) = (number.saturating_add(1), self.old_left - 1);
+        number
+    }
+
+    /// The number of the next line of the new file, which it takes.
+    fn take_new(&mut self) -> u64 {
+        let number = self.new;
+        (self.new, self.new_left) = (number.saturating_add(1), self.new_left - 1);
+        number
+    }
+}
+
+/// The lines of `unified`, each with what it is, and the largest number of a line in a hunk. A
+/// hunk ends after as many lines as its `@@` counts, so that a line taken out that starts with
+/// `--` is no header. A carriage return at the end of a line goes, as the viewer drops it, but
+/// from a line taken out or put in, where it may be what changed.
+fn read(unified: &[u8]) -> (Vec<Line<'_>>, u64) {
+    let unified = unified.strip_suffix(b"\n").unwrap_or(unified);
+    let mut lines = Vec::new();
+    let mut hunk = Hunk::default();
+    let mut largest = 0;
+    let mut in_hunk = false;
+    for raw in unified.split(|&byte| byte == b'\n') {
+        let kind = match raw.first() {
+            Some(b' ') | None if hunk.old_left > 0 && hunk.new_left > 0 => {
+                Kind::Context(hunk.take_old(), hunk.take_new())
+            }
+            Some(b'-') if hunk.old_left > 0 => Kind::Removed(hunk.take_old()),
+            Some(b'+') if hunk.new_left > 0 => Kind::Added(hunk.take_new()),
+            Some(b'\\') if in_hunk => Kind::NoNewline,
+            _ => {
+                let start = hunk_start(raw);
+                hunk = start.unwrap_or_default();
+                if start.is_some() {
+                    Kind::Hunk
+                } else if raw.starts_with(b"--- ") || raw.starts_with(b"+++ ") {
+                    Kind::Header
+                } else {
+                    Kind::Other
+                }
+            }
+        };
+        largest = match kind {
+            Kind::Context(old, new) => largest.max(old).max(new),
+            Kind::Removed(number) | Kind::Added(number) => largest.max(number),
+            _ => largest,
+        };
+        in_hunk = matches!(
+            kind,
+            Kind::Context(..) | Kind::Removed(_) | Kind::Added(_) | Kind::NoNewline
+        );
+        let raw = match kind {
+            Kind::Removed(_) | Kind::Added(_) => raw,
+            _ => raw.strip_suffix(b"\r").unwrap_or(raw),
+        };
+        lines.push(Line { raw, kind });
+    }
+    (lines, largest)
+}
+
+impl Kind {
+    /// How a line of this kind looks.
+    fn paint(self) -> Paint {
+        match self {
+            Self::Header => Paint::Header,
+            Self::Hunk => Paint::Hunk,
+            Self::Removed(_) => Paint::Removed,
+            Self::Added(_) => Paint::Added,
+            Self::Other | Self::Context(..) | Self::NoNewline => Paint::Plain,
+        }
+    }
+}
+
+/// Adds `lines` to `out` one below the other, in `colors`, and the words that changed.
+fn below(lines: &[Line<'_>], colors: &DiffColors, out: &mut String) {
+    let texts: Vec<String> = lines.iter().map(Line::text).collect();
+    let words = changed_words(lines, &texts, 1);
+    for ((line, text), words) in lines.iter().zip(&texts).zip(&words) {
+        paint_words(out, line.kind.paint().with_words(colors), text, (0, words));
+        out.push('\n');
+    }
+}
+
+/// The bytes of the words that changed in each line of `lines` taken out or put in, `texts` as
+/// they show, by the line in its place on the other side of its change, as side by side shows
+/// them; `skip` bytes of each, its mark, left out. None in the other lines.
+fn changed_words(lines: &[Line<'_>], texts: &[String], skip: usize) -> Vec<Vec<Range<usize>>> {
+    let mut words = vec![Vec::new(); lines.len()];
+    let mut work = MOST_WORK;
+    let mut change: [Vec<usize>; 2] = Default::default();
+    let mut pair = |change: &mut [Vec<usize>; 2]| {
+        for (&old, &new) in change[0].iter().zip(&change[1]) {
+            let shift = |ranges: Vec<Range<usize>>| -> Vec<Range<usize>> {
+                ranges
+                    .into_iter()
+                    .map(|range| range.start + skip..range.end + skip)
+                    .collect()
+            };
+            let (old_text, new_text) = (&texts[old][skip..], &texts[new][skip..]);
+            if let Some([taken, put]) = changed(old_text, new_text, &mut work) {
+                (words[old], words[new]) = (shift(taken), shift(put));
+            }
+        }
+        change.iter_mut().for_each(Vec::clear);
+    };
+    for (index, line) in lines.iter().enumerate() {
+        match line.kind {
+            Kind::Removed(_) => {
+                if !change[1].is_empty() {
+                    pair(&mut change);
+                }
+                change[0].push(index);
+            }
+            Kind::Added(_) => change[1].push(index),
+            Kind::NoNewline => {}
+            _ => pair(&mut change),
+        }
+    }
+    pair(&mut change);
+    words
+}
+
+/// The bytes of the words of `old`, a line taken out, and of `new`, the one put in in its place,
+/// that are not among the most words both have in the same order. None where they changed in
+/// more than 60% of the bytes of both, as delta tells lines too unlike to pair, or where the
+/// pairs of words to compare are more than [`MOST_PAIRS`] or what is left of `work`, which they
+/// take.
+///
+/// shortcut: words are compared as they show, so a tab before a word that changed may show as
+/// blanks that changed too; compare the bytes of the files if that turns out to matter.
+fn changed(old: &str, new: &str, work: &mut usize) -> Option<[Vec<Range<usize>>; 2]> {
+    let (olds, news) = (words(old), words(new));
+    let same = |i: usize, j: usize| old[olds[i].clone()] == new[news[j].clone()];
+    let shorter = olds.len().min(news.len());
+    let start = (0..shorter).take_while(|&i| same(i, i)).count();
+    let end = (0..shorter - start)
+        .take_while(|&back| same(olds.len() - 1 - back, news.len() - 1 - back))
+        .count();
+    let [taken, put] = [olds.len(), news.len()].map(|words| words - start - end);
+    let pairs = taken.saturating_mul(put);
+    if pairs > MOST_PAIRS.min(*work) {
+        return None;
+    }
+    *work -= pairs;
+    // The longest run of words in both orders, of the words from `i` and from `j` between them.
+    let row = put + 1;
+    let mut longest = vec![0_u32; (taken + 1) * row];
+    for i in (0..taken).rev() {
+        for j in (0..put).rev() {
+            longest[i * row + j] = if same(start + i, start + j) {
+                longest[(i + 1) * row + j + 1] + 1
+            } else {
+                longest[(i + 1) * row + j].max(longest[i * row + j + 1])
+            };
+        }
+    }
+    let mut kept = [vec![true; olds.len()], vec![true; news.len()]];
+    kept[0][start..start + taken].fill(false);
+    kept[1][start..start + put].fill(false);
+    let (mut i, mut j) = (0, 0);
+    while i < taken && j < put {
+        if same(start + i, start + j) {
+            (kept[0][start + i], kept[1][start + j]) = (true, true);
+            (i, j) = (i + 1, j + 1);
+        } else if longest[(i + 1) * row + j] >= longest[i * row + j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    let changed = [(&olds, &kept[0]), (&news, &kept[1])].map(|(words, kept)| {
+        let mut ranges: Vec<Range<usize>> = Vec::new();
+        for (word, _) in words.iter().zip(kept).filter(|(_, kept)| !**kept) {
+            match ranges.last_mut() {
+                Some(last) if last.end == word.start => last.end = word.end,
+                _ => ranges.push(word.clone()),
+            }
+        }
+        ranges
+    });
+    let bytes: usize = changed.iter().flatten().map(ExactSizeIterator::len).sum();
+    (bytes * 10 <= (old.len() + new.len()) * 6).then_some(changed)
+}
+
+/// The words of `text` by their bytes, which cover it: runs of letters, digits, and `_`, runs
+/// of blanks, and each other character alone; by graphemes, so that an accent stays with its
+/// letter, which a run of its own would draw apart.
+fn words(text: &str) -> Vec<Range<usize>> {
+    let class = |grapheme: &str| match grapheme.chars().next() {
+        Some(c) if c.is_alphanumeric() || c == '_' => 1,
+        Some(c) if c.is_whitespace() => 2,
+        _ => 0,
+    };
+    let mut words: Vec<Range<usize>> = Vec::new();
+    let mut last = 0;
+    for (at, grapheme) in text.grapheme_indices(true) {
+        let next = class(grapheme);
+        match words.last_mut() {
+            Some(word) if next != 0 && next == last => word.end = at + grapheme.len(),
+            _ => words.push(at..at + grapheme.len()),
+        }
+        last = next;
+    }
+    words
+}
+
+/// A line on one side: its number, if it has one, its text, the bytes of the words that changed
+/// in it, and how it looks.
+#[derive(Debug, Clone, Copy)]
+struct Cell<'a> {
+    number: Option<u64>,
+    text: &'a str,
+    words: &'a [Range<usize>],
+    paint: Paint,
+}
+
+/// How the rows side by side are laid out: the cells of each side, and of the numbers in front
+/// of the lines of a hunk, a blank after them; and how the numbers are written, and in what
+/// colors all is.
+#[derive(Debug, Clone, Copy)]
+struct Columns<'a> {
+    sides: [usize; 2],
+    gutter: usize,
+    formats: &'a Formats,
+    colors: &'a DiffColors,
+}
+
+/// Adds `lines` to `out` side by side, in rows `width` cells wide, the numbers of their lines
+/// `numbers` cells wide: the lines that were taken out on the left beside those put in on the
+/// right, as many rows as the longer side has, the lines in both on both, each wrapped in its
+/// column; what is not of a hunk across the whole row, but `---` beside `+++`.
+fn beside(
+    lines: &[Line<'_>],
+    (width, numbers): (usize, usize),
+    (formats, colors): (&Formats, &DiffColors),
+    out: &mut String,
+) {
+    let room = width.saturating_sub(SEPARATOR);
+    let sides = [room / 2, room - room / 2];
+    let columns = Columns {
+        sides,
+        // No numbers where they would leave no room for the text.
+        gutter: if numbers + 1 < sides[0] {
+            numbers + 1
+        } else {
+            0
+        },
+        formats,
+        colors,
+    };
+    let texts: Vec<String> = lines.iter().map(Line::in_column).collect();
+    let words = changed_words(lines, &texts, 0);
+    let cell = |index: usize, number, paint| Cell {
+        number,
+        text: &texts[index],
+        words: &words[index],
+        paint,
+    };
+    let mut change: [Vec<Cell<'_>>; 2] = Default::default();
+    let mut before = Kind::Other;
+    let mut index = 0;
+    while let Some(line) = lines.get(index) {
+        match line.kind {
+            Kind::Removed(number) => {
+                if !change[1].is_empty() {
+                    flush(&mut change, &columns, out);
+                }
+                change[0].push(cell(index, Some(number), Paint::Removed));
+            }
+            Kind::Added(number) => change[1].push(cell(index, Some(number), Paint::Added)),
+            Kind::NoNewline => {
+                let note = cell(index, None, Paint::Plain);
+                match before {
+                    Kind::Removed(_) => change[0].push(note),
+                    Kind::Added(_) => change[1].push(note),
+                    _ => row([Some(&note), Some(&note)], &columns, out),
+                }
+            }
+            Kind::Context(old, new) => {
+                flush(&mut change, &columns, out);
+                let [old, new] = [old, new].map(|number| cell(index, Some(number), Paint::Plain));
+                row([Some(&old), Some(&new)], &columns, out);
+            }
+            Kind::Header
+                if line.raw.starts_with(b"---")
+                    && lines.get(index + 1).is_some_and(|next| {
+                        next.kind == Kind::Header && next.raw.starts_with(b"+++")
+                    }) =>
+            {
+                flush(&mut change, &columns, out);
+                let [old, new] = [index, index + 1].map(|index| cell(index, None, Paint::Header));
+                let across = Columns {
+                    gutter: 0,
+                    ..columns
+                };
+                row([Some(&old), Some(&new)], &across, out);
+                index += 1;
+            }
+            Kind::Header | Kind::Hunk | Kind::Other => {
+                flush(&mut change, &columns, out);
+                paint(out, line.kind.paint().style(colors), &texts[index]);
+                out.push('\n');
+            }
+        }
+        if line.kind != Kind::NoNewline {
+            before = line.kind;
+        }
+        index += 1;
+    }
+    flush(&mut change, &columns, out);
+}
+
+/// Adds the lines taken out and put in of a change to `out`, each beside the one in its place
+/// on the other side, and empties them.
+fn flush(change: &mut [Vec<Cell<'_>>; 2], columns: &Columns<'_>, out: &mut String) {
+    for index in 0..change[0].len().max(change[1].len()) {
+        row([change[0].get(index), change[1].get(index)], columns, out);
+    }
+    change.iter_mut().for_each(Vec::clear);
+}
+
+/// Adds a line of each side, or none, beside each other to `out`, in as many rows as the
+/// longer one wraps to in its column; blanks at the end of a row go.
+fn row(cells: [Option<&Cell<'_>>; 2], columns: &Columns<'_>, out: &mut String) {
+    let [left, right] = [0, 1].map(|index| side(cells[index], columns.sides[index], columns));
+    let blank = " ".repeat(columns.sides[0]);
+    for index in 0..left.len().max(right.len()) {
+        let start = out.len();
+        out.push_str(left.get(index).unwrap_or(&blank));
+        out.push(' ');
+        out.push(glyphs::COLUMN);
+        out.push(' ');
+        if let Some(text) = right.get(index) {
+            out.push_str(text);
+        }
+        let end = start + out[start..].trim_end_matches(' ').len();
+        out.truncate(end);
+        out.push('\n');
+    }
+}
+
+/// The rows of `cell` in a column `width` cells wide, broken after a blank where one fits: in
+/// front of the first, its number, in front of the others blanks; each row padded to the width.
+fn side(cell: Option<&Cell<'_>>, width: usize, columns: &Columns<'_>) -> Vec<String> {
+    let Some(cell) = cell else {
+        return Vec::new();
+    };
+    let text_width = width.saturating_sub(columns.gutter).max(1);
+    let number = cell
+        .number
+        .map_or_default(|number| columns.formats.integer(number));
+    let mut rows = Vec::new();
+    let mut start = 0;
+    for chunk in cells::chop(cell.text, text_width, Some(' ')) {
+        let mut row = String::new();
+        if columns.gutter > 0 {
+            let shown = if rows.is_empty() { number.as_str() } else { "" };
+            let room = columns.gutter - 1;
+            row.push_str(&" ".repeat(room.saturating_sub(cells::width(shown))));
+            paint(&mut row, Paint::Number.style(columns.colors), shown);
+            row.push(' ');
+        }
+        let styles = cell.paint.with_words(columns.colors);
+        paint_words(&mut row, styles, &chunk, (start, cell.words));
+        row.push_str(&" ".repeat(text_width.saturating_sub(cells::width(&chunk))));
+        start += chunk.len();
+        rows.push(row);
+    }
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::theme::Theme;
+
+    /// What `lay_out` makes of `unified`, in ISO formats and the colors of the terminal theme:
+    /// each SGR sequence as `<…>`, a color of the palette as `<fgN>`, the ends of both as `</>`.
+    fn laid_out(unified: &str, width: u16, split: bool) -> String {
+        let colors = Theme::terminal().diff;
+        let bytes = lay_out(unified.as_bytes(), (width, split), &Formats::iso(), &colors);
+        String::from_utf8(bytes)
+            .unwrap()
+            .replace("\x1b[0m", "</>")
+            .replace("\x1b[39m", "</>")
+            .replace("\x1b[38;5;", "<fg")
+            .replace("\x1b[", "<")
+    }
+
+    const TWO_FILES: &str = "\
+diff -r -u a/f b/f
+--- a/f\t2026-12-14
++++ b/f\t2026-12-14
+@@ -1,3 +1,4 @@
+ one
+-two
++2
+ three
++four
+Only in a: g
+";
+
+    #[test]
+    fn one_below_the_other_it_is_as_diff_printed_it_in_its_colors() {
+        assert_eq!(
+            laid_out(TWO_FILES, 40, false),
+            "\
+diff -r -u a/f b/f
+<1m--- a/f 2026-12-14</>
+<1m+++ b/f 2026-12-14</>
+<fg6m@@ -1,3 +1,4 @@</>
+ one
+<fg1m-two</>
+<fg2m+2</>
+ three
+<fg2m+four</>
+Only in a: g
+"
+        );
+        let colors = Theme::terminal().diff;
+        assert_eq!(lay_out(b"", (40, true), &Formats::iso(), &colors), b"");
+    }
+
+    #[test]
+    fn side_by_side_what_was_taken_out_is_beside_what_was_put_in_with_numbers() {
+        assert_eq!(
+            laid_out(TWO_FILES, 30, true),
+            "\
+diff -r -u a/f b/f
+<1m--- a/f </>      │ <1m+++ b/f </>
+<1m2026-12-14</>    │ <1m2026-12-14</>
+<fg6m@@ -1,3 +1,4 @@</>
+<2m1</> one         │ <2m1</> one
+<2m2</> <fg1mtwo</>         │ <2m2</> <fg2m2</>
+<2m3</> three       │ <2m3</> three
+              │ <2m4</> <fg2mfour</>
+Only in a: g
+"
+        );
+    }
+
+    #[test]
+    fn a_hunk_ends_where_its_counts_say_so_that_a_line_like_a_header_stays_in_it() {
+        let unified = "\
+--- a\n+++ b\n@@ -1,2 +1 @@\n---x\n-\\y\n\\ No newline at end of file\n+++z\n";
+        let (lines, largest) = read(unified.as_bytes());
+        let kinds: Vec<_> = lines.iter().map(|line| line.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                Kind::Header,
+                Kind::Header,
+                Kind::Hunk,
+                Kind::Removed(1),
+                Kind::Removed(2),
+                Kind::NoNewline,
+                Kind::Added(1),
+            ]
+        );
+        assert_eq!(largest, 2);
+        let after = read(b"@@ -0,0 +1 @@\n+a\n+b\n\\ x\n").0;
+        assert_eq!(after[2].kind, Kind::Other, "past its counts");
+        assert_eq!(after[3].kind, Kind::Other);
+        assert_eq!(
+            read(b"@@ -1 +1 @@ f()\n a\r\n").0[1].kind,
+            Kind::Context(1, 1)
+        );
+        assert_eq!(read(b"@@ -x +1 @@\n-a\n").0[0].kind, Kind::Other);
+        let (huge, largest) = read(b"@@ -18446744073709551615,2 +1,0 @@\n-x\n-y\n");
+        assert_eq!((huge[2].kind, largest), (Kind::Removed(u64::MAX), u64::MAX));
+    }
+
+    #[test]
+    fn a_carriage_return_stays_only_where_it_may_be_what_changed() {
+        let raws: Vec<_> = read(b"@@ -1,2 +1,2 @@\r\n a\r\n-b\r\n+b\n")
+            .0
+            .iter()
+            .map(|line| line.raw)
+            .collect();
+        assert_eq!(raws, [&b"@@ -1,2 +1,2 @@"[..], b" a", b"-b\r", b"+b"]);
+        assert_eq!(
+            laid_out("@@ -1 +1 @@\n-b\r\n+b\n", 20, false),
+            "<fg6m@@ -1 +1 @@</>\n<fg1m-b</><fg1m<7m\u{fffd}</>\n<fg2m+b</>\n"
+        );
+    }
+
+    #[test]
+    fn the_words_that_changed_are_those_not_in_both_in_the_same_order() {
+        let changed = |old, new| {
+            changed(old, new, &mut { MOST_WORK }).map(|sides| {
+                sides.map(|ranges| {
+                    ranges
+                        .iter()
+                        .map(|range| (range.start, range.end))
+                        .collect::<Vec<_>>()
+                })
+            })
+        };
+        assert_eq!(
+            changed("let x = 1;", "let y = 1;"),
+            Some([vec![(4, 5)], vec![(4, 5)]])
+        );
+        assert_eq!(
+            changed("f(a, b)", "f(c, b, d)"),
+            Some([vec![(2, 3)], vec![(2, 3), (6, 9)]])
+        );
+        assert_eq!(changed("same", "same"), Some([vec![], vec![]]));
+        assert_eq!(changed("x = 1", "return y;"), None, "too unlike");
+        let long = "a ".repeat(600);
+        assert_eq!(changed(&format!("x{long}"), &format!("y{long}z")), None);
+        assert_eq!(words("ab_1  +=\u{4e2d}文"), [0..4, 4..6, 6..7, 7..8, 8..14]);
+        assert_eq!(words("e\u{301}+\u{301}"), [0..3, 3..6], "accents stay");
+        let mut work = 1;
+        assert!(changed_at("x 1 y", "x 2 y", &mut work));
+        assert_eq!(work, 0, "taken");
+        assert!(!changed_at("x 1 y", "x 2 y", &mut work), "none left");
+    }
+
+    /// Whether `changed` tells the words apart with `work` left.
+    fn changed_at(old: &str, new: &str, work: &mut usize) -> bool {
+        changed(old, new, work).is_some()
+    }
+
+    #[test]
+    fn the_words_that_changed_pair_past_no_newline_and_wrap_with_their_column() {
+        let unified = "@@ -1 +1,2 @@\n-x a\n\\ No newline at end of file\n+x b\n+z\n";
+        assert_eq!(
+            laid_out(unified, 80, false),
+            "<fg6m@@ -1 +1,2 @@</>\n<fg1m-x </><fg1m<7ma</>\n\\ No newline at end of file\n\
+             <fg2m+x </><fg2m<7mb</>\n<fg2m+z</>\n"
+        );
+        let split = laid_out(unified, 40, true);
+        assert!(
+            split.lines().nth(1).unwrap().contains("<fg1m<7ma</>")
+                && split.lines().nth(1).unwrap().contains("<fg2m<7mb</>"),
+            "{split}"
+        );
+        assert_eq!(
+            laid_out(
+                "@@ -1 +1 @@\n-同 同 同 旧旧旧旧旧\n+同 同 同 新新新新新\n",
+                25,
+                true
+            ),
+            "\
+<fg6m@@ -1 +1 @@</>
+<2m1</> <fg1m同 同 同 </> │ <2m1</> <fg2m同 同 同 </>
+  <fg1m<7m旧旧旧旧</>  │   <fg2m<7m新新新新</>
+  <fg1m<7m旧</>        │   <fg2m<7m新</>
+"
+        );
+    }
+
+    #[test]
+    fn the_words_that_changed_show_reversed_one_below_the_other_and_side_by_side() {
+        let unified = "@@ -1 +1 @@\n-same same same bbbbbbbbbbbb\n+same same same cccccccccccc\n";
+        assert_eq!(
+            laid_out(unified, 80, false),
+            "<fg6m@@ -1 +1 @@</>\n<fg1m-same same same </><fg1m<7mbbbbbbbbbbbb</>\n\
+             <fg2m+same same same </><fg2m<7mcccccccccccc</>\n"
+        );
+        assert_eq!(
+            laid_out(unified, 25, true),
+            "\
+<fg6m@@ -1 +1 @@</>
+<2m1</> <fg1msame </>     │ <2m1</> <fg2msame </>
+  <fg1msame </>     │   <fg2msame </>
+  <fg1msame </>     │   <fg2msame </>
+  <fg1m<7mbbbbbbbbb</> │   <fg2m<7mccccccccc</>
+  <fg1m<7mbbb</>       │   <fg2m<7mccc</>
+"
+        );
+    }
+
+    #[test]
+    fn longer_lines_wrap_in_their_column_and_no_newline_goes_on_its_side() {
+        let unified = "\
+@@ -9,2 +9,2 @@
+-abcdefgh\x1b[2J
+\\ No newline
++ab\t中cd
+ x
+";
+        assert_eq!(
+            laid_out(unified, 25, true),
+            "\
+<fg6m@@ -9,2 +9,2 @@</>
+ <2m9</> <fg1mabcdefgh</> │  <2m9</> <fg2mab      </>
+   <fg1m\u{fffd}[2J</>     │    <fg2m中cd</>
+   \\ No     │
+   newline  │
+<2m10</> x        │ <2m10</> x
+"
+        );
+        assert_eq!(
+            laid_out("@@ -1 +1 @@\n x\n\\ y\n", 20, true),
+            "<fg6m@@ -1 +1 @@</>\n<2m1</> x      │ <2m1</> x\n  \\ y    │   \\ y\n",
+            "after a line of both, on both"
+        );
+        assert_eq!(
+            laid_out("@@ -100 +100 @@\n-a\n+b\n", 11, true),
+            "<fg6m@@ -100 +100 @@</>\n<fg1ma</>    │ <fg2mb</>\n",
+            "no numbers where they leave no room"
+        );
+    }
+}

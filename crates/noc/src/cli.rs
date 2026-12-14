@@ -39,6 +39,13 @@ pub(crate) struct Cli {
     #[arg(long, value_name = "SECONDS", value_parser = seconds)]
     pub(crate) slow_jobs: Option<Duration>,
 
+    /// Debug builds only: hold back the start of diff and delta for `f d`, ripgrep and fd for
+    /// the search of a tree, and zoxide for `g z` by this many seconds, here and on a host, so
+    /// that what waits for them can be watched.
+    #[cfg(debug_assertions)]
+    #[arg(long, value_name = "SECONDS", value_parser = seconds)]
+    pub(crate) slow_tools: Option<Duration>,
+
     /// Debug builds only: have a window take this many seconds to grow as it opens and to
     /// shrink as it closes, so each of its sizes can be watched.
     #[cfg(debug_assertions)]
@@ -151,6 +158,8 @@ mod tests {
         assert_eq!(cli.slow_volumes, Some(std::time::Duration::from_secs(8)));
         let cli = Cli::try_parse_from(["noc", "--slow-jobs", "0.2"]).unwrap();
         assert_eq!(cli.slow_jobs, Some(std::time::Duration::from_millis(200)));
+        let cli = Cli::try_parse_from(["noc", "--slow-tools", "3"]).unwrap();
+        assert_eq!(cli.slow_tools, Some(std::time::Duration::from_secs(3)));
     }
 
     #[cfg(debug_assertions)]

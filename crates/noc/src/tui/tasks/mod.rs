@@ -451,6 +451,10 @@ pub(crate) struct Tasks {
     /// chunk it reads (`--slow-jobs`).
     #[cfg(debug_assertions)]
     slow_jobs: Option<Duration>,
+    /// Debug builds only: how long diff, delta, ripgrep, fd, and a query of zoxide wait before
+    /// they start (`--slow-tools`).
+    #[cfg(debug_assertions)]
+    slow_tools: Option<Duration>,
 }
 
 /// The answer of a volume that did not answer in time, once it comes.
@@ -501,6 +505,8 @@ impl Tasks {
             slow_volumes: None,
             #[cfg(debug_assertions)]
             slow_jobs: None,
+            #[cfg(debug_assertions)]
+            slow_tools: None,
         }
     }
 
@@ -521,6 +527,19 @@ impl Tasks {
     #[cfg(debug_assertions)]
     pub(crate) fn slow_jobs(&mut self, delay: Option<Duration>) {
         self.slow_jobs = delay;
+    }
+
+    /// Debug builds only: holds back the start of diff, delta, ripgrep, fd, and a query of zoxide
+    /// by `delay` (`--slow-tools`).
+    #[cfg(debug_assertions)]
+    pub(crate) fn slow_tools(&mut self, delay: Option<Duration>) {
+        self.slow_tools = delay;
+    }
+
+    /// Debug builds only: the wait of `--slow-tools`, from now.
+    #[cfg(debug_assertions)]
+    fn slow_tool(&self) -> tokio::time::Sleep {
+        tokio::time::sleep(self.slow_tools.unwrap_or_default())
     }
 
     /// What stops a job, `cancel`, and what holds it, `pause`, and in debug builds `--slow-jobs`.
@@ -816,10 +835,14 @@ impl Tasks {
             cancel,
         } = request;
         let (context, done) = (Arc::clone(&self.context), self.done.clone());
+        #[cfg(debug_assertions)]
+        let held = self.slow_tool();
         // shortcut: quitting drops it, and the copies it compares stay in the runtime directory;
         // join it as the renames are if they pile up there.
         tokio::spawn(async move {
             let compare = async {
+                #[cfg(debug_assertions)]
+                held.await;
                 match tokio::task::spawn_blocking(move || context.diff()).await {
                     Ok(diff) => compare(id, &diff, (left, right), host, look).await,
                     Err(error) => Done::Diffed {
@@ -844,8 +867,12 @@ impl Tasks {
     /// says, in a task of its own, unless `cancel` stops it.
     fn show_diff(&self, id: u64, (unified, look): (Vec<u8>, Look), cancel: CancellationToken) {
         let (context, done) = (Arc::clone(&self.context), self.done.clone());
+        #[cfg(debug_assertions)]
+        let held = self.slow_tool();
         tokio::spawn(async move {
             let show = async {
+                #[cfg(debug_assertions)]
+                held.await;
                 let diff = tokio::task::spawn_blocking(move || context.diff())
                     .await
                     .map_err(|error| describe::reason(&error))?;
@@ -1051,7 +1078,11 @@ impl Tasks {
         }
         let zoxide = self.context.zoxide();
         let done = self.done.clone();
+        #[cfg(debug_assertions)]
+        let held = self.slow_tool();
         let task = tokio::spawn(async move {
+            #[cfg(debug_assertions)]
+            held.await;
             let result = zoxide
                 .query(&keywords, exclude.as_deref())
                 .await
@@ -1075,6 +1106,8 @@ impl Tasks {
         } = request;
         let (ripgrep, context) = (self.context.ripgrep(), Arc::clone(&self.context));
         let done = self.done.clone();
+        #[cfg(debug_assertions)]
+        let delay = delay + self.slow_tools.unwrap_or_default();
         tokio::spawn(async move {
             let search = async {
                 tokio::time::sleep(delay).await;

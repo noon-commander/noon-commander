@@ -274,6 +274,8 @@ pub(crate) struct DebugOptions {
     pub(crate) slow_volumes: Option<Duration>,
     /// Each step of a job, and each chunk the viewer reads (`--slow-jobs`).
     pub(crate) slow_jobs: Option<Duration>,
+    /// The start of diff, delta, ripgrep, fd, and a query of zoxide (`--slow-tools`).
+    pub(crate) slow_tools: Option<Duration>,
     /// A window growing or shrinking, from start to end (`--slow-windows`).
     pub(crate) slow_windows: Option<Duration>,
     /// Each window writes its size on its frame (`--show-sizes`).
@@ -284,13 +286,15 @@ pub(crate) struct DebugOptions {
     pub(crate) space: Option<noc_vfs::Space>,
 }
 
-/// Debug builds only: slows down the windows of `app` and the answers of volumes and the jobs in
-/// `tasks`, has windows show their sizes, and renames this machine, as `debug` says.
+/// Debug builds only: slows down the windows of `app` and the answers of volumes, the jobs, and
+/// the programs in `tasks`, has windows show their sizes, and renames this machine, as `debug`
+/// says.
 #[cfg(debug_assertions)]
 fn debug_app(app: &mut App, tasks: &mut Tasks, debug: DebugOptions) {
     app.debug_windows(&debug);
     tasks.slow_volumes(debug.slow_volumes);
     tasks.slow_jobs(debug.slow_jobs);
+    tasks.slow_tools(debug.slow_tools);
     if let Some(host) = debug.host_name {
         app.set_machine(machine::Machine {
             host: Some(cells::sanitize(host.as_bytes())),

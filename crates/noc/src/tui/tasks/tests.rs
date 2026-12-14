@@ -1686,6 +1686,46 @@ async fn f_d_runs_its_program_and_removes_the_copies_it_compared_once_it_ends_or
     .unwrap();
 }
 
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn slow_tools_hold_back_the_program_of_f_d_until_it_stops() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let (context, _runtime) = context_under(&root);
+    let (done, _reports) = mpsc::unbounded_channel();
+    let mut tasks = Tasks::start(context, done).await;
+    tasks.slow_tools(Some(Duration::from_secs(3600)));
+    let copies = root.join("diff-1-2-web");
+    std::fs::create_dir(&copies).unwrap();
+    let on_host = |name: &str| Location::Remote {
+        host: "web".to_owned(),
+        path: RemotePath::new(root.join(name).into_os_string().into_vec()),
+    };
+    let (host, asked) = host_running(None);
+    let cancel = CancellationToken::new();
+    tasks.run(vec![Effect::Diff(DiffRequest {
+        id: 7,
+        left: on_host("a"),
+        right: on_host("b"),
+        host: Some(host),
+        look: below(),
+        copies: vec![copies.clone()],
+        cancel: cancel.clone(),
+    })]);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(copies.exists());
+
+    cancel.cancel();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while copies.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(asked.await.unwrap().is_empty(), "diff never started");
+}
+
 /// How delta shows what `f d` compared: one below the other, as its config says.
 fn below() -> Look {
     Look {

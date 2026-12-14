@@ -59,7 +59,8 @@ pub(crate) fn lay_out(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Paint {
     Plain,
-    /// `---` and `+++`, which name the two files.
+    /// `---` and `+++`, which name the two files, and what `diff` says of files, such as
+    /// `Only in a: x` or `Binary files a and b differ`.
     Header,
     /// `@@`, where a hunk starts in each.
     Hunk,
@@ -132,7 +133,7 @@ fn paint(out: &mut String, style: Style, text: &str) {
 /// What a line of what `diff` printed is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
-    /// Outside the hunks, such as `Only in a: x`.
+    /// Outside the hunks: what `diff` says of files, such as `Only in a: x`, in its language.
     Other,
     Header,
     Hunk,
@@ -283,11 +284,12 @@ impl Kind {
     /// How a line of this kind looks.
     fn paint(self) -> Paint {
         match self {
-            Self::Header => Paint::Header,
+            // Not by its words, which `diff` may print in the language of its locale.
+            Self::Header | Self::Other => Paint::Header,
             Self::Hunk => Paint::Hunk,
             Self::Removed(_) => Paint::Removed,
             Self::Added(_) => Paint::Added,
-            Self::Other | Self::Context(..) | Self::NoNewline => Paint::Plain,
+            Self::Context(..) | Self::NoNewline => Paint::Plain,
         }
     }
 }
@@ -638,16 +640,24 @@ Only in a: g
 <fg2m+2</>
  three
 <fg2m+four</>
-Only in a: g
+<1mOnly in a: g</>
 "
         );
         let colors = Theme::terminal().diff;
         assert_eq!(lay_out(b"", (40, true), &Formats::iso(), &colors), b"");
         assert_eq!(
             laid_out("diff -r -u a/x b/x\nOnly in a: y\n", 40, false),
-            "diff -r -u a/x b/x\nOnly in a: y\n",
+            "<1mdiff -r -u a/x b/x</>\n<1mOnly in a: y</>\n",
             "only before ---"
         );
+    }
+
+    #[test]
+    fn what_diff_says_of_files_is_in_the_color_of_headers_in_any_language() {
+        let said = "Binary files a/x and b/x differ\nТолько в a: g\n";
+        let expected = "<1mBinary files a/x and b/x differ</>\n<1mТолько в a: g</>\n";
+        assert_eq!(laid_out(said, 40, false), expected);
+        assert_eq!(laid_out(said, 40, true), expected);
     }
 
     #[test]
@@ -662,7 +672,7 @@ Only in a: g
 <fg1m2</> <fg1mtwo</>         │ <fg2m2</> <fg2m2</>
 <2m3</> three       │ <2m3</> three
               │ <fg2m4</> <fg2mfour</>
-Only in a: g
+<1mOnly in a: g</>
 "
         );
     }

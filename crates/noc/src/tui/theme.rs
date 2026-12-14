@@ -232,7 +232,8 @@ pub(crate) struct Theme {
 /// `panel` (ADR 0175).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DiffColors {
-    /// `---` and `+++`, which name the two files.
+    /// `---` and `+++`, which name the two files, and what `diff` says of files, such as
+    /// `Only in a: x`.
     pub(crate) header: Style,
     /// `@@`, where a hunk starts in each.
     pub(crate) hunk: Style,

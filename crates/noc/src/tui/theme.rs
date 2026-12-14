@@ -236,9 +236,9 @@ pub(crate) struct DiffColors {
     pub(crate) header: Style,
     /// `@@`, where a hunk starts in each.
     pub(crate) hunk: Style,
-    /// The numbers of the lines side by side: quieter than the text.
+    /// The numbers of the lines in both side by side: quieter than the text.
     pub(crate) number: Style,
-    /// The lines taken out, and those put in.
+    /// The lines taken out, and those put in, with their numbers side by side.
     pub(crate) removed: Style,
     pub(crate) added: Style,
     /// The words that changed in them, apart from the rest of their line: a background of the

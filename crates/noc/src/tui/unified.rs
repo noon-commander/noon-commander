@@ -68,7 +68,7 @@ enum Paint {
     /// The words that changed in a line taken out, or put in.
     RemovedWord,
     AddedWord,
-    /// The number of a line, side by side.
+    /// The number of a line in both, side by side.
     Number,
 }
 
@@ -560,6 +560,11 @@ fn side(cell: Option<&Cell<'_>>, width: usize, columns: &Columns<'_>) -> Vec<Str
     let number = cell
         .number
         .map_or_default(|number| columns.formats.integer(number));
+    let number_style = match cell.paint {
+        Paint::Removed | Paint::Added => cell.paint,
+        _ => Paint::Number,
+    }
+    .style(columns.colors);
     let mut rows = Vec::new();
     let mut start = 0;
     for chunk in cells::chop(cell.text, text_width, Some(' ')) {
@@ -568,7 +573,7 @@ fn side(cell: Option<&Cell<'_>>, width: usize, columns: &Columns<'_>) -> Vec<Str
             let shown = if rows.is_empty() { number.as_str() } else { "" };
             let room = columns.gutter - 1;
             row.push_str(&" ".repeat(room.saturating_sub(cells::width(shown))));
-            paint(&mut row, Paint::Number.style(columns.colors), shown);
+            paint(&mut row, number_style, shown);
             row.push(' ');
         }
         let styles = cell.paint.with_words(columns.colors);
@@ -642,9 +647,9 @@ diff -r -u a/f b/f
 <1m2026-12-14</>    │ <1m2026-12-14</>
 <fg6m@@ -1,3 +1,4 @@</>
 <2m1</> one         │ <2m1</> one
-<2m2</> <fg1mtwo</>         │ <2m2</> <fg2m2</>
+<fg1m2</> <fg1mtwo</>         │ <fg2m2</> <fg2m2</>
 <2m3</> three       │ <2m3</> three
-              │ <2m4</> <fg2mfour</>
+              │ <fg2m4</> <fg2mfour</>
 Only in a: g
 "
         );
@@ -754,7 +759,7 @@ Only in a: g
             ),
             "\
 <fg6m@@ -1 +1 @@</>
-<2m1</> <fg1m同 同 同 </> │ <2m1</> <fg2m同 同 同 </>
+<fg1m1</> <fg1m同 同 同 </> │ <fg2m1</> <fg2m同 同 同 </>
   <fg1m<7m旧旧旧旧</>  │   <fg2m<7m新新新新</>
   <fg1m<7m旧</>        │   <fg2m<7m新</>
 "
@@ -773,7 +778,7 @@ Only in a: g
             laid_out(unified, 25, true),
             "\
 <fg6m@@ -1 +1 @@</>
-<2m1</> <fg1msame </>     │ <2m1</> <fg2msame </>
+<fg1m1</> <fg1msame </>     │ <fg2m1</> <fg2msame </>
   <fg1msame </>     │   <fg2msame </>
   <fg1msame </>     │   <fg2msame </>
   <fg1m<7mbbbbbbbbb</> │   <fg2m<7mccccccccc</>
@@ -795,7 +800,7 @@ Only in a: g
             laid_out(unified, 25, true),
             "\
 <fg6m@@ -9,2 +9,2 @@</>
- <2m9</> <fg1mabcdefgh</> │  <2m9</> <fg2mab      </>
+ <fg1m9</> <fg1mabcdefgh</> │  <fg2m9</> <fg2mab      </>
    <fg1m\u{fffd}[2J</>     │    <fg2m中cd</>
    \\ No     │
    newline  │

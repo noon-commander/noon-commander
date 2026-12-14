@@ -1731,14 +1731,15 @@ viewer-read-at-unknown = At { $offset }
 
 # The title of the viewer: the path under the cursor of the active panel, then of the other.
 diff-title = { $left } ↔ { $right }
-# On the line of the mode, where a panel has nothing under its cursor.
+# The title of the dialog with OK that says one of the two below.
+diff-dialog = Diff
+# In a dialog, where a panel has nothing under its cursor.
 diff-nothing = Nothing to compare under the cursors of both panels.
-# On the line of the mode, where the two are not both files or both directories.
+# In a dialog, where the two are not both files or both directories.
 diff-kinds = Diff compares two files, or two directories.
-# On the line of the mode, where the program found no difference; the viewer closes.
+# An info callout below the viewer's title when the program found no differences.
 diff-same = No differences.
-# On the line of the mode, over what the program printed, where it went wrong after it printed
-# something, such as a file in a directory that it could not read.
+# A warning under the viewer's title, above the differences the program could report.
 diff-trouble = Not all compared: { $reason }
 # On the line of the mode, after Ctrl+w v in the viewer of what diff, not delta, printed.
 diff-split-delta = Only delta shows the two side by side.

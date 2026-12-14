@@ -86,6 +86,8 @@ pub struct Styles {
     pub header: Style,
     /// The style of the mark where the title is cut, over `header`.
     pub header_mark: Style,
+    /// The app draws a message on the row below the title, outside the scrolling text.
+    pub notice: bool,
     /// The text, the screen behind it, and the scroll bar; dimmed, the line that ends the text.
     pub text: Style,
     /// The scroll bar.
@@ -986,6 +988,11 @@ impl Viewer {
         matches!(self.state, State::Loading(_))
     }
 
+    /// A message in place of empty output needs neither a position nor an end marker.
+    fn shows_text(&self, styles: &Styles) -> bool {
+        !(self.loading() || styles.notice && self.size() == Some(0))
+    }
+
     /// Draws the viewer over `area`: a title line, `icon` in front of the path, then the text.
     /// While it waits for the file, the text is empty; the app turns the frames of its dots
     /// as `icon`. `size` writes a number of bytes short, with its unit, in the formats of the
@@ -1004,8 +1011,10 @@ impl Viewer {
         if area.height < 2 || area.width == 0 {
             return;
         }
+        let start = 1 + u16::from(styles.notice);
+        let text_area = Rect::new(area.x, area.y + start, area.width, area.height - start);
         self.width = usize::from(area.width);
-        self.page = usize::from(area.height - 1);
+        self.page = usize::from(text_area.height.max(1));
         // The scroll bar takes the last column when the text, without the line that ends it,
         // does not fit, wrapped narrower even less, or is not all of the file.
         let bar = area.width > 1
@@ -1030,9 +1039,8 @@ impl Viewer {
         let text_row = |index: u16| Rect::new(area.x, area.y + index, text_width, 1);
         let header = self.header(usize::from(area.width), icon, styles, size, pair);
         frame.render_widget(header, row(0));
-        let text_area = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
         frame.buffer_mut().set_style(text_area, styles.text);
-        if self.loading() {
+        if text_area.is_empty() || !self.shows_text(styles) {
             return;
         }
         if bar {
@@ -1043,8 +1051,7 @@ impl Viewer {
             self.bar = scrollbar::render(frame, column, self.thumb(), styles.text, styles.bar);
         }
         let mut position = self.top;
-        for screen_row in 0..self.page {
-            let y = u16::try_from(screen_row + 1).unwrap_or(u16::MAX);
+        for y in start..area.height {
             let Some(line) = self.lines().get(position.0) else {
                 let end = noc_text::rule(&self.end_text(), self.width, styles.line);
                 let dim = styles.text.add_modifier(Modifier::DIM);
@@ -1184,7 +1191,7 @@ impl Viewer {
     ) -> Line<'static> {
         let held = self.lines().len();
         let mut position = String::new();
-        if !self.loading() {
+        if self.shows_text(styles) {
             let bottom = self.bottom();
             let percent = if self.parts.whole() {
                 ((bottom.0 + 1) * 100).checked_div(held).unwrap_or(100)
@@ -1297,6 +1304,7 @@ mod tests {
     const STYLES: Styles = Styles {
         header: Style::new(),
         header_mark: Style::new(),
+        notice: false,
         text: Style::new(),
         bar: BarGlyphs {
             up: "▲",

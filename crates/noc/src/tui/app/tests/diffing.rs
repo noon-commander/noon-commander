@@ -3,6 +3,7 @@ use std::assert_matches;
 use noc_tools::diff::{Background, Compared};
 
 use super::*;
+use crate::tui::window::Tone;
 
 /// An app on `/srv`, which holds the directory `d` and the files `a` and `b`, with the cursor
 /// of the left panel on `a`, and of the right one on `b`.
@@ -25,11 +26,17 @@ fn diff_request(effects: Vec<Effect>) -> DiffRequest {
     }
 }
 
+/// The tone of the dialog in front, if one is.
+fn dialog_tone(app: &App) -> Option<Tone> {
+    app.dialog_in_front().map(|open| open.dialog.tone())
+}
+
 /// What the program printed: `output`, and nothing on stderr.
 fn printed(output: &[u8]) -> Compared {
     Compared {
         output: output.to_vec(),
         trouble: None,
+        delta_trouble: None,
         unified: None,
     }
 }
@@ -95,9 +102,8 @@ fn ctrl_w_v_shows_what_delta_showed_side_by_side_and_back_again() {
     );
     assert!(keys(&mut app, &["ctrl-w", "v"]).is_empty(), "it waits");
     let by_delta = Compared {
-        output: b"beside\n".to_vec(),
-        trouble: None,
         unified: Some(b"-a\n+b\n".to_vec()),
+        ..printed(b"beside\n")
     };
     app.diffed(request.id, Ok(by_delta));
     let (id, unified, look, cancel) = shown_again(keys(&mut app, &["ctrl-w", "v"]));
@@ -114,9 +120,8 @@ fn ctrl_w_v_shows_what_delta_showed_side_by_side_and_back_again() {
     );
     assert!(app.diffed(request.id, Ok(printed(b"late\n"))).is_empty());
     let below = Compared {
-        output: b"below\n".to_vec(),
-        trouble: None,
         unified: Some(unified),
+        ..printed(b"below\n")
     };
     assert!(app.diffed(id, Ok(below)).is_empty());
     let text = screen_of(&mut app, 12);
@@ -170,12 +175,40 @@ fn esc_while_it_waits_stops_the_program_and_its_answer_goes_nowhere() {
 }
 
 #[test]
-fn the_same_close_the_viewer_and_a_failure_says_why() {
+fn the_same_say_so_in_the_viewer_and_a_failure_says_why() {
     let mut app = on_two_files();
     let request = diff_request(keys(&mut app, &["f", "d"]));
     app.diffed(request.id, Ok(printed(b"")));
+    assert_eq!(app.context(), Context::Viewer);
+    assert!(
+        keys(&mut app, &["ctrl-w", "v"]).is_empty(),
+        "nothing to show the other way"
+    );
+    let text = screen_of(&mut app, 12);
+    assert!(
+        text.lines().nth(1).unwrap().contains("▌ i No differences."),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Only delta") && !text.contains("(EOF)"),
+        "{text}"
+    );
+    app.handle(action(Action::Cancel));
     assert_eq!(app.context(), Context::Panel);
-    assert!(screen(&mut app).contains("No differences."));
+
+    // delta printed nothing of what diff did, as its config may omit it.
+    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let omitted = Compared {
+        unified: Some(b"Only in /srv/b: x\n".to_vec()),
+        ..printed(b"")
+    };
+    app.diffed(request.id, Ok(omitted));
+    let text = screen_of(&mut app, 12);
+    assert!(
+        text.contains("Only in /srv/b: x") && !text.contains("No differences."),
+        "{text}"
+    );
+    app.handle(action(Action::Cancel));
 
     let request = diff_request(keys(&mut app, &["f", "d"]));
     let reason = "delta is not installed".to_owned().into();
@@ -194,23 +227,79 @@ fn the_same_close_the_viewer_and_a_failure_says_why() {
 
     app.handle(action(Action::Cancel));
     assert_eq!(app.context(), Context::Panel);
-    let request = diff_request(keys(&mut app, &["f", "d"]));
-    let partly = Ok(Compared {
-        output: b"-a\n".to_vec(),
-        trouble: Some("diff: /srv/b/x: Permission denied\x1b[2J".to_owned()),
-        unified: None,
-    });
-    app.diffed(request.id, partly);
-    assert_eq!(app.context(), Context::Viewer);
-    let text = screen_of(&mut app, 12);
-    assert!(
-        text.contains("Not all compared: diff: /srv/b/x: Permission denied?[2J"),
-        "{text}"
-    );
 }
 
 #[test]
-fn under_the_log_it_shows_what_came_or_goes_where_nothing_did() {
+fn a_partial_comparison_keeps_its_warning_above_the_text_when_scrolled_or_split() {
+    let mut app = on_two_files();
+    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let output = b"-a\n+b\n-c\n+d\n-e\n+f\n";
+    let partly = Ok(Compared {
+        trouble: Some("diff: /srv/b/x: Permission denied\x1b[2J".to_owned()),
+        unified: Some(output.to_vec()),
+        ..printed(output)
+    });
+    app.diffed(request.id, partly);
+    assert_eq!(app.context(), Context::Viewer);
+    let warning = "▌ ! Not all compared: diff: /srv/b/x: Permission denied?[2J";
+    let before = screen(&mut app);
+    assert!(before.lines().nth(1).unwrap().contains(warning), "{before}");
+    assert!(before.lines().nth(2).unwrap().contains("-a"), "{before}");
+    assert!(!before.contains("+f"), "{before}");
+    assert_eq!(app.scroll_bars()[0].1.area().y, 2);
+    keys(&mut app, &["j"]);
+    let after = screen(&mut app);
+    assert!(after.lines().nth(1).unwrap().contains(warning), "{after}");
+    assert!(after.contains("+f") && !after.contains("-a"), "{after}");
+
+    let (id, unified, ..) = shown_again(keys(&mut app, &["ctrl-w", "v"]));
+    let split = Compared {
+        unified: Some(unified),
+        ..printed(b"beside\n")
+    };
+    app.diffed(id, Ok(split));
+    let text = screen(&mut app);
+    assert!(text.lines().nth(1).unwrap().contains(warning), "{text}");
+    assert!(text.lines().nth(2).unwrap().contains("beside"), "{text}");
+}
+
+#[test]
+fn a_warning_from_delta_only_lasts_until_it_shows_the_diff_again() {
+    for trouble in [None, Some("unreadable file")] {
+        let mut app = on_two_files();
+        let request = diff_request(keys(&mut app, &["f", "d"]));
+        let compared = Compared {
+            trouble: trouble.map(str::to_owned),
+            unified: Some(b"-a\n+b\n".to_vec()),
+            ..printed(b"below\n")
+        };
+        app.diffed(request.id, Ok(compared));
+        let original = screen(&mut app);
+        let (id, unified, ..) = shown_again(keys(&mut app, &["ctrl-w", "v"]));
+        let partial = Compared {
+            delta_trouble: Some("bad format".to_owned()),
+            unified: Some(unified),
+            ..printed(b"partial\n")
+        };
+        app.diffed(id, Ok(partial));
+        assert!(screen(&mut app).contains("▌ ! Not all compared: bad format"));
+
+        let (id, unified, ..) = shown_again(keys(&mut app, &["ctrl-w", "v"]));
+        let again = Compared {
+            unified: Some(unified),
+            ..printed(b"below\n")
+        };
+        app.diffed(id, Ok(again));
+        assert_eq!(
+            screen(&mut app),
+            original,
+            "comparison warning: {trouble:?}"
+        );
+    }
+}
+
+#[test]
+fn under_the_log_it_shows_what_came() {
     let mut app = on_two_files();
     app.about.files = Some(crate::tui::help::Files {
         home: PathBuf::from("/home/me"),
@@ -221,12 +310,14 @@ fn under_the_log_it_shows_what_came_or_goes_where_nothing_did() {
         recent: PathBuf::from("/home/me/.local/state/noc/recent.toml"),
         log: Ok(PathBuf::from("/home/me/.local/state/noc/logs/noc.log")),
     });
-    for (output, after) in [(&b""[..], Context::Panel), (b"-a\n", Context::Viewer)] {
+    for (output, shown) in [(&b""[..], "No differences."), (b"-a\n", "-a")] {
         let request = diff_request(keys(&mut app, &["f", "d"]));
         app.handle(action(Action::ViewLog));
         assert!(app.diffed(request.id, Ok(printed(output))).is_empty());
         app.handle(action(Action::Cancel));
-        assert_eq!(app.context(), after, "{output:?}");
+        assert_eq!(app.context(), Context::Viewer, "{output:?}");
+        let text = screen_of(&mut app, 12);
+        assert!(text.contains(shown), "{text}");
         app.handle(action(Action::Cancel));
     }
 }
@@ -251,11 +342,16 @@ fn only_two_files_or_two_directories_compare_and_ctrl_x_takes_the_other_first() 
         keys(&mut app, &["f", "d"]).is_empty(),
         "a directory and a file"
     );
-    assert!(screen(&mut app).contains("Diff compares two files, or two directories."));
+    assert_eq!(dialog_tone(&app), Some(Tone::Warning));
+    assert!(screen_of(&mut app, 12).contains("Diff compares two files, or two directories."));
+    app.handle(action(Action::Cancel));
     assert!(!app.command_status(Action::Diff).enabled);
     keys(&mut app, &["k"]);
     assert!(keys(&mut app, &["f", "d"]).is_empty(), "nothing on ..");
-    assert!(screen(&mut app).contains("Nothing to compare"));
+    assert_eq!(dialog_tone(&app), Some(Tone::Warning));
+    assert!(screen_of(&mut app, 12).contains("Nothing to compare"));
+    app.handle(action(Action::Cancel));
+    assert_eq!(app.context(), Context::Panel);
     // A directory with a directory, and with Ctrl+x, the other panel's first.
     keys(&mut app, &["j"]);
     app.active = Side::Right;

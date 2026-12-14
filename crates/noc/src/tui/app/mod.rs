@@ -15,7 +15,7 @@ use noc_tools::diff::Look as DiffLook;
 use noc_vfs::{DirEntry, Location, RemotePath, Volume};
 use noc_viewer::{Command as ViewerCommand, Stamp, Styles as ViewerStyles, Viewer, Want};
 use ratatui::Frame;
-use ratatui::layout::{Position, Rect};
+use ratatui::layout::{Margin, Position, Rect};
 use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -48,7 +48,7 @@ use super::tabs::{PanelId, Tab, Tabs};
 use super::tasks::{HostHandle, HostLink, Relink, Watched};
 use super::theme::{ColorDepth, Theme};
 use super::transfer::{self, Sources};
-use super::window::Tone;
+use super::window::{self, Callout, Tone};
 use super::workspaces::WorkspacesWindow;
 use crate::about::{Build, Program, Tool};
 use crate::i18n::fl;
@@ -1257,12 +1257,15 @@ enum Source {
     },
     /// What the program of `f d` printed of the comparison `id` of `name`, in the colors it asks
     /// for; `None` until it ends, which the viewer waits for, and which `cancel` stops. delta
-    /// shows `unified`, what `diff` printed, side by side where `split`.
+    /// shows `unified`, what `diff` printed, side by side where `split`. The comparison's
+    /// `callout` survives a change of view; `delta_warning` belongs to just one rendering.
     Diff {
         id: u64,
         name: String,
         output: Option<Vec<u8>>,
         unified: Option<Vec<u8>>,
+        callout: Option<(Callout, String)>,
+        delta_warning: Option<(Callout, String)>,
         split: bool,
         cancel: CancellationToken,
     },
@@ -1375,20 +1378,38 @@ impl Viewing {
         spin: &Spin,
     ) {
         let loading = self.viewer.loading();
-        let name = match &self.source {
-            Source::File(location) => file_name(location).unwrap_or_default(),
-            Source::Text { name, .. } => name.clone().into_bytes(),
+        let (name, callout) = match &self.source {
+            Source::File(location) => (file_name(location).unwrap_or_default(), None),
+            Source::Text { name, .. } => (name.clone().into_bytes(), None),
             // The icon of a patch, which its extension tells.
-            Source::Diff { .. } => b".diff".to_vec(),
+            Source::Diff {
+                callout,
+                delta_warning,
+                ..
+            } => (
+                b".diff".to_vec(),
+                delta_warning.as_ref().or(callout.as_ref()),
+            ),
         };
         let icon = spin
             .wait_dots(&self.wait)
             .filter(|_| loading)
             .unwrap_or_else(|| decor.file(&name));
-        let styles = viewer_styles(theme);
+        let styles = viewer_styles(theme, callout.is_some());
         let pair = |first: &str, second: &str| fl!("pair", first = first, second = second);
         self.viewer
             .render(frame, area, &styles, icon, &short_size, &pair);
+        if let Some((kind, text)) = callout
+            && area.height >= 2
+            && area.width >= 2
+        {
+            let row = Rect::new(area.x, area.y + 1, area.width, 1);
+            frame.buffer_mut().set_style(row, theme.dialog);
+            let inner = row.inner(Margin::new(1, 0));
+            let lines = std::slice::from_ref(text);
+            let styles = (theme.dialog, theme.truncated_dialog);
+            window::draw_callout(frame, inner, *kind, lines, styles, theme);
+        }
         if self
             .finished
             .as_ref()
@@ -2122,11 +2143,12 @@ impl App {
     }
 }
 
-/// The colors and glyphs of the viewer in `theme`.
-fn viewer_styles(theme: &Theme) -> ViewerStyles {
+/// The colors and glyphs of the viewer in `theme`, with room for a `notice` under its title.
+fn viewer_styles(theme: &Theme, notice: bool) -> ViewerStyles {
     ViewerStyles {
         header: theme.cursor,
         header_mark: theme.truncated_cursor,
+        notice,
         text: theme.panel,
         bar: theme.glyphs.scroll_bar,
         line: glyphs::LINE,

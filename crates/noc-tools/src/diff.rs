@@ -52,11 +52,12 @@ pub struct Look {
 /// What the program printed, and what it said went wrong where it went on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Compared {
-    /// Empty where the two are the same.
+    /// Empty where the two are the same or delta omitted all the differences.
     pub output: Vec<u8>,
-    /// The last line of its stderr where it failed after it printed something, such as a file
-    /// it could not read in a directory: what it printed is what it could compare.
+    /// The last line of stderr from `diff` after partial output, such as a file it could not read.
     pub trouble: Option<String>,
+    /// A failure after partial output from this run of delta only.
+    pub delta_trouble: Option<String>,
     /// What `diff -r -u` printed, which delta showed: [`Diff::show`] shows it again, the other
     /// way. None where it was not delta, or nothing differs.
     pub unified: Option<Vec<u8>>,
@@ -146,7 +147,7 @@ impl Diff {
         }
         let shown = self.show(by_diff.output, width, look).await?;
         Ok(Compared {
-            trouble: shown.trouble.or(by_diff.trouble),
+            trouble: by_diff.trouble,
             ..shown
         })
     }
@@ -182,9 +183,7 @@ impl Diff {
         let ((), output) = tokio::try_join!(write, delta.wait_with_output())?;
         let failed = !output.status.success();
         let mut shown = compared(program, output)?;
-        if !failed {
-            shown.trouble = None;
-        }
+        shown.delta_trouble = shown.trouble.take().filter(|_| failed);
         shown.unified = Some(unified);
         Ok(shown)
     }
@@ -248,6 +247,7 @@ fn compared(program: &Path, output: Output) -> Result<Compared, ToolError> {
         return Ok(Compared {
             output: output.stdout,
             trouble,
+            delta_trouble: None,
             unified: None,
         });
     }
@@ -438,7 +438,7 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("-two\n+three\n"), "plain, for delta: {text}");
-        assert_eq!(shown.trouble, None, "what delta says beside it");
+        assert_eq!(shown.delta_trouble, None, "what delta says beside it");
         let unified = shown.unified.unwrap();
         assert!(text.ends_with(&format!("|{}", String::from_utf8_lossy(&unified))));
         let shown = delta.compare((&a, &b), 79, beside()).await.unwrap();
@@ -458,7 +458,7 @@ mod tests {
             text.starts_with("--paging=never --width=51 --true-color=always --syntax-theme=ansi|-"),
             "{text}"
         );
-        assert_eq!((again.trouble, again.unified), (None, Some(unified)));
+        assert_eq!((again.delta_trouble, again.unified), (None, Some(unified)));
         // What diff says of a path it cannot reach, as diff says it.
         match delta
             .compare((&a, &dir.path().join("gone")), 80, below())
@@ -530,10 +530,16 @@ printf '%s|' "$@"; exit 1"#,
         let compared = compared_by(&partly).await.unwrap();
         assert_eq!(compared.output, b"-a\n");
         assert_eq!(compared.trouble.as_deref(), Some("denied: x"));
+        let delta = fake_delta(dir.path(), "cat; echo 'bad format' >&2; exit 1");
+        let run = |args: Vec<OsString>| std::future::ready(start(&partly, &args, Stdio::null()));
+        let paths = (OsStr::new("/a"), OsStr::new("/b"));
+        let shown = delta.compare_by(run, paths, 80, below()).await.unwrap();
+        assert_eq!(shown.trouble.as_deref(), Some("denied: x"));
+        assert_eq!(shown.delta_trouble.as_deref(), Some("bad format"));
         let quiet = program(dir.path(), "quiet", "echo '-a'; exit 1");
         assert_eq!(compared_by(&quiet).await.unwrap().trouble, None);
         // Started once diff printed something to show.
-        let missing = Diff::new(Some(dir.path().join("delta")));
+        let missing = Diff::new(Some(dir.path().join("missing")));
         let (a, b) = two_files(dir.path());
         assert!(
             missing

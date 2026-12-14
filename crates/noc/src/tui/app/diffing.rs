@@ -20,6 +20,7 @@ use crate::tui::spinner::Wait;
 use crate::tui::tasks::HostHandle;
 use crate::tui::theme::ColorDepth;
 use crate::tui::transfer;
+use crate::tui::window::Callout;
 
 use super::editing::copy_path;
 use super::{
@@ -80,8 +81,8 @@ impl Viewing {
 
 impl App {
     /// What `f d` compares: the entry under the cursor of the active panel, then the one of the
-    /// other panel, `..` standing for the directory shown; or what the line of the mode says
-    /// where they are not two files, or two directories.
+    /// other panel, `..` standing for the directory shown; or what a dialog says where they are
+    /// not two files, or two directories.
     pub(super) fn compared(&self) -> Result<[DiffSide; 2], String> {
         let [Some((dir, entry)), Some((other_dir, other_entry))] =
             [self.active, self.active.other()].map(|side| self.panel(side).under_cursor())
@@ -110,7 +111,10 @@ impl App {
         match self.compared() {
             Ok(sides) => self.start_diff(sides),
             Err(message) => {
-                self.message = Some(Message::Warning(message));
+                self.dialogs.push_back(Open {
+                    dialog: Dialog::warning(&fl!("diff-dialog"), &message),
+                    purpose: Purpose::Info,
+                });
                 Vec::new()
             }
         }
@@ -146,6 +150,8 @@ impl App {
             name,
             output: None,
             unified: None,
+            callout: None,
+            delta_warning: None,
             split: self.config.diff.split,
             cancel: diffing.cancel.clone(),
         };
@@ -257,7 +263,8 @@ impl App {
 
     /// Ctrl+w v in the viewer of `f d`: delta shows what `diff` printed again, side by side, or
     /// one below the other, from the start, as long lines were. The line of the mode says that
-    /// only delta shows them side by side; while the viewer waits, nothing happens.
+    /// only delta shows them side by side; while the viewer waits, or where nothing differs,
+    /// nothing happens.
     pub(super) fn switch_split(&mut self) -> Vec<Effect> {
         let sizes = self.viewer_sizes(None);
         let look = self.diff_look(false);
@@ -267,18 +274,24 @@ impl App {
         let Source::Diff {
             id,
             name,
-            output: output @ Some(_),
+            output,
             unified,
+            delta_warning,
             split,
             cancel,
+            ..
         } = &mut viewing.source
         else {
             return Vec::new();
         };
+        if output.as_ref().is_none_or(Vec::is_empty) {
+            return Vec::new();
+        }
         let Some(printed) = unified.take() else {
             self.message = Some(Message::Warning(fl!("diff-split-delta")));
             return Vec::new();
         };
+        *delta_warning = None;
         self.last_job += 1;
         (*id, *output, *split, *cancel) = (self.last_job, None, !*split, CancellationToken::new());
         let wraps = viewing.viewer.wraps();
@@ -403,7 +416,8 @@ impl App {
     }
 
     /// Takes what the program of `f d` printed for the comparison `id`, or why it could not
-    /// compare. The viewer waits under the log too, and stays until an error is dismissed.
+    /// compare. The viewer waits under the log too, and stays until an error is dismissed;
+    /// where nothing differs, it says so.
     pub(crate) fn diffed(&mut self, id: u64, result: Result<Compared, Reason>) -> Vec<Effect> {
         if let Some(diffing) = self.diffing.as_ref().filter(|diffing| diffing.id == id) {
             if !diffing.on_host {
@@ -416,21 +430,33 @@ impl App {
             return Vec::new();
         };
         match result {
-            Ok(compared) if compared.output.is_empty() => {
-                self.message = Some(Message::Info(fl!("diff-same")));
-                self.close_diff(id)
-            }
-            Ok(compared) => {
+            Ok(mut compared) => {
+                // delta's own config may leave out all that differs, as `Only in` lines.
+                if compared.output.is_empty()
+                    && let Some(raw) = &compared.unified
+                {
+                    compared.output.clone_from(raw);
+                }
                 if let Source::Diff {
-                    output, unified, ..
+                    output,
+                    unified,
+                    callout,
+                    delta_warning,
+                    ..
                 } = &mut viewing.source
                 {
+                    let warning = |line: String| {
+                        let reason = cells::sanitize(line.as_bytes());
+                        (Callout::Warning, fl!("diff-trouble", reason = reason))
+                    };
+                    *delta_warning = compared.delta_trouble.map(warning);
+                    if let Some(line) = compared.trouble {
+                        *callout = Some(warning(line));
+                    } else if compared.output.is_empty() {
+                        *callout = Some((Callout::Info, fl!("diff-same")));
+                    }
                     *output = Some(compared.output);
                     *unified = compared.unified;
-                }
-                if let Some(line) = compared.trouble {
-                    let reason = cells::sanitize(line.as_bytes());
-                    self.message = Some(Message::Warning(fl!("diff-trouble", reason = reason)));
                 }
                 if visible {
                     self.read_more()

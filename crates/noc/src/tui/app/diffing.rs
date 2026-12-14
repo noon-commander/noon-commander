@@ -38,9 +38,9 @@ impl DiffSide {
 }
 
 impl Diffing {
-    /// The comparison `id` of `sides`, where nothing is known yet but what is local; `diff` runs
-    /// first on the host of both, if they are on one.
-    fn new(id: u64, sides: [DiffSide; 2]) -> Self {
+    /// The comparison `id` of `sides`, side by side where `split`, where nothing is known yet but
+    /// what is local; `diff` runs first on the host of both, if they are on one.
+    fn new(id: u64, sides: [DiffSide; 2], split: bool) -> Self {
         let real = sides.clone().map(|side| (!side.link).then_some(side.shown));
         let paths = sides.clone().map(|side| match side.shown {
             Location::Local(path) => Some(path),
@@ -54,6 +54,7 @@ impl Diffing {
             id,
             cancel: CancellationToken::new(),
             sides,
+            split,
             on_host,
             real,
             paths,
@@ -155,16 +156,18 @@ impl App {
             left = place_text(&sides[0].shown, &self.home),
             right = place_text(&sides[1].shown, &self.home)
         );
-        let diffing = Diffing::new(id, sides);
+        let diffing = Diffing::new(id, sides.clone(), self.config.diff.split);
         let viewer = Viewer::new(name.clone(), self.viewer_sizes(None));
         let source = Source::Diff {
             id,
+            sides,
             name,
             output: None,
             unified: Vec::new(),
             callout: None,
-            split: self.config.diff.split,
+            split: diffing.split,
             cancel: diffing.cancel.clone(),
+            before: None,
         };
         self.open_viewer(viewer, source, Neighbours::Alone);
         self.diffing = Some(diffing);
@@ -265,7 +268,7 @@ impl App {
             left,
             right,
             host,
-            split: self.config.diff.split,
+            split: diffing.split,
             colors: self.theme.diff,
             copies: diffing.copies(),
             cancel: diffing.cancel.clone(),
@@ -312,6 +315,54 @@ impl App {
             colors,
             cancel: cancel.clone(),
         }]
+    }
+
+    /// `R` in the viewer of `f d`: compares the same two again, as they are now, in the same
+    /// viewer, which shows them as it did, up to the line on top, once `diff` ends; what is on a
+    /// host is copied again without a question, as Copy was pressed for it or none was needed.
+    /// While the viewer waits, nothing happens; where the comparison fails, the viewer shows
+    /// what it showed before.
+    pub(super) fn compare_again(&mut self) -> Vec<Effect> {
+        let Some(viewing) = &mut self.viewing else {
+            return Vec::new();
+        };
+        let Source::Diff {
+            sides,
+            name,
+            output: Some(_),
+            split,
+            ..
+        } = &viewing.source
+        else {
+            return Vec::new();
+        };
+        if viewing.viewer.loading() {
+            return Vec::new();
+        }
+        self.last_job += 1;
+        let mut diffing = Diffing::new(self.last_job, sides.clone(), *split);
+        diffing.copy_allowed = true;
+        let again = Source::Diff {
+            id: diffing.id,
+            sides: sides.clone(),
+            name: name.clone(),
+            output: None,
+            unified: Vec::new(),
+            callout: None,
+            split: *split,
+            cancel: diffing.cancel.clone(),
+            before: None,
+        };
+        let shown = std::mem::replace(&mut viewing.source, again);
+        if let Source::Diff { before, .. } = &mut viewing.source {
+            *before = Some(Box::new(shown));
+        }
+        viewing.viewer.reload();
+        viewing.wait = Wait::default();
+        let id = diffing.id;
+        // No other comparison gets ready: `f d` does not run while a viewer is on top.
+        self.diffing = Some(diffing);
+        self.diff_on(id)
     }
 
     /// Copies `location`, on a host, here for the comparison `id`, under its own `name`, or
@@ -495,9 +546,11 @@ impl App {
                     output,
                     unified,
                     callout,
+                    before,
                     ..
                 } = &mut viewing.source
                 {
+                    *before = None;
                     if let Some(line) = shown.trouble {
                         let reason = cells::sanitize(line.as_bytes());
                         *callout = Some((Callout::Warning, fl!("diff-trouble", reason = reason)));
@@ -534,7 +587,23 @@ impl App {
         self.diff_on(id)
     }
 
+    /// Gives up the comparison `id`: the viewer that `R` compared in again shows what it showed
+    /// before, as `R` in the viewer of a file does (ADR 0176); else it closes.
     pub(super) fn close_diff(&mut self, id: u64) -> Vec<Effect> {
-        self.close_matching_viewer(|viewing| viewing.waits_for_diff(id))
+        let Some((viewing, _)) = self.find_viewer(|viewing| viewing.waits_for_diff(id)) else {
+            return Vec::new();
+        };
+        let Source::Diff { before, cancel, .. } = &mut viewing.source else {
+            return Vec::new();
+        };
+        let Some(before) = before.take() else {
+            return self.close_matching_viewer(|viewing| viewing.waits_for_diff(id));
+        };
+        cancel.cancel();
+        viewing.source = *before;
+        viewing.viewer.cancel_reload();
+        self.pending
+            .retain(|again| !matches!(again, Again::Diff { id: waiting, .. } if *waiting == id));
+        self.give_up_diff(id)
     }
 }

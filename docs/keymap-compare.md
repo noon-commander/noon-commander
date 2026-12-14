@@ -705,7 +705,7 @@ g f or F3, in Normal mode, and Ctrl+\\ for the log; it falls back to `global`. y
 | What f d compared, side by side, or one below the other again, as vim's Ctrl+w v splits a window in two columns (mc: its viewer of Ctrl+x Ctrl+d is always side by side) | `toggle_split` | ⏳ | Ctrl+w v<br>F8 | — | — | — | — |
 | Edit the file in the editor at the line on top, after a question for one that looks binary or is large, and view it again after, as less's v (Far: in its own editor) | `edit` | ⏳ | e<br>F4 | — | F6 | — | E |
 | Open the file with the programs of the desktop (`open`, `xdg-open`), as vim's gx; local files only | `system_open` | ⏳ | g x | — | — | — | — |
-| Read the file again, up to the line on top, as less's R | `reload` | ⏳ | R | — | — | — | — |
+| Read the file again, up to the line on top, as less's R; or compare again what `f d` compared | `reload` | ⏳ | R | — | — | — | — |
 | The next file, as vim-unimpaired's ] f: of the panel it was viewed from, whose cursor goes along, of the files the search of a tree found, or of the directory of the log; with a count, that many (mc, Far: of the panel) | `next_file` | ⏳ | ] f | Ctrl+f | Numpad+ | — | — |
 | The file before, likewise | `prev_file` | ⏳ | [ f | Ctrl+b | Numpad- | — | — |
 | Follow the end of the file as it grows, as tail -f and less's F; again, or a move up, stops | `follow` | ⏳ | F | — | — | — | — |

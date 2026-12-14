@@ -1112,6 +1112,8 @@ struct Diffing {
     id: u64,
     cancel: CancellationToken,
     sides: [DiffSide; 2],
+    /// What `diff` prints shows side by side.
+    split: bool,
     /// Both are on one host, where `diff` runs, until the host says it has none or runs no
     /// programs.
     on_host: bool,
@@ -1279,18 +1281,20 @@ enum Source {
         bytes: Vec<u8>,
         results: Option<Box<Results>>,
     },
-    /// What `diff` printed of the comparison `id` of `name`, `unified`, laid out as `output` in
-    /// the colors of the theme, side by side where `split`; `None` and empty until it ends, which
-    /// the viewer waits for, and which `cancel` stops. The comparison's `callout` survives a
-    /// change of view.
+    /// What `diff` printed of the comparison `id` of `sides`, titled `name`, `unified`, laid out
+    /// as `output` in the colors of the theme, side by side where `split`; `None` and empty until
+    /// it ends, which the viewer waits for, and which `cancel` stops. The comparison's `callout`
+    /// survives a change of view. While `R` compares again, `before` is what it showed.
     Diff {
         id: u64,
+        sides: [DiffSide; 2],
         name: String,
         output: Option<Vec<u8>>,
         unified: Vec<u8>,
         callout: Option<(Callout, String)>,
         split: bool,
         cancel: CancellationToken,
+        before: Option<Box<Source>>,
     },
 }
 

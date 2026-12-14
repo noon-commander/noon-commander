@@ -544,10 +544,14 @@ impl App {
     }
 
     /// Reads the file of the viewer again, up to the line on top, as `R` reads a directory
-    /// again in the panels.
+    /// again in the panels; or compares again what `f d` compared.
     fn reload_viewed(&mut self) -> Vec<Effect> {
-        if let Some(viewing) = &mut self.viewing {
-            viewing.reload(&mut self.last_job);
+        match &mut self.viewing {
+            Some(viewing) if matches!(viewing.source, Source::Diff { .. }) => {
+                return self.compare_again();
+            }
+            Some(viewing) => viewing.reload(&mut self.last_job),
+            None => {}
         }
         self.read_more()
     }

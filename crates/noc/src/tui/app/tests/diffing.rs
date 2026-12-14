@@ -188,6 +188,80 @@ fn ctrl_w_v_lays_out_what_diff_printed_in_the_colors_of_the_theme_now() {
 }
 
 #[test]
+fn r_compares_the_same_two_again_as_they_show_up_to_the_line_on_top() {
+    let mut app = on_two_files();
+    let request = diff_request(keys(&mut app, &["f", "d"]));
+    assert!(keys(&mut app, &["shift-r"]).is_empty(), "it waits");
+    app.diffed(request.id, Ok(printed(b"")));
+    let first = diff_request(keys(&mut app, &["shift-r"]));
+    assert!(!screen_of(&mut app, 12).contains("No differences."));
+    let lines: Vec<u8> = (1..=40)
+        .flat_map(|n| format!("-{n}\n").into_bytes())
+        .collect();
+    let shown = |lines: &[u8]| DiffShown {
+        unified: lines.to_vec(),
+        ..printed(lines)
+    };
+    app.diffed(first.id, Ok(shown(&lines)));
+    let (id, unified, ..) = shown_again(keys(&mut app, &["f8"]));
+    app.diffed(id, Ok(shown(&unified)));
+    keys(&mut app, &["j", "j", "j"]);
+    let again = diff_request(keys(&mut app, &["shift-r"]));
+    assert_eq!(
+        (again.left, again.right, again.split),
+        (local("/srv/a"), local("/srv/b"), true),
+        "the same two, as they show"
+    );
+    assert!(keys(&mut app, &["shift-r"]).is_empty(), "it waits again");
+    assert!(app.diffed(id, Ok(printed(b"late\n"))).is_empty());
+    app.diffed(again.id, Ok(shown(&lines)));
+    let text = screen_of(&mut app, 12);
+    assert!(text.lines().nth(1).unwrap().starts_with("\"-4 "), "{text}");
+    app.handle(action(Action::Cancel));
+    assert!(again.cancel.is_cancelled());
+}
+
+#[test]
+fn r_that_fails_shows_what_the_viewer_showed_before() {
+    let mut app = on_two_files();
+    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let partly = DiffShown {
+        trouble: Some("diff: /srv/b/x: Permission denied".to_owned()),
+        ..printed(b"-a\n")
+    };
+    app.diffed(request.id, Ok(partly));
+    let again = diff_request(keys(&mut app, &["shift-r"]));
+    app.diffed(again.id, Err("diff is not installed".to_owned().into()));
+    app.handle(action(Action::Cancel));
+    assert_eq!(app.context(), Context::Viewer);
+    assert!(again.cancel.is_cancelled());
+    let text = screen_of(&mut app, 12);
+    assert!(
+        text.contains("Not all compared") && text.contains("-a"),
+        "{text}"
+    );
+    diff_request(keys(&mut app, &["shift-r"]));
+}
+
+#[test]
+fn r_copies_what_is_on_a_host_again_without_asking() {
+    let mut app = on_a_host_and_here();
+    let effects = keys(&mut app, &["f", "d"]);
+    let (id, ..) = copy_job(copy_first(&mut app, &effects));
+    let request = diff_request(app.job_event(id, JobEvent::Finished { complete: true }));
+    app.diffed(request.id, Ok(printed(b"-a\n")));
+    let (id, sources, ..) = copy_job(keys(&mut app, &["shift-r"]));
+    assert_eq!(sources, [remote("web", "/home/deploy/notes")]);
+    assert!(app.dialog_in_front().is_none());
+    let effects = app.job_event(id, JobEvent::Finished { complete: false });
+    assert_matches!(&effects[..], [Effect::RemoveCopies(_)]);
+    assert_eq!(app.context(), Context::Viewer);
+    assert!(screen_of(&mut app, 12).contains("-a"), "as before");
+    let (id, ..) = copy_job(keys(&mut app, &["shift-r"]));
+    diff_request(app.job_event(id, JobEvent::Finished { complete: true }));
+}
+
+#[test]
 fn esc_while_it_waits_stops_the_program_and_its_answer_goes_nowhere() {
     let mut app = on_two_files();
     let request = diff_request(keys(&mut app, &["f", "d"]));

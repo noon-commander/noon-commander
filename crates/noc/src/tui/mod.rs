@@ -323,8 +323,10 @@ fn slow_down(
             let mut delay = slow_tasks.unwrap_or_default();
             let queue = if matches!(
                 result,
-                // The home directory comes after the connection, not ahead of it.
+                // Who it runs as and its home directory come after the connection, not ahead
+                // of it, where the app would drop them.
                 Done::Connected { .. }
+                    | Done::Identified { .. }
                     | Done::Home { .. }
                     | Done::Quiet { .. }
                     | Done::Silent { .. }
@@ -1152,6 +1154,8 @@ impl Drop for Restore {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
     use super::*;
 
     fn written(title: &mut Title, text: Option<&str>) -> String {
@@ -1207,6 +1211,35 @@ mod tests {
         assert_eq!(ended, Ok("ended"));
         assert_eq!(held, [1, 3, 5], "the others wait, in order");
         assert_eq!(done.try_recv(), Ok(7), "and what came as it ended");
+    }
+
+    #[cfg(debug_assertions)]
+    #[tokio::test(start_paused = true)]
+    async fn slow_connections_hold_back_who_a_host_runs_as_behind_its_connection() {
+        let (done, mut results) = mpsc::unbounded_channel();
+        let debug = DebugOptions {
+            slow_connections: Some(Duration::from_secs(1)),
+            ..DebugOptions::default()
+        };
+        let slowed = slow_down(done, &debug);
+        let (handle, _requests) = tasks::HostHandle::channel();
+        let host = || "web".to_owned();
+        slowed
+            .send(Done::Connected {
+                host: host(),
+                connection: 1,
+                handle,
+            })
+            .unwrap();
+        slowed
+            .send(Done::Identified {
+                host: host(),
+                connection: 1,
+                identity: None,
+            })
+            .unwrap();
+        assert_matches!(results.recv().await, Some(Done::Connected { .. }));
+        assert_matches!(results.recv().await, Some(Done::Identified { .. }));
     }
 
     #[test]

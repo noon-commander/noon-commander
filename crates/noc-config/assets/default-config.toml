@@ -199,10 +199,14 @@ large_mib = 64
 
 [diff]
 # f d shows in the viewer what differs between the files, or the directories, under the cursors
-# of both panels: what diff -r -u, as PATH finds it, prints, in color. Where both are on one host
-# that runs programs and has diff, it runs there; else what is on a host is copied here first.
-# Here, the two show side by side, in two columns, rather than one below the other; Ctrl+w v and
-# F8 switch in the viewer.
+# of both panels: what diff -r -u prints, in color. Where both are on one host that runs programs
+# and has diff, it runs there; else what is on a host is copied here first.
+# The program for local files and directories: a name looked up in PATH, or a path; a leading ~/
+# stands for the home directory. Empty, diff in PATH. On a host, diff runs as the host's PATH
+# finds it.
+program = ""
+# The two show side by side, in two columns, rather than one below the other; Ctrl+w v and F8
+# switch in the viewer.
 split = false
 
 [log]

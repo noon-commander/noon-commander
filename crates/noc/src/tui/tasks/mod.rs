@@ -19,7 +19,7 @@ use noc_locale::Formats;
 use noc_ops::{Algorithm, Conflict, Outcome, Resolution, Step, Sum};
 use noc_ssh::askpass::AskpassServer;
 use noc_tools::ToolError;
-use noc_tools::diff::{self, DIFF};
+use noc_tools::diff::{DIFF, Diff};
 use noc_tools::opener::Opener;
 use noc_tools::zoxide::Scored;
 use noc_vfs::{
@@ -851,7 +851,7 @@ impl Tasks {
             copies,
             cancel,
         } = request;
-        let done = self.done.clone();
+        let (done, diff) = (self.done.clone(), self.context.diff());
         #[cfg(debug_assertions)]
         let held = self.slow_tool();
         // shortcut: quitting drops it, and the copies it compares stay in the runtime directory;
@@ -860,7 +860,7 @@ impl Tasks {
             let compare = async {
                 #[cfg(debug_assertions)]
                 held.await;
-                compare(id, (left, right), host, (split, colors)).await
+                compare(id, (&diff, left, right), host, (split, colors)).await
             };
             let compared = tokio::select! {
                 biased;
@@ -1049,7 +1049,10 @@ impl Tasks {
                 }
             }
             .boxed(),
-            Tool::Diff => about::detect_diff().boxed(),
+            Tool::Diff => {
+                let diff = self.context.diff();
+                async move { about::detect_diff(&diff).await }.boxed()
+            }
         };
         tokio::spawn(async move {
             let _ = done.send(Done::Detected(tool, detection.await));
@@ -1980,17 +1983,18 @@ impl From<ToolError> for OnHost {
     }
 }
 
-/// What `diff` makes of `left` and `right`, as the comparison `id`, laid out side by side where
-/// `split`, in `colors` ([`lay_out`]): here, or on the host of `host`, where both are; or that
-/// the host has no `diff`, as its shell says with 127.
+/// What diff makes of `left` and `right`, as the comparison `id`, laid out side by side where
+/// `split`, in `colors` ([`lay_out`]): here, with `diff`, or on the host of `host`, where both
+/// are; or that the host has no `diff`, as its shell says with 127.
 async fn compare(
     id: u64,
-    (left, right): (Location, Location),
+    (diff, left, right): (&Diff, Location, Location),
     host: Option<HostHandle>,
     (split, colors): (bool, DiffColors),
 ) -> Done {
     let result = match (left, right, host) {
-        (Location::Local(left), Location::Local(right), _) => diff::compare((&left, &right))
+        (Location::Local(left), Location::Local(right), _) => diff
+            .compare((&left, &right))
             .await
             .map_err(|error| describe::diff_error(&error)),
         (
@@ -2010,7 +2014,7 @@ async fn compare(
                 OsStr::from_bytes(left.as_bytes()),
                 OsStr::from_bytes(right.as_bytes()),
             );
-            match diff::compare_by(run, paths).await {
+            match Diff::new(DIFF.into()).compare_by(run, paths).await {
                 Ok(compared) => Ok(compared),
                 Err(OnHost::Tool(ToolError::Failed { status, .. }))
                     if status.code() == Some(127) =>

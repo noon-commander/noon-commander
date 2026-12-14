@@ -82,6 +82,7 @@ enum Key {
     ViewerWindow,
     Editor,
     EditLarge,
+    DiffProgram,
     DiffSplit,
     LogLevel,
     LogFilter,
@@ -237,9 +238,11 @@ impl Setting {
             Key::FadeChanges => config.animations.changes = self.on(),
             Key::AtomicUpload => transfer.atomic_upload = self.on(),
             Key::DiffSplit => config.diff.split = self.on(),
-            Key::SshProgram | Key::ZoxideProgram | Key::SearchProgram | Key::FdProgram => {
-                self.apply_program(config);
-            }
+            Key::SshProgram
+            | Key::ZoxideProgram
+            | Key::SearchProgram
+            | Key::FdProgram
+            | Key::DiffProgram => self.apply_program(config),
             Key::SshConfigFile | Key::SshArgs | Key::Multiplex | Key::SftpTimeout => {
                 self.apply_ssh(config)?;
             }
@@ -288,6 +291,7 @@ impl Setting {
             Key::SshProgram => &mut config.ssh.program,
             Key::ZoxideProgram => &mut config.zoxide.program,
             Key::SearchProgram => &mut config.search.program,
+            Key::DiffProgram => &mut config.diff.program,
             _ => &mut config.search.fd,
         };
         *program = PathBuf::from(self.text().trim());
@@ -1766,8 +1770,8 @@ fn log(config: &Config) -> Category {
 }
 
 /// View and edit, `[viewer]`, `[edit]`, and `[diff]`: how much of a file F3 reads at once, and
-/// how much it keeps; the editor of F4, and the files it asks about first; and whether `f d`
-/// shows the two side by side.
+/// how much it keeps; the editor of F4, and the files it asks about first; and the diff of `f d`,
+/// and whether it shows the two side by side.
 fn viewer(config: &Config, home: &Path) -> Category {
     let viewer = &config.viewer;
     Category {
@@ -1804,6 +1808,11 @@ fn viewer(config: &Config, home: &Path) -> Category {
                 Key::EditLarge,
                 (fl!("config-edit-large"), fl!("config-edit-large-hint")),
                 text(&config.edit.large_mib.to_string()),
+            ),
+            Setting::new(
+                Key::DiffProgram,
+                (fl!("config-diff-program"), fl!("config-diff-program-hint")),
+                path_text(&config.diff.program, home),
             ),
             Setting::new(
                 Key::DiffSplit,
@@ -2149,6 +2158,8 @@ mod tests {
         dialog.handle(action(Action::Down));
         typed(&mut dialog, "0");
         dialog.handle(action(Action::Down));
+        typed(&mut dialog, "~/bin/gdiff");
+        dialog.handle(action(Action::Down));
         dialog.handle(action(Action::Toggle));
         category(&mut dialog, 9);
         dialog.handle(action(Action::Right));
@@ -2190,6 +2201,7 @@ mod tests {
         expected.viewer.host_part_kib = NonZeroUsize::new(64).unwrap();
         expected.edit.editor = vec!["~/My Apps/hx".to_owned(), "--vsplit".to_owned()];
         expected.edit.large_mib = 0;
+        expected.diff.program = PathBuf::from("~/bin/gdiff");
         expected.diff.split = true;
         expected.log.level = LogLevel::Debug;
         expected.log.filter = "info,noc_ssh=trace".to_owned();

@@ -188,8 +188,8 @@ fn debug_version_has_one_line_per_key() {
     );
     let fake_fd = sandbox.path("fd");
     write_executable(&fake_fd, "#!/bin/sh\necho 'fd 10.5.0-fake'\n");
-    // In PATH, beside the editor.
-    let fake_diff = sandbox.path("diff");
+    // By a name that PATH, beside the editor, does not look for.
+    let fake_diff = sandbox.path("gdiff");
     write_executable(
         &fake_diff,
         "#!/bin/sh\necho 'diff (GNU diffutils) 3.10-fake'\n",
@@ -197,10 +197,12 @@ fn debug_version_has_one_line_per_key() {
     let fake_editor = sandbox.path("edit");
     write_executable(&fake_editor, "#!/bin/sh\n");
     sandbox.write_config(&format!(
-        "[ui]\nformats = \"iso\"\n[zoxide]\nprogram = {}\n[search]\nprogram = {}\nfd = {}\n",
+        "[ui]\nformats = \"iso\"\n[zoxide]\nprogram = {}\n[search]\nprogram = {}\nfd = {}\n\
+         [diff]\nprogram = {}\n",
         quote(fake_zoxide),
         quote(fake_rg.to_str().unwrap()),
         quote(fake_fd.to_str().unwrap()),
+        quote(fake_diff.to_str().unwrap()),
     ));
     let output = sandbox
         .command()

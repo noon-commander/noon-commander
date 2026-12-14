@@ -154,6 +154,9 @@ impl Default for EditConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DiffConfig {
+    /// The diff program for local files and directories: a name looked up in `PATH`, or a path;
+    /// empty, `diff`. On a host, `diff` in the host's `PATH` runs. Default: empty.
+    pub program: PathBuf,
     /// The two show side by side, in two columns, rather than one below the other; Ctrl+w v and
     /// F8 switch in the viewer. Default: `false`.
     pub split: bool,
@@ -627,13 +630,15 @@ impl Config {
 
     /// Expands a leading `~` or `~/` to `home` in [`SshConfig::program`],
     /// [`SshConfig::config_file`], [`ZoxideConfig::program`], [`SearchConfig::program`],
-    /// [`SearchConfig::fd`], and the program of [`EditConfig::editor`]. `~user` is left alone.
+    /// [`SearchConfig::fd`], [`DiffConfig::program`], and the program of [`EditConfig::editor`].
+    /// `~user` is left alone.
     pub fn expand_tilde(&mut self, home: &Path) {
         expand_tilde_in(&mut self.ssh.program, home);
         expand_tilde_in(&mut self.ssh.config_file, home);
         expand_tilde_in(&mut self.zoxide.program, home);
         expand_tilde_in(&mut self.search.program, home);
         expand_tilde_in(&mut self.search.fd, home);
+        expand_tilde_in(&mut self.diff.program, home);
         if let Some(program) = self.edit.editor.first_mut() {
             let mut path = PathBuf::from(&*program);
             expand_tilde_in(&mut path, home);
@@ -768,6 +773,7 @@ mod tests {
         large_mib = 16
 
         [diff]
+        program = "/opt/homebrew/bin/gdiff"
         split = true
 
         [log]
@@ -849,7 +855,10 @@ mod tests {
                 editor: strings(&["code", "-w"]),
                 large_mib: 16,
             },
-            diff: DiffConfig { split: true },
+            diff: DiffConfig {
+                program: PathBuf::from("/opt/homebrew/bin/gdiff"),
+                split: true,
+            },
             log: LogConfig {
                 level: LogLevel::Debug,
                 filter: "info,noc_ssh=trace".to_owned(),
@@ -906,6 +915,7 @@ mod tests {
         assert_eq!(config.viewer.window_mib.get(), 128);
         assert_eq!(config.edit.editor, [] as [String; 0]);
         assert_eq!(config.edit.large_mib, 64);
+        assert_eq!(config.diff.program, Path::new(""));
         assert!(!config.diff.split);
         assert_eq!(config.log.level, LogLevel::Info);
         assert_eq!(config.log.filter, "");
@@ -1076,6 +1086,7 @@ mod tests {
         config.zoxide.program = PathBuf::from("~/.cargo/bin/zoxide");
         config.search.program = PathBuf::from("~/.cargo/bin/rg");
         config.search.fd = PathBuf::from("~/.cargo/bin/fd");
+        config.diff.program = PathBuf::from("~/bin/diff");
         config.edit.editor = strings(&["~/bin/hx", "~/notes"]);
         config.expand_tilde(Path::new("/home/u"));
         assert_eq!(config.ssh.program.as_os_str(), "/home/u/bin/ssh");
@@ -1109,6 +1120,10 @@ mod tests {
                 edit: EditConfig {
                     editor: strings(&["/home/u/bin/hx", "~/notes"]),
                     ..full().edit
+                },
+                diff: DiffConfig {
+                    program: PathBuf::from("/home/u/bin/diff"),
+                    ..full().diff
                 },
                 ..full()
             }
@@ -1196,6 +1211,7 @@ mod tests {
         assert!(table["viewer"].get("window_mib").is_some());
         assert!(table["edit"].get("editor").is_some());
         assert!(table["edit"].get("large_mib").is_some());
+        assert!(table["diff"].get("program").is_some());
         assert!(table["diff"].get("split").is_some());
         assert!(table["log"].get("level").is_some());
         assert!(table["log"].get("filter").is_some());

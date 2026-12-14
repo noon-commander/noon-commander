@@ -717,6 +717,8 @@ config-editor-hint = The editor of F4 and e, and its arguments, such as code -w;
 config-edit-large = &Edit asks above, MiB
 config-edit-large-hint = F4 and e ask first before they edit a larger file, as they do for one that looks binary; 0 never asks for the size.
 config-edit-large-invalid = "{ $text }" is not a number of MiB: it takes a whole number, 0 or more.
+config-diff-program = Di&ff program
+config-diff-program-hint = The diff program of f d for local files and directories: a name in PATH, or a path; empty: diff in PATH. On a host, diff runs as the host's PATH finds it.
 config-diff-split = Diff &side by side
 config-diff-split-hint = The two show side by side, each line with its number, rather than one below the other; Ctrl+w v and F8 switch in the viewer. Takes effect at the next f d.
 config-log = Log
@@ -1739,7 +1741,7 @@ diff-same = No differences.
 diff-trouble = Not all compared: { $reason }
 # Over the path and why, each on a line of its own.
 diff-error = Cannot compare
-diff-not-installed = diff is not installed: f d compares with the diff that PATH has.
+diff-not-installed = diff is not installed: cannot run { $program }. Get it from https://www.gnu.org/software/diffutils/, or set its path in Tools → Configuration.
 
 ## Editing, F4 (src/tui). Prefix: edit-. The editor of [edit] editor, else of $VISUAL or $EDITOR, or another in PATH.
 

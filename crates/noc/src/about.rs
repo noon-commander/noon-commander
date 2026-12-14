@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use noc_locale::{Formats, Origin};
 use noc_tools::ToolError;
-use noc_tools::diff;
+use noc_tools::diff::Diff;
 use noc_tools::editor::Editor;
 use noc_tools::fd::Fd;
 use noc_tools::ripgrep::Ripgrep;
@@ -529,8 +529,8 @@ pub(crate) async fn detect_fd(fd: &Fd) -> Program {
 }
 
 /// Asks the `diff` of `f d` what it is, and finds it.
-pub(crate) async fn detect_diff() -> Program {
-    Program::detect(diff::DIFF, Path::new(diff::DIFF), diff::version()).await
+pub(crate) async fn detect_diff(diff: &Diff) -> Program {
+    Program::detect("diff", diff.program(), diff.version()).await
 }
 
 /// Where the program of `editor` is. Blocks.

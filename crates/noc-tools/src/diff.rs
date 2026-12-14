@@ -14,8 +14,11 @@ use crate::{ToolError, process};
 /// How long `--version` may take.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The program that compares, as `PATH` finds it, here or on a host.
+/// The program that compares on a host, as its `PATH` finds it.
 pub const DIFF: &str = "diff";
+
+/// The names diff goes by.
+pub const NAMES: &[&str] = &[DIFF];
 
 /// What `diff` printed, and what it said went wrong where it went on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,50 +29,69 @@ pub struct Compared {
     pub trouble: Option<String>,
 }
 
-/// What `diff` says it is, such as `diff (GNU diffutils) 3.10`: the first line of `--version`.
-/// One that is not there is [`ToolError::is_not_found`].
-///
-/// # Errors
-///
-/// [`ToolError::Spawn`] if it cannot be started, [`ToolError::Failed`] if it exits
-/// unsuccessfully, as a `diff` without `--version` does, [`ToolError::Timeout`] if it takes more
-/// than 5 seconds, or [`ToolError::Io`] if reading its output fails.
-pub async fn version() -> Result<String, ToolError> {
-    let output = process::output(Path::new(DIFF), ["--version"], VERSION_TIMEOUT).await?;
-    let text = String::from_utf8_lossy(&output);
-    Ok(text.lines().next().unwrap_or_default().trim().to_owned())
+/// The diff program of `[diff] program`, or [`DIFF`] on a host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diff {
+    /// A name looked up in `PATH`, or a path.
+    program: PathBuf,
 }
 
-/// Compares `left` and `right` here, with `diff` as `PATH` finds it, without a shell or input,
-/// as [`compare_by`] does.
-///
-/// # Errors
-///
-/// As [`compare_by`], [`ToolError::Spawn`] where `diff` cannot be started.
-pub async fn compare((left, right): (&Path, &Path)) -> Result<Compared, ToolError> {
-    let here = |args: Vec<OsString>| std::future::ready(start(Path::new(DIFF), &args));
-    compare_by(here, (left.as_os_str(), right.as_os_str())).await
-}
+impl Diff {
+    pub fn new(program: PathBuf) -> Self {
+        Self { program }
+    }
 
-/// Compares `left` and `right`, both files or both directories, with `diff -r -u`, which `run`
-/// starts with the arguments it is given, here or on a host, and returns what it printed,
-/// without colors: nothing where they are the same, as its status 0 says. It fails where
-/// nothing was printed and `diff` said otherwise. Dropping the future drops the child.
-///
-/// # Errors
-///
-/// What `run` fails with, [`ToolError::Failed`] with the last line of its stderr if `diff`
-/// failed without anything printed, or [`ToolError::Io`] if reading its output fails.
-pub async fn compare_by<E: From<ToolError>, F: Future<Output = Result<Child, E>>>(
-    run: impl Fn(Vec<OsString>) -> F,
-    paths: (&OsStr, &OsStr),
-) -> Result<Compared, E> {
-    let output = run(diff_args(paths))
-        .await?
-        .wait_with_output()
-        .await
-        .map_err(ToolError::from)?;
-    compared(output).map_err(E::from)
+    pub fn program(&self) -> &Path {
+        &self.program
+    }
+
+    /// What diff says it is, such as `diff (GNU diffutils) 3.10`: the first line of
+    /// `--version`. One that is not there is [`ToolError::is_not_found`].
+    ///
+    /// # Errors
+    ///
+    /// [`ToolError::Spawn`] if it cannot be started, [`ToolError::Failed`] if it exits
+    /// unsuccessfully, as a `diff` without `--version` does, [`ToolError::Timeout`] if it takes
+    /// more than 5 seconds, or [`ToolError::Io`] if reading its output fails.
+    pub async fn version(&self) -> Result<String, ToolError> {
+        let output = process::output(&self.program, ["--version"], VERSION_TIMEOUT).await?;
+        let text = String::from_utf8_lossy(&output);
+        Ok(text.lines().next().unwrap_or_default().trim().to_owned())
+    }
+
+    /// Compares `left` and `right` here, without a shell or input, as
+    /// [`compare_by`](Self::compare_by) does.
+    ///
+    /// # Errors
+    ///
+    /// As [`compare_by`](Self::compare_by), [`ToolError::Spawn`] where diff cannot be started.
+    pub async fn compare(&self, (left, right): (&Path, &Path)) -> Result<Compared, ToolError> {
+        let here = |args: Vec<OsString>| std::future::ready(start(&self.program, &args));
+        self.compare_by(here, (left.as_os_str(), right.as_os_str()))
+            .await
+    }
+
+    /// Compares `left` and `right`, both files or both directories, with `diff -r -u`, which
+    /// `run` starts with the arguments it is given, here or on a host, and returns what it
+    /// printed, without colors: nothing where they are the same, as its status 0 says. It fails
+    /// where nothing was printed and diff said otherwise. Dropping the future drops the child.
+    ///
+    /// # Errors
+    ///
+    /// What `run` fails with, [`ToolError::Failed`] with the last line of its stderr if diff
+    /// failed without anything printed, or [`ToolError::Io`] if reading its output fails.
+    pub async fn compare_by<E: From<ToolError>, F: Future<Output = Result<Child, E>>>(
+        &self,
+        run: impl Fn(Vec<OsString>) -> F,
+        paths: (&OsStr, &OsStr),
+    ) -> Result<Compared, E> {
+        let output = run(diff_args(paths))
+            .await?
+            .wait_with_output()
+            .await
+            .map_err(ToolError::from)?;
+        compared(&self.program, output).map_err(E::from)
+    }
 }
 
 /// The arguments of `diff` for `left` and `right`: recursive, in the unified format.
@@ -98,9 +120,9 @@ fn start(program: &Path, args: &[OsString]) -> Result<Child, ToolError> {
     })
 }
 
-/// What `output` of `diff` says: what it printed, and the last line of its stderr as trouble
+/// What `output` of `program` says: what it printed, and the last line of its stderr as trouble
 /// where it printed something; else, where it failed, the failure.
-fn compared(output: Output) -> Result<Compared, ToolError> {
+fn compared(program: &Path, output: Output) -> Result<Compared, ToolError> {
     let stderr = process::last_line(&output.stderr);
     // Not by the status alone: a failure may come after some of the differences.
     if output.status.success() || !output.stdout.is_empty() {
@@ -111,7 +133,7 @@ fn compared(output: Output) -> Result<Compared, ToolError> {
         });
     }
     Err(ToolError::Failed {
-        program: PathBuf::from(DIFF),
+        program: program.to_path_buf(),
         status: output.status,
         stderr,
     })
@@ -160,7 +182,9 @@ mod tests {
     /// What `diff`, here `fake` in its place, printed for `/a` and `/b`, as `compare_by` tells.
     async fn compared_by(fake: &Path) -> Result<Compared, ToolError> {
         let run = |args: Vec<OsString>| std::future::ready(start(fake, &args));
-        compare_by(run, (OsStr::new("/a"), OsStr::new("/b"))).await
+        Diff::new(fake.to_path_buf())
+            .compare_by(run, (OsStr::new("/a"), OsStr::new("/b")))
+            .await
     }
 
     #[test]
@@ -179,14 +203,15 @@ mod tests {
         let (a, b) = (dir.path().join("a"), dir.path().join("b"));
         std::fs::write(&a, "one\ntwo\n").unwrap();
         std::fs::write(&b, "one\nthree\n").unwrap();
-        let same = compare((&a, &a)).await.unwrap();
+        let diff = Diff::new(PathBuf::from(DIFF));
+        let same = diff.compare((&a, &a)).await.unwrap();
         assert_eq!((same.output.as_slice(), same.trouble), (&b""[..], None));
-        let differ = compare((&a, &b)).await.unwrap();
+        let differ = diff.compare((&a, &b)).await.unwrap();
         let text = String::from_utf8(differ.output).unwrap();
         assert!(text.contains("-two\n+three\n"), "{text}");
         assert_eq!(differ.trouble, None);
         // What diff says of a path it cannot reach, as diff says it.
-        match compare((&a, &dir.path().join("gone"))).await {
+        match diff.compare((&a, &dir.path().join("gone"))).await {
             Err(ToolError::Failed {
                 program, stderr, ..
             }) => {
@@ -205,8 +230,35 @@ mod tests {
         assert_eq!(compared.output, b"-r|-u|--|/a|/b|");
         // Why it could not be started is the starter's own.
         let gone = |_| std::future::ready(Err::<Child, _>(Started::Gone));
-        let compared = compare_by(gone, (OsStr::new("/a"), OsStr::new("/b"))).await;
+        let compared = Diff::new(PathBuf::from(DIFF))
+            .compare_by(gone, (OsStr::new("/a"), OsStr::new("/b")))
+            .await;
         assert_eq!(compared.unwrap_err(), Started::Gone);
+    }
+
+    #[tokio::test]
+    async fn the_program_set_compares_here_and_says_what_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = program(
+            dir.path(),
+            "gdiff",
+            r#"[ "$1" = --version ] && { echo 'diff (GNU diffutils) 3.10'; exit; }
+printf '%s|' "$@"; exit 1"#,
+        );
+        let diff = Diff::new(fake);
+        assert_eq!(diff.version().await.unwrap(), "diff (GNU diffutils) 3.10");
+        let compared = diff
+            .compare((Path::new("/a"), Path::new("/b")))
+            .await
+            .unwrap();
+        assert_eq!(compared.output, b"-r|-u|--|/a|/b|");
+        let missing = Diff::new(dir.path().join("none"));
+        assert!(missing.version().await.unwrap_err().is_not_found());
+        let error = missing
+            .compare((Path::new("/a"), Path::new("/b")))
+            .await
+            .unwrap_err();
+        assert!(error.is_not_found(), "{error:?}");
     }
 
     #[tokio::test]
@@ -214,7 +266,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let failed = program(dir.path(), "fails", "echo \"cannot reach $4\" >&2; exit 1");
         match compared_by(&failed).await.unwrap_err() {
-            ToolError::Failed { status, stderr, .. } => {
+            ToolError::Failed {
+                program,
+                status,
+                stderr,
+            } => {
+                assert_eq!(program, failed, "named as it was set");
                 assert_eq!(
                     (status.code(), stderr.as_str()),
                     (Some(1), "cannot reach /a")

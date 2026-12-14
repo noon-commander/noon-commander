@@ -1109,7 +1109,8 @@ struct Diffing {
     id: u64,
     cancel: CancellationToken,
     sides: [DiffSide; 2],
-    /// Both are on one host that ran `id`, where `diff` runs, until the host says it has none.
+    /// Both are on one host, where `diff` runs, until the host says it has none or runs no
+    /// programs.
     on_host: bool,
     /// Where each side is, once known: a symlink on a host resolved.
     real: [Option<Location>; 2],

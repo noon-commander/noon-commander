@@ -19,8 +19,8 @@ use tracing::Instrument as _;
 
 use crate::askpass::AskpassEnv;
 use crate::command::{
-    Role, SshSettings, Target, command_command, control_command, exec_command, remote_command,
-    session_command,
+    MARKER_PREFIX, Role, SshSettings, Target, command_command, control_command, exec_command,
+    remote_command, session_command,
 };
 use crate::error::SshError;
 use crate::runtime::{self, CONTROL_PREFIX, MAX_CONTROL_PATH_LEN};
@@ -34,6 +34,8 @@ const STDERR_GRACE: Duration = Duration::from_millis(500);
 
 const STDERR_LINES: usize = 20;
 const STDERR_LINE_MAX: usize = 1024;
+/// The most of what ssh says on stderr before a program on a host runs that is kept.
+const STDERR_BEFORE: usize = 64 * 1024;
 
 /// The last lines a process wrote to stderr.
 #[derive(Debug, Clone, Default)]
@@ -354,28 +356,34 @@ impl Session {
 
     /// Starts `program` with `args` on the host in `dir` (the home directory if empty), without a
     /// terminal and in a session of its own, over the master if there is one: stdin null, stdout
-    /// and stderr piped, killed when the child is dropped. The host's shell gets
-    /// `cd -- '<dir>' || exit`, then `exec` and the program and its arguments, each quoted for a
-    /// POSIX shell, so that nothing in them is read as shell syntax (ADR 0028). Must be called
-    /// within a tokio runtime.
+    /// and stderr piped, killed when the child is dropped. The host's shell gets a line that
+    /// prints a random marker, then `cd -- '<dir>' || exit`, then `exec` and the program and its
+    /// arguments, each quoted for a POSIX shell, so that nothing in them is read as shell syntax
+    /// (ADR 0028). The child comes once the marker came first on its stdout, which then holds
+    /// what the program prints: the host runs programs (ADR 0178). Must be called within a tokio
+    /// runtime.
     ///
     /// # Errors
     ///
     /// [`SshError::Disconnected`] if the master connection is gone, [`SshError::Spawn`] if ssh
-    /// cannot be started.
-    pub fn spawn_in(
+    /// cannot be started, [`SshError::Exited`] if ssh gave up before the marker came, as when it
+    /// could not connect, [`SshError::NoPrograms`] if the host printed something else, or
+    /// nothing, as one that serves SFTP alone, [`SshError::Io`] if no random marker can be made
+    /// or reading fails.
+    pub async fn spawn_in(
         &self,
         dir: &[u8],
         program: &str,
         args: &[OsString],
     ) -> Result<Child, SshError> {
         let control_path = self.control_path()?;
-        let remote = exec_command(dir, program, args);
+        let marker = runtime::random_hex(8)?;
+        let remote = exec_command(dir, &marker, program, args);
         let role = Role::Exec {
             control_path,
             command: &remote,
         };
-        noc_process::spawn(&mut session_command(
+        let mut child = noc_process::spawn(&mut session_command(
             &self.settings,
             &self.target,
             role,
@@ -384,7 +392,10 @@ impl Session {
         .map_err(|source| SshError::Spawn {
             program: self.settings.program.clone(),
             source,
-        })
+        })?;
+        let line = [MARKER_PREFIX, marker.as_bytes(), b"\n"].concat();
+        ran(&mut child, &line).await?;
+        Ok(child)
     }
 
     /// The control socket to multiplex over, if there is a master; an error if it is gone.
@@ -434,6 +445,55 @@ impl Drop for Session {
 
 fn missing_pipe() -> SshError {
     SshError::Io(std::io::Error::other("ssh pipe is not available"))
+}
+
+/// Takes `line` from the start of the stdout of `child`, a program [`Session::spawn_in`] started,
+/// or says why it is not there: ssh gave up, with 255, as when it could not connect; else the
+/// host ran no program. Meanwhile it reads what ssh says on stderr, as `-v` does, which would
+/// otherwise fill the pipe and hold ssh up, keeping the last [`STDERR_BEFORE`] bytes.
+async fn ran(child: &mut Child, line: &[u8]) -> Result<(), SshError> {
+    let (mut first, mut said) = (Vec::with_capacity(line.len()), Vec::new());
+    let mut open = true;
+    {
+        let process: &mut tokio::process::Child = child;
+        let (Some(stdout), Some(stderr)) = (process.stdout.as_mut(), process.stderr.as_mut())
+        else {
+            return Err(missing_pipe());
+        };
+        while first.len() < line.len() {
+            let mut left = (&mut *stdout).take((line.len() - first.len()) as u64);
+            tokio::select! {
+                // stdout first: ssh writes what came there no later than what came after it on
+                // stderr, so that what the program says there after the line stays in the pipe.
+                biased;
+                read = left.read_buf(&mut first) => {
+                    if read? == 0 {
+                        break;
+                    }
+                }
+                read = stderr.read_buf(&mut said), if open => {
+                    open = read.is_ok_and(|read| read > 0);
+                    said.drain(..said.len().saturating_sub(STDERR_BEFORE));
+                }
+            }
+        }
+    }
+    if first == line {
+        return Ok(());
+    }
+    // What the host printed instead came through ssh.
+    if first.len() == line.len() {
+        return Err(SshError::NoPrograms);
+    }
+    let status = match tokio::time::timeout(STDERR_GRACE, child.wait()).await {
+        Ok(Ok(status)) if status.code() == Some(255) => status,
+        _ => return Err(SshError::NoPrograms),
+    };
+    if let Some(pipe) = child.stderr.as_mut().filter(|_| open) {
+        let _ = tokio::time::timeout(STDERR_GRACE, pipe.read_to_end(&mut said)).await;
+    }
+    let stderr = stderr_tail(&String::from_utf8_lossy(&said));
+    Err(SshError::Exited { status, stderr })
 }
 
 async fn start_master(

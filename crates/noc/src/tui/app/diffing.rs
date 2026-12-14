@@ -22,7 +22,7 @@ use crate::tui::window::Callout;
 
 use super::editing::copy_path;
 use super::{
-    Again, App, CopyRequest, DiffRequest, DiffShown, DiffSide, Diffing, Effect, Host, Job, JobKind,
+    Again, App, CopyRequest, DiffRequest, DiffShown, DiffSide, Diffing, Effect, Job, JobKind,
     Neighbours, Open, Purpose, Source, Then, Viewing, Way, file_name,
 };
 
@@ -38,8 +38,8 @@ impl DiffSide {
 
 impl Diffing {
     /// The comparison `id` of `sides`, where nothing is known yet but what is local; `diff` runs
-    /// on the host of both where it `runs` programs.
-    fn new(id: u64, sides: [DiffSide; 2], runs: impl Fn(&str) -> bool) -> Self {
+    /// first on the host of both, if they are on one.
+    fn new(id: u64, sides: [DiffSide; 2]) -> Self {
         let real = sides.clone().map(|side| (!side.link).then_some(side.shown));
         let paths = sides.clone().map(|side| match side.shown {
             Location::Local(path) => Some(path),
@@ -47,8 +47,7 @@ impl Diffing {
         });
         let on_host = matches!(
             sides.each_ref().map(|side| &side.shown),
-            [Location::Remote { host, .. }, Location::Remote { host: other, .. }]
-                if host == other && runs(host)
+            [Location::Remote { host, .. }, Location::Remote { host: other, .. }] if host == other
         );
         Self {
             id,
@@ -144,17 +143,7 @@ impl App {
             left = place_text(&sides[0].shown, &self.home),
             right = place_text(&sides[1].shown, &self.home)
         );
-        // A host where `id` ran runs programs; one for SFTP alone would answer for `diff`.
-        let runs = |host: &str| {
-            matches!(
-                self.hosts.get(host),
-                Some(Host::Connected {
-                    identity: Some(_),
-                    ..
-                })
-            )
-        };
-        let diffing = Diffing::new(id, sides, runs);
+        let diffing = Diffing::new(id, sides);
         let viewer = Viewer::new(name.clone(), self.viewer_sizes(None));
         let source = Source::Diff {
             id,

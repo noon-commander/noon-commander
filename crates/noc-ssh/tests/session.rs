@@ -352,10 +352,16 @@ async fn spawns_a_program_without_a_terminal_and_reads_its_output() {
     std::fs::write(dir.join("file"), b"").unwrap();
     let session = fake.connect(&fake.settings).await.unwrap();
     let args = os_args(&["%s|", "a b", "$HOME", "*", "-x", "it's", r"a\\b\'c\"]);
-    let child = session.spawn_in(b"it's here", "printf", &args).unwrap();
+    let child = session
+        .spawn_in(b"it's here", "printf", &args)
+        .await
+        .unwrap();
     let output = child.wait_with_output().await.unwrap();
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(output.stdout, br"a b|$HOME|*|-x|it's|a\\b\'c\|");
+    assert_eq!(
+        output.stdout, br"a b|$HOME|*|-x|it's|a\\b\'c\|",
+        "without the marker"
+    );
 
     let invocations = fake.invocations();
     let control_path = value_after(&invocations[0], "-S").unwrap();
@@ -370,24 +376,117 @@ async fn spawns_a_program_without_a_terminal_and_reads_its_output() {
         assert!(contains_pair(ran, "-o", option), "{option}");
     }
     let tail = [
-        "--",
-        "web",
         "cd -- 'it'\\''s here' || exit",
         r"exec 'printf' '%s|' 'a b' '$HOME' '*' '-x' 'it'\''s' 'a'\\''\\'b'\\''\''c'\\''",
     ];
     assert!(ran.ends_with(&tail.map(String::from)), "{ran:?}");
+    let [.., dash, web, marker, _, _] = &ran[..] else {
+        panic!("{ran:?}");
+    };
+    assert_eq!([dash, web], ["--", "web"]);
+    assert_marker(marker);
 
     // A failed cd runs nothing.
     let child = session
         .spawn_in(b"gone", "printf", &os_args(&["ran"]))
+        .await
         .unwrap();
     let output = child.wait_with_output().await.unwrap();
     assert!(!output.status.success());
     assert!(output.stdout.is_empty(), "{output:?}");
+    // The marker comes before the program, so that 127 still says the host has none.
+    let child = session
+        .spawn_in(b"", "noc-no-such-program", &[])
+        .await
+        .unwrap();
+    let output = child.wait_with_output().await.unwrap();
+    assert_eq!(output.status.code(), Some(127), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
     session.close().await;
     assert_matches!(
-        session_after_close(&fake).await.spawn_in(b"", "true", &[]),
+        session_after_close(&fake)
+            .await
+            .spawn_in(b"", "true", &[])
+            .await,
         Err(SshError::Disconnected { .. })
+    );
+}
+
+/// `line`, of the remote command, prints `noc-` and a random marker of 16 hex digits.
+fn assert_marker(line: &str) {
+    let marker = line
+        .strip_prefix(r"printf '%s%s'\\'n' 'noc-' '")
+        .and_then(|rest| rest.strip_suffix('\''));
+    assert!(
+        marker.is_some_and(
+            |marker| marker.len() == 16 && marker.bytes().all(|byte| byte.is_ascii_hexdigit())
+        ),
+        "{line}"
+    );
+}
+
+#[tokio::test]
+async fn a_program_runs_however_much_ssh_says_before_it() {
+    // More than a pipe holds, as `-vvv` may say while it connects.
+    let said = "debug3: ".repeat(10_000);
+    let fake = Fake::new(&[("FAKE_SSH_GREETING", &said)]);
+    let settings = SshSettings {
+        multiplex: false,
+        ..fake.settings.clone()
+    };
+    let session = fake.connect(&settings).await.unwrap();
+    let args = os_args(&["ran"]);
+    let started = session.spawn_in(b"", "printf", &args);
+    let child = tokio::time::timeout(Duration::from_secs(10), started)
+        .await
+        .unwrap()
+        .unwrap();
+    let output = child.wait_with_output().await.unwrap();
+    assert_eq!(output.stdout, b"ran");
+}
+
+#[tokio::test]
+async fn a_host_that_runs_no_programs_says_so_and_one_that_cannot_connect_why() {
+    let fake = Fake::new(&[(
+        "FAKE_SSH_REFUSE",
+        "This account is currently not available.",
+    )]);
+    for multiplex in [true, false] {
+        let settings = SshSettings {
+            multiplex,
+            ..fake.settings.clone()
+        };
+        let session = fake.connect(&settings).await.unwrap();
+        assert_matches!(
+            session.spawn_in(b"", "true", &[]).await,
+            Err(SshError::NoPrograms),
+            "multiplex: {multiplex}"
+        );
+        session.close().await;
+    }
+    // One that prints nothing, as `ForceCommand internal-sftp` without input.
+    let silent = fake.dir.path().join("silent");
+    write_program(&silent, "#!/bin/sh\nexit 0\n");
+    let settings = SshSettings {
+        program: silent,
+        multiplex: false,
+        ..fake.settings.clone()
+    };
+    let session = fake.connect(&settings).await.unwrap();
+    assert_matches!(
+        session.spawn_in(b"", "true", &[]).await,
+        Err(SshError::NoPrograms)
+    );
+    // Without multiplexing each program connects on its own, which may fail.
+    let fake = Fake::new(&[("FAKE_SSH_FAIL", "Permission denied (publickey).")]);
+    let settings = SshSettings {
+        multiplex: false,
+        ..fake.settings.clone()
+    };
+    let session = fake.connect(&settings).await.unwrap();
+    assert_matches!(
+        session.spawn_in(b"", "true", &[]).await,
+        Err(SshError::Exited { stderr, .. }) if stderr == "Permission denied (publickey)."
     );
 }
 
@@ -399,7 +498,7 @@ async fn spawns_a_program_with_a_connection_of_its_own_without_multiplexing() {
         ..fake.settings.clone()
     };
     let session = fake.connect(&settings).await.unwrap();
-    let child = session.spawn_in(b"", "pwd", &[]).unwrap();
+    let child = session.spawn_in(b"", "pwd", &[]).await.unwrap();
     let output = child.wait_with_output().await.unwrap();
     assert!(output.status.success(), "{output:?}");
     let real = fake.root.path().canonicalize().unwrap();
@@ -411,7 +510,11 @@ async fn spawns_a_program_with_a_connection_of_its_own_without_multiplexing() {
     assert!(!ran.iter().any(|arg| arg == "-S"));
     assert!(contains_pair(ran, "-o", "RequestTTY=no"));
     assert!(!contains_pair(ran, "-o", "BatchMode=yes"));
-    assert!(ran.ends_with(&["--", "web", "exec 'pwd'"].map(String::from)));
+    let [.., dash, web, marker, exec] = &ran[..] else {
+        panic!("{ran:?}");
+    };
+    assert_eq!([dash, web, exec], ["--", "web", "exec 'pwd'"]);
+    assert_marker(marker);
     session.close().await;
 }
 

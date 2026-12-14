@@ -64,12 +64,12 @@ pub(crate) enum HostRequest {
         reply: oneshot::Sender<Result<tokio::process::Command, String>>,
     },
     /// Starts `program` with `args` in `dir` on the host without a terminal, its stdout and
-    /// stderr piped, or says why it cannot (ADR 0028).
+    /// stderr piped, and gives it once it runs there, or says why not (ADR 0028, ADR 0178).
     Spawn {
         dir: RemotePath,
         program: &'static str,
         args: Vec<OsString>,
-        reply: oneshot::Sender<Result<noc_process::Child, String>>,
+        reply: oneshot::Sender<Result<noc_process::Child, SshError>>,
     },
 }
 
@@ -400,6 +400,22 @@ async fn ping(fs: &SftpFs) {
     let _ = fs.canonicalize(&RemotePath::root()).await;
 }
 
+/// Starts `program` with `args` in `dir` on the host of `session` for whoever sent `reply`, and
+/// gives it to them once it runs there, or why not; once they no longer wait, the program goes.
+async fn start(
+    session: &Session,
+    dir: RemotePath,
+    program: &'static str,
+    args: Vec<OsString>,
+    mut reply: oneshot::Sender<Result<noc_process::Child, SshError>>,
+) {
+    let started = tokio::select! {
+        started = session.spawn_in(dir.as_bytes(), program, &args) => started,
+        () = reply.closed() => return,
+    };
+    let _ = reply.send(started);
+}
+
 /// A connection to a host: the session, an SFTP channel, and the ssh process behind it.
 pub(super) struct Connection {
     session: Session,
@@ -514,6 +530,7 @@ impl HostTask {
         let mut check = tokio::time::interval(SILENCE_CHECK);
         check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut pings = FuturesUnordered::new();
+        let mut starting = FuturesUnordered::new();
         // The silence the app has been told of: since when, and how many timeouts of it.
         let mut told: Option<(Instant, u64)> = None;
         let reason = loop {
@@ -536,17 +553,14 @@ impl HostTask {
                         let _ = reply.send(built);
                     }
                     HostRequest::Spawn { dir, program, args, reply } => {
-                        let started = session.spawn_in(dir.as_bytes(), program, &args).map_err(|error| {
-                            describe::ssh_error(&error)
-                                .unwrap_or_else(|| fl!("error-connection-closed"))
-                        });
-                        let _ = reply.send(started);
+                        starting.push(start(&session, dir, program, args, reply));
                     }
                 },
                 Some(done) = running.next() => {
                     let _ = self.done.send(done);
                 }
                 Some(()) = pings.next() => {}
+                Some(()) = starting.next() => {}
                 () = self.stop.cancelled() => break None,
                 () = session.closed() => {
                     break Some(describe::lost(&session.stderr(), session.exit_status()));
@@ -567,6 +581,7 @@ impl HostTask {
         // Requests in flight are abandoned; dropping them is safe.
         drop(running);
         drop(pings);
+        drop(starting);
         drop(incoming);
         // A job that shares the session still holds it; the session goes with that job, which,
         // with the channel gone, soon fails.
@@ -628,22 +643,20 @@ impl HostTask {
     /// Who the connection runs as on the host, as `id -u` and `id -G` tell, for the panels to
     /// set apart what is its own (ADR 0097); with the names `id -un` and `id -Gn` give, which
     /// they show for those numbers (ADR 0098).
-    fn identify(&self, session: &Session) -> Pin<Box<dyn Future<Output = Done> + Send + 'static>> {
-        let spawn = |flag: &str| (session.spawn_in(b"", "id", &[OsString::from(flag)])).ok();
-        let (uid, groups) = (spawn("-u"), spawn("-G"));
-        let (user, group_names) = (spawn("-un"), spawn("-Gn"));
+    fn identify<'a>(
+        &self,
+        session: &'a Session,
+    ) -> Pin<Box<dyn Future<Output = Done> + Send + 'a>> {
         let (host, connection) = (self.host.clone(), self.connection);
         Box::pin(async move {
-            let printed = |child: Option<noc_process::Child>| async move {
-                let output = child?.wait_with_output().await.ok()?;
+            let printed = |flag: &'static str| async move {
+                let args = [OsString::from(flag)];
+                let child = session.spawn_in(b"", "id", &args).await.ok()?;
+                let output = child.wait_with_output().await.ok()?;
                 output.status.success().then_some(output.stdout)
             };
-            let (uid, groups, user, group_names) = tokio::join!(
-                printed(uid),
-                printed(groups),
-                printed(user),
-                printed(group_names)
-            );
+            let (uid, groups, user, group_names) =
+                tokio::join!(printed("-u"), printed("-G"), printed("-un"), printed("-Gn"));
             let identity = (uid.zip(groups))
                 .and_then(|(uid, groups)| Identity::parse(&uid, &groups))
                 .map(|identity| identity.named(user.as_deref(), group_names.as_deref()));

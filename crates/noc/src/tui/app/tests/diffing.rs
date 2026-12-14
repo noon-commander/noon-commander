@@ -564,9 +564,8 @@ fn a_symlink_on_a_host_is_compared_as_where_it_leads() {
 }
 
 /// An app with both panels on `web:/home/deploy`, which holds `notes`, and `old`, a symlink to
-/// a file, with the cursor of the left panel on `notes`, and of the right one on `old`; and the
-/// connection to `web`.
-fn both_on_a_host() -> (App, u64) {
+/// a file, with the cursor of the left panel on `notes`, and of the right one on `old`.
+fn both_on_a_host() -> App {
     let mut app = at_slash();
     let Effect::Connect { connection, .. } = one(enter_host(&mut app, Side::Left, 1)) else {
         panic!("expected a connection");
@@ -594,23 +593,13 @@ fn both_on_a_host() -> (App, u64) {
     app.active = Side::Right;
     keys(&mut app, &["j", "j"]);
     app.active = Side::Left;
-    (app, connection)
+    app
 }
 
 #[test]
 fn on_one_host_diff_runs_there_and_where_it_has_none_they_are_copied_here() {
-    use crate::tui::machine::Identity;
-
-    let (mut app, connection) = both_on_a_host();
-    // Until id ran there, the host may serve SFTP alone, which would answer for diff.
-    let Effect::ResolveLink { id, cancel, .. } = one(keys(&mut app, &["f", "d"])) else {
-        panic!("expected the symlink first");
-    };
-    assert_eq!(app.context(), Context::Viewer);
-    keys(&mut app, &["esc"]);
-    assert!(cancel.is_cancelled());
-    assert!(app.link_resolved(id, Ok(remote("web", "/old"))).is_empty());
-    app.identified("web", connection, Identity::parse(b"1000\n", b"1000\n"));
+    let mut app = both_on_a_host();
+    // Whether the host runs programs, its task finds out as it starts diff.
     let request = diff_request(keys(&mut app, &["f", "d"]));
     assert_eq!(
         (&request.left, &request.right, &request.copies[..]),
@@ -654,8 +643,9 @@ fn on_one_host_diff_runs_there_and_where_it_has_none_they_are_copied_here() {
 
 #[test]
 fn aborting_the_second_copy_removes_both_and_closes_the_waiting_viewer() {
-    let (mut app, _) = both_on_a_host();
-    let Effect::ResolveLink { id, .. } = one(keys(&mut app, &["f", "d"])) else {
+    let mut app = both_on_a_host();
+    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let Effect::ResolveLink { id, .. } = one(app.no_diff_on_host(request.id)) else {
         panic!("expected the symlink first");
     };
     let (first, ..) = copy_job(app.link_resolved(id, Ok(remote("web", "/old"))));

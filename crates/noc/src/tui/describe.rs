@@ -168,6 +168,7 @@ pub(crate) fn ssh_error(error: &SshError) -> Option<String> {
         SshError::Disconnected { stderr } => {
             last_line(stderr).map_or_else(|| fl!("error-connection-closed"), str::to_owned)
         }
+        SshError::NoPrograms => fl!("error-no-programs"),
         SshError::Spawn { program, source } => fl!(
             "error-ssh-spawn",
             program = program.display().to_string(),
@@ -372,6 +373,10 @@ mod tests {
         assert_eq!(
             ssh_error(&closed).as_deref(),
             Some("The connection is closed")
+        );
+        assert_eq!(
+            ssh_error(&SshError::NoPrograms).as_deref(),
+            Some("The host runs no programs: it may serve SFTP alone")
         );
         let missing = SshError::Spawn {
             program: PathBuf::from("/no/ssh"),

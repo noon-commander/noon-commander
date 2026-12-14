@@ -1,6 +1,6 @@
 # 0028. Programs on hosts without a terminal
 
-- Status: Accepted; amended by [ADR 0054](0054-shell-run.md)
+- Status: Accepted; amended by [ADR 0054](0054-shell-run.md) and [ADR 0178](0178-a-program-on-a-host-shows-that-it-runs.md)
 - Date: 2026-10-15
 - Amends: [ADR 0019](0019-shell-command-line.md)
 

@@ -141,6 +141,7 @@ async fn next<T>(
 struct Stoppable {
     _dirs: [tempfile::TempDir; 2],
     events: mpsc::UnboundedReceiver<Done>,
+    handle: HostHandle,
     fs: Arc<SftpFs>,
     pid: String,
     /// Stops the task, as the app does when it gives the connection up.
@@ -197,12 +198,13 @@ impl Stoppable {
             _ => None,
         })
         .await;
-        let fs = share(Some(handle)).await.unwrap().unwrap();
+        let fs = share(Some(handle.clone())).await.unwrap().unwrap();
         fs.metadata(&RemotePath::from(".")).await.unwrap();
         let pid = std::fs::read_to_string(&pid_file).unwrap();
         Some(Self {
             _dirs: [tmp, runtime],
             events,
+            handle,
             fs,
             pid: pid.trim().to_owned(),
             give_up,
@@ -394,6 +396,23 @@ async fn an_idle_host_asks_its_server_so_that_one_gone_is_found_too() {
     host.signal("-STOP");
     // Nothing waits: the ping after half the timeout finds it out.
     assert!(host.silent().await >= 1);
+}
+
+#[tokio::test]
+async fn a_host_gives_a_program_once_it_runs_there_and_id_tells_who_the_connection_is() {
+    let Some(mut host) = Stoppable::connect().await else {
+        return;
+    };
+    let args = vec![OsString::from("%s"), OsString::from("here")];
+    let child = remote_spawn(&host.handle, RemotePath::default(), "printf", args);
+    let output = child.await.unwrap().wait_with_output().await.unwrap();
+    assert_eq!(output.stdout, b"here", "without the marker before it");
+    let identity = next(&mut host.events, |done| match done {
+        Done::Identified { identity, .. } => Some(identity),
+        _ => None,
+    })
+    .await;
+    assert!(identity.is_some());
 }
 
 #[test]
@@ -1356,7 +1375,7 @@ async fn on_a_host_ripgrep_runs_there_through_its_task() {
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped()),
         )
-        .map_err(|error| error.to_string());
+        .map_err(SshError::Io);
         let _ = reply.send(child);
     });
     let query = Query {
@@ -1527,7 +1546,7 @@ async fn on_a_host_without_fd_fdfind_runs_in_its_place() {
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::piped()),
             )
-            .map_err(|error| error.to_string());
+            .map_err(SshError::Io);
             let _ = reply.send(child);
         }
         programs
@@ -1544,6 +1563,31 @@ async fn on_a_host_without_fd_fdfind_runs_in_its_place() {
         [entry("src", true, &[]), entry("src/a.rs", false, &[])]
     );
     assert_eq!(host.await.unwrap(), ["fd", "fdfind"]);
+}
+
+#[tokio::test]
+async fn a_search_on_a_host_that_runs_no_programs_says_so() {
+    let (handle, mut requests) = HostHandle::channel();
+    let host = tokio::spawn(async move {
+        let mut programs = Vec::new();
+        while let Some(HostRequest::Spawn { program, reply, .. }) = requests.recv().await {
+            programs.push(program);
+            let _ = reply.send(Err(SshError::NoPrograms));
+        }
+        programs
+    });
+    let location = Location::Remote {
+        host: "web".to_owned(),
+        path: RemotePath::from("/srv"),
+    };
+    let fd = Fd::new(PathBuf::from("/nonexistent/fd"));
+    let (found, result) = fd_in((&fd, location, Some(handle)), &names(""), 10).await;
+    assert_eq!(found, []);
+    assert_eq!(
+        result.unwrap_err(),
+        "The host runs no programs: it may serve SFTP alone"
+    );
+    assert_eq!(host.await.unwrap(), ["fd"], "nor fdfind");
 }
 
 /// What stops a job, `cancel`, never paused nor slowed.
@@ -1772,7 +1816,7 @@ fn host_running(
             let mut command = Command::new("/bin/sh");
             command.args(["-c", script, program]).args(&args);
             command.stdout(Stdio::piped()).stderr(Stdio::piped());
-            let _ = reply.send(noc_process::spawn(&mut command).map_err(|error| error.to_string()));
+            let _ = reply.send(noc_process::spawn(&mut command).map_err(SshError::Io));
             asked.push(args);
         }
         asked
@@ -1842,6 +1886,21 @@ async fn f_d_on_a_host_runs_diff_there_or_says_that_it_has_none() {
     let shown = result.unwrap();
     assert_eq!((id, shown.unified.as_slice()), (9, &b"-a\n"[..]));
     assert_eq!(shown.trouble.as_deref(), Some("denied: x"));
+
+    // A host that runs no programs, as one that serves SFTP alone, has no diff either.
+    let (host, mut requests) = HostHandle::channel();
+    tokio::spawn(async move {
+        while let Some(HostRequest::Spawn { reply, .. }) = requests.recv().await {
+            let _ = reply.send(Err(SshError::NoPrograms));
+        }
+    });
+    tasks.run(vec![request(10, host)]);
+    let id = next(&mut reports, |done| match done {
+        Done::NoDiffOnHost { id } => Some(id),
+        _ => None,
+    })
+    .await;
+    assert_eq!(id, 10);
 }
 
 #[tokio::test]

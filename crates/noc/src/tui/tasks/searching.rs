@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use noc_ssh::SshError;
 use noc_tools::ToolError;
 use noc_tools::fd::{self, Entries, Fd, Names};
 use noc_tools::ripgrep::{self, Hits, Query, Ripgrep};
@@ -86,7 +87,7 @@ impl Searched<'_> {
             Location::Remote { path, .. } => {
                 let handle = host.ok_or_else(|| fl!("error-connection-closed"))?;
                 let args = self.query.args();
-                let child = remote_spawn(&handle, path, REMOTE_RIPGREP, args).await?;
+                let child = spawn_search(&handle, path, REMOTE_RIPGREP, args).await?;
                 (child, PathBuf::from(REMOTE_RIPGREP))
             }
         };
@@ -187,7 +188,7 @@ impl Named<'_> {
                 let mut ended = Ok(FindSummary::default());
                 for &program in fd::NAMES {
                     let args = self.query.args();
-                    let child = remote_spawn(&handle, path.clone(), program, args).await?;
+                    let child = spawn_search(&handle, path.clone(), program, args).await?;
                     ended = self.run(child, Path::new(program), &names, batches).await?;
                     // The host's shell says 127 for a program it does not find.
                     let missing = matches!(&ended, Err(ToolError::Failed { status, .. })
@@ -294,14 +295,14 @@ pub(super) async fn read_stderr(stderr: impl tokio::io::AsyncRead + Unpin) -> Ve
     bytes
 }
 
-/// Starts `program` with `args` in `dir` on the host of `handle`, over its connection, or why
-/// it cannot.
+/// Starts `program` with `args` in `dir` on the host of `handle`, over its connection, once it
+/// runs there, or why not.
 pub(super) async fn remote_spawn(
     handle: &HostHandle,
     dir: RemotePath,
     program: &'static str,
     args: Vec<OsString>,
-) -> Result<noc_process::Child, String> {
+) -> Result<noc_process::Child, SshError> {
     let (reply, answer) = oneshot::channel();
     let request = HostRequest::Spawn {
         dir,
@@ -309,7 +310,23 @@ pub(super) async fn remote_spawn(
         args,
         reply,
     };
-    let closed = || fl!("error-connection-closed");
+    let closed = || SshError::Disconnected {
+        stderr: String::new(),
+    };
     handle.0.send(request).map_err(|_| closed())?;
     answer.await.map_err(|_| closed())?
+}
+
+/// [`remote_spawn`] for a search, whose window shows why it did not start.
+async fn spawn_search(
+    handle: &HostHandle,
+    dir: RemotePath,
+    program: &'static str,
+    args: Vec<OsString>,
+) -> Result<noc_process::Child, String> {
+    remote_spawn(handle, dir, program, args)
+        .await
+        .map_err(|error| {
+            describe::ssh_error(&error).unwrap_or_else(|| fl!("error-connection-closed"))
+        })
 }

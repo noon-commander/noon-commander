@@ -262,11 +262,23 @@ fn push_word(text: &mut Vec<u8>, word: &Template) {
     }
 }
 
-/// What the host's shell runs for `program` with `args` in `dir`: the `cd` of
-/// [`remote_command`], then `exec` and every word quoted, so that the shell reads nothing in
-/// them as syntax (ADR 0028).
-pub(crate) fn exec_command(dir: &[u8], program: &str, args: &[OsString]) -> OsString {
-    let mut text = change_dir(dir);
+/// What starts the line that the remote command of a program prints first, before its random
+/// marker.
+pub(crate) const MARKER_PREFIX: &[u8] = b"noc-";
+
+/// What the host's shell runs for `program` with `args` in `dir`: a line that prints
+/// [`MARKER_PREFIX`] and `marker`, as two words, so that a host that echoes the command prints
+/// no such line; then the `cd` of [`remote_command`], then `exec` and every word quoted, so that
+/// the shell reads nothing in them as syntax (ADR 0028, ADR 0178).
+pub(crate) fn exec_command(dir: &[u8], marker: &str, program: &str, args: &[OsString]) -> OsString {
+    let mut text = b"printf ".to_vec();
+    push_quoted(&mut text, br"%s%s\n");
+    text.push(b' ');
+    push_quoted(&mut text, MARKER_PREFIX);
+    text.push(b' ');
+    push_quoted(&mut text, marker.as_bytes());
+    text.push(b'\n');
+    text.extend(change_dir(dir));
     text.extend_from_slice(b"exec ");
     push_quoted(&mut text, program.as_bytes());
     for arg in args {
@@ -592,12 +604,16 @@ mod tests {
             OsString::from(r"a\\b\'c\"),
         ];
         assert_eq!(
-            exec_command(b"/srv/it's here", "rg", &args).as_bytes(),
-            b"cd -- '/srv/it'\\''s here' || exit\n\
+            exec_command(b"/srv/it's here", "0f1e", "rg", &args).as_bytes(),
+            b"printf '%s%s'\\\\'n' 'noc-' '0f1e'\n\
+              cd -- '/srv/it'\\''s here' || exit\n\
               exec 'rg' 'a b' '$HOME' '*' 'x\ny' '-x' '' 'it'\\''s' 'caf\xe9' \
               'a'\\\\''\\\\'b'\\\\''\\''c'\\\\''"
         );
-        assert_eq!(exec_command(b"", "rg", &[]), OsStr::new("exec 'rg'"));
+        assert_eq!(
+            exec_command(b"", "0f1e", "rg", &[]),
+            OsStr::new("printf '%s%s'\\\\'n' 'noc-' '0f1e'\nexec 'rg'")
+        );
     }
 
     #[test]

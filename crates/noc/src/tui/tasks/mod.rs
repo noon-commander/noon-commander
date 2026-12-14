@@ -17,6 +17,7 @@ use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use noc_config::{Config, HistoryEntry, HostConfig, Hosts, Recent, Run, Workspaces};
 use noc_locale::Formats;
 use noc_ops::{Algorithm, Conflict, Outcome, Resolution, Step, Sum};
+use noc_ssh::SshError;
 use noc_ssh::askpass::AskpassServer;
 use noc_tools::ToolError;
 use noc_tools::diff::{DIFF, Diff};
@@ -233,7 +234,7 @@ pub(crate) enum Done {
         id: u64,
         result: Result<DiffShown, Reason>,
     },
-    /// The host of the comparison [`Effect::Diff`] `id` has no `diff`.
+    /// The host of the comparison [`Effect::Diff`] `id` has no `diff`, or runs no programs.
     NoDiffOnHost { id: u64 },
     /// The file of [`Effect::WriteFile`] is written, or why not.
     Written {
@@ -1973,7 +1974,7 @@ async fn follow(link: &Location, host: Option<HostHandle>) -> Result<Location, R
 
 /// Why `diff` on a host compared nothing: why ssh did not start it, or what it did.
 enum OnHost {
-    Ssh(String),
+    Ssh(SshError),
     Tool(ToolError),
 }
 
@@ -1985,7 +1986,7 @@ impl From<ToolError> for OnHost {
 
 /// What diff makes of `left` and `right`, as the comparison `id`, laid out side by side where
 /// `split`, in `colors` ([`lay_out`]): here, with `diff`, or on the host of `host`, where both
-/// are; or that the host has no `diff`, as its shell says with 127.
+/// are; or that the host has no `diff`, as its shell says with 127, or runs no programs.
 async fn compare(
     id: u64,
     (diff, left, right): (&Diff, Location, Location),
@@ -2021,8 +2022,11 @@ async fn compare(
                 {
                     return Done::NoDiffOnHost { id };
                 }
+                Err(OnHost::Ssh(SshError::NoPrograms)) => return Done::NoDiffOnHost { id },
                 Err(OnHost::Tool(error)) => Err(describe::diff_error(&error)),
-                Err(OnHost::Ssh(reason)) => Err(reason.into()),
+                Err(OnHost::Ssh(error)) => Err(describe::ssh_error(&error)
+                    .unwrap_or_else(|| fl!("error-connection-closed"))
+                    .into()),
             }
         }
         _ => Err(fl!("error-connection-closed").into()),

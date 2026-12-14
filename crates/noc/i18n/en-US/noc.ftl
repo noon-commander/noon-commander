@@ -218,6 +218,9 @@ error-sftp-silent = No answer for { $seconds ->
         [one] { $seconds } second
        *[other] { $seconds } seconds
     }
+# What the host printed first for a program Noon Commander runs there, such as ripgrep, was not
+# the line the command prints before it: its shell runs no commands.
+error-no-programs = The host runs no programs: it may serve SFTP alone
 error-ssh-exited = ssh ended with { $status }
 error-ssh-signal = ssh was ended by signal { $signal }
 error-ssh-spawn = Cannot run { $program }: { $reason }

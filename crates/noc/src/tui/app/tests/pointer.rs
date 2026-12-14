@@ -287,6 +287,43 @@ fn the_mouse_scrolls_by_the_arrows_and_the_track_and_drags_the_thumb() {
 }
 
 #[test]
+fn mouse_scroll_cannot_replace_the_read_waiting_for_connect() {
+    let (mut app, _) = on_a_host();
+    let Effect::Read(first) = one(keys(&mut app, &["f3"])) else {
+        panic!("expected a read");
+    };
+    let text = "line\n".repeat(40);
+    let grown = Stamp {
+        size: Some(text.len() as u64 + 5),
+        modified: None,
+    };
+    app.read(first.id, Ok(whole(text)));
+    screen_of(&mut app, 12);
+    let Effect::Poll(poll) = one(keys(&mut app, &["shift-f"])) else {
+        panic!("expected a look at the file");
+    };
+    let Effect::Read(read) = one(app.polled(poll.id, Ok(grown))) else {
+        panic!("expected appended bytes");
+    };
+    app.disconnect("web");
+    app.read(read.id, Err("closed".to_owned().into()));
+    let Effect::Connect { connection, .. } = one(app.handle(action(Action::Confirm))) else {
+        panic!("expected Connect");
+    };
+    screen_of(&mut app, 12);
+    let (x, up, _) = bar_ends(&app);
+    press(&mut app, Press::WheelUp, 10, 3);
+    press(&mut app, Press::Click, x, up);
+    let (handle, _requests) = HostHandle::channel();
+    let effects = app.connected("web", connection, handle);
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Read(again) if again.want == read.want))
+    );
+}
+
+#[test]
 fn the_scroll_bars_of_the_panels_are_on_their_frames() {
     let (mut app, effects) = App::new(Path::new("/srv"), Path::new("/home/me"), &config());
     let files: Vec<DirEntry> = (10..60).map(|n| file(&format!("file{n}"), 1)).collect();

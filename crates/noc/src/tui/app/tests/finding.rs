@@ -165,11 +165,15 @@ fn f3_views_a_file_found_at_its_line_and_f4_edits_it_there() {
     };
     assert_eq!(*location, local("/srv/src/run/main.rs"));
     assert_eq!(app.context(), Context::Viewer);
+    app.read(*id, Err("temporarily unavailable".to_owned().into()));
+    let Effect::Read(retried) = one(app.handle(action(Action::Confirm))) else {
+        panic!("expected another read");
+    };
     let text = (1..=40)
         .map(|n| format!("line {n}"))
         .collect::<Vec<_>>()
         .join("\n");
-    app.read(*id, Ok(whole(text)));
+    app.read(retried.id, Ok(whole(text)));
     let screen = screen_of(&mut app, 12);
     assert!(
         screen.contains("line 3") && !screen.contains("line 2\n"),
@@ -219,6 +223,18 @@ fn bracket_f_in_the_viewer_goes_through_the_files_found_with_the_cursor() {
     assert_eq!(*location, local("/srv/a.rs"));
     app.read(*id, Ok(whole("text")));
     assert!(keys(&mut app, &["[", "f"]).is_empty(), "the first");
+    let cursor = app.find.as_ref().unwrap().file_cursor();
+    for step in [&["]", "f"][..], &["shift-r", "]", "f"]] {
+        let effects = keys(&mut app, step);
+        let Some(Effect::Read(request)) = effects.last() else {
+            panic!("expected the next file");
+        };
+        assert_eq!(request.location, local("/srv/src/b.rs"));
+        app.read(request.id, Err("gone".to_owned().into()));
+        keys(&mut app, &["esc"]);
+        assert_eq!(app.find.as_ref().unwrap().file_cursor(), cursor);
+        assert!(screen_of(&mut app, 12).contains("/srv/a.rs"));
+    }
     let effects = keys(&mut app, &["]", "f"]);
     let Some(Effect::Read(ReadRequest { id, location, .. })) = effects.first() else {
         panic!("expected a read, got {effects:?}");

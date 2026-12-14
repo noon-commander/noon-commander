@@ -121,17 +121,21 @@ fn without_a_log_it_says_why() {
 fn a_log_that_cannot_be_read_is_viewed_again_by_retry() {
     let mut app = with_files(&["a1"]);
     app.about.files = Some(files(Ok(PathBuf::from(LOG))));
+    app.handle(action(Action::Mkdir));
     let Effect::Read(ReadRequest { id, .. }) = one(app.handle(action(Action::ViewLog))) else {
         panic!("expected a read");
     };
     app.read(id, Err("no such file".to_owned().into()));
     assert_eq!(app.context(), Context::Dialog);
-    let Effect::Read(ReadRequest { location, .. }) = one(app.handle(action(Action::Confirm)))
-    else {
+    assert!(app.viewer_over());
+    let Effect::Read(request) = one(app.handle(action(Action::Confirm))) else {
         panic!("expected a read");
     };
-    assert_eq!(location, local(LOG));
-    assert!(app.viewer_over(), "in front again");
+    assert_eq!(request.location, local(LOG));
+    app.read(request.id, Ok(whole(forty_lines())));
+    assert!(screen_of(&mut app, 12).contains("line 40"));
+    keys(&mut app, &["esc"]);
+    assert_eq!(app.context(), Context::PathInput);
 }
 
 #[test]
@@ -215,6 +219,7 @@ fn a_file_that_cannot_be_read_is_an_error() {
     };
     app.read(id, Err("permission denied".to_owned().into()));
     assert_eq!(app.context(), Context::Dialog);
+    assert!(app.viewing.is_some());
     let text = screen_of(&mut app, 12);
     assert!(
         shows_problem(
@@ -232,6 +237,36 @@ fn a_file_that_cannot_be_read_is_an_error() {
     };
     assert_eq!(location, local("/srv/secret"));
     assert_eq!(app.context(), Context::Viewer);
+}
+
+#[test]
+fn retry_after_a_lost_connection_uses_the_new_session_and_cancel_leaves_no_viewer() {
+    for reconnect in [true, false] {
+        let (mut app, connection) = on_a_host();
+        let Effect::Read(request) = one(keys(&mut app, &["f3"])) else {
+            panic!("expected a read");
+        };
+        app.closed("web", connection, Some("connection lost"));
+        app.handle(action(Action::Cancel));
+        app.read(request.id, Err("closed".to_owned().into()));
+        let Effect::Connect { connection, .. } = one(app.handle(action(Action::Confirm))) else {
+            panic!("expected Connect");
+        };
+        assert_eq!(app.context(), Context::Viewer);
+        if reconnect {
+            let (handle, _requests) = HostHandle::channel();
+            let effects = app.connected("web", connection, handle);
+            assert!(effects.iter().any(|effect| {
+                matches!(effect, Effect::Read(read)
+                    if read.host.is_some() && read.location == request.location)
+            }));
+        } else {
+            app.closed("web", connection, Some("still down"));
+            app.handle(action(Action::Cancel));
+            assert_eq!(app.context(), Context::Panel);
+        }
+        assert!(app.pending.is_empty());
+    }
 }
 
 #[test]
@@ -828,6 +863,56 @@ fn g_x_in_the_viewer_opens_its_file_externally_and_r_reads_it_again() {
 }
 
 #[test]
+fn cancelling_a_failed_reload_or_step_keeps_the_file_position_wrap_and_panel_cursor() {
+    let mut app = viewing(&["a1", "b2", "c3"], forty_lines());
+    screen_of(&mut app, 12);
+    keys(&mut app, &["f2", "j", "j"]);
+    for command in [&["shift-r"][..], &["]", "f"], &["]", "f", "]", "f"]] {
+        let effects = keys(&mut app, command);
+        let Some(Effect::Read(request)) = effects.last() else {
+            panic!("expected a read, got {effects:?}");
+        };
+        app.read(request.id, Err("gone".to_owned().into()));
+        assert_eq!(app.context(), Context::Dialog);
+        assert!(app.viewing.is_some());
+        keys(&mut app, &["esc"]);
+        assert_eq!(app.context(), Context::Viewer);
+        let viewed = app.viewing.as_ref().unwrap();
+        assert_eq!(viewed.name(), "/srv/a1");
+        assert_eq!(viewed.viewer.line(), Some(2));
+        assert!(!viewed.viewer.wraps());
+        assert_eq!(cursor_name(&app, Side::Left), "a1");
+    }
+}
+
+#[test]
+fn a_late_listing_after_reconnect_keeps_the_file_restored_by_cancel() {
+    let (mut app, connection) = on_a_host();
+    let files = Listing::Dir(vec![file("notes", 12), file("other", 1)]);
+    let effects = app.handle(action(Action::Reload));
+    answer(&mut app, effects, &files);
+    let Effect::Read(first) = one(keys(&mut app, &["f3"])) else {
+        panic!("expected a read");
+    };
+    app.read(first.id, Ok(whole("original")));
+    let Effect::Read(next) = one(keys(&mut app, &["]", "f"])) else {
+        panic!("expected the next file");
+    };
+    assert_eq!(cursor_name(&app, Side::Left), "other");
+    app.closed("web", connection, Some("connection lost"));
+    let Effect::Connect { connection, .. } = one(app.handle(action(Action::Confirm))) else {
+        panic!("expected a connection");
+    };
+    let (handle, _requests) = HostHandle::channel();
+    let listing = app.connected("web", connection, handle);
+    app.read(next.id, Err("closed".to_owned().into()));
+    app.handle(action(Action::Cancel));
+    assert!(screen_of(&mut app, 12).contains("original"));
+    answer(&mut app, listing, &files);
+    assert_eq!(cursor_name(&app, Side::Left), "notes");
+}
+
+#[test]
 fn bracket_f_goes_through_the_files_of_the_panel_with_its_cursor() {
     let (mut app, effects) = App::new(Path::new("/srv"), Path::new("/home/me"), &config());
     let entries = vec![file("a1", 1), dir("sub"), file("b2", 1), file("c3", 1)];
@@ -958,6 +1043,28 @@ fn f_follows_the_end_of_the_file_as_it_grows_until_it_scrolls_up() {
 }
 
 #[test]
+fn cancelling_a_failed_read_while_following_keeps_the_text_and_stops_polling() {
+    for (text, size, offset) in [("old\n", 8, 4), ("old", 8, 0), ("old\n", 1, 0)] {
+        let mut app = viewing(&["a1"], text);
+        let Effect::Poll(poll) = one(keys(&mut app, &["shift-f"])) else {
+            panic!("expected a look at the file");
+        };
+        let stamp = Stamp {
+            size: Some(size),
+            modified: None,
+        };
+        let Effect::Read(read) = one(app.polled(poll.id, Ok(stamp))) else {
+            panic!("expected a read");
+        };
+        assert_eq!(read.want.offset, offset);
+        app.read(read.id, Err("permission denied".to_owned().into()));
+        assert!(app.handle(action(Action::Cancel)).is_empty(), "no poll");
+        assert!(!app.viewing.as_ref().unwrap().viewer.following());
+        assert!(screen_of(&mut app, 12).contains("old"));
+    }
+}
+
+#[test]
 fn a_file_that_changed_between_parts_is_read_again() {
     let (mut app, read) = view_big();
     let Effect::Read(ReadRequest { id, want, .. }) = read else {
@@ -974,12 +1081,15 @@ fn a_file_that_changed_between_parts_is_read_again() {
     };
     let mut part = part_of_big(want, b"three\n");
     part.stamp.size = Some(2000);
-    let Effect::Read(ReadRequest { want, .. }) = one(app.read(id, Ok(part))) else {
+    let Effect::Read(reload) = one(app.read(id, Ok(part))) else {
         panic!("expected the file again");
     };
-    assert_eq!(want.offset, 0);
+    assert_eq!(reload.want.offset, 0);
     let text = screen_of(&mut app, 16);
     assert!(text.contains("/srv/big changed"), "{text}");
+    app.read(reload.id, Err("gone".to_owned().into()));
+    assert!(app.handle(action(Action::Cancel)).is_empty());
+    assert!(screen_of(&mut app, 16).contains("two"));
 }
 
 /// Views the log over what is open, and reads it: one line.

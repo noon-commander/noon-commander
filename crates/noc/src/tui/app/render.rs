@@ -132,6 +132,7 @@ impl App {
                 .then_some(&viewing.wait)
                 .into_iter()
                 .chain(viewing.reading.as_ref().and_then(Reading::wait))
+                .chain(self.in_front().and_then(|job| job.view.shining()))
                 .chain(dialog)
                 .chain(completion)
                 .collect();

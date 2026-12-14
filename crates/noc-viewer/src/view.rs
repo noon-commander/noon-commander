@@ -125,8 +125,7 @@ pub struct Sizes {
 pub enum Taken {
     /// The part is the viewer's.
     Read,
-    /// The file changed since the parts before were read: the viewer forgot them, and reads it
-    /// again from its start to the line it was at.
+    /// The file changed between parts: the viewer reads it again up to the line it was at.
     Changed,
 }
 
@@ -138,13 +137,14 @@ pub enum Checked {
     Same,
     /// It only grew: the viewer reads on from its end.
     Grew,
-    /// It changed otherwise: the viewer forgot it, and reads it again, to its end.
+    /// It changed otherwise: the viewer reads it again to its end.
     Changed,
 }
 
 #[derive(Debug)]
 enum State {
-    Loading,
+    /// A reload keeps the text it replaces until the first part arrives.
+    Loading(Option<Box<Viewer>>),
     Text {
         /// The lines of the held parts: terminal-safe, tabs expanded.
         lines: Vec<String>,
@@ -226,7 +226,7 @@ impl Viewer {
         Self {
             title,
             sizes,
-            state: State::Loading,
+            state: State::Loading(None),
             parts: Parts::default(),
             stamp: None,
             binary: None,
@@ -383,7 +383,7 @@ impl Viewer {
         let other = self.stamp.filter(|&stamp| stamp != part.stamp);
         let grew = other.is_some_and(|stamp| stamp.size < part.stamp.size && stamp.size.is_some());
         if !same || (other.is_some() && !grew) {
-            self.reset();
+            self.reload();
             return Taken::Changed;
         }
         if grew {
@@ -473,7 +473,32 @@ impl Viewer {
     /// Reads the file again from its start, up to the line on top, as when it changed; to its
     /// end while it follows the file.
     pub fn reload(&mut self) {
-        self.reset();
+        if self.loading() {
+            return;
+        }
+        let next = Self {
+            goal: self.reload_goal(),
+            following: self.following,
+            column: self.column,
+            wrap: self.wrap,
+            page: self.page,
+            width: self.width,
+            ..Self::new(self.title.clone(), self.sizes)
+        };
+        let previous = std::mem::replace(self, next);
+        self.state = State::Loading(Some(Box::new(previous)));
+    }
+
+    /// Restores the last readable text if a reload has not yet replaced it. The read or poll
+    /// that prompted the reload must not immediately trigger another one.
+    pub fn cancel_reload(&mut self) {
+        if let State::Loading(previous) = &mut self.state
+            && let Some(previous) = previous.take()
+        {
+            *self = *previous;
+            self.follow(false);
+            self.stop();
+        }
     }
 
     /// Whether the file is binary, as its start tells ([`noc_text::is_binary`]); `None` until
@@ -530,11 +555,11 @@ impl Viewer {
         }
         let grew = matches!((known.size, stamp.size), (Some(old), Some(new)) if new > old);
         if !grew {
-            self.reset();
+            self.reload();
             return Checked::Changed;
         }
         if self.parts.ends_open() {
-            self.reset();
+            self.reload();
         } else {
             self.parts.grew();
             self.go_to(Goal::End);
@@ -542,24 +567,18 @@ impl Viewer {
         Checked::Grew
     }
 
-    /// Forgets the parts of the file, which changed, to read it again up to the line on top,
-    /// or to its byte where the lines have no numbers; to its end while it follows the file.
-    fn reset(&mut self) {
+    /// Where to return after a reload, even if the file changed on the way there.
+    fn reload_goal(&self) -> Option<Goal> {
         if self.following {
-            self.goal = Some(Goal::End);
-        } else if self.goal.is_none() && !self.loading() {
-            self.goal = Some(match self.parts.first_line() {
-                Some(first) => Goal::Line(first + self.top.0),
-                None => Goal::Byte(self.parts.byte_at(self.top.0)),
-            });
+            return Some(Goal::End);
         }
-        self.parts = Parts::default();
-        self.stamp = None;
-        self.binary = None;
-        self.state = State::Loading;
-        self.pull = None;
-        self.top = (0, 0);
-        self.lines_changed(Change::All);
+        if self.goal.is_some() {
+            return self.goal;
+        }
+        Some(match self.parts.first_line() {
+            Some(first) => Goal::Line(first + self.top.0),
+            None => Goal::Byte(self.parts.byte_at(self.top.0)),
+        })
     }
 
     /// Forgets the rows of the whole text, and moves what is kept of each line with it.
@@ -777,7 +796,7 @@ impl Viewer {
     fn lines(&self) -> &[String] {
         match &self.state {
             State::Text { lines, .. } => lines,
-            State::Loading => &[],
+            State::Loading(_) => &[],
         }
     }
 
@@ -785,7 +804,7 @@ impl Viewer {
     fn paint(&self, index: usize) -> Option<&Paint> {
         match &self.state {
             State::Text { paint, .. } => paint.get(index),
-            State::Loading => None,
+            State::Loading(_) => None,
         }
     }
 
@@ -964,7 +983,7 @@ impl Viewer {
 
     /// Whether it waits for the file.
     pub fn loading(&self) -> bool {
-        matches!(self.state, State::Loading)
+        matches!(self.state, State::Loading(_))
     }
 
     /// Draws the viewer over `area`: a title line, `icon` in front of the path, then the text.
@@ -2506,6 +2525,9 @@ mod tests {
         let line = viewer.line().expect("a line on top");
         assert!(before.contains(&format!(" {}/? ", line + 1)), "{before}");
         assert_eq!((viewer.binary(), viewer.size()), (Some(false), Some(120)));
+        viewer.reload();
+        viewer.cancel_reload();
+        assert_eq!(draw(&mut viewer, 20, 6), before);
         viewer.reload();
         assert!(viewer.loading());
         assert_eq!((viewer.binary(), viewer.line()), (None, None));

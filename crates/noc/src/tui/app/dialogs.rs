@@ -385,6 +385,7 @@ impl App {
             | Purpose::Info
             | Purpose::InfoOver => {}
             Purpose::Problem { way } => return self.problem_closed(way, event),
+            Purpose::DiffFailed(id) => return self.close_diff(id),
         }
         Vec::new()
     }
@@ -421,15 +422,6 @@ impl App {
         self.show_problem(&problem);
     }
 
-    /// Shows `problem` in an error dialog over the dialog in front, which stays open, and in
-    /// sight, under it.
-    pub(super) fn show_problem_over(&mut self, problem: &Problem) {
-        self.dialogs.push_front(Open {
-            dialog: Dialog::problem(problem),
-            purpose: Purpose::InfoOver,
-        });
-    }
-
     /// Shows `problem` in an error dialog, after the dialogs open before it, with `way` on
     /// from it first, the default, and Cancel (ADR 0063). Where a host that `again` needs is
     /// not connected, Connect takes the place of Retry.
@@ -439,10 +431,17 @@ impl App {
             Way::Again(_) => Button::Retry,
             Way::Change(_) => Button::Change,
         };
-        self.dialogs.push_back(Open {
+        let above = self.viewer_over()
+            && matches!(way, Way::Again(Again::Read { .. } | Again::Diff { .. }));
+        let open = Open {
             dialog: Dialog::failure(problem, vec![first, Button::Cancel], 0),
             purpose: Purpose::Problem { way },
-        });
+        };
+        if above {
+            self.dialogs.push_front(open);
+        } else {
+            self.dialogs.push_back(open);
+        }
     }
 
     /// Says that `head` cannot be done at `location`, as its host is not connected, with
@@ -494,6 +493,16 @@ impl App {
         if away.is_empty() {
             return self.again(again);
         }
+        if matches!(again, Again::Read { .. } | Again::Diff { .. }) {
+            for panel in self.panels_mut() {
+                if panel
+                    .not_connected()
+                    .is_some_and(|host| away.iter().any(|name| name == host))
+                {
+                    panel.handle(Action::Reload);
+                }
+            }
+        }
         self.pending.push(again);
         away.iter().flat_map(|host| self.connect_to(host)).collect()
     }
@@ -511,12 +520,29 @@ impl App {
     }
 
     /// Forgets what waited for `host`, which will not connect.
-    pub(super) fn forget_pending(&mut self, host: &str) {
-        self.pending.retain(|again| !again.hosts().contains(&host));
+    pub(super) fn forget_pending(&mut self, host: &str) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        for again in std::mem::take(&mut self.pending) {
+            if again.hosts().contains(&host) {
+                effects.extend(self.cancel_again(again));
+            } else {
+                self.pending.push(again);
+            }
+        }
+        effects
+    }
+
+    fn cancel_again(&mut self, again: Again) -> Vec<Effect> {
+        match again {
+            Again::Edit(editing) => self.finish_edit(editing, None),
+            Again::Read { id, .. } => self.answer_read(id, false),
+            Again::Diff { id, .. } => self.close_diff(id),
+            _ => Vec::new(),
+        }
     }
 
     /// Does what the error dialog of `problem` offered, once `event` closed it: Retry, Connect,
-    /// or Change… as `way` says; Cancel and Esc do nothing, but end an edit.
+    /// or Change… as `way` says; Cancel ends an edit or gives up what the viewer waited for.
     fn problem_closed(&mut self, way: Way, event: DialogEvent) -> Vec<Effect> {
         match (way, event) {
             (Way::Again(again), DialogEvent::Pressed(Button::Retry)) => self.again(again),
@@ -527,7 +553,7 @@ impl App {
                 self.change(change);
                 Vec::new()
             }
-            (Way::Again(Again::Edit(editing)), _) => self.finish_edit(editing, None),
+            (Way::Again(again), _) => self.cancel_again(again),
             _ => Vec::new(),
         }
     }
@@ -561,18 +587,8 @@ impl App {
             Again::Retarget { panel, link, text } => self.retarget(panel, link, text),
             Again::Follow { panel, link } => self.follow(panel, link),
             Again::Write { location, bytes } => self.write_file(location, bytes, false),
-            Again::View(location, neighbours) => {
-                let dir = location.parent().unwrap_or_else(|| location.clone());
-                self.view_file(location, &dir, None, neighbours)
-            }
-            Again::ViewLog => self.view_log(),
-            Again::Diff(sides) => self.start_diff(sides),
-            Again::ReadMore => {
-                if let Some(viewing) = &mut self.viewing {
-                    viewing.viewer.resume();
-                }
-                self.read_more()
-            }
+            Again::Read { id, .. } => self.answer_read(id, true),
+            Again::Diff { id, .. } => self.diff_on(id),
             Again::Edit(editing) => {
                 self.handover = Some(Handover::Edit {
                     file: editing.file.clone(),

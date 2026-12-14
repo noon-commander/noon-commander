@@ -14,15 +14,15 @@ use crate::i18n::fl;
 use crate::tui::cells::{self};
 use crate::tui::describe::Reason;
 use crate::tui::dialog::Problem;
-use crate::tui::find::FindEvent;
+use crate::tui::find::{FindCursor, FindEvent};
 use crate::tui::keymap::{Action, Resolved};
 use crate::tui::panel::{self, child, location_text};
 use crate::tui::reading::Reading;
 use crate::tui::spinner::Wait;
 
 use super::{
-    Again, App, Effect, Message, Neighbours, Open, PollRequest, ReadRequest, Results, Source, Step,
-    Viewing, Way, file_name, sums_file, sums_name, viewer_command,
+    Again, App, Effect, Message, Neighbours, Open, PollRequest, PreviousFile, ReadRequest, Results,
+    Source, Step, Viewing, Way, file_name, sums_file, sums_name, viewer_command,
 };
 
 /// A file of no more bytes is read whole once its first part shows, and the end of a file no
@@ -30,6 +30,29 @@ use super::{
 /// before it showed anything, when its parts were that large, so that such files still have
 /// all their lines counted.
 const READ_AHEAD: u64 = 16 << 20;
+
+impl Viewing {
+    /// A read or poll already answered can still arrive after cancellation.
+    fn interrupt(&mut self, last_job: &mut u64) {
+        self.cancel.cancel();
+        self.cancel = CancellationToken::new();
+        *last_job += 1;
+        self.id = *last_job;
+        self.reading = None;
+        self.finished = None;
+        self.stepping = None;
+        self.polling = false;
+    }
+
+    fn reload(&mut self, last_job: &mut u64) {
+        if !matches!(self.source, Source::File(_)) || self.viewer.loading() {
+            return;
+        }
+        self.viewer.reload();
+        self.interrupt(last_job);
+        self.wait = Wait::default();
+    }
+}
 
 impl App {
     /// Views the file under the cursor of the active panel, as F3 does in mc; a directory
@@ -61,14 +84,13 @@ impl App {
         line: Option<u64>,
         neighbours: Neighbours,
     ) -> Vec<Effect> {
-        let host = self.handle_for(&location).ok().flatten();
         let sizes = self.viewer_sizes(Some(&location));
         let mut viewer = Viewer::new(location_text(&location), sizes);
         if let Some(line) = line {
             let line = usize::try_from(line.saturating_sub(1)).unwrap_or(usize::MAX);
             viewer.handle(ViewerCommand::Top(line));
         }
-        self.open_viewer(viewer, Source::File { location, host }, neighbours);
+        self.open_viewer(viewer, Source::File(location), neighbours);
         let mut effects = self.read_more();
         effects.extend(self.note(dir));
         effects
@@ -84,11 +106,13 @@ impl App {
         dir: &Location,
         line: Option<u64>,
         neighbours: Neighbours,
+        found: Option<FindCursor>,
     ) -> Vec<Effect> {
-        let Some(old) = self.viewing.take() else {
+        let Some(mut old) = self.viewing.take() else {
             return self.view_file(location, dir, line, neighbours);
         };
         old.cancel.cancel();
+        old.viewer.cancel_reload();
         let effects = self.view_file(location, dir, line, neighbours);
         if let Some(viewing) = &mut self.viewing {
             if viewing.viewer.wraps() != old.viewer.wraps() {
@@ -96,6 +120,17 @@ impl App {
             }
             viewing.under = old.under;
             viewing.log = old.log;
+            // Several quick steps keep only the last file that actually opened.
+            viewing.previous = old.previous;
+            if !old.viewer.loading()
+                && let Source::File(location) = old.source
+            {
+                viewing.previous = Some(Box::new(PreviousFile {
+                    location,
+                    viewer: old.viewer,
+                    found,
+                }));
+            }
         }
         effects
     }
@@ -103,10 +138,9 @@ impl App {
     /// Views the file at `location` for `question`, about a taken name, which comes back in
     /// front once the viewer closes.
     pub(super) fn view_for(&mut self, location: Location, question: Open) -> Vec<Effect> {
-        let host = self.handle_for(&location).ok().flatten();
         let sizes = self.viewer_sizes(Some(&location));
         let viewer = Viewer::new(location_text(&location), sizes);
-        self.open_viewer(viewer, Source::File { location, host }, Neighbours::Alone);
+        self.open_viewer(viewer, Source::File(location), Neighbours::Alone);
         if let Some(viewing) = &mut self.viewing {
             viewing.question = Some(Box::new(question));
         }
@@ -153,18 +187,13 @@ impl App {
         let sizes = self.viewer_sizes(Some(&location));
         let mut viewer = Viewer::new(location_text(&location), sizes);
         viewer.handle(ViewerCommand::Scroll(Motion::End));
-        let replaced = self.viewing.take_if(|viewing| viewing.log.is_some());
+        let replaced = self
+            .viewing
+            .take_if(|viewing| viewing.log.is_some() && viewing.failed.is_none());
         if let Some(old) = &replaced {
             old.cancel.cancel();
         }
-        self.open_viewer(
-            viewer,
-            Source::File {
-                location,
-                host: None,
-            },
-            Neighbours::Dir,
-        );
+        self.open_viewer(viewer, Source::File(location), Neighbours::Dir);
         let covered = self.dialogs.iter().map(|open| open.dialog.id()).collect();
         if let Some(viewing) = &mut self.viewing {
             viewing.log = Some(covered);
@@ -251,6 +280,8 @@ impl App {
             wait: Wait::default(),
             source,
             reading: None,
+            failed: None,
+            previous: None,
             finished: None,
             cancel: CancellationToken::new(),
             question: None,
@@ -267,14 +298,7 @@ impl App {
     /// looks at stops, and what is on its way for it is no longer its own, by its new id. On
     /// screen again, it asks for what it still wants.
     fn cover(&mut self, mut viewing: Viewing) -> Box<Viewing> {
-        viewing.cancel.cancel();
-        viewing.cancel = CancellationToken::new();
-        self.last_job += 1;
-        viewing.id = self.last_job;
-        viewing.reading = None;
-        viewing.finished = None;
-        viewing.stepping = None;
-        viewing.polling = false;
+        viewing.interrupt(&mut self.last_job);
         Box::new(viewing)
     }
 
@@ -285,11 +309,11 @@ impl App {
         let Some(viewing) = &mut self.viewing else {
             return Vec::new();
         };
-        if viewing.reading.is_some() {
+        if viewing.reading.is_some() || viewing.failed.is_some() {
             return Vec::new();
         }
-        let (location, host) = match &viewing.source {
-            Source::File { location, host } => (location, host),
+        let location = match &viewing.source {
+            Source::File(location) => location,
             Source::Text { bytes, .. } => {
                 take_parts(&mut viewing.viewer, |want| part_of(bytes, want));
                 return Vec::new();
@@ -303,84 +327,123 @@ impl App {
             }
             Source::Diff { output: None, .. } => return Vec::new(),
         };
-        let Some(want) = viewing.viewer.want() else {
-            if !viewing.viewer.following() || viewing.polling {
-                return Vec::new();
-            }
+        let want = viewing.viewer.want();
+        if want.is_none() && (!viewing.viewer.following() || viewing.polling) {
+            return Vec::new();
+        }
+        let location = location.clone();
+        let id = viewing.id;
+        let cancel = viewing.cancel.clone();
+        let Some(want) = want else {
             viewing.polling = true;
             return vec![Effect::Poll(PollRequest {
-                id: viewing.id,
-                location: location.clone(),
-                host: host.clone(),
-                cancel: viewing.cancel.clone(),
+                id,
+                host: self.handle_for(&location).ok().flatten(),
+                location,
+                cancel,
             })];
         };
         let stop = CancellationToken::new();
         viewing.reading = Some(Reading::new(want, stop.clone()));
         vec![Effect::Read(ReadRequest {
-            id: viewing.id,
-            location: location.clone(),
-            host: host.clone(),
+            id,
+            host: self.handle_for(&location).ok().flatten(),
+            location,
             want,
             stop,
-            cancel: viewing.cancel.clone(),
+            cancel,
         })]
     }
 
     /// Takes the part [`Effect::Read`] read for the viewer `id`, and reads the next one it
-    /// wants. A file that changed is read again from the start. An error closes the viewer
-    /// while it has nothing to show; after that, the viewer keeps what it holds.
+    /// wants. An error leaves the part and the goal of the read in place for Retry.
     pub(crate) fn read(&mut self, id: u64, result: Result<ViewerPart, Reason>) -> Vec<Effect> {
         let Some(viewing) = self.viewing.as_mut().filter(|viewing| viewing.id == id) else {
             return Vec::new();
         };
-        let reading = viewing.reading.take();
+        let Some(reading) = viewing.reading.take() else {
+            return Vec::new();
+        };
         match result {
             Ok(part) => {
                 if !part.stopped {
                     let now = Instant::now();
-                    viewing.finished = reading.and_then(|reading| reading.finish(now));
+                    viewing.finished = reading.finish(now);
                 }
                 if viewing.viewer.take(part) == Taken::Changed {
                     let path = viewing.name();
                     self.message = Some(Message::Warning(fl!("viewer-changed", path = path)));
                 }
+                if !viewing.viewer.loading() {
+                    viewing.previous = None;
+                }
             }
             Err(reason) => {
-                let path = viewing.name();
-                let reason = reason.sanitized();
-                if viewing.viewer.loading() {
-                    let asked = viewing.question.is_some();
-                    let log = viewing.log.is_some();
-                    let neighbours = viewing.neighbours;
-                    let location = match &viewing.source {
-                        Source::File { location, .. } => Some(location.clone()),
-                        Source::Text { .. } | Source::Diff { .. } => None,
-                    };
-                    let effects = self.close_viewer();
-                    let problem = Problem::new(fl!("viewer-error"), reason).at(path);
-                    // Over the question, which is in sight under it, and whose line views the
-                    // file again.
-                    match (asked, location) {
-                        (true, _) => self.show_problem_over(&problem),
-                        (false, Some(_)) if log => {
-                            self.show_problem_way(&problem, Way::Again(Again::ViewLog));
-                        }
-                        (false, Some(location)) => {
-                            let again = Again::View(location, neighbours);
-                            self.show_problem_way(&problem, Way::Again(again));
-                        }
-                        (false, None) => self.show_problem(&problem),
-                    }
-                    return effects;
-                }
-                viewing.viewer.stop();
-                let problem = Problem::new(fl!("viewer-read-error"), reason).at(path);
-                self.show_problem_way(&problem, Way::Again(Again::ReadMore));
+                let Source::File(location) = &viewing.source else {
+                    return Vec::new();
+                };
+                let head = if viewing.viewer.loading() {
+                    fl!("viewer-error")
+                } else {
+                    viewing.viewer.stop();
+                    fl!("viewer-read-error")
+                };
+                let problem = Problem::new(head, reason.sanitized()).at(viewing.name());
+                let again = Again::Read {
+                    id,
+                    location: location.clone(),
+                };
+                viewing.failed = Some(id);
+                self.show_problem_way(&problem, Way::Again(again));
                 return Vec::new();
             }
         }
         self.read_more()
+    }
+
+    /// Retry keeps the requested line or byte, even under the log. Cancel returns to the last
+    /// readable file, or to what opened the viewer if it never had one.
+    pub(super) fn answer_read(&mut self, id: u64, retry: bool) -> Vec<Effect> {
+        let waits = |viewing: &Viewing| viewing.failed == Some(id);
+        let Some((viewing, visible)) = self.find_viewer(waits) else {
+            return Vec::new();
+        };
+        if !retry && viewing.previous.is_none() {
+            viewing.viewer.cancel_reload();
+            if viewing.viewer.loading() {
+                return self.close_matching_viewer(waits);
+            }
+        }
+        viewing.failed = None;
+        if retry {
+            viewing.viewer.resume();
+            viewing.wait = Wait::default();
+        } else if let Some(previous) = viewing.previous.take() {
+            let name = file_name(&previous.location);
+            viewing.source = Source::File(previous.location);
+            viewing.viewer = previous.viewer;
+            match viewing.neighbours {
+                Neighbours::Panel(panel) => {
+                    if let (Some(panel), Some(name)) = (self.panel_of_mut(panel), name) {
+                        panel.put_cursor_on(&name);
+                    }
+                }
+                Neighbours::Found => {
+                    if let (Some(find), Some(cursor)) = (&mut self.find, previous.found) {
+                        find.restore_cursor(cursor);
+                    }
+                }
+                Neighbours::Dir | Neighbours::Alone => {}
+            }
+        } else {
+            // Otherwise the next poll asks for the same unreadable bytes.
+            viewing.viewer.follow(false);
+        }
+        if visible {
+            self.read_more()
+        } else {
+            Vec::new()
+        }
     }
 
     /// Shows how far [`Effect::Read`] is with the part of the viewer `id`.
@@ -411,6 +474,11 @@ impl App {
         let Resolved::Action(action) = input else {
             return Vec::new();
         };
+        if self.viewing.as_ref().is_some_and(|v| v.failed.is_some())
+            && !matches!(action, Action::Cancel | Action::Quit)
+        {
+            return Vec::new();
+        }
         match action {
             // The help would open under it.
             Action::Help if self.viewer_over() => {}
@@ -460,7 +528,7 @@ impl App {
     /// panels; on a host, the line of the mode says that only local files open so.
     fn open_viewed(&mut self) -> Vec<Effect> {
         let Some(Viewing {
-            source: Source::File { location, .. },
+            source: Source::File(location),
             ..
         }) = &self.viewing
         else {
@@ -478,10 +546,8 @@ impl App {
     /// Reads the file of the viewer again, up to the line on top, as `R` reads a directory
     /// again in the panels.
     fn reload_viewed(&mut self) -> Vec<Effect> {
-        if let Some(viewing) = &mut self.viewing
-            && matches!(viewing.source, Source::File { .. })
-        {
-            viewing.viewer.reload();
+        if let Some(viewing) = &mut self.viewing {
+            viewing.reload(&mut self.last_job);
         }
         self.read_more()
     }
@@ -493,9 +559,8 @@ impl App {
         let mut next = self.viewing.as_mut();
         let mut top = true;
         while let Some(viewing) = next {
-            if matches!(&viewing.source, Source::File { location: shown, .. } if shown == location)
-            {
-                viewing.viewer.reload();
+            if matches!(&viewing.source, Source::File(shown) if shown == location) {
+                viewing.reload(&mut self.last_job);
                 on_screen |= top;
             }
             top = false;
@@ -511,7 +576,7 @@ impl App {
     /// stops.
     fn follow_viewed(&mut self) -> Vec<Effect> {
         if let Some(viewing) = &mut self.viewing
-            && matches!(viewing.source, Source::File { .. })
+            && matches!(viewing.source, Source::File(_))
         {
             let on = !viewing.viewer.following();
             viewing.viewer.follow(on);
@@ -558,7 +623,7 @@ impl App {
     fn view_neighbour(&mut self, forward: bool) -> Vec<Effect> {
         let count = self.extra.times();
         let Some(Viewing {
-            source: Source::File { location, .. },
+            source: Source::File(location),
             neighbours,
             ..
         }) = &self.viewing
@@ -579,13 +644,14 @@ impl App {
                 };
                 panel.put_cursor_on(&next);
                 let dir = panel.location().clone();
-                self.view_beside(child(&dir, &next), &dir, None, neighbours)
+                self.view_beside(child(&dir, &next), &dir, None, neighbours, None)
             }
             Neighbours::Found => {
-                let event = self
-                    .find
-                    .as_mut()
-                    .and_then(|find| find.step_file(forward, count));
+                let Some(find) = self.find.as_mut() else {
+                    return Vec::new();
+                };
+                let cursor = find.file_cursor();
+                let event = find.step_file(forward, count);
                 let Some(FindEvent::View {
                     location: dir,
                     name,
@@ -594,7 +660,7 @@ impl App {
                 else {
                     return Vec::new();
                 };
-                self.view_beside(child(&dir, &name), &dir, line, neighbours)
+                self.view_beside(child(&dir, &name), &dir, line, neighbours, cursor)
             }
             Neighbours::Dir => {
                 let Some(dir) = location.parent() else {
@@ -627,7 +693,7 @@ impl App {
         let Some(step) = viewing.stepping.take_if(|step| step.id == id) else {
             return Vec::new();
         };
-        let Source::File { location, .. } = &viewing.source else {
+        let Source::File(location) = &viewing.source else {
             return Vec::new();
         };
         let location = location.clone();
@@ -650,19 +716,64 @@ impl App {
         let Some(next) = panel::beside(&files, &name, step.forward, step.count) else {
             return Vec::new();
         };
-        self.view_beside(child(&dir, &next), &dir, None, Neighbours::Dir)
+        self.view_beside(child(&dir, &next), &dir, None, Neighbours::Dir, None)
     }
 
-    /// Closes the viewer on screen; the window of checksums whose lines it showed, or the
-    /// question whose file it showed, goes back in front, and the viewer it was over is on
-    /// screen again, and reads what it wants. The program of `f d` that it waits for stops.
+    /// The viewer that waits for an answer, and whether it is on screen rather than covered.
+    pub(super) fn find_viewer(
+        &mut self,
+        waits: impl Fn(&Viewing) -> bool,
+    ) -> Option<(&mut Viewing, bool)> {
+        let mut viewing = self.viewing.as_mut()?;
+        let mut visible = true;
+        while !waits(viewing) {
+            viewing = viewing.under.as_deref_mut()?;
+            visible = false;
+        }
+        Some((viewing, visible))
+    }
+
+    /// Closes the viewer on screen and resumes the one under it.
     pub(super) fn close_viewer(&mut self) -> Vec<Effect> {
-        let Some(viewing) = self.viewing.take() else {
+        self.close_matching_viewer(|_| true)
+    }
+
+    /// A comparison or a connection may end while the log covers its viewer.
+    pub(super) fn close_matching_viewer(
+        &mut self,
+        matches: impl Fn(&Viewing) -> bool,
+    ) -> Vec<Effect> {
+        let visible = self.viewing.as_ref().is_some_and(&matches);
+        let closed = if visible {
+            self.viewing.take().map(|mut viewing| {
+                self.viewing = viewing.under.take().map(|under| *under);
+                viewing
+            })
+        } else {
+            let Some((above, _)) = self.find_viewer(|v| v.under.as_deref().is_some_and(&matches))
+            else {
+                return Vec::new();
+            };
+            above.under.take().map(|mut viewing| {
+                above.under = viewing.under.take();
+                *viewing
+            })
+        };
+        let Some(viewing) = closed else {
             return Vec::new();
         };
+        let mut effects = Vec::new();
         viewing.cancel.cancel();
-        if let Source::Diff { cancel, .. } = &viewing.source {
+        if let Some(id) = viewing.failed {
+            self.pending.retain(
+                |again| !matches!(again, Again::Read { id: waiting, .. } if *waiting == id),
+            );
+        }
+        if let Source::Diff { id, cancel, .. } = &viewing.source {
             cancel.cancel();
+            self.pending
+                .retain(|again| !matches!(again, Again::Diff { id: waiting, .. } if waiting == id));
+            effects.extend(self.give_up_diff(*id));
         }
         if let Source::Text {
             results: Some(results),
@@ -674,8 +785,10 @@ impl App {
         if let Some(question) = viewing.question {
             self.dialogs.push_front(*question);
         }
-        self.viewing = viewing.under.map(|under| *under);
-        self.read_more()
+        if visible {
+            effects.extend(self.read_more());
+        }
+        effects
     }
 }
 

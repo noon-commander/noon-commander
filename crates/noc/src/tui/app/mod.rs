@@ -26,7 +26,7 @@ use super::configuration::Configuration;
 use super::decor::Decor;
 use super::dialog::{Button, Dialog, DialogEvent, Reply};
 use super::edit::Registers;
-use super::find::{FindEvent, FindFlags, FindQuery, FindWindow};
+use super::find::{FindCursor, FindEvent, FindFlags, FindQuery, FindWindow};
 use super::glyphs::{self, Glyphs};
 use super::help::{About, Help, Spot};
 use super::history::HistoryWindow;
@@ -177,6 +177,7 @@ pub(crate) enum Effect {
         id: u64,
         location: Location,
         host: Option<HostHandle>,
+        cancel: CancellationToken,
     },
     /// Run the program of `f d` for the request, and pass what it printed to [`App::diffed`].
     Diff(DiffRequest),
@@ -672,6 +673,8 @@ enum Purpose {
     },
     /// An error, with a way on from it besides Cancel, which `way` says.
     Problem { way: Way },
+    /// The program of `f d` failed without output. Dismiss its viewer with the error.
+    DiffFailed(u64),
     /// Something to read, such as an error.
     Info,
     /// An error about the dialog after it, which shows under it and has the keys again once
@@ -771,14 +774,16 @@ enum Again {
         location: Location,
         bytes: Vec<u8>,
     },
-    /// F3 views the file at `location`, among `neighbours`.
-    View(Location, Neighbours),
-    /// Ctrl+\ views the log of this run.
-    ViewLog,
-    /// The viewer reads the part it stopped at.
-    ReadMore,
-    /// `f d` compares the two again.
-    Diff([DiffSide; 2]),
+    /// The viewer waiting for `id` resumes the failed read of `location`.
+    Read {
+        id: u64,
+        location: Location,
+    },
+    /// `f d` resumes getting `location` ready in the waiting viewer.
+    Diff {
+        id: u64,
+        location: Location,
+    },
     /// F4 runs the editor again; Cancel ends the edit as if the file did not change.
     Edit(Editing),
     /// The edited `copy` of `remote`, which was `was` before the editor, goes back; `dir` is
@@ -818,16 +823,14 @@ impl Again {
             }
             Self::CreateDir { location, .. }
             | Self::Write { location, .. }
-            | Self::View(location, _)
+            | Self::Diff { location, .. }
+            | Self::Read { location, .. }
             | Self::Retarget { link: location, .. }
             | Self::Follow { link: location, .. } => vec![location],
             Self::Rename { from, .. } => vec![from],
-            Self::Diff(sides) => sides.iter().map(|side| &side.shown).collect(),
             Self::Edit(editing) => editing.remote.iter().collect(),
             Self::SendBack { remote, .. } => vec![remote],
-            Self::ViewLog
-            | Self::ReadMore
-            | Self::Run(_)
+            Self::Run(_)
             | Self::SaveConfig { .. }
             | Self::SaveHost { .. }
             | Self::Workspaces(_)
@@ -1093,6 +1096,7 @@ struct DiffSide {
 #[derive(Debug)]
 struct Diffing {
     id: u64,
+    cancel: CancellationToken,
     sides: [DiffSide; 2],
     /// Both are on one host that ran `id`, where `diff` runs, until the host says it has none.
     on_host: bool,
@@ -1242,10 +1246,7 @@ struct Sizes {
 #[derive(Debug)]
 enum Source {
     /// A file, which a task reads in parts.
-    File {
-        location: Location,
-        host: Option<HostHandle>,
-    },
+    File(Location),
     /// Text that the app holds, under a name of its own, such as the lines of the checksums of
     /// a window of them, `results`, which goes back in front when the viewer closes (ADR
     /// 0058), or a file that a save would write.
@@ -1277,6 +1278,10 @@ struct Viewing {
     source: Source,
     /// The part being read, if any, with its window.
     reading: Option<Reading>,
+    /// The failed read awaiting Retry or Connect. Covering the viewer changes `id`, not this.
+    failed: Option<u64>,
+    /// Only until the first part of a neighbouring file arrives.
+    previous: Option<Box<PreviousFile>>,
     /// The window of the part read last, full for a moment.
     finished: Option<Reading>,
     cancel: CancellationToken,
@@ -1297,6 +1302,13 @@ struct Viewing {
     polling: bool,
     /// The viewer it opened over, which is on screen again once it closes (`App::cover`).
     under: Option<Box<Viewing>>,
+}
+
+#[derive(Debug)]
+struct PreviousFile {
+    location: Location,
+    viewer: Viewer,
+    found: Option<FindCursor>,
 }
 
 /// The files around the one the viewer shows, which `] f` and `[ f` go through.
@@ -1327,7 +1339,7 @@ impl Viewing {
     /// The path of the file, or the name of the text, terminal-safe, as messages name it.
     fn name(&self) -> String {
         match &self.source {
-            Source::File { location, .. } => location_text(location),
+            Source::File(location) => location_text(location),
             Source::Text { name, .. } => cells::sanitize(name.as_bytes()),
             Source::Diff { name, .. } => name.clone(),
         }
@@ -1337,7 +1349,7 @@ impl Viewing {
     /// size tell, and the line on top, from 1, if the lines have numbers. Not text that the app
     /// holds.
     fn to_edit(&self) -> Option<(Location, Sniffed, Option<u64>)> {
-        let Source::File { location, .. } = &self.source else {
+        let Source::File(location) = &self.source else {
             return None;
         };
         let sniffed = Sniffed {
@@ -1364,7 +1376,7 @@ impl Viewing {
     ) {
         let loading = self.viewer.loading();
         let name = match &self.source {
-            Source::File { location, .. } => file_name(location).unwrap_or_default(),
+            Source::File(location) => file_name(location).unwrap_or_default(),
             Source::Text { name, .. } => name.clone().into_bytes(),
             // The icon of a patch, which its extension tells.
             Source::Diff { .. } => b".diff".to_vec(),

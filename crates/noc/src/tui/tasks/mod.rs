@@ -601,9 +601,12 @@ impl Tasks {
                 Effect::RemoveCopies(dirs) => {
                     tokio::spawn(remove_copies(dirs));
                 }
-                Effect::ResolveLink { id, location, host } => {
-                    self.resolve_link(id, location, host);
-                }
+                Effect::ResolveLink {
+                    id,
+                    location,
+                    host,
+                    cancel,
+                } => self.resolve_link(id, location, host, cancel),
                 Effect::Diff(request) => self.diff(request),
                 Effect::ShowDiff {
                     id,
@@ -813,10 +816,19 @@ impl Tasks {
 
     /// Finds where the symlink at `location` leads in a task of its own, through the session of
     /// `host` if it is remote, for the comparison `id` of `f d`.
-    fn resolve_link(&self, id: u64, location: Location, host: Option<HostHandle>) {
+    fn resolve_link(
+        &self,
+        id: u64,
+        location: Location,
+        host: Option<HostHandle>,
+        cancel: CancellationToken,
+    ) {
         let done = self.done.clone();
         tokio::spawn(async move {
-            let result = follow(&location, host).await;
+            let result = tokio::select! {
+                () = cancel.cancelled() => return,
+                result = follow(&location, host) => result,
+            };
             let _ = done.send(Done::LinkResolved { id, result });
         });
     }

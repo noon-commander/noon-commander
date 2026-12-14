@@ -369,7 +369,7 @@ fn a_taken_name_views_either_file_over_the_job_and_comes_back() {
 }
 
 #[test]
-fn a_file_that_cannot_be_viewed_says_so_over_the_question() {
+fn a_file_that_cannot_be_viewed_waits_for_retry_before_returning_to_the_question() {
     let (mut app, id) = copying();
     let _answer = ask_taken(&mut app, id);
     let Effect::Read(ReadRequest { id: read, .. }) = one(app.handle(Resolved::Hotkey('n'))) else {
@@ -381,8 +381,12 @@ fn a_file_that_cannot_be_viewed_says_so_over_the_question() {
         shows_problem(&text, "Cannot view", Some("/srv/left/a"), "gone"),
         "{text}"
     );
-    assert_eq!(app.dialogs.len(), 2, "over the question");
-    app.handle(action(Action::Confirm));
+    assert!(app.viewing.as_ref().unwrap().question.is_some());
+    let Effect::Read(request) = one(app.handle(action(Action::Confirm))) else {
+        panic!("expected another read");
+    };
+    app.read(request.id, Err("still gone".to_owned().into()));
+    app.handle(action(Action::Cancel));
     assert!(
         screen_of(&mut app, 16).contains("The rest: "),
         "the question again"

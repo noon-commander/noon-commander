@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 use crate::i18n::fl;
 use crate::tui::cells;
 use crate::tui::describe::Reason;
-use crate::tui::dialog::Problem;
+use crate::tui::dialog::{Dialog, Problem};
 use crate::tui::panel::{child, location_text};
 use crate::tui::spinner::Wait;
 use crate::tui::tasks::HostHandle;
@@ -24,7 +24,7 @@ use crate::tui::transfer;
 use super::editing::copy_path;
 use super::{
     Again, App, CopyRequest, DiffLook, DiffRequest, DiffSide, Diffing, Effect, Host, Job, JobKind,
-    Message, Neighbours, Source, Then, Viewing, Way, file_name,
+    Message, Neighbours, Open, Purpose, Source, Then, Viewing, Way, file_name,
 };
 
 impl DiffSide {
@@ -53,6 +53,7 @@ impl Diffing {
         );
         Self {
             id,
+            cancel: CancellationToken::new(),
             sides,
             on_host,
             real,
@@ -71,14 +72,10 @@ impl Diffing {
     }
 }
 
-/// What the line of the mode or a dialog says once the program of `f d` ended.
-enum Said {
-    Nothing,
-    /// The two are the same.
-    Same,
-    /// What it said went wrong, after it printed what it could.
-    Trouble(String),
-    Failed(Reason),
+impl Viewing {
+    fn waits_for_diff(&self, id: u64) -> bool {
+        matches!(&self.source, Source::Diff { id: shown, output: None, .. } if *shown == id)
+    }
 }
 
 impl App {
@@ -119,12 +116,19 @@ impl App {
         }
     }
 
-    /// Compares `sides`: once the symlinks among them on a host are resolved, and what is on a
-    /// host is copied, the viewer waits for the program. One that was getting ready goes, with
-    /// its copies.
-    pub(super) fn start_diff(&mut self, sides: [DiffSide; 2]) -> Vec<Effect> {
-        let mut effects = self.give_up_diff();
+    /// Opens the viewer before any work on either side, even where both need copying.
+    fn start_diff(&mut self, sides: [DiffSide; 2]) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        if let Some(diffing) = &self.diffing {
+            effects.extend(self.close_diff(diffing.id));
+        }
         self.last_job += 1;
+        let id = self.last_job;
+        let name = fl!(
+            "diff-title",
+            left = location_text(&sides[0].shown),
+            right = location_text(&sides[1].shown)
+        );
         // A host where `id` ran runs programs; one for SFTP alone would answer for `diff`.
         let runs = |host: &str| {
             matches!(
@@ -135,15 +139,25 @@ impl App {
                 })
             )
         };
-        self.diffing = Some(Diffing::new(self.last_job, sides, runs));
-        effects.extend(self.diff_on());
+        let diffing = Diffing::new(id, sides, runs);
+        let viewer = Viewer::new(name.clone(), self.viewer_sizes(None));
+        let source = Source::Diff {
+            id,
+            name,
+            output: None,
+            unified: None,
+            split: self.config.diff.split,
+            cancel: diffing.cancel.clone(),
+        };
+        self.open_viewer(viewer, source, Neighbours::Alone);
+        self.diffing = Some(diffing);
+        effects.extend(self.diff_on(id));
         effects
     }
 
-    /// Takes away what `f d` was getting ready, and the directories of the copies it made. The
-    /// job that copies for it aborts, and its copy goes once it ends.
-    fn take_diffing(&mut self) -> Vec<PathBuf> {
-        let Some(diffing) = self.diffing.take() else {
+    /// The job still copying removes its own copy once it ends.
+    pub(super) fn give_up_diff(&mut self, id: u64) -> Vec<Effect> {
+        let Some(diffing) = self.diffing.take_if(|diffing| diffing.id == id) else {
             return Vec::new();
         };
         let copying = self
@@ -153,12 +167,7 @@ impl App {
         if let Some(job) = copying.map(|job| job.id) {
             self.abort_job(job);
         }
-        diffing.copies()
-    }
-
-    /// Takes away what `f d` was getting ready, and removes the copies it made.
-    fn give_up_diff(&mut self) -> Vec<Effect> {
-        let copies = self.take_diffing();
+        let copies = diffing.copies();
         if copies.is_empty() {
             return Vec::new();
         }
@@ -168,25 +177,32 @@ impl App {
     /// The next step of what `f d` gets ready: `diff` on the host of both, which goes on once
     /// that has none; or where a symlink on a host leads, then a copy of what is on a host, then
     /// the program, in the viewer.
-    fn diff_on(&mut self) -> Vec<Effect> {
-        let Some(diffing) = &self.diffing else {
+    pub(super) fn diff_on(&mut self, id: u64) -> Vec<Effect> {
+        let Some(diffing) = self.diffing.as_ref().filter(|diffing| diffing.id == id) else {
             return Vec::new();
         };
-        let id = diffing.id;
         if diffing.on_host {
-            let sides = diffing.sides.clone();
-            let Ok(host) = self.handle_for(&sides[0].shown) else {
-                return self.diff_failed(&sides[0].shown, fl!("error-connection-closed").into());
+            let paths = diffing.sides.clone().map(|side| side.shown);
+            let Ok(host) = self.handle_for(&paths[0]) else {
+                return self.diff_failed(
+                    id,
+                    paths[0].clone(),
+                    fl!("error-connection-closed").into(),
+                );
             };
-            let shown = sides.map(|side| side.shown);
-            return self.run_diff(id, (shown.clone(), shown), host, Vec::new());
+            return self.run_diff(diffing, paths, host);
         }
         if let Some(index) = diffing.real.iter().position(Option::is_none) {
             let location = diffing.sides[index].shown.clone();
             let Ok(host) = self.handle_for(&location) else {
-                return self.diff_failed(&location, fl!("error-connection-closed").into());
+                return self.diff_failed(id, location, fl!("error-connection-closed").into());
             };
-            return vec![Effect::ResolveLink { id, location, host }];
+            return vec![Effect::ResolveLink {
+                id,
+                location,
+                host,
+                cancel: diffing.cancel.clone(),
+            }];
         }
         if let Some(index) = diffing.paths.iter().position(Option::is_none) {
             let Some(location) = diffing.real[index].clone() else {
@@ -195,55 +211,31 @@ impl App {
             let name = file_name(&diffing.sides[index].shown);
             return self.copy_for_diff(id, location, name);
         }
-        let copies = diffing.copies();
-        let Some(Diffing {
-            sides,
-            paths: [Some(left), Some(right)],
-            ..
-        }) = self.diffing.take()
-        else {
+        let [Some(left), Some(right)] = &diffing.paths else {
             return Vec::new();
         };
-        self.last_job += 1;
-        let paths = [left, right].map(Location::Local);
-        let shown = sides.map(|side| side.shown);
-        self.run_diff(self.last_job, (shown, paths), None, copies)
+        let paths = [left.clone(), right.clone()].map(Location::Local);
+        let effects = self.run_diff(diffing, paths, None);
+        // The task owns the copies now, including their removal on cancellation.
+        self.diffing = None;
+        effects
     }
 
-    /// Runs the program of `f d` as the comparison `id` of `paths`, through `host` where they
-    /// are on it, in a viewer titled with where they are `shown`; `copies` go once it ends.
+    /// Runs the program for the viewer that has waited since `f d`.
     fn run_diff(
-        &mut self,
-        id: u64,
-        (shown, [left, right]): ([Location; 2], [Location; 2]),
+        &self,
+        diffing: &Diffing,
+        [left, right]: [Location; 2],
         host: Option<HostHandle>,
-        copies: Vec<PathBuf>,
     ) -> Vec<Effect> {
-        let name = fl!(
-            "diff-title",
-            left = location_text(&shown[0]),
-            right = location_text(&shown[1])
-        );
-        let cancel = CancellationToken::new();
-        let viewer = Viewer::new(name.clone(), self.viewer_sizes(None));
-        let split = self.config.diff.split;
-        let source = Source::Diff {
-            id,
-            name,
-            output: None,
-            unified: None,
-            split,
-            cancel: cancel.clone(),
-        };
-        self.open_viewer(viewer, source, Neighbours::Alone);
         vec![Effect::Diff(DiffRequest {
-            id,
+            id: diffing.id,
             left,
             right,
             host,
-            look: self.diff_look(split),
-            copies,
-            cancel,
+            look: self.diff_look(self.config.diff.split),
+            copies: diffing.copies(),
+            cancel: diffing.cancel.clone(),
         })]
     }
 
@@ -314,7 +306,7 @@ impl App {
         };
         let host = host.clone();
         let Ok(Some(handle)) = self.link_for(&location) else {
-            return self.diff_failed(&location, fl!("error-connection-closed").into());
+            return self.diff_failed(id, location, fl!("error-connection-closed").into());
         };
         self.last_job += 1;
         let job_id = self.last_job;
@@ -367,17 +359,13 @@ impl App {
             .and_then(|diffing| diffing.paths.iter_mut().find(|path| path.is_none()));
         if let Some(path) = side {
             *path = Some(copy);
-            return self.diff_on();
+            return self.diff_on(id);
         }
-        let mut copies: Vec<PathBuf> = copy.parent().map(Path::to_path_buf).into_iter().collect();
-        if self
-            .diffing
-            .as_ref()
-            .is_some_and(|diffing| diffing.id == id)
-        {
-            copies.extend(self.take_diffing());
+        let mut effects = self.close_diff(id);
+        if let Some(dir) = copy.parent() {
+            effects.push(Effect::RemoveCopies(vec![dir.to_path_buf()]));
         }
-        vec![Effect::RemoveCopies(copies)]
+        effects
     }
 
     /// Takes where the symlink of the comparison `id` leads, and goes on; or says why that is
@@ -396,129 +384,82 @@ impl App {
         match result {
             Ok(location) => {
                 diffing.real[index] = Some(location);
-                self.diff_on()
+                self.diff_on(id)
             }
             Err(reason) => {
                 let location = diffing.sides[index].shown.clone();
-                self.diff_failed(&location, reason)
+                self.diff_failed(id, location, reason)
             }
         }
     }
 
     /// Says that what `f d` was getting ready failed at `location`, for `reason`; Retry, or
-    /// Connect, compares the two again. Its copies go.
-    fn diff_failed(&mut self, location: &Location, reason: Reason) -> Vec<Effect> {
-        let sides = self.diffing.as_ref().map(|diffing| diffing.sides.clone());
-        let effects = self.give_up_diff();
+    /// Connect, resumes that step in the same viewer.
+    fn diff_failed(&mut self, id: u64, location: Location, reason: Reason) -> Vec<Effect> {
         let problem =
-            Problem::new(fl!("diff-error"), reason.sanitized()).at(location_text(location));
-        match sides {
-            Some(sides) => self.show_problem_way(&problem, Way::Again(Again::Diff(sides))),
-            None => self.show_problem(&problem),
-        }
-        effects
+            Problem::new(fl!("diff-error"), reason.sanitized()).at(location_text(&location));
+        self.show_problem_way(&problem, Way::Again(Again::Diff { id, location }));
+        Vec::new()
     }
 
     /// Takes what the program of `f d` printed for the comparison `id`, or why it could not
-    /// compare. The viewer that waits for it, on screen or under the log, shows it; it goes
-    /// where the two are the same, which the line of the mode says, or where it failed, which a
-    /// dialog says.
+    /// compare. The viewer waits under the log too, and stays until an error is dismissed.
     pub(crate) fn diffed(&mut self, id: u64, result: Result<Compared, Reason>) -> Vec<Effect> {
-        let (output, said) = match result {
-            Ok(Compared { output, .. }) if output.is_empty() => ((output, None), Said::Same),
-            Ok(Compared {
-                output,
-                trouble,
-                unified,
-            }) => (
-                (output, unified),
-                trouble.map_or(Said::Nothing, Said::Trouble),
-            ),
-            Err(reason) => ((Vec::new(), None), Said::Failed(reason)),
-        };
-        // Where there is nothing to show, its viewer goes.
-        let shows = matches!(said, Said::Nothing | Said::Trouble(_));
-        let Some((name, effects)) = self.end_diff(id, shows.then_some(output)) else {
+        if let Some(diffing) = self.diffing.as_ref().filter(|diffing| diffing.id == id) {
+            if !diffing.on_host {
+                return Vec::new();
+            }
+            self.diffing = None;
+        }
+        let Some((viewing, visible)) = self.find_viewer(|viewing| viewing.waits_for_diff(id))
+        else {
             return Vec::new();
         };
-        match said {
-            Said::Nothing => {}
-            Said::Same => self.message = Some(Message::Info(fl!("diff-same"))),
-            Said::Trouble(line) => {
-                let reason = cells::sanitize(line.as_bytes());
-                self.message = Some(Message::Warning(fl!("diff-trouble", reason = reason)));
+        match result {
+            Ok(compared) if compared.output.is_empty() => {
+                self.message = Some(Message::Info(fl!("diff-same")));
+                self.close_diff(id)
             }
-            Said::Failed(reason) => {
-                self.show_problem(&Problem::new(fl!("diff-error"), reason.sanitized()).at(name));
-            }
-        }
-        effects
-    }
-
-    /// Takes that the host of the comparison `id` has no `diff`: the viewer that waits for it
-    /// goes, and what is there is copied here to compare, as from two hosts.
-    pub(crate) fn no_diff_on_host(&mut self, id: u64) -> Vec<Effect> {
-        if self.diffing.as_ref().is_none_or(|diffing| diffing.id != id) {
-            return Vec::new();
-        }
-        let Some((_, mut effects)) = self.end_diff(id, None) else {
-            return Vec::new();
-        };
-        if let Some(diffing) = &mut self.diffing {
-            diffing.on_host = false;
-        }
-        effects.extend(self.diff_on());
-        effects
-    }
-
-    /// Gives the viewer that waits for the comparison `id`, on screen or under the log,
-    /// `output`: what the program printed, and what `diff` printed for delta; without it, the
-    /// viewer goes. Its name and what comes of it; none where no viewer waits for it.
-    fn end_diff(
-        &mut self,
-        id: u64,
-        output: Option<(Vec<u8>, Option<Vec<u8>>)>,
-    ) -> Option<(String, Vec<Effect>)> {
-        let waits = |viewing: &Viewing| matches!(&viewing.source, Source::Diff { id: shown, output: None, .. } if *shown == id);
-        if self.viewing.as_ref().is_some_and(waits) {
-            let name = self.viewing.as_ref().map_or_default(Viewing::name);
-            let Some(output) = output else {
-                return Some((name, self.close_viewer()));
-            };
-            if let Some(Viewing { source, .. }) = &mut self.viewing {
-                set_output(source, output);
-            }
-            return Some((name, self.read_more()));
-        }
-        // It waits under another viewer while the log covers it.
-        let mut over = self.viewing.as_mut();
-        while let Some(viewing) = over {
-            if viewing.under.as_deref().is_some_and(waits) {
-                let mut under = viewing.under.take()?;
-                let name = under.name();
-                match output {
-                    Some(output) => {
-                        set_output(&mut under.source, output);
-                        viewing.under = Some(under);
-                    }
-                    None => viewing.under = under.under.take(),
+            Ok(compared) => {
+                if let Source::Diff {
+                    output, unified, ..
+                } = &mut viewing.source
+                {
+                    *output = Some(compared.output);
+                    *unified = compared.unified;
                 }
-                return Some((name, Vec::new()));
+                if let Some(line) = compared.trouble {
+                    let reason = cells::sanitize(line.as_bytes());
+                    self.message = Some(Message::Warning(fl!("diff-trouble", reason = reason)));
+                }
+                if visible {
+                    self.read_more()
+                } else {
+                    Vec::new()
+                }
             }
-            over = viewing.under.as_deref_mut();
+            Err(reason) => {
+                let problem =
+                    Problem::new(fl!("diff-error"), reason.sanitized()).at(viewing.name());
+                self.dialogs.push_front(Open {
+                    dialog: Dialog::problem(&problem),
+                    purpose: Purpose::DiffFailed(id),
+                });
+                Vec::new()
+            }
         }
-        None
     }
-}
 
-/// Gives `source`, the output of `f d` that waits, what the program printed, and what `diff`
-/// printed for delta.
-fn set_output(source: &mut Source, (printed, by_diff): (Vec<u8>, Option<Vec<u8>>)) {
-    if let Source::Diff {
-        output, unified, ..
-    } = source
-    {
-        *output = Some(printed);
-        *unified = by_diff;
+    /// A host without `diff` needs the same copies as two hosts.
+    pub(crate) fn no_diff_on_host(&mut self, id: u64) -> Vec<Effect> {
+        let Some(diffing) = self.diffing.as_mut().filter(|d| d.id == id && d.on_host) else {
+            return Vec::new();
+        };
+        diffing.on_host = false;
+        self.diff_on(id)
+    }
+
+    pub(super) fn close_diff(&mut self, id: u64) -> Vec<Effect> {
+        self.close_matching_viewer(|viewing| viewing.waits_for_diff(id))
     }
 }

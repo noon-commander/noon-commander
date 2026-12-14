@@ -180,6 +180,7 @@ fn the_same_close_the_viewer_and_a_failure_says_why() {
     let request = diff_request(keys(&mut app, &["f", "d"]));
     let reason = "delta is not installed".to_owned().into();
     app.diffed(request.id, Err(reason));
+    assert!(app.viewing.is_some(), "the error covers the viewer");
     let text = screen_of(&mut app, 12);
     assert!(
         shows_problem(
@@ -192,6 +193,7 @@ fn the_same_close_the_viewer_and_a_failure_says_why() {
     );
 
     app.handle(action(Action::Cancel));
+    assert_eq!(app.context(), Context::Panel);
     let request = diff_request(keys(&mut app, &["f", "d"]));
     let partly = Ok(Compared {
         output: b"-a\n".to_vec(),
@@ -287,6 +289,9 @@ fn on_a_host_and_here() -> App {
 fn what_is_on_a_host_is_copied_first_and_the_copies_go_once_it_is_compared() {
     let mut app = on_a_host_and_here();
     let (id, sources, target, ends, options) = copy_job(keys(&mut app, &["f", "d"]));
+    let title = "web:/home/deploy/notes ↔ /notes";
+    let text = screen_of(&mut app, 24);
+    assert!(text.contains(title) && text.contains("Counting"), "{text}");
     assert_eq!(sources, [remote("web", "/home/deploy/notes")]);
     let own = format!("/run/noc/diff-{}-{id}-web/notes", std::process::id());
     assert_eq!(target, local(&own));
@@ -300,7 +305,24 @@ fn what_is_on_a_host_is_copied_first_and_the_copies_go_once_it_is_compared() {
     let dir = PathBuf::from(&own).parent().unwrap().to_path_buf();
     assert_eq!(request.copies, [dir]);
     let text = screen_of(&mut app, 12);
-    assert!(text.contains("web:/home/deploy/notes ↔ /notes"), "{text}");
+    assert!(text.contains(title), "{text}");
+}
+
+#[test]
+fn a_disconnected_panel_connects_in_the_viewer_and_goes_on_copying() {
+    let mut app = on_a_host_and_here();
+    app.disconnect("web");
+    assert!(keys(&mut app, &["f", "d"]).is_empty());
+    let viewer = app.viewing.as_ref().unwrap().id;
+    assert!(screen_of(&mut app, 16).contains("{ Connect }"));
+    let Effect::Connect { connection, .. } = one(app.handle(action(Action::Confirm))) else {
+        panic!("expected a connection");
+    };
+    let (handle, _requests) = HostHandle::channel();
+    let effects = app.connected("web", connection, handle);
+    assert!(effects.iter().any(|e| matches!(e, Effect::List { .. })));
+    assert!(effects.iter().any(|e| matches!(e, Effect::Copy(_))));
+    assert_eq!(app.viewing.as_ref().unwrap().id, viewer);
 }
 
 #[test]
@@ -342,7 +364,10 @@ fn a_symlink_on_a_host_is_compared_as_where_it_leads() {
     keys(&mut app, &["j"]);
     app.active = Side::Left;
     keys(&mut app, &["g", "g", "j"]);
-    let Effect::ResolveLink { id, location, host } = one(keys(&mut app, &["f", "d"])) else {
+    let Effect::ResolveLink {
+        id, location, host, ..
+    } = one(keys(&mut app, &["f", "d"]))
+    else {
         panic!("expected where the symlink leads first");
     };
     assert_eq!(
@@ -365,6 +390,7 @@ fn a_symlink_on_a_host_is_compared_as_where_it_leads() {
         .to_owned()
         .into();
     assert!(app.link_resolved(id, Err(reason)).is_empty());
+    let viewer = app.viewing.as_ref().unwrap().id;
     let text = screen_of(&mut app, 12);
     assert!(
         shows_problem(
@@ -379,6 +405,10 @@ fn a_symlink_on_a_host_is_compared_as_where_it_leads() {
         &app.handle(action(Action::Confirm))[..],
         [Effect::ResolveLink { .. }]
     );
+    assert_eq!(app.viewing.as_ref().unwrap().id, viewer);
+    app.link_resolved(id, Err("gone".to_owned().into()));
+    app.handle(action(Action::Cancel));
+    assert_eq!(app.context(), Context::Panel);
 }
 
 /// An app with both panels on `web:/home/deploy`, which holds `notes`, and `old`, a symlink to
@@ -421,10 +451,13 @@ fn on_one_host_diff_runs_there_and_where_it_has_none_they_are_copied_here() {
 
     let (mut app, connection) = both_on_a_host();
     // Until id ran there, the host may serve SFTP alone, which would answer for diff.
-    assert_matches!(
-        &keys(&mut app, &["f", "d"])[..],
-        [Effect::ResolveLink { .. }]
-    );
+    let Effect::ResolveLink { id, cancel, .. } = one(keys(&mut app, &["f", "d"])) else {
+        panic!("expected the symlink first");
+    };
+    assert_eq!(app.context(), Context::Viewer);
+    keys(&mut app, &["esc"]);
+    assert!(cancel.is_cancelled());
+    assert!(app.link_resolved(id, Ok(remote("web", "/old"))).is_empty());
     app.identified("web", connection, Identity::parse(b"1000\n", b"1000\n"));
     let request = diff_request(keys(&mut app, &["f", "d"]));
     assert_eq!(
@@ -442,12 +475,48 @@ fn on_one_host_diff_runs_there_and_where_it_has_none_they_are_copied_here() {
         text.contains("web:/home/deploy/notes ↔ web:/home/deploy/old"),
         "{text}"
     );
-    // The viewer goes, and where the symlink leads is asked first, as before a copy.
+    let viewer = app.viewing.as_ref().unwrap().id;
     let effects = app.no_diff_on_host(request.id);
     assert_matches!(
         &effects[..],
         [Effect::ResolveLink { location, .. }] if *location == remote("web", "/home/deploy/old")
     );
-    assert_eq!(app.context(), Context::Panel);
+    assert_eq!(app.context(), Context::Viewer);
+    assert_eq!(app.viewing.as_ref().unwrap().id, viewer);
     assert!(app.no_diff_on_host(request.id).is_empty(), "once");
+    let real = remote("web", "/home/deploy/old-notes");
+    let (first, ..) = copy_job(app.link_resolved(request.id, Ok(real)));
+    assert_eq!(app.viewing.as_ref().unwrap().id, viewer);
+    let (second, ..) = copy_job(app.job_event(first, JobEvent::Finished { complete: true }));
+    assert_eq!(app.viewing.as_ref().unwrap().id, viewer);
+    let local = diff_request(app.job_event(second, JobEvent::Finished { complete: true }));
+    assert!(local.host.is_none());
+    assert_eq!(local.copies.len(), 2);
+    assert!(!request.cancel.is_cancelled());
+    app.diffed(local.id, Ok(printed(b"-old\n+new\n")));
+    assert_eq!(app.viewing.as_ref().unwrap().id, viewer);
+    assert!(screen_of(&mut app, 12).contains("+new"));
+    keys(&mut app, &["esc"]);
+    assert_eq!(app.context(), Context::Panel);
+}
+
+#[test]
+fn aborting_the_second_copy_removes_both_and_closes_the_waiting_viewer() {
+    let (mut app, _) = both_on_a_host();
+    let Effect::ResolveLink { id, .. } = one(keys(&mut app, &["f", "d"])) else {
+        panic!("expected the symlink first");
+    };
+    let (first, ..) = copy_job(app.link_resolved(id, Ok(remote("web", "/old"))));
+    let (second, ..) = copy_job(app.job_event(first, JobEvent::Finished { complete: true }));
+    let effects = app.job_event(second, JobEvent::Finished { complete: false });
+    let mut removed = Vec::new();
+    for effect in effects {
+        let Effect::RemoveCopies(dirs) = effect else {
+            panic!("nothing to compare");
+        };
+        removed.extend(dirs);
+    }
+    assert_eq!(removed.len(), 2);
+    assert_ne!(removed[0], removed[1]);
+    assert_eq!(app.context(), Context::Panel);
 }

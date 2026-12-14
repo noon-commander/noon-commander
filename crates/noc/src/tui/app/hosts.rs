@@ -347,8 +347,8 @@ impl App {
     /// there, with their entries toned down, until they read their directories again.
     pub(super) fn disconnect(&mut self, host: &str) -> Vec<Effect> {
         self.forget_silence(host);
-        self.forget_pending(host);
-        let effects = self.end_jobs_on(host);
+        let mut effects = self.forget_pending(host);
+        effects.extend(self.end_jobs_on(host));
         let Some(state) = self.hosts.remove(host) else {
             return effects;
         };
@@ -620,6 +620,13 @@ impl App {
         let Some(host) = panel.not_connected() else {
             return false;
         };
+        // A file or a valid pair can already open its viewer, which asks to connect itself.
+        if (action == Action::Diff && self.compared().is_ok())
+            || (action == Action::View
+                && panel.entry_under_cursor().is_some_and(|e| !e.is_dir_like()))
+        {
+            return false;
+        }
         let message = fl!(
             "reconnect-not-connected",
             host = cells::sanitize(host.as_bytes())
@@ -766,7 +773,8 @@ impl App {
                 self.ask_reconnect(host, reason, lost);
             }
         } else {
-            effects = self.end_jobs_on(host);
+            effects.extend(self.forget_pending(host));
+            effects.extend(self.end_jobs_on(host));
             for panel in self.panels_mut() {
                 if matches!(state, Host::Connected { .. }) {
                     panel.drop_host(host);
@@ -934,8 +942,8 @@ impl App {
             return Vec::new();
         }
         self.hosts.remove(host);
-        self.forget_pending(host);
-        let effects = self.end_jobs_on(host);
+        let mut effects = self.forget_pending(host);
+        effects.extend(self.end_jobs_on(host));
         for panel in self.panels_mut() {
             let Some(request) = panel.pending_request() else {
                 continue;

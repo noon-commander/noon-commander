@@ -1144,6 +1144,12 @@ impl Panel {
             (0..self.rows()).find(|&row| self.row(row).is_some_and(|row| focus.matches(row)))
         {
             self.cursor = row;
+            // A listing requested on reconnect may arrive after a step in the viewer.
+            if let Some(pending) = &mut self.pending
+                && pending.location == self.location
+            {
+                pending.focus = focus;
+            }
         }
     }
 

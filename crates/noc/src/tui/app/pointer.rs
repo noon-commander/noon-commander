@@ -310,7 +310,7 @@ impl App {
             }
         };
         let (motion, count) = self.wheel_motion(down);
-        let Some(viewing) = &mut self.viewing else {
+        let Some(viewing) = self.viewing.as_mut().filter(|v| v.failed.is_none()) else {
             return Vec::new();
         };
         for _ in 0..count {
@@ -470,7 +470,7 @@ impl App {
                 }
             }
             Scrolled::Viewer => {
-                if let Some(viewing) = &mut self.viewing {
+                if let Some(viewing) = self.viewing.as_mut().filter(|v| v.failed.is_none()) {
                     viewing.viewer.handle(match scroll {
                         Scroll::By(motion) => ViewerCommand::Scroll(motion),
                         Scroll::To(at) => ViewerCommand::Bar(at),

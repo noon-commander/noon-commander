@@ -299,6 +299,9 @@ enum State {
 /// checked.
 type Settings = (usize, String, String, Way, Case, Case, Vec<bool>);
 
+/// A result by path and line within its matches, stable as more results come in.
+pub(crate) type FindCursor = (Vec<u8>, Option<usize>);
+
 /// The dialog, with what the last search found.
 #[derive(Debug)]
 pub(crate) struct FindWindow {
@@ -324,7 +327,7 @@ pub(crate) struct FindWindow {
     state: State,
     /// The row under the cursor, by its path and line, which stays on it as files come in
     /// before it; `None` is the first row.
-    cursor: Option<(Vec<u8>, Option<usize>)>,
+    cursor: Option<FindCursor>,
     decor: Decor,
     /// Stops the search, which the dialog does when it goes or a new one starts.
     cancel: CancellationToken,
@@ -347,7 +350,7 @@ struct OtherTab {
     rows: Vec<FileRow>,
     current: Option<usize>,
     state: State,
-    cursor: Option<(Vec<u8>, Option<usize>)>,
+    cursor: Option<FindCursor>,
     wait: Wait,
     searched: Option<FindQuery>,
     picker: Picker,
@@ -862,10 +865,7 @@ impl FindWindow {
         if before == Some(index) {
             return;
         }
-        let shown = self.shown_items();
-        self.cursor = shown
-            .get(index)
-            .map(|&(file, line)| (self.rows[file].path.clone(), line));
+        self.cursor = self.file_cursor();
     }
 
     /// After a key or a press: if the filter changed from `filter`, the rows it shows now, with
@@ -945,6 +945,17 @@ impl FindWindow {
         }
     }
 
+    /// Keeps the exact match for Cancel if the viewer cannot open the next file.
+    pub(crate) fn file_cursor(&self) -> Option<FindCursor> {
+        let (file, line) = *self.shown_items().get(self.rows_cursor())?;
+        Some((self.rows[file].path.clone(), line))
+    }
+
+    pub(crate) fn restore_cursor(&mut self, cursor: FindCursor) {
+        self.cursor = Some(cursor);
+        self.put_cursor();
+    }
+
     /// Puts the cursor on the file found `count` files after the one of the row under it, or
     /// before it, of those the filter shows, passing over directories found by name, and views
     /// it from its first line that matched, as F3 on its row does: `] f` and `[ f` in the
@@ -961,8 +972,7 @@ impl FindWindow {
             let before: Vec<usize> = files.filter(|&index| index < file).collect();
             before.get(before.len().saturating_sub(count)).copied()
         }?;
-        self.cursor = Some((self.rows[to].path.clone(), None));
-        self.put_cursor();
+        self.restore_cursor((self.rows[to].path.clone(), None));
         Some(self.press(Button::View))
     }
 

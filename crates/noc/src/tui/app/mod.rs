@@ -686,6 +686,9 @@ enum Purpose {
     Problem { way: Way },
     /// `diff` failed without output. Dismiss its viewer with the error.
     DiffFailed(u64),
+    /// The comparison `id` is to copy here what is on `hosts`: Copy copies, and with its box
+    /// checked, from them without asking until Noon Commander quits; else its viewer closes.
+    DiffCopy { id: u64, hosts: Vec<String> },
     /// Something to read, such as an error.
     Info,
     /// An error about the dialog after it, which shows under it and has the keys again once
@@ -1116,6 +1119,8 @@ struct Diffing {
     real: [Option<Location>; 2],
     /// The local path `diff` takes for each side: where it is, or its copy, once made.
     paths: [Option<PathBuf>; 2],
+    /// Copy was pressed in the question before what is on a host is copied here.
+    copy_allowed: bool,
 }
 
 /// A file in the editor of F4.
@@ -1539,6 +1544,8 @@ pub(crate) struct App {
     sniffing: Option<Sniffing>,
     /// What `f d` compares while it gets the sides ready.
     diffing: Option<Diffing>,
+    /// The hosts that `f d` copies from without asking, until Noon Commander quits.
+    diff_copies: HashSet<String>,
     /// What the event loop is to hand the terminal to next.
     handover: Option<Handover>,
     /// The command line of `!` and `:`, above the F-key bar.
@@ -1762,6 +1769,7 @@ impl App {
             editing: None,
             sniffing: None,
             diffing: None,
+            diff_copies: HashSet::new(),
             handover: None,
             command_line: None,
             history: Vec::new(),

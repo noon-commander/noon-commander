@@ -265,6 +265,13 @@ fn every_element_of_the_apps_dialogs_has_a_letter_of_its_own() {
             .with_item(&fl!("copy-exists-existing"), "2 bytes")
             .with_combo_box(&fl!("copy-exists-rest"), &[fl!("copy-exists-ask")], 0),
         ),
+        (
+            "diff copy",
+            question(vec![Button::Copy, Button::Cancel]).with_check(
+                &fl!("diff-ask-remember", count = 1, host = "web", other = ""),
+                false,
+            ),
+        ),
         ("error", Dialog::error("No.")),
     ];
     for (name, dialog) in &dialogs {

@@ -789,6 +789,8 @@ dialog-go-to = &Go to
 dialog-view = &View
 dialog-edit = &Edit
 dialog-refresh = &Refresh
+# Button of the question before f d copies here what is on a host, with Cancel.
+dialog-copy = &Copy
 # Buttons of a directory that could not be read: go to its nearest parent that is there.
 dialog-up = &Up
 # Buttons of a panel on a host that is not connected: connect again, go to a local directory.
@@ -1745,6 +1747,18 @@ diff-trouble = Not all compared: { $reason }
 # Over the path and why, each on a line of its own.
 diff-error = Cannot compare
 diff-not-installed = diff is not installed: cannot run { $program }. Get it from https://www.gnu.org/software/diffutils/, or set its path in Tools → Configuration.
+# A question titled diff-dialog, with Copy and Cancel, over the paths on a host, each on a line of
+# its own, which diff cannot compare where they are.
+diff-ask-copy = { $count ->
+    [one] diff cannot compare it where it is. Copy it here first?
+   *[other] diff cannot compare them where they are. Copy them here first?
+}
+# A check box under the question: with it, Copy copies from the hosts named from then on without
+# asking. $other is the second host, where there are two.
+diff-ask-remember = { $count ->
+    [one] Copy from { $host } &without asking until Noon Commander quits
+   *[other] Copy from { $host } and { $other } &without asking until Noon Commander quits
+}
 
 ## Editing, F4 (src/tui). Prefix: edit-. The editor of [edit] editor, else of $VISUAL or $EDITOR, or another in PATH.
 

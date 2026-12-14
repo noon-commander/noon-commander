@@ -101,6 +101,8 @@ pub(crate) enum Button {
     View,
     /// Edit the file of the row.
     Edit,
+    /// Copy here what is on a host.
+    Copy,
     /// Search again for what the fields ask.
     Refresh,
     /// Go to the nearest parent directory that is there.
@@ -151,6 +153,7 @@ impl Button {
             Self::GoTo => fl!("dialog-go-to"),
             Self::View => fl!("dialog-view"),
             Self::Edit => fl!("dialog-edit"),
+            Self::Copy => fl!("dialog-copy"),
             Self::Refresh => fl!("dialog-refresh"),
             Self::Up => fl!("dialog-up"),
             Self::Connect => fl!("dialog-connect"),

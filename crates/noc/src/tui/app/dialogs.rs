@@ -386,6 +386,10 @@ impl App {
             | Purpose::InfoOver => {}
             Purpose::Problem { way } => return self.problem_closed(way, event),
             Purpose::DiffFailed(id) => return self.close_diff(id),
+            Purpose::DiffCopy { id, hosts } => {
+                let copy = event == DialogEvent::Pressed(Button::Copy);
+                return self.diff_copy_answered(id, hosts, copy, dialog.checked(0));
+            }
         }
         Vec::new()
     }

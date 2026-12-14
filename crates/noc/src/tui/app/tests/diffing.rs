@@ -24,6 +24,16 @@ fn diff_request(effects: Vec<Effect>) -> DiffRequest {
     }
 }
 
+/// Copy in the question that `effects`, none, wait for, before what is on a host is copied here.
+fn copy_first(app: &mut App, effects: &[Effect]) -> Vec<Effect> {
+    assert!(effects.is_empty(), "{effects:?}");
+    assert_matches!(
+        app.dialog_in_front().map(|open| &open.purpose),
+        Some(Purpose::DiffCopy { .. })
+    );
+    keys(app, &["enter"])
+}
+
 /// The tone of the dialog in front, if one is.
 fn dialog_tone(app: &App) -> Option<Tone> {
     app.dialog_in_front().map(|open| open.dialog.tone())
@@ -381,7 +391,8 @@ fn under_the_log_it_shows_what_came() {
 #[test]
 fn another_comparison_aborts_the_copy_of_the_one_before() {
     let mut app = on_a_host_and_here();
-    let Effect::Copy(CopyRequest { id, cancel, .. }) = one(keys(&mut app, &["f", "d"])) else {
+    let effects = keys(&mut app, &["f", "d"]);
+    let Effect::Copy(CopyRequest { id, cancel, .. }) = one(copy_first(&mut app, &effects)) else {
         panic!("expected a copy job");
     };
     app.diff();
@@ -440,7 +451,8 @@ fn on_a_host_and_here() -> App {
 #[test]
 fn what_is_on_a_host_is_copied_first_and_the_copies_go_once_it_is_compared() {
     let mut app = on_a_host_and_here();
-    let (id, sources, target, ends, options) = copy_job(keys(&mut app, &["f", "d"]));
+    let effects = keys(&mut app, &["f", "d"]);
+    let (id, sources, target, ends, options) = copy_job(copy_first(&mut app, &effects));
     let title = "web:/home/deploy/notes ↔ /notes";
     let text = screen_of(&mut app, 24);
     assert!(text.contains(title) && text.contains("Counting"), "{text}");
@@ -461,10 +473,102 @@ fn what_is_on_a_host_is_copied_first_and_the_copies_go_once_it_is_compared() {
 }
 
 #[test]
+fn a_copy_from_a_host_asks_first_and_stops_asking_for_it_until_quit_where_checked() {
+    let mut app = on_a_host_and_here();
+    assert!(keys(&mut app, &["f", "d"]).is_empty());
+    let text = screen_of(&mut app, 16);
+    assert!(
+        text.contains("Copy it here first?")
+            && text.contains("web:/home/deploy/notes")
+            && text.contains("Copy from web without asking")
+            && text.contains("{ Copy }"),
+        "{text}"
+    );
+    // Cancel copies nothing and remembers nothing, the box checked or not.
+    assert!(
+        keys(&mut app, &["alt-w", "esc"]).is_empty(),
+        "nothing copied"
+    );
+    assert!(app.viewing.is_none());
+    assert_eq!(app.context(), Context::Panel);
+    // Copy alone asks again next time.
+    let effects = keys(&mut app, &["f", "d"]);
+    let (id, ..) = copy_job(copy_first(&mut app, &effects));
+    app.job_event(id, JobEvent::Finished { complete: false });
+    assert!(keys(&mut app, &["f", "d"]).is_empty(), "asks again");
+    keys(&mut app, &["alt-w"]);
+    let (id, ..) = copy_job(keys(&mut app, &["enter"]));
+    app.job_event(id, JobEvent::Finished { complete: false });
+    copy_job(keys(&mut app, &["f", "d"]));
+}
+
+/// An app whose left panel is on `web:/home/deploy` and right one on `worker:/srv`, each with
+/// the cursor on `notes`.
+fn on_two_hosts() -> App {
+    let mut app = at_slash();
+    for (side, number, host, path) in [
+        (Side::Left, 1, "web", "/home/deploy"),
+        (Side::Right, 2, "worker", "/srv"),
+    ] {
+        let Effect::Connect { connection, .. } = one(enter_host(&mut app, side, number)) else {
+            panic!("expected a connection");
+        };
+        let (handle, _requests) = HostHandle::channel();
+        let Effect::List { panel, request, .. } = one(app.connected(host, connection, handle))
+        else {
+            panic!("expected a listing");
+        };
+        let listed = Listed {
+            location: remote(host, path),
+            listing: Listing::Dir(vec![file("notes", 1)]),
+            this: None,
+            space: None,
+            owners: Names::default(),
+        };
+        app.listed(panel, request.generation, Ok(listed));
+        app.active = side;
+        keys(&mut app, &["j"]);
+    }
+    app.active = Side::Left;
+    app.set_runtime_dir(PathBuf::from("/run/noc"));
+    app
+}
+
+#[test]
+fn from_two_hosts_it_names_both_and_asks_until_both_are_checked() {
+    let mut app = on_two_hosts();
+    app.diff_copies.insert("web".to_owned());
+    assert!(
+        keys(&mut app, &["f", "d"]).is_empty(),
+        "worker is not checked"
+    );
+    let text = screen_of(&mut app, 16);
+    assert!(
+        text.contains("Copy them here first?")
+            && text.contains("web:/home/deploy/notes")
+            && text.contains("worker:/srv/notes")
+            && text.contains("Copy from web and worker without asking"),
+        "{text}"
+    );
+    keys(&mut app, &["alt-w"]);
+    let (first, sources, ..) = copy_job(keys(&mut app, &["enter"]));
+    assert_eq!(sources, [remote("web", "/home/deploy/notes")]);
+    let (second, sources, ..) =
+        copy_job(app.job_event(first, JobEvent::Finished { complete: true }));
+    assert_eq!(sources, [remote("worker", "/srv/notes")]);
+    let request = diff_request(app.job_event(second, JobEvent::Finished { complete: true }));
+    assert_eq!(request.copies.len(), 2);
+    keys(&mut app, &["esc"]);
+    let (id, ..) = copy_job(keys(&mut app, &["f", "d"]));
+    app.job_event(id, JobEvent::Finished { complete: false });
+}
+
+#[test]
 fn a_disconnected_panel_connects_in_the_viewer_and_goes_on_copying() {
     let mut app = on_a_host_and_here();
     app.disconnect("web");
-    assert!(keys(&mut app, &["f", "d"]).is_empty());
+    let effects = keys(&mut app, &["f", "d"]);
+    assert!(copy_first(&mut app, &effects).is_empty());
     let viewer = app.viewing.as_ref().unwrap().id;
     assert!(screen_of(&mut app, 16).contains("{ Connect }"));
     let Effect::Connect { connection, .. } = one(app.handle(action(Action::Confirm))) else {
@@ -480,7 +584,8 @@ fn a_disconnected_panel_connects_in_the_viewer_and_goes_on_copying() {
 #[test]
 fn a_copy_that_did_not_finish_goes_and_nothing_is_compared() {
     let mut app = on_a_host_and_here();
-    let (id, _, target, _, _) = copy_job(keys(&mut app, &["f", "d"]));
+    let effects = keys(&mut app, &["f", "d"]);
+    let (id, _, target, _, _) = copy_job(copy_first(&mut app, &effects));
     let effects = app.job_event(id, JobEvent::Finished { complete: false });
     let Location::Local(copy) = target else {
         panic!("expected a local copy");
@@ -516,9 +621,10 @@ fn a_symlink_on_a_host_is_compared_as_where_it_leads() {
     keys(&mut app, &["j"]);
     app.active = Side::Left;
     keys(&mut app, &["g", "g", "j"]);
+    let effects = keys(&mut app, &["f", "d"]);
     let Effect::ResolveLink {
         id, location, host, ..
-    } = one(keys(&mut app, &["f", "d"]))
+    } = one(copy_first(&mut app, &effects))
     else {
         panic!("expected where the symlink leads first");
     };
@@ -535,7 +641,8 @@ fn a_symlink_on_a_host_is_compared_as_where_it_leads() {
     assert_matches!(&effects[..], [Effect::RemoveCopies(_)]);
 
     // Where it leads cannot be told: Retry asks again.
-    let Effect::ResolveLink { id, .. } = one(keys(&mut app, &["f", "d"])) else {
+    let effects = keys(&mut app, &["f", "d"]);
+    let Effect::ResolveLink { id, .. } = one(copy_first(&mut app, &effects)) else {
         panic!("expected where the symlink leads first");
     };
     let reason = "The host does not tell where the symlink leads."
@@ -618,6 +725,12 @@ fn on_one_host_diff_runs_there_and_where_it_has_none_they_are_copied_here() {
     );
     let viewer = app.viewing.as_ref().unwrap().id;
     let effects = app.no_diff_on_host(request.id);
+    let text = screen_of(&mut app, 16);
+    assert!(
+        text.contains("web:/home/deploy/notes") && text.contains("web:/home/deploy/old"),
+        "both are asked for: {text}"
+    );
+    let effects = copy_first(&mut app, &effects);
     assert_matches!(
         &effects[..],
         [Effect::ResolveLink { location, .. }] if *location == remote("web", "/home/deploy/old")
@@ -642,10 +755,31 @@ fn on_one_host_diff_runs_there_and_where_it_has_none_they_are_copied_here() {
 }
 
 #[test]
+fn the_question_that_comes_late_waits_behind_the_dialog_in_front() {
+    let mut app = both_on_a_host();
+    let request = diff_request(keys(&mut app, &["f", "d"]));
+    app.show_error("Something else.");
+    assert!(app.no_diff_on_host(request.id).is_empty());
+    assert_matches!(
+        app.dialog_in_front().map(|open| &open.purpose),
+        Some(Purpose::Info)
+    );
+    assert!(
+        keys(&mut app, &["enter"]).is_empty(),
+        "Enter copies nothing"
+    );
+    assert_matches!(
+        app.dialog_in_front().map(|open| &open.purpose),
+        Some(Purpose::DiffCopy { .. })
+    );
+}
+
+#[test]
 fn aborting_the_second_copy_removes_both_and_closes_the_waiting_viewer() {
     let mut app = both_on_a_host();
     let request = diff_request(keys(&mut app, &["f", "d"]));
-    let Effect::ResolveLink { id, .. } = one(app.no_diff_on_host(request.id)) else {
+    let effects = app.no_diff_on_host(request.id);
+    let Effect::ResolveLink { id, .. } = one(copy_first(&mut app, &effects)) else {
         panic!("expected the symlink first");
     };
     let (first, ..) = copy_job(app.link_resolved(id, Ok(remote("web", "/old"))));

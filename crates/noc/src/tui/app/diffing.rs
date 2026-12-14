@@ -1,7 +1,7 @@
 //! `f d`: what differs between the files, or the directories, under the cursors of both
 //! panels, as diff tells it, in the viewer; one below the other or side by side, which Ctrl+w v
 //! and F8 switch. `diff` runs on the host where both are on one that has it; else what
-//! is on a host is copied here first.
+//! is on a host is copied here first, once asked.
 
 use std::path::{Path, PathBuf};
 
@@ -13,12 +13,13 @@ use tokio_util::sync::CancellationToken;
 use crate::i18n::fl;
 use crate::tui::cells;
 use crate::tui::describe::Reason;
-use crate::tui::dialog::{Dialog, Problem};
+use crate::tui::dialog::{Button, Dialog, Problem, Text};
+use crate::tui::label;
 use crate::tui::panel::{child, place_text};
 use crate::tui::spinner::Wait;
 use crate::tui::tasks::HostHandle;
 use crate::tui::transfer;
-use crate::tui::window::Callout;
+use crate::tui::window::{Callout, Tone};
 
 use super::editing::copy_path;
 use super::{
@@ -56,7 +57,18 @@ impl Diffing {
             on_host,
             real,
             paths,
+            copy_allowed: false,
         }
+    }
+
+    /// What is on a host and not copied here yet.
+    fn uncopied(&self) -> Vec<Location> {
+        self.sides
+            .iter()
+            .zip(&self.paths)
+            .filter(|(_, path)| path.is_none())
+            .map(|(side, _)| side.shown.clone())
+            .collect()
     }
 
     /// The directories of the copies made of the sides on a host.
@@ -196,6 +208,21 @@ impl App {
                 );
             };
             return self.run_diff(diffing, paths, host);
+        }
+        if !diffing.copy_allowed {
+            let uncopied = diffing.uncopied();
+            let mut hosts: Vec<String> = uncopied
+                .iter()
+                .filter_map(|location| match location {
+                    Location::Remote { host, .. } => Some(host.clone()),
+                    Location::Local(_) => None,
+                })
+                .collect();
+            hosts.dedup();
+            if hosts.iter().any(|host| !self.diff_copies.contains(host)) {
+                self.ask_diff_copy(id, &uncopied, hosts);
+                return Vec::new();
+            }
         }
         if let Some(index) = diffing.real.iter().position(Option::is_none) {
             let location = diffing.sides[index].shown.clone();
@@ -389,6 +416,63 @@ impl App {
             .at(place_text(&location, &self.home));
         self.show_problem_way(&problem, Way::Again(Again::Diff { id, location }));
         Vec::new()
+    }
+
+    /// Asks over the viewer of the comparison `id` before `uncopied`, on `hosts`, is copied
+    /// here; Copy the default.
+    fn ask_diff_copy(&mut self, id: u64, uncopied: &[Location], hosts: Vec<String>) {
+        let mut dialog = Dialog::question(
+            &fl!("diff-dialog"),
+            &fl!("diff-ask-copy", count = uncopied.len()),
+            vec![Button::Copy, Button::Cancel],
+            0,
+            Tone::Plain,
+        );
+        for location in uncopied {
+            dialog = dialog.with_text(Text::Line(place_text(location, &self.home)));
+        }
+        let name = |host: Option<&String>| {
+            label::escape(&cells::sanitize(
+                host.map_or(&b""[..], |host| host.as_bytes()),
+            ))
+        };
+        let remember = fl!(
+            "diff-ask-remember",
+            count = hosts.len(),
+            host = name(hosts.first()),
+            other = name(hosts.get(1))
+        );
+        let open = Open {
+            dialog: dialog.with_separator().with_check(&remember, false),
+            purpose: Purpose::DiffCopy { id, hosts },
+        };
+        // In front only where the viewer covers the others: a key meant for one must not copy.
+        if self.viewer_over() {
+            self.dialogs.push_front(open);
+        } else {
+            self.dialogs.push_back(open);
+        }
+    }
+
+    /// Takes the answer to the question before the comparison `id` copies from `hosts`: `copy`,
+    /// and from then on without asking where `remember`; else the viewer closes.
+    pub(super) fn diff_copy_answered(
+        &mut self,
+        id: u64,
+        hosts: Vec<String>,
+        copy: bool,
+        remember: bool,
+    ) -> Vec<Effect> {
+        if !copy {
+            return self.close_diff(id);
+        }
+        if remember {
+            self.diff_copies.extend(hosts);
+        }
+        if let Some(diffing) = self.diffing.as_mut().filter(|diffing| diffing.id == id) {
+            diffing.copy_allowed = true;
+        }
+        self.diff_on(id)
     }
 
     /// Takes what `diff` printed for the comparison `id`, laid out, or why it could not compare.

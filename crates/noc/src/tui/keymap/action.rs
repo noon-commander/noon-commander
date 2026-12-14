@@ -706,6 +706,19 @@ impl Action {
         )
     }
 
+    /// Whether the action switches something on or off, which then shows where it is offered:
+    /// the check in the pull-down menu, and on the F-key bar a label for each way.
+    pub(crate) fn switches(self) -> bool {
+        matches!(
+            self,
+            Self::ToggleHidden
+                | Self::ShowFull
+                | Self::ToggleWrap
+                | Self::ToggleSplit
+                | Self::Follow
+        )
+    }
+
     /// How the action moves a page of text, the help's and the viewer's, if it does.
     pub(crate) fn motion(self) -> Option<Motion> {
         Some(match self {

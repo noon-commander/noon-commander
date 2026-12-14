@@ -15,7 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - `f S` changes what the symlink under the cursor points to, as mc's Ctrl+x Ctrl+s. File → Edit symlink….
   - `g s` goes to where the symlink under the cursor leads, with the cursor on it. Go → Follow symlink.
 - `edit.editor` names the editor of F4 and its arguments, such as `["code", "-w"]`. Tools → Configuration… → View and edit → Editor ([ADR 0174](docs/adr/0174-an-empty-program-setting-finds-the-program.md)).
-- `f d` shows in the viewer what differs between the files, or the directories, under the cursors of both panels: with `diff -r -u`, which [delta](https://github.com/dandavison/delta) shows where `PATH` has it, else in the colors of `diff` where it has `--color`; `[diff] tool` picks `diff` or delta. Where both are on one host that runs programs, `diff` runs there; else what is on a host is copied here first. A dialog says when there is nothing to compare. Under its title the viewer shows `No differences.` as an info callout or `Not all compared: …` as a warning that wraps to fit the screen and stays visible while you scroll. Ctrl+w v or F8 in the viewer has delta show the two side by side, or one below the other again; `[diff] split` starts it side by side. delta takes the light or dark colors of the theme, its colors of code, which `[diff] syntax_theme` changes, and 24-bit color where the terminal has it. Tools → Configuration… → View and edit → Diff tool, Diff side by side, and Delta syntax theme. File → Diff. `noc debug version` adds `diff` and `diff-path` ([ADR 0175](docs/adr/0175-f-d-shows-what-differs-in-the-viewer.md)).
+- `f d` shows in the viewer what differs between the files, or the directories, under the cursors of both panels: with `diff -r -u`, which [delta](https://github.com/dandavison/delta) shows where `PATH` has it, else in the colors of `diff` where it has `--color`; `[diff] tool` picks `diff` or delta. Where both are on one host that runs programs, `diff` runs there; else what is on a host is copied here first. A dialog says when there is nothing to compare. Under its title the viewer shows `No differences.` as an info callout or `Not all compared: …` as a warning that wraps to fit the screen and stays visible while you scroll. Ctrl+w v or F8 in the viewer has delta show the two side by side, or one below the other again, which the F-key bar says as `Split` or `Unsplit`; `[diff] split` starts it side by side. delta takes the light or dark colors of the theme, its colors of code, which `[diff] syntax_theme` changes, and 24-bit color where the terminal has it. Tools → Configuration… → View and edit → Diff tool, Diff side by side, and Delta syntax theme. File → Diff. `noc debug version` adds `diff` and `diff-path` ([ADR 0175](docs/adr/0175-f-d-shows-what-differs-in-the-viewer.md)).
 
 ### Changed
 
@@ -26,6 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - A command of the command line or the editor of F4 that stops itself as it starts shows `[stopped]` rather than being continued unseen ([ADR 0169](docs/adr/0169-a-job-takes-the-terminal-before-its-program-runs.md)).
+- F2 in the viewer reads `Unwrap` on the F-key bar while long lines wrap, as they do from the start, and `Wrap` only while they are cut.
 
 ## [0.4.0] - 2026-12-11
 

@@ -169,7 +169,14 @@ fn f3_views_files_and_opens_directories() {
     let text = screen(&mut app);
     assert!(text.starts_with("\"   /srv/notes "), "{text}");
     assert!(text.contains("hello") && !text.contains("---"), "{text}");
-    assert!(text.contains("2Wrap") && text.contains("10Quit"), "{text}");
+    assert!(
+        text.contains("2Unwrap") && text.contains("10Quit"),
+        "{text}"
+    );
+    // F2 says what it does now.
+    keys(&mut app, &["f2"]);
+    assert!(screen(&mut app).contains("2Wrap"), "cut, F2 wraps");
+    keys(&mut app, &["f2"]);
 
     // F1 shows the help over it, and Esc goes back to it.
     app.handle(action(Action::Help));

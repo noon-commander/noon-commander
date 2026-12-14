@@ -161,8 +161,14 @@ fn f8_switches_as_ctrl_w_v_and_the_bar_shows_it_only_where_delta_can() {
     app.diffed(request.id, Ok(by_delta));
     assert_eq!(f8(&app), Some((Action::ToggleSplit, "Split".to_owned())));
     assert!(screen_of(&mut app, 12).contains("8Split"));
-    let (_, unified, look, _) = shown_again(keys(&mut app, &["f8"]));
+    let (id, unified, look, _) = shown_again(keys(&mut app, &["f8"]));
     assert_eq!((unified.as_slice(), look.split), (&b"-a\n+b\n"[..], true));
+    let beside = Compared {
+        unified: Some(unified),
+        ..printed(b"beside\n")
+    };
+    app.diffed(id, Ok(beside));
+    assert_eq!(f8(&app), Some((Action::ToggleSplit, "Unsplit".to_owned())));
     app.handle(action(Action::Cancel));
 
     // diff alone, nothing that differs, and a file viewed.

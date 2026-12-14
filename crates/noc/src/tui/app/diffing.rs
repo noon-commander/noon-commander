@@ -85,6 +85,18 @@ impl Viewing {
             Source::Diff { output: Some(output), unified: Some(_), .. } if !output.is_empty()
         )
     }
+
+    /// Whether delta shows what `f d` compared side by side.
+    pub(super) fn side_by_side(&self) -> bool {
+        matches!(
+            &self.source,
+            Source::Diff {
+                split: true,
+                unified: Some(_),
+                ..
+            }
+        )
+    }
 }
 
 impl App {

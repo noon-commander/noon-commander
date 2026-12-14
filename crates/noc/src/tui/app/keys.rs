@@ -16,7 +16,7 @@ use crate::tui::tab_menu::TabMenu;
 use crate::tui::workspaces::WorkspacesWindow;
 use crossterm::event::{KeyCode, KeyEvent};
 
-use super::{App, Completes, Effect, Front, MAX_REPEAT, Viewing};
+use super::{App, Completes, Effect, Front, MAX_REPEAT, Viewing, Whole};
 
 impl App {
     /// Where keys go now.
@@ -530,6 +530,20 @@ impl App {
             Action::ToggleWrap => self.viewing.is_some(),
             Action::ToggleSplit => self.viewing.as_ref().is_some_and(Viewing::splits),
             Action::EditHost => self.chosen_host().is_some(),
+            _ => false,
+        }
+    }
+
+    /// Whether what `action` switches is on now; false where it switches nothing
+    /// ([`Action::switches`]).
+    pub(super) fn switched_on(&self, action: Action) -> bool {
+        let viewing = self.viewing.as_ref();
+        match action {
+            Action::ToggleHidden => self.config.ui.show_hidden,
+            Action::ShowFull => self.whole == Whole::Shown,
+            Action::ToggleWrap => viewing.is_some_and(|viewing| viewing.viewer.wraps()),
+            Action::ToggleSplit => viewing.is_some_and(Viewing::side_by_side),
+            Action::Follow => viewing.is_some_and(|viewing| viewing.viewer.following()),
             _ => false,
         }
     }

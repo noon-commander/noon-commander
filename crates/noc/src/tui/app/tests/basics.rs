@@ -430,7 +430,18 @@ fn every_supported_f_key_action_has_a_label() {
         .flatten()
     {
         if app.supports(action) {
-            assert!(fkey_label(action).is_some(), "{action:?}");
+            assert!(fkey_label(action, false).is_some(), "{action:?}");
+        }
+    }
+}
+
+#[test]
+fn an_f_key_label_says_which_way_a_switch_goes_and_only_a_switchs_does() {
+    for &action in Action::ALL {
+        match [false, true].map(|on| fkey_label(action, on)) {
+            [None, None] => {}
+            [Some(off), Some(on)] => assert_eq!(off != on, action.switches(), "{action:?}"),
+            labels => panic!("{action:?} has a label one way alone: {labels:?}"),
         }
     }
 }

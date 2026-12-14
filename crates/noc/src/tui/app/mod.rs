@@ -2373,8 +2373,9 @@ fn files_and_dirs(entries: &[&DirEntry]) -> (usize, usize) {
     (entries.len() - dirs, dirs)
 }
 
-/// The label of an action in the F-key bar.
-fn fkey_label(action: Action) -> Option<String> {
+/// The label of an action in the F-key bar; one that switches something has one for each way,
+/// which says what it does while what it switches is `on` or not.
+fn fkey_label(action: Action, on: bool) -> Option<String> {
     match action {
         Action::Help => Some(fl!("fkey-help")),
         Action::Quit => Some(fl!("fkey-quit")),
@@ -2385,7 +2386,9 @@ fn fkey_label(action: Action) -> Option<String> {
         Action::Delete => Some(fl!("fkey-delete")),
         Action::View => Some(fl!("fkey-view")),
         Action::Edit => Some(fl!("fkey-edit")),
+        Action::ToggleWrap if on => Some(fl!("fkey-unwrap")),
         Action::ToggleWrap => Some(fl!("fkey-wrap")),
+        Action::ToggleSplit if on => Some(fl!("fkey-unsplit")),
         Action::ToggleSplit => Some(fl!("fkey-split")),
         Action::Copy => Some(fl!("fkey-copy")),
         Action::Move => Some(fl!("fkey-move")),

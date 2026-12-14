@@ -19,7 +19,7 @@ use crate::tui::pulldown::{PullDown, PullDownEvent, Status};
 use crate::tui::search::Slot;
 use crate::tui::theme::Theme;
 
-use super::{Again, App, Effect, Neighbours, Side, Way, Whole, theme_of};
+use super::{Again, App, Effect, Neighbours, Side, Way, theme_of};
 
 impl App {
     /// Opens the location menu for the panel on `side`, and lists what it offers.
@@ -278,13 +278,11 @@ impl App {
                 _ => true,
             },
             checked: match action {
-                Action::ToggleHidden => self.config.ui.show_hidden,
-                Action::ShowFull => self.whole == Whole::Shown,
                 Action::SortByName
                 | Action::SortByExtension
                 | Action::SortByTime
                 | Action::SortBySize => active.sort_action() == action,
-                _ => false,
+                _ => self.switched_on(action),
             },
             key: self.keymap.key(Context::Panel, action),
         }

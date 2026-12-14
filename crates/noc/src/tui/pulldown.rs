@@ -145,7 +145,7 @@ fn plain_menu(title: Label, items: Vec<Option<(String, Action)>>) -> Menu {
                     | Action::SortByExtension
                     | Action::SortByTime
                     | Action::SortBySize => Mark::Choice,
-                    Action::ToggleHidden | Action::ShowFull => Mark::Check,
+                    _ if action.switches() => Mark::Check,
                     _ => Mark::None,
                 },
             }),

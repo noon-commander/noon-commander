@@ -10,10 +10,14 @@
 fkey-help = Help
 fkey-view = View
 fkey-edit = Edit
-# Wraps long lines in the viewer, or cuts them.
+# Wraps the long lines in the viewer, which it cuts.
 fkey-wrap = Wrap
-# Shows what f d compared side by side, or one below the other again, in the viewer.
+# Cuts the long lines in the viewer, which it wraps.
+fkey-unwrap = Unwrap
+# Shows what f d compared side by side in the viewer, which shows it one below the other.
 fkey-split = Split
+# Shows what f d compared one below the other again in the viewer, which shows it side by side.
+fkey-unsplit = Unsplit
 fkey-copy = Copy
 fkey-move = RenMov
 # Renames a workspace.

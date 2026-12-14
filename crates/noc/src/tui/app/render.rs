@@ -740,7 +740,7 @@ impl App {
                 (Context::Workspaces, Action::Move) => Some(fl!("fkey-rename")),
                 (Context::Workspaces, Action::SaveWorkspace) => Some(fl!("fkey-new")),
                 (Context::Workspaces, Action::ReplaceWorkspace) => Some(fl!("fkey-save")),
-                _ => fkey_label(action),
+                _ => fkey_label(action, self.switched_on(action)),
             }?;
             Some((action, label))
         })

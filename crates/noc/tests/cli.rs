@@ -188,9 +188,12 @@ fn debug_version_has_one_line_per_key() {
     );
     let fake_fd = sandbox.path("fd");
     write_executable(&fake_fd, "#!/bin/sh\necho 'fd 10.5.0-fake'\n");
-    // In PATH, beside the editor, where diff.tool, auto, finds it.
-    let fake_delta = sandbox.path("delta");
-    write_executable(&fake_delta, "#!/bin/sh\necho 'delta 0.18.2-fake'\n");
+    // In PATH, beside the editor.
+    let fake_diff = sandbox.path("diff");
+    write_executable(
+        &fake_diff,
+        "#!/bin/sh\necho 'diff (GNU diffutils) 3.10-fake'\n",
+    );
     let fake_editor = sandbox.path("edit");
     write_executable(&fake_editor, "#!/bin/sh\n");
     sandbox.write_config(&format!(
@@ -268,8 +271,8 @@ fn debug_version_has_one_line_per_key() {
     assert_eq!(value("zoxide-path"), fake_zoxide);
     assert_eq!(value("ripgrep-path"), fake_rg.to_str().unwrap());
     assert_eq!(value("fd-path"), fake_fd.to_str().unwrap());
-    assert_eq!(value("diff"), "delta 0.18.2-fake");
-    assert_eq!(value("diff-path"), fake_delta.to_str().unwrap());
+    assert_eq!(value("diff"), "diff (GNU diffutils) 3.10-fake");
+    assert_eq!(value("diff-path"), fake_diff.to_str().unwrap());
 }
 
 #[test]
@@ -277,8 +280,7 @@ fn debug_version_says_which_programs_are_not_found() {
     let sandbox = Sandbox::new(&[]);
     sandbox.write_config(
         "[zoxide]\nprogram = '/nonexistent/zoxide'\n\
-         [search]\nprogram = '/nonexistent/rg'\nfd = '/nonexistent/fd'\n\
-         [diff]\ntool = 'delta'\n",
+         [search]\nprogram = '/nonexistent/rg'\nfd = '/nonexistent/fd'\n",
     );
     let output = sandbox
         .command()
@@ -307,14 +309,9 @@ fn debug_version_finds_the_programs_that_the_settings_leave_empty() {
     let sandbox = Sandbox::new(&[]);
     let bin = sandbox.path("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    // As Debian names fd; an editor where $VISUAL names none that PATH has; and diff without
-    // delta.
+    // As Debian names fd; and an editor where $VISUAL names none that PATH has.
     write_executable(&bin.join("fdfind"), "#!/bin/sh\necho 'fdfind 8.7.0'\n");
     write_executable(&bin.join("nano"), "#!/bin/sh\n");
-    write_executable(
-        &bin.join("diff"),
-        "#!/bin/sh\necho 'diff (GNU diffutils) 3.10'\n",
-    );
     let output = sandbox
         .command()
         .args(["debug", "version"])
@@ -335,8 +332,6 @@ fn debug_version_finds_the_programs_that_the_settings_leave_empty() {
     assert_eq!(value("fd"), "fdfind 8.7.0");
     assert_eq!(value("fd-path"), bin.join("fdfind").to_str().unwrap());
     assert_eq!(value("ripgrep-path"), "not found");
-    assert_eq!(value("diff"), "diff (GNU diffutils) 3.10");
-    assert_eq!(value("diff-path"), bin.join("diff").to_str().unwrap());
 }
 
 #[test]

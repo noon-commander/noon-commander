@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use noc_locale::{Formats, Origin};
 use noc_tools::ToolError;
-use noc_tools::diff::Diff;
+use noc_tools::diff;
 use noc_tools::editor::Editor;
 use noc_tools::fd::Fd;
 use noc_tools::ripgrep::Ripgrep;
@@ -237,7 +237,7 @@ pub(crate) struct Report {
     pub(crate) ripgrep: Program,
     /// The fd of `f f`, likewise.
     pub(crate) fd: Program,
-    /// delta or diff, which `f d` runs.
+    /// The diff of `f d`.
     pub(crate) diff: Program,
     /// The language of the messages, as [`crate::i18n::selected`] tells it.
     pub(crate) language: Option<String>,
@@ -528,9 +528,9 @@ pub(crate) async fn detect_fd(fd: &Fd) -> Program {
     Program::detect("fd", fd.program(), fd.version()).await
 }
 
-/// Asks the program of `f d` what it is, and finds it.
-pub(crate) async fn detect_diff(diff: &Diff) -> Program {
-    Program::detect("diff", diff.program(), diff.version()).await
+/// Asks the `diff` of `f d` what it is, and finds it.
+pub(crate) async fn detect_diff() -> Program {
+    Program::detect(diff::DIFF, Path::new(diff::DIFF), diff::version()).await
 }
 
 /// Where the program of `editor` is. Blocks.

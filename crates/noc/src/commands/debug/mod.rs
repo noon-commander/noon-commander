@@ -26,24 +26,21 @@ pub(super) async fn run(
 ) -> Result<ExitCode> {
     match command {
         DebugCommand::Version => {
-            // The editor, zoxide, ripgrep, fd, and the program of f d as the settings name them,
-            // or as they are found if the settings cannot be read.
+            // The editor, zoxide, ripgrep, and fd as the settings name them, or as they are
+            // found if the settings cannot be read; and the diff of f d.
             let config = noc_config::Config::load(config_path, &paths.home).unwrap_or_default();
             let zoxide = Zoxide::new(noc_tools::resolve(&config.zoxide.program, zoxide::NAMES));
             let ripgrep = Ripgrep::new(noc_tools::resolve(&config.search.program, ripgrep::NAMES));
-            let configured = (config.search.fd.clone(), config.diff.tool);
-            let (fd, diff) = tokio::task::spawn_blocking(move || {
-                (
-                    Fd::new(noc_tools::resolve(&configured.0, fd::NAMES)),
-                    crate::context::diff_with(configured.1),
-                )
+            let configured = config.search.fd.clone();
+            let fd = tokio::task::spawn_blocking(move || {
+                Fd::new(noc_tools::resolve(&configured, fd::NAMES))
             })
             .await?;
             let tools = tokio::join!(
                 crate::about::detect_zoxide(&zoxide),
                 crate::about::detect_ripgrep(&ripgrep),
                 crate::about::detect_fd(&fd),
-                crate::about::detect_diff(&diff)
+                crate::about::detect_diff()
             );
             crate::i18n::select(&config.ui.language);
             let (formats, editor) = (config.ui.formats, config.edit.editor);

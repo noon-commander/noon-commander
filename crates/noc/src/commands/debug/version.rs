@@ -17,7 +17,7 @@ use crate::about::{
 };
 use crate::tty::changed_modes;
 
-/// Prints the report, with `editor`, what zoxide, ripgrep, fd, and the program of `f d` said
+/// Prints the report, with `editor`, what zoxide, ripgrep, fd, and the `diff` of `f d` said
 /// they are, and where they are. Blocks while the terminal is asked, and while the editor's
 /// program is found.
 pub(super) fn print(
@@ -244,7 +244,7 @@ mod tests {
             zoxide: found("zoxide 0.9.8", "/usr/bin/zoxide"),
             ripgrep: found("ripgrep 15.2.0", "/opt/homebrew/bin/rg"),
             fd: found("fd 10.5.0", "/home/me/.cargo/bin/fd"),
-            diff: found("delta 0.18.2", "/usr/bin/delta"),
+            diff: found("diff (GNU diffutils) 3.10", "/usr/bin/diff"),
             language: Some("en-US".to_owned()),
             formats: Some("iso".to_owned()),
         };

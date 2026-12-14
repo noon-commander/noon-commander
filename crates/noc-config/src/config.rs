@@ -154,28 +154,9 @@ impl Default for EditConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DiffConfig {
-    /// What shows the differences: `diff`, or delta, which shows what `diff` prints. Default:
-    /// `auto`.
-    pub tool: DiffTool,
     /// The two show side by side, in two columns, rather than one below the other; Ctrl+w v and
     /// F8 switch in the viewer. Default: `false`.
     pub split: bool,
-    /// The colors of the code that delta shows, a name of `delta --list-syntax-themes`; empty,
-    /// those of `ui.theme`. Default: empty.
-    pub syntax_theme: String,
-}
-
-/// What `f d` shows the differences with: `diff.tool`. Both programs are found in `PATH`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum DiffTool {
-    /// delta where `PATH` has it, else `diff`.
-    #[default]
-    Auto,
-    /// `diff` alone, in the colors noc gives it.
-    Diff,
-    /// What `diff` prints, shown by delta.
-    Delta,
 }
 
 /// The `[search]` section: the search of a whole tree with ripgrep, or of the names in it with
@@ -697,10 +678,9 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        AnimationsConfig, Borders, Config, DEFAULT_CONFIG, DiffConfig, DiffTool, DiscoveryConfig,
-        EditConfig, LogConfig, LogLevel, MenuBar, Pause, SearchConfig, SearchMode, ShellConfig,
-        SshConfig, TabBar, TransferConfig, UiConfig, ViewerConfig, VolumesConfig, Wheel,
-        ZoxideConfig,
+        AnimationsConfig, Borders, Config, DEFAULT_CONFIG, DiffConfig, DiscoveryConfig, EditConfig,
+        LogConfig, LogLevel, MenuBar, Pause, SearchConfig, SearchMode, ShellConfig, SshConfig,
+        TabBar, TransferConfig, UiConfig, ViewerConfig, VolumesConfig, Wheel, ZoxideConfig,
     };
     use crate::{ConfigError, Run, write_default_config};
 
@@ -788,9 +768,7 @@ mod tests {
         large_mib = 16
 
         [diff]
-        tool = "delta"
         split = true
-        syntax_theme = "GitHub"
 
         [log]
         level = "debug"
@@ -871,11 +849,7 @@ mod tests {
                 editor: strings(&["code", "-w"]),
                 large_mib: 16,
             },
-            diff: DiffConfig {
-                tool: DiffTool::Delta,
-                split: true,
-                syntax_theme: "GitHub".to_owned(),
-            },
+            diff: DiffConfig { split: true },
             log: LogConfig {
                 level: LogLevel::Debug,
                 filter: "info,noc_ssh=trace".to_owned(),
@@ -932,9 +906,7 @@ mod tests {
         assert_eq!(config.viewer.window_mib.get(), 128);
         assert_eq!(config.edit.editor, [] as [String; 0]);
         assert_eq!(config.edit.large_mib, 64);
-        assert_eq!(config.diff.tool, DiffTool::Auto);
         assert!(!config.diff.split);
-        assert_eq!(config.diff.syntax_theme, "");
         assert_eq!(config.log.level, LogLevel::Info);
         assert_eq!(config.log.filter, "");
         assert_eq!(config.log.keep_days, 7);
@@ -1224,9 +1196,7 @@ mod tests {
         assert!(table["viewer"].get("window_mib").is_some());
         assert!(table["edit"].get("editor").is_some());
         assert!(table["edit"].get("large_mib").is_some());
-        assert!(table["diff"].get("tool").is_some());
         assert!(table["diff"].get("split").is_some());
-        assert!(table["diff"].get("syntax_theme").is_some());
         assert!(table["log"].get("level").is_some());
         assert!(table["log"].get("filter").is_some());
         assert!(table["log"].get("keep_days").is_some());

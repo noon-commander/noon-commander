@@ -39,9 +39,9 @@ pub(crate) struct Cli {
     #[arg(long, value_name = "SECONDS", value_parser = seconds)]
     pub(crate) slow_jobs: Option<Duration>,
 
-    /// Debug builds only: hold back the start of diff and delta for `f d`, ripgrep and fd for
-    /// the search of a tree, and zoxide for `g z` by this many seconds, here and on a host, so
-    /// that what waits for them can be watched.
+    /// Debug builds only: hold back the start of diff for `f d`, ripgrep and fd for the search
+    /// of a tree, and zoxide for `g z` by this many seconds, here and on a host, so that what
+    /// waits for them can be watched.
     #[cfg(debug_assertions)]
     #[arg(long, value_name = "SECONDS", value_parser = seconds)]
     pub(crate) slow_tools: Option<Duration>,

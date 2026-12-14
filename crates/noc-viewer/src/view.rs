@@ -1066,7 +1066,7 @@ impl Viewer {
                 break;
             };
             let paint = self.paint(position.0);
-            let mut text = if self.wrap {
+            let text = if self.wrap {
                 let range = match self.row_starts(position.0) {
                     Some(starts) => row_range(line, &starts, position.1),
                     None if position.1 == 0 => 0..line.len(),
@@ -1081,11 +1081,6 @@ impl Viewer {
             } else {
                 self.cut_line(position.0, line, styles)
             };
-            // What an erase to the end of the line painted, after the text.
-            if let Some(fill) = paint.and_then(|paint| paint.fill) {
-                let rest = self.width.saturating_sub(text.width());
-                text.push_span(Span::styled(" ".repeat(rest), fill));
-            }
             frame.render_widget(text, text_row(y));
             let next = self.after(position, 1);
             if next == position {
@@ -2741,9 +2736,9 @@ mod tests {
     }
 
     #[test]
-    fn painted_text_keeps_its_colors_wrapped_cut_and_past_its_end() {
+    fn painted_text_keeps_its_colors_wrapped_and_cut() {
         use ratatui::style::Color;
-        let text = b"\x1b[31m-red\x1b[0m \x1b[48;5;22m+green\x1b[0K\x1b[0m\nplain\n";
+        let text = b"\x1b[31m-red\x1b[0m \x1b[48;5;22m+green\x1b[0m\nplain\n";
         let mut viewer = Viewer::new("diff".to_owned(), SIZES);
         while let Some(want) = viewer.want() {
             viewer.take(crate::read::part_of_painted(text, want));
@@ -2770,7 +2765,6 @@ mod tests {
         assert_eq!(at(0, 1), style("-", red));
         assert_eq!(at(4, 1), style(" ", Style::default()));
         assert_eq!(at(5, 1), style("+", green));
-        assert_eq!(at(19, 1), style(" ", green), "the erase fills the row");
         assert_eq!(at(0, 2), style("p", Style::default()));
         // Wrapped, the second row of the line goes on in green.
         let at = cells(&mut viewer, 8);

@@ -11,7 +11,6 @@ use noc_config::{
     Config, HistoryEntry, HostConfig, Hosts, LogConfig, Recent, UiConfig, Workspace, Workspaces,
 };
 use noc_ops::{Algorithm, Conflict, CopyOptions, LinkKind, Resolution, Sum};
-use noc_tools::diff::Look as DiffLook;
 use noc_vfs::{DirEntry, Location, RemotePath, Volume};
 use noc_viewer::{Command as ViewerCommand, Stamp, Styles as ViewerStyles, Viewer, Want};
 use ratatui::Frame;
@@ -179,14 +178,14 @@ pub(crate) enum Effect {
         host: Option<HostHandle>,
         cancel: CancellationToken,
     },
-    /// Run the program of `f d` for the request, and pass what it printed to [`App::diffed`].
+    /// Run `diff` for the request, and pass what it printed, laid out, to [`App::diffed`].
     Diff(DiffRequest),
-    /// Show what `diff` printed for the comparison `id` again, as `look` says, `diff` alone in
-    /// `colors`, and pass it to [`App::diffed`], unless `cancel` stops it.
+    /// Lay out what `diff` printed for the comparison `id` again, side by side where `split`,
+    /// in `colors`, and pass it to [`App::diffed`], unless `cancel` stops it.
     ShowDiff {
         id: u64,
         unified: Vec<u8>,
-        look: DiffLook,
+        split: bool,
         colors: DiffColors,
         cancel: CancellationToken,
     },
@@ -381,20 +380,29 @@ pub(crate) struct LinkRequest {
 }
 
 /// The comparison `id` of `f d` of `left` and `right`, both files or both directories: here, or
-/// both on the host of `host`, where `diff` runs; it shows here as `look` says, `diff` alone in
-/// `colors`. `copies`
-/// are the directories of the copies of what is on a host among them, which go once it ends,
-/// or once `cancel` stops it.
+/// both on the host of `host`, where `diff` runs; it shows here side by side where `split`, in
+/// `colors`. `copies` are the directories of the copies of what is on a host among them, which
+/// go once it ends, or once `cancel` stops it.
 #[derive(Debug)]
 pub(crate) struct DiffRequest {
     pub(crate) id: u64,
     pub(crate) left: Location,
     pub(crate) right: Location,
     pub(crate) host: Option<HostHandle>,
-    pub(crate) look: DiffLook,
+    pub(crate) split: bool,
     pub(crate) colors: DiffColors,
     pub(crate) copies: Vec<PathBuf>,
     pub(crate) cancel: CancellationToken,
+}
+
+/// What `f d` shows of a comparison: `unified`, what `diff -r -u` printed, laid out as `output`,
+/// both empty where the two are the same; and `trouble`, the last line of the stderr of `diff`
+/// after partial output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DiffShown {
+    pub(crate) output: Vec<u8>,
+    pub(crate) unified: Vec<u8>,
+    pub(crate) trouble: Option<String>,
 }
 
 /// A look at how the file of the viewer `id` at `location` is now, through `host` if it is
@@ -676,7 +684,7 @@ enum Purpose {
     },
     /// An error, with a way on from it besides Cancel, which `way` says.
     Problem { way: Way },
-    /// The program of `f d` failed without output. Dismiss its viewer with the error.
+    /// `diff` failed without output. Dismiss its viewer with the error.
     DiffFailed(u64),
     /// Something to read, such as an error.
     Info,
@@ -1105,7 +1113,7 @@ struct Diffing {
     on_host: bool,
     /// Where each side is, once known: a symlink on a host resolved.
     real: [Option<Location>; 2],
-    /// The local path the program takes for each side: where it is, or its copy, once made.
+    /// The local path `diff` takes for each side: where it is, or its copy, once made.
     paths: [Option<PathBuf>; 2],
 }
 
@@ -1265,18 +1273,16 @@ enum Source {
         bytes: Vec<u8>,
         results: Option<Box<Results>>,
     },
-    /// What the program of `f d` printed of the comparison `id` of `name`, in the colors it asks
-    /// for; `None` until it ends, which the viewer waits for, and which `cancel` stops. It shows
-    /// `unified`, what `diff` printed, side by side where `split`, by delta or as noc lays it
-    /// out. The comparison's `callout` survives a change of view; `delta_warning` belongs to
-    /// just one rendering.
+    /// What `diff` printed of the comparison `id` of `name`, `unified`, laid out as `output` in
+    /// the colors of the theme, side by side where `split`; `None` and empty until it ends, which
+    /// the viewer waits for, and which `cancel` stops. The comparison's `callout` survives a
+    /// change of view.
     Diff {
         id: u64,
         name: String,
         output: Option<Vec<u8>>,
-        unified: Option<Vec<u8>>,
+        unified: Vec<u8>,
         callout: Option<(Callout, String)>,
-        delta_warning: Option<(Callout, String)>,
         split: bool,
         cancel: CancellationToken,
     },
@@ -1390,14 +1396,7 @@ impl Viewing {
             Source::File(location) => (file_name(location).unwrap_or_default(), None),
             Source::Text { name, .. } => (name.clone().into_bytes(), None),
             // The icon of a patch, which its extension tells.
-            Source::Diff {
-                callout,
-                delta_warning,
-                ..
-            } => (
-                b".diff".to_vec(),
-                delta_warning.as_ref().or(callout.as_ref()),
-            ),
+            Source::Diff { callout, .. } => (b".diff".to_vec(), callout.as_ref()),
         };
         let icon = spin
             .wait_dots(&self.wait)

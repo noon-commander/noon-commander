@@ -1,6 +1,5 @@
-//! The colors a program's output asks a terminal for, as `delta` writes them: the SGR sequences
-//! of each line as the styles of its runs of text, and its erase to the end of the line as the
-//! background after its text. Other sequences go; the text is made safe as any other.
+//! The colors a program's output asks a terminal for: the SGR sequences of each line as the
+//! styles of its runs of text. Other sequences go; the text is made safe as any other.
 
 use ratatui::style::{Color, Modifier, Style};
 
@@ -12,13 +11,11 @@ pub(crate) struct Paint {
     /// Where each style starts, in bytes of the line, and the style, in order; the text before
     /// the first is plain.
     pub(crate) runs: Vec<(usize, Style)>,
-    /// The background of the rest of the row after the text, which `CSI K` erased to.
-    pub(crate) fill: Option<Style>,
 }
 
 /// The lines of `bytes`, made as [`crate::text::lines_of`] makes them but without their escape
 /// sequences, and how each looks. A line starts plain, whatever the one before left on: a
-/// program that paints its lines ends what it paints in each, as delta does.
+/// program that paints its lines ends what it paints in each.
 pub(crate) fn painted_lines_of(bytes: &[u8]) -> (Vec<String>, Vec<Paint>) {
     let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
     let pieces = pieces(bytes, threads_for(bytes.len()));
@@ -66,12 +63,8 @@ fn painted_line(bytes: &[u8]) -> (String, Paint) {
                     .position(|byte| !(0x20..=0x3f).contains(byte))
                     .unwrap_or(csi.len());
                 let (params, end) = (&csi[..length], csi.get(length));
-                match end {
-                    Some(b'm') => sgr(params, &mut style),
-                    Some(b'K') if matches!(params, b"" | b"0") => {
-                        paint.fill = style.bg.map(|bg| Style::default().bg(bg));
-                    }
-                    _ => {}
+                if end == Some(&b'm') {
+                    sgr(params, &mut style);
                 }
                 // A sequence cut short by the end of the line goes with it.
                 csi.get(length + 1..).unwrap_or_default()
@@ -174,8 +167,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sgr_paints_runs_and_k_fills_the_rest() {
-        let (text, paint) = line(b"\x1b[31m-a\x1b[0m b \x1b[1;48;5;22m+c\x1b[0K\x1b[0m\r");
+    fn sgr_paints_runs() {
+        let (text, paint) = line(b"\x1b[31m-a\x1b[0m b \x1b[1;48;5;22m+c\x1b[0m\r");
         assert_eq!(text, "-a b +c");
         let green = Style::default()
             .add_modifier(Modifier::BOLD)
@@ -188,13 +181,10 @@ mod tests {
                 (5, green),
             ]
         );
-        assert_eq!(paint.fill, Some(Style::default().bg(Color::Indexed(22))));
 
-        let (text, paint) = line(b"\x1b[48;2;63;0;1mz\x1b[0m\x1b[48;2;63;0;1m\x1b[0K\x1b[0m");
+        let (text, paint) = line(b"\x1b[48;2;63;0;1mz\x1b[0m");
         let red = Style::default().bg(Color::Rgb(63, 0, 1));
         assert_eq!((text.as_str(), paint.runs), ("z", vec![(0, red)]));
-        assert_eq!(paint.fill, Some(red), "the background when it erased");
-        assert_eq!(line(b"\x1b[K").1.fill, None, "no background to fill with");
     }
 
     #[test]

@@ -275,7 +275,7 @@ pub(crate) struct DebugOptions {
     pub(crate) slow_volumes: Option<Duration>,
     /// Each step of a job, and each chunk the viewer reads (`--slow-jobs`).
     pub(crate) slow_jobs: Option<Duration>,
-    /// The start of diff, delta, ripgrep, fd, and a query of zoxide (`--slow-tools`).
+    /// The start of diff, ripgrep, fd, and a query of zoxide (`--slow-tools`).
     pub(crate) slow_tools: Option<Duration>,
     /// A window growing or shrinking, from start to end (`--slow-windows`).
     pub(crate) slow_windows: Option<Duration>,

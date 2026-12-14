@@ -1,7 +1,5 @@
 use std::assert_matches;
 
-use noc_tools::diff::{Background, Compared};
-
 use super::*;
 use crate::tui::window::Tone;
 
@@ -18,7 +16,7 @@ fn on_two_files() -> App {
     app
 }
 
-/// The only effect, which must run the program of `f d`.
+/// The only effect, which must run `diff`.
 fn diff_request(effects: Vec<Effect>) -> DiffRequest {
     match one(effects) {
         Effect::Diff(request) => request,
@@ -31,13 +29,12 @@ fn dialog_tone(app: &App) -> Option<Tone> {
     app.dialog_in_front().map(|open| open.dialog.tone())
 }
 
-/// What the program printed: `output`, and nothing on stderr.
-fn printed(output: &[u8]) -> Compared {
-    Compared {
+/// What `diff` printed, `output`, as it shows, and nothing on stderr.
+fn printed(output: &[u8]) -> DiffShown {
+    DiffShown {
         output: output.to_vec(),
+        unified: output.to_vec(),
         trouble: None,
-        delta_trouble: None,
-        unified: None,
     }
 }
 
@@ -53,8 +50,8 @@ fn f_d_shows_what_differs_between_the_entries_under_both_cursors_in_their_colors
     assert_eq!(app.context(), Context::Viewer);
     let text = screen_of(&mut app, 12);
     assert!(text.contains("/srv/a ↔ /srv/b"), "{text}");
-    assert!(app.read_more().is_empty(), "it waits for the program");
-    let output = b"--- /srv/a\n+++ /srv/b\n\x1b[31m-one\x1b[0m\n\x1b[32m+two\x1b[0m\x1b[K\n";
+    assert!(app.read_more().is_empty(), "it waits for diff");
+    let output = b"--- /srv/a\n+++ /srv/b\n\x1b[31m-one\x1b[0m\n\x1b[32m+two\x1b[0m\n";
     assert!(app.diffed(request.id, Ok(printed(output))).is_empty());
     let text = screen_of(&mut app, 12);
     assert!(text.contains("-one") && text.contains("+two"), "{text}");
@@ -70,49 +67,34 @@ fn f_d_shows_what_differs_between_the_entries_under_both_cursors_in_their_colors
     );
 }
 
-/// The only effect, which must show what `diff` printed with delta again.
-fn shown_again(effects: Vec<Effect>) -> (u64, Vec<u8>, DiffLook, CancellationToken) {
+/// The only effect, which must lay out what `diff` printed again.
+fn shown_again(effects: Vec<Effect>) -> (u64, Vec<u8>, bool, CancellationToken) {
     match one(effects) {
         Effect::ShowDiff {
             id,
             unified,
-            look,
+            split,
             cancel,
             ..
-        } => (id, unified, look, cancel),
-        other => panic!("expected delta again, got {other:?}"),
+        } => (id, unified, split, cancel),
+        other => panic!("expected the diff again, got {other:?}"),
     }
 }
 
 #[test]
-fn ctrl_w_v_shows_what_delta_showed_side_by_side_and_back_again() {
+fn ctrl_w_v_shows_what_diff_printed_side_by_side_and_back_again() {
     let mut app = on_two_files();
     app.config.diff.split = true;
-    app.config.ui.theme = "noon-light".to_owned();
-    app.set_color_depth(ColorDepth::Indexed);
     let request = diff_request(keys(&mut app, &["f", "d"]));
-    let light = DiffLook {
-        split: true,
-        background: Some(Background::Light),
-        true_color: false,
-        syntax_theme: "OneHalfLight".to_owned(),
-    };
-    assert_eq!(
-        request.look, light,
-        "as [diff] split, the theme, and the terminal say"
-    );
+    assert!(request.split, "as [diff] split says");
     assert!(keys(&mut app, &["ctrl-w", "v"]).is_empty(), "it waits");
-    let by_delta = Compared {
-        unified: Some(b"-a\n+b\n".to_vec()),
+    let beside = DiffShown {
+        unified: b"-a\n+b\n".to_vec(),
         ..printed(b"beside\n")
     };
-    app.diffed(request.id, Ok(by_delta));
-    let (id, unified, look, cancel) = shown_again(keys(&mut app, &["ctrl-w", "v"]));
-    let below = DiffLook {
-        split: false,
-        ..light
-    };
-    assert_eq!((unified.as_slice(), look), (&b"-a\n+b\n"[..], below));
+    app.diffed(request.id, Ok(beside));
+    let (id, unified, split, cancel) = shown_again(keys(&mut app, &["ctrl-w", "v"]));
+    assert_eq!((unified.as_slice(), split), (&b"-a\n+b\n"[..], false));
     let viewer = &app.viewing.as_ref().unwrap().viewer;
     assert!(viewer.loading() && viewer.wraps(), "wrapped, as it was");
     assert!(
@@ -120,26 +102,16 @@ fn ctrl_w_v_shows_what_delta_showed_side_by_side_and_back_again() {
         "it waits again"
     );
     assert!(app.diffed(request.id, Ok(printed(b"late\n"))).is_empty());
-    let below = Compared {
-        unified: Some(unified),
+    let below = DiffShown {
+        unified,
         ..printed(b"below\n")
     };
     assert!(app.diffed(id, Ok(below)).is_empty());
     let text = screen_of(&mut app, 12);
     assert!(text.contains("below") && !text.contains("late"), "{text}");
     keys(&mut app, &["f2"]);
-    // As the theme, the terminal, and the settings are now.
-    app.config.ui.theme = "terminal".to_owned();
-    app.config.diff.syntax_theme = "GitHub".to_owned();
-    app.set_color_depth(ColorDepth::TrueColor);
-    let (_, unified, look, waiting) = shown_again(keys(&mut app, &["ctrl-w", "v"]));
-    let beside = DiffLook {
-        split: true,
-        background: None,
-        true_color: true,
-        syntax_theme: "GitHub".to_owned(),
-    };
-    assert_eq!((unified.as_slice(), look), (&b"-a\n+b\n"[..], beside));
+    let (_, unified, split, waiting) = shown_again(keys(&mut app, &["ctrl-w", "v"]));
+    assert_eq!((unified.as_slice(), split), (&b"-a\n+b\n"[..], true));
     assert!(
         !app.viewing.as_ref().unwrap().viewer.wraps(),
         "cut, as F2 left it"
@@ -155,53 +127,51 @@ fn f8_switches_as_ctrl_w_v_and_the_bar_shows_it_only_where_it_can() {
     let mut app = on_two_files();
     let request = diff_request(keys(&mut app, &["f", "d"]));
     assert_eq!(f8(&app), None, "it waits");
-    let by_delta = Compared {
-        unified: Some(b"-a\n+b\n".to_vec()),
+    let below = DiffShown {
+        unified: b"-a\n+b\n".to_vec(),
         ..printed(b"below\n")
     };
-    app.diffed(request.id, Ok(by_delta));
+    app.diffed(request.id, Ok(below));
     assert_eq!(f8(&app), Some((Action::ToggleSplit, "Split".to_owned())));
     assert!(screen_of(&mut app, 12).contains("8Split"));
-    let (id, unified, look, _) = shown_again(keys(&mut app, &["f8"]));
-    assert_eq!((unified.as_slice(), look.split), (&b"-a\n+b\n"[..], true));
-    let beside = Compared {
-        unified: Some(unified),
+    let (id, unified, split, _) = shown_again(keys(&mut app, &["f8"]));
+    assert_eq!((unified.as_slice(), split), (&b"-a\n+b\n"[..], true));
+    let beside = DiffShown {
+        unified,
         ..printed(b"beside\n")
     };
     app.diffed(id, Ok(beside));
     assert_eq!(f8(&app), Some((Action::ToggleSplit, "Unsplit".to_owned())));
     app.handle(action(Action::Cancel));
 
-    // What was not kept to show again, nothing that differs, and a file viewed.
-    for output in [&b"-a\n"[..], b""] {
-        let request = diff_request(keys(&mut app, &["f", "d"]));
-        app.diffed(request.id, Ok(printed(output)));
-        assert_eq!(f8(&app), None, "{output:?}");
-        app.handle(action(Action::Cancel));
-    }
+    // Nothing that differs, and a file viewed.
+    let request = diff_request(keys(&mut app, &["f", "d"]));
+    app.diffed(request.id, Ok(printed(b"")));
+    assert_eq!(f8(&app), None);
+    app.handle(action(Action::Cancel));
     keys(&mut app, &["f3"]);
     assert_eq!(app.context(), Context::Viewer);
     assert_eq!(f8(&app), None);
 }
 
 #[test]
-fn without_delta_ctrl_w_v_shows_what_diff_printed_side_by_side_too() {
+fn ctrl_w_v_lays_out_what_diff_printed_in_the_colors_of_the_theme_now() {
     let mut app = on_two_files();
     let request = diff_request(keys(&mut app, &["f", "d"]));
-    assert!(!request.look.split);
-    let by_diff = Compared {
-        unified: Some(b"-a\n".to_vec()),
+    assert!(!request.split);
+    let shown = DiffShown {
+        unified: b"-a\n".to_vec(),
         ..printed(b"\x1b[31m-a\x1b[0m\n")
     };
-    app.diffed(request.id, Ok(by_diff));
+    app.diffed(request.id, Ok(shown));
     assert_eq!(request.colors, app.theme.diff);
     app.config.ui.theme = "catppuccin-latte".to_owned();
     app.set_color_depth(ColorDepth::Indexed);
     let effects = keys(&mut app, &["ctrl-w", "v"]);
     assert_matches!(
         &effects[..],
-        [Effect::ShowDiff { unified, look, colors, .. }]
-            if unified == b"-a\n" && look.split && *colors == app.theme.diff,
+        [Effect::ShowDiff { unified, split, colors, .. }]
+            if unified == b"-a\n" && *split && *colors == app.theme.diff,
         "in the colors of the theme now"
     );
     assert_ne!(request.colors, app.theme.diff);
@@ -237,22 +207,8 @@ fn the_same_say_so_in_the_viewer_and_a_failure_says_why() {
     app.handle(action(Action::Cancel));
     assert_eq!(app.context(), Context::Panel);
 
-    // delta printed nothing of what diff did, as its config may omit it.
     let request = diff_request(keys(&mut app, &["f", "d"]));
-    let omitted = Compared {
-        unified: Some(b"Only in /srv/b: x\n".to_vec()),
-        ..printed(b"")
-    };
-    app.diffed(request.id, Ok(omitted));
-    let text = screen_of(&mut app, 12);
-    assert!(
-        text.contains("Only in /srv/b: x") && !text.contains("No differences."),
-        "{text}"
-    );
-    app.handle(action(Action::Cancel));
-
-    let request = diff_request(keys(&mut app, &["f", "d"]));
-    let reason = "delta is not installed".to_owned().into();
+    let reason = "diff is not installed".to_owned().into();
     app.diffed(request.id, Err(reason));
     assert!(app.viewing.is_some(), "the error covers the viewer");
     let text = screen_of(&mut app, 12);
@@ -261,7 +217,7 @@ fn the_same_say_so_in_the_viewer_and_a_failure_says_why() {
             &text,
             "Cannot compare",
             Some("/srv/a ↔ /srv/b"),
-            "delta is not installed"
+            "diff is not installed"
         ),
         "{text}"
     );
@@ -275,9 +231,8 @@ fn a_partial_comparison_keeps_its_warning_above_the_text_when_scrolled_or_split(
     let mut app = on_two_files();
     let request = diff_request(keys(&mut app, &["f", "d"]));
     let output = b"-a\n+b\n-c\n+d\n-e\n+f\n";
-    let partly = Ok(Compared {
+    let partly = Ok(DiffShown {
         trouble: Some("diff: /srv/b/x: Permission denied\x1b[2J".to_owned()),
-        unified: Some(output.to_vec()),
         ..printed(output)
     });
     app.diffed(request.id, partly);
@@ -294,8 +249,8 @@ fn a_partial_comparison_keeps_its_warning_above_the_text_when_scrolled_or_split(
     assert!(after.contains("+f") && !after.contains("-a"), "{after}");
 
     let (id, unified, ..) = shown_again(keys(&mut app, &["ctrl-w", "v"]));
-    let split = Compared {
-        unified: Some(unified),
+    let split = DiffShown {
+        unified,
         ..printed(b"beside\n")
     };
     app.diffed(id, Ok(split));
@@ -305,15 +260,15 @@ fn a_partial_comparison_keeps_its_warning_above_the_text_when_scrolled_or_split(
 }
 
 #[test]
-fn what_diff_alone_printed_fits_the_viewer_side_by_side() {
+fn what_diff_printed_fits_the_viewer_side_by_side() {
     let mut app = on_two_files();
     let request = diff_request(keys(&mut app, &["f", "d"]));
     let unified = b"diff -r -u /srv/a /srv/b\n--- /srv/a\n+++ /srv/b\n@@ -98,3 +98,4 @@\n \
         one\n-two\n+2\n three\n+a line too long for its column\n";
     let formats = noc_locale::Formats::iso();
     let output = crate::tui::unified::lay_out(unified, (39, true), &formats, &app.theme.diff);
-    let by_diff = Compared {
-        unified: Some(unified.to_vec()),
+    let by_diff = DiffShown {
+        unified: unified.to_vec(),
         ..printed(&output)
     };
     app.diffed(request.id, Ok(by_diff));
@@ -325,7 +280,7 @@ fn what_diff_alone_printed_fits_the_viewer_side_by_side() {
 }
 
 #[test]
-fn what_diff_alone_printed_shows_in_the_colors_of_the_theme() {
+fn what_diff_printed_shows_in_the_colors_of_the_theme() {
     let mut app = on_two_files();
     app.config.ui.theme = "catppuccin-mocha".to_owned();
     app.set_color_depth(ColorDepth::TrueColor);
@@ -333,8 +288,8 @@ fn what_diff_alone_printed_shows_in_the_colors_of_the_theme() {
     let unified = b"@@ -1 +1 @@\n-let x = 1;\n+let y = 1;\n";
     let formats = noc_locale::Formats::iso();
     let output = crate::tui::unified::lay_out(unified, (39, false), &formats, &request.colors);
-    let by_diff = Compared {
-        unified: Some(unified.to_vec()),
+    let by_diff = DiffShown {
+        unified: unified.to_vec(),
         ..printed(&output)
     };
     app.diffed(request.id, Ok(by_diff));
@@ -358,7 +313,7 @@ fn a_long_warning_wraps_above_the_diff_and_its_scroll_bar_as_the_viewer_resizes(
     let mut app = on_two_files();
     let request = diff_request(keys(&mut app, &["f", "d"]));
     let reason = "diff: /srv/123456789012345678901234567890/private: Permission denied";
-    let partial = Compared {
+    let partial = DiffShown {
         trouble: Some(reason.to_owned()),
         ..printed(b"-a\n+b\n-c\n+d\n-e\n+f\n")
     };
@@ -397,41 +352,6 @@ fn a_long_warning_wraps_above_the_diff_and_its_scroll_bar_as_the_viewer_resizes(
     let wide = screen(&mut app);
     assert!(wide.lines().nth(1).unwrap().contains(reason), "{wide}");
     assert_eq!(app.scroll_bars()[0].1.area().y, 2);
-}
-
-#[test]
-fn a_warning_from_delta_only_lasts_until_it_shows_the_diff_again() {
-    for trouble in [None, Some("unreadable file")] {
-        let mut app = on_two_files();
-        let request = diff_request(keys(&mut app, &["f", "d"]));
-        let compared = Compared {
-            trouble: trouble.map(str::to_owned),
-            unified: Some(b"-a\n+b\n".to_vec()),
-            ..printed(b"below\n")
-        };
-        app.diffed(request.id, Ok(compared));
-        let original = screen(&mut app);
-        let (id, unified, ..) = shown_again(keys(&mut app, &["ctrl-w", "v"]));
-        let partial = Compared {
-            delta_trouble: Some("bad format".to_owned()),
-            unified: Some(unified),
-            ..printed(b"partial\n")
-        };
-        app.diffed(id, Ok(partial));
-        assert!(screen(&mut app).contains("▌ ! Not all compared: bad format"));
-
-        let (id, unified, ..) = shown_again(keys(&mut app, &["ctrl-w", "v"]));
-        let again = Compared {
-            unified: Some(unified),
-            ..printed(b"below\n")
-        };
-        app.diffed(id, Ok(again));
-        assert_eq!(
-            screen(&mut app),
-            original,
-            "comparison warning: {trouble:?}"
-        );
-    }
 }
 
 #[test]

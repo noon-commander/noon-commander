@@ -717,17 +717,8 @@ config-editor-hint = The editor of F4 and e, and its arguments, such as code -w;
 config-edit-large = &Edit asks above, MiB
 config-edit-large-hint = F4 and e ask first before they edit a larger file, as they do for one that looks binary; 0 never asks for the size.
 config-edit-large-invalid = "{ $text }" is not a number of MiB: it takes a whole number, 0 or more.
-config-diff-tool = Di&ff tool
-config-diff-tool-hint = What f d shows what differs between the files, or the directories, under the cursors with: diff, in the colors Noon Commander gives it, or what diff prints shown by delta; both as PATH finds them. Where both are on one host that runs programs, diff runs there. Takes effect at the next f d.
-# The values of Diff tool: delta where PATH has it, else diff; diff alone; delta, which shows
-# what diff prints. diff and delta are the names of the programs.
-config-diff-tool-auto = Auto: delta, or else diff
-config-diff-tool-diff = diff
-config-diff-tool-delta = diff and delta
 config-diff-split = Diff &side by side
 config-diff-split-hint = The two show side by side, each line with its number, rather than one below the other; Ctrl+w v and F8 switch in the viewer. Takes effect at the next f d.
-config-diff-syntax-theme = Delta syntax &theme
-config-diff-syntax-theme-hint = The colors of the code that delta shows, a name that delta --list-syntax-themes lists; empty: those that go with the theme of Noon Commander. Takes effect at the next f d.
 config-log = Log
 config-log-level = &Level
 config-log-level-hint = The least severe events the log of this run gets, in a file of its own under ~/.local/state/noc/logs. Debug and Trace say much more, to find out what went wrong, and every program run with its arguments, commands of the command line among them.
@@ -869,9 +860,9 @@ help-about-ripgrep = ripgrep
 help-about-ripgrep-path = ripgrep path
 help-about-fd = fd
 help-about-fd-path = fd path
-# The program of f d, delta or diff: what it says it is, and where it is.
-help-about-diff = Diff
-help-about-diff-path = Diff path
+# The diff of f d: what it says it is, and where it is.
+help-about-diff = diff
+help-about-diff-path = diff path
 # The language of the interface, and where the formats of dates, numbers, and the order of
 # names come from: ui.formats, a variable such as LC_TIME, or the settings of the system.
 help-about-region = Language and formats
@@ -1732,8 +1723,7 @@ viewer-read-at = At { $place }
 viewer-read-at-unknown = At { $offset }
 
 ## Comparing, f d (src/tui/app): what differs between the files, or the directories, under the
-## cursors of both panels, in the viewer, as the tool of [diff] tool tells it, diff or delta.
-## Prefix: diff-.
+## cursors of both panels, in the viewer, as diff tells it. Prefix: diff-.
 
 # The title of the viewer: the path under the cursor of the active panel, then of the other.
 diff-title = { $left } ↔ { $right }
@@ -1743,13 +1733,13 @@ diff-dialog = Diff
 diff-nothing = Nothing to compare under the cursors of both panels.
 # In a dialog, where the two are not both files or both directories.
 diff-kinds = Diff compares two files, or two directories.
-# An info callout below the viewer's title when the program found no differences.
+# An info callout below the viewer's title when diff found no differences.
 diff-same = No differences.
-# A warning under the viewer's title, above the differences the program could report.
+# A warning under the viewer's title, above the differences diff could report.
 diff-trouble = Not all compared: { $reason }
 # Over the path and why, each on a line of its own.
 diff-error = Cannot compare
-diff-not-installed = { $program } is not installed: f d runs diff, and shows what it prints with delta (https://github.com/dandavison/delta) as Diff tool in Tools → Configuration says.
+diff-not-installed = diff is not installed: f d compares with the diff that PATH has.
 
 ## Editing, F4 (src/tui). Prefix: edit-. The editor of [edit] editor, else of $VISUAL or $EDITOR, or another in PATH.
 

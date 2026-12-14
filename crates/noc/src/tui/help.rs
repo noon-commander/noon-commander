@@ -3453,8 +3453,8 @@ mod tests {
                 path: Detected::Found("/home/me/.cargo/bin/fd".to_owned()),
             },
             diff: Program {
-                version: Detected::Found("delta 0.18.2".to_owned()),
-                path: Detected::Found("/usr/bin/delta".to_owned()),
+                version: Detected::Found("diff (GNU diffutils) 3.10".to_owned()),
+                path: Detected::Found("/usr/bin/diff".to_owned()),
             },
             language: Some("en-US".to_owned()),
             formats: Some("iso".to_owned()),

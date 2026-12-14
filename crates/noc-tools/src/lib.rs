@@ -2,9 +2,8 @@
 //!
 //! This crate owns every command line of a helper program: zoxide, which ranks the directories
 //! the user works in, ripgrep, which searches the contents of files, fd, which finds files and
-//! directories by name, diff, which compares them, and delta, which shows what it prints, the
-//! editor of F4, the
-//! desktop's opener of `g x`, and the shell of the command line. ssh has rules of its own and
+//! directories by name, diff, which compares them, the editor of F4, the desktop's opener of
+//! `g x`, and the shell of the command line. ssh has rules of its own and
 //! lives in `noc-ssh`. Programs run without a shell, with their arguments after `--` where they
 //! take paths, and background ones end when their future is dropped; the shell of the command
 //! line, `shell.run`, is the one exception to the first rule (ADR 0019, ADR 0054), and the

@@ -1,12 +1,11 @@
 //! `f d`: what differs between the files, or the directories, under the cursors of both
-//! panels, as delta or diff tells it, in the viewer; one below the other or side by side, which
-//! Ctrl+w v and F8 switch. `diff` runs on the host where both are on one that has it; else what
+//! panels, as diff tells it, in the viewer; one below the other or side by side, which Ctrl+w v
+//! and F8 switch. `diff` runs on the host where both are on one that has it; else what
 //! is on a host is copied here first.
 
 use std::path::{Path, PathBuf};
 
 use noc_ops::CopyOptions;
-use noc_tools::diff::Compared;
 use noc_vfs::{DirEntry, FileKind, Location};
 use noc_viewer::{Command as ViewerCommand, Viewer};
 use tokio_util::sync::CancellationToken;
@@ -18,13 +17,12 @@ use crate::tui::dialog::{Dialog, Problem};
 use crate::tui::panel::{child, place_text};
 use crate::tui::spinner::Wait;
 use crate::tui::tasks::HostHandle;
-use crate::tui::theme::ColorDepth;
 use crate::tui::transfer;
 use crate::tui::window::Callout;
 
 use super::editing::copy_path;
 use super::{
-    Again, App, CopyRequest, DiffLook, DiffRequest, DiffSide, Diffing, Effect, Host, Job, JobKind,
+    Again, App, CopyRequest, DiffRequest, DiffShown, DiffSide, Diffing, Effect, Host, Job, JobKind,
     Neighbours, Open, Purpose, Source, Then, Viewing, Way, file_name,
 };
 
@@ -82,20 +80,13 @@ impl Viewing {
     pub(super) fn splits(&self) -> bool {
         matches!(
             &self.source,
-            Source::Diff { output: Some(output), unified: Some(_), .. } if !output.is_empty()
+            Source::Diff { output: Some(output), .. } if !output.is_empty()
         )
     }
 
     /// Whether what `f d` compared shows side by side.
     pub(super) fn side_by_side(&self) -> bool {
-        matches!(
-            &self.source,
-            Source::Diff {
-                split: true,
-                unified: Some(_),
-                ..
-            }
-        )
+        matches!(&self.source, Source::Diff { split: true, .. }) && self.splits()
     }
 }
 
@@ -169,9 +160,8 @@ impl App {
             id,
             name,
             output: None,
-            unified: None,
+            unified: Vec::new(),
             callout: None,
-            delta_warning: None,
             split: self.config.diff.split,
             cancel: diffing.cancel.clone(),
         };
@@ -202,7 +192,7 @@ impl App {
 
     /// The next step of what `f d` gets ready: `diff` on the host of both, which goes on once
     /// that has none; or where a symlink on a host leads, then a copy of what is on a host, then
-    /// the program, in the viewer.
+    /// `diff`, in the viewer.
     pub(super) fn diff_on(&mut self, id: u64) -> Vec<Effect> {
         let Some(diffing) = self.diffing.as_ref().filter(|diffing| diffing.id == id) else {
             return Vec::new();
@@ -247,7 +237,7 @@ impl App {
         effects
     }
 
-    /// Runs the program for the viewer that has waited since `f d`.
+    /// Runs `diff` for the viewer that has waited since `f d`.
     fn run_diff(
         &self,
         diffing: &Diffing,
@@ -259,27 +249,11 @@ impl App {
             left,
             right,
             host,
-            look: self.diff_look(self.config.diff.split),
+            split: self.config.diff.split,
             colors: self.theme.diff,
             copies: diffing.copies(),
             cancel: diffing.cancel.clone(),
         })]
-    }
-
-    /// How what `f d` compared shows: side by side where `split`; by delta for the background
-    /// of the theme, in the colors the terminal has, code in those of `diff.syntax_theme`, or
-    /// else of the theme.
-    fn diff_look(&self, split: bool) -> DiffLook {
-        let syntax_theme = match self.config.diff.syntax_theme.as_str() {
-            "" => self.theme.syntax,
-            named => named,
-        };
-        DiffLook {
-            split,
-            background: self.theme.background,
-            true_color: self.color_depth == ColorDepth::TrueColor,
-            syntax_theme: syntax_theme.to_owned(),
-        }
     }
 
     /// Ctrl+w v or F8 in the viewer of `f d`: what `diff` printed shows again, side by side, or
@@ -287,7 +261,7 @@ impl App {
     /// nothing differs, nothing happens.
     pub(super) fn switch_split(&mut self) -> Vec<Effect> {
         let sizes = self.viewer_sizes(None);
-        let (look, colors) = (self.diff_look(false), self.theme.diff);
+        let colors = self.theme.diff;
         let Some(viewing) = &mut self.viewing else {
             return Vec::new();
         };
@@ -296,7 +270,6 @@ impl App {
             name,
             output,
             unified,
-            delta_warning,
             split,
             cancel,
             ..
@@ -307,10 +280,7 @@ impl App {
         if output.as_ref().is_none_or(Vec::is_empty) {
             return Vec::new();
         }
-        let Some(printed) = unified.take() else {
-            return Vec::new();
-        };
-        *delta_warning = None;
+        let printed = std::mem::take(unified);
         self.last_job += 1;
         (*id, *output, *split, *cancel) = (self.last_job, None, !*split, CancellationToken::new());
         let wraps = viewing.viewer.wraps();
@@ -322,10 +292,7 @@ impl App {
         vec![Effect::ShowDiff {
             id: *id,
             unified: printed,
-            look: DiffLook {
-                split: *split,
-                ..look
-            },
+            split: *split,
             colors,
             cancel: cancel.clone(),
         }]
@@ -435,10 +402,10 @@ impl App {
         Vec::new()
     }
 
-    /// Takes what the program of `f d` printed for the comparison `id`, or why it could not
-    /// compare. The viewer waits under the log too, and stays until an error is dismissed;
-    /// where nothing differs, it says so.
-    pub(crate) fn diffed(&mut self, id: u64, result: Result<Compared, Reason>) -> Vec<Effect> {
+    /// Takes what `diff` printed for the comparison `id`, laid out, or why it could not compare.
+    /// The viewer waits under the log too, and stays until an error is dismissed; where nothing
+    /// differs, it says so.
+    pub(crate) fn diffed(&mut self, id: u64, result: Result<DiffShown, Reason>) -> Vec<Effect> {
         if let Some(diffing) = self.diffing.as_ref().filter(|diffing| diffing.id == id) {
             if !diffing.on_host {
                 return Vec::new();
@@ -450,33 +417,22 @@ impl App {
             return Vec::new();
         };
         match result {
-            Ok(mut compared) => {
-                // delta's own config may leave out all that differs, as `Only in` lines.
-                if compared.output.is_empty()
-                    && let Some(raw) = &compared.unified
-                {
-                    compared.output.clone_from(raw);
-                }
+            Ok(shown) => {
                 if let Source::Diff {
                     output,
                     unified,
                     callout,
-                    delta_warning,
                     ..
                 } = &mut viewing.source
                 {
-                    let warning = |line: String| {
+                    if let Some(line) = shown.trouble {
                         let reason = cells::sanitize(line.as_bytes());
-                        (Callout::Warning, fl!("diff-trouble", reason = reason))
-                    };
-                    *delta_warning = compared.delta_trouble.map(warning);
-                    if let Some(line) = compared.trouble {
-                        *callout = Some(warning(line));
-                    } else if compared.output.is_empty() {
+                        *callout = Some((Callout::Warning, fl!("diff-trouble", reason = reason)));
+                    } else if shown.output.is_empty() {
                         *callout = Some((Callout::Info, fl!("diff-same")));
                     }
-                    *output = Some(compared.output);
-                    *unified = compared.unified;
+                    *output = Some(shown.output);
+                    *unified = shown.unified;
                 }
                 if visible {
                     self.read_more()

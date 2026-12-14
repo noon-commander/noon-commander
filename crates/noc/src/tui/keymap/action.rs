@@ -396,7 +396,7 @@ pub(crate) enum Action {
     /// the cursor, with the files in marked directories.
     Checksum,
     /// Shows in the viewer what differs between what is under the cursors of both panels, two
-    /// files or two directories, as delta or diff tells it; on `..`, the directory shown.
+    /// files or two directories, as diff tells it; on `..`, the directory shown.
     Diff,
     /// Lists the running jobs.
     Jobs,

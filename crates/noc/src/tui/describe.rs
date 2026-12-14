@@ -248,14 +248,10 @@ pub(crate) fn fd_error(error: &ToolError) -> String {
     }
 }
 
-/// Why the program of `f d` could not compare: it is not installed, or what it said last.
+/// Why the `diff` of `f d` could not compare: it is not installed, or what it said last.
 pub(crate) fn diff_error(error: &ToolError) -> Reason {
     match error {
-        ToolError::Spawn { program, .. } if error.is_not_found() => fl!(
-            "diff-not-installed",
-            program = program.display().to_string()
-        )
-        .into(),
+        ToolError::Spawn { .. } if error.is_not_found() => fl!("diff-not-installed").into(),
         ToolError::Failed { stderr, .. } if !stderr.is_empty() => stderr.clone().into(),
         other => reason(other),
     }

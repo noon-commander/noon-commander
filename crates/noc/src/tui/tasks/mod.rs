@@ -7,7 +7,7 @@ use std::io::{self, Write as _};
 use std::ops::ControlFlow;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -19,7 +19,7 @@ use noc_locale::Formats;
 use noc_ops::{Algorithm, Conflict, Outcome, Resolution, Step, Sum};
 use noc_ssh::askpass::AskpassServer;
 use noc_tools::ToolError;
-use noc_tools::diff::{Compared, DIFF, Diff, Look};
+use noc_tools::diff::{self, DIFF};
 use noc_tools::opener::Opener;
 use noc_tools::zoxide::Scored;
 use noc_vfs::{
@@ -33,8 +33,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument as _;
 
 use super::app::{
-    CopyRequest, DiffRequest, Effect, FindRequest, HistoryChange, LinkRequest, PollRequest,
-    ReadRequest, RecentChange, Sniffed, WorkspaceChange, file_name,
+    CopyRequest, DiffRequest, DiffShown, Effect, FindRequest, HistoryChange, LinkRequest,
+    PollRequest, ReadRequest, RecentChange, Sniffed, WorkspaceChange, file_name,
 };
 use super::cells;
 use super::describe::{self, Reason};
@@ -227,10 +227,11 @@ pub(crate) enum Done {
         id: u64,
         result: Result<Location, Reason>,
     },
-    /// What the program of [`Effect::Diff`] printed, or why it could not compare.
+    /// What `diff` printed for [`Effect::Diff`] or [`Effect::ShowDiff`], laid out, or why it
+    /// could not compare.
     Diffed {
         id: u64,
-        result: Result<Compared, Reason>,
+        result: Result<DiffShown, Reason>,
     },
     /// The host of the comparison [`Effect::Diff`] `id` has no `diff`.
     NoDiffOnHost { id: u64 },
@@ -452,8 +453,8 @@ pub(crate) struct Tasks {
     /// chunk it reads (`--slow-jobs`).
     #[cfg(debug_assertions)]
     slow_jobs: Option<Duration>,
-    /// Debug builds only: how long diff, delta, ripgrep, fd, and a query of zoxide wait before
-    /// they start (`--slow-tools`).
+    /// Debug builds only: how long diff, ripgrep, fd, and a query of zoxide wait before they
+    /// start (`--slow-tools`).
     #[cfg(debug_assertions)]
     slow_tools: Option<Duration>,
 }
@@ -532,8 +533,8 @@ impl Tasks {
         self.slow_jobs = delay;
     }
 
-    /// Debug builds only: holds back the start of diff, delta, ripgrep, fd, and a query of zoxide
-    /// by `delay` (`--slow-tools`).
+    /// Debug builds only: holds back the start of diff, ripgrep, fd, and a query of zoxide by
+    /// `delay` (`--slow-tools`).
     #[cfg(debug_assertions)]
     pub(crate) fn slow_tools(&mut self, delay: Option<Duration>) {
         self.slow_tools = delay;
@@ -614,10 +615,10 @@ impl Tasks {
                 Effect::ShowDiff {
                     id,
                     unified,
-                    look,
+                    split,
                     colors,
                     cancel,
-                } => self.show_diff(id, (unified, look, colors), cancel),
+                } => self.show_diff(id, (unified, split, colors), cancel),
                 Effect::Read(request) => self.read(request),
                 Effect::Poll(request) => self.poll(request),
                 Effect::ListSiblings { id, dir, host } => self.list_siblings(id, dir, host),
@@ -837,21 +838,20 @@ impl Tasks {
         });
     }
 
-    /// Runs the program of `f d` for `request` in a task of its own, the lines it shows as wide
-    /// as the viewer ([`diff_width`]), and removes the copies it compares once it ends, or
-    /// `cancel` stops it.
+    /// Runs `diff` for `request` in a task of its own, the lines it shows as wide as the viewer
+    /// ([`diff_width`]), and removes the copies it compares once it ends, or `cancel` stops it.
     fn diff(&self, request: DiffRequest) {
         let DiffRequest {
             id,
             left,
             right,
             host,
-            look,
+            split,
             colors,
             copies,
             cancel,
         } = request;
-        let (context, done) = (Arc::clone(&self.context), self.done.clone());
+        let done = self.done.clone();
         #[cfg(debug_assertions)]
         let held = self.slow_tool();
         // shortcut: quitting drops it, and the copies it compares stay in the runtime directory;
@@ -860,13 +860,7 @@ impl Tasks {
             let compare = async {
                 #[cfg(debug_assertions)]
                 held.await;
-                match tokio::task::spawn_blocking(move || context.diff()).await {
-                    Ok(diff) => compare(id, &diff, (left, right), host, (look, colors)).await,
-                    Err(error) => Done::Diffed {
-                        id,
-                        result: Err(describe::reason(&error)),
-                    },
-                }
+                compare(id, (left, right), host, (split, colors)).await
             };
             let compared = tokio::select! {
                 biased;
@@ -880,30 +874,20 @@ impl Tasks {
         });
     }
 
-    /// Shows `unified`, what `diff` printed for the comparison `id`, again, as `look` says,
-    /// `diff` alone in `colors`, in a task of its own, unless `cancel` stops it.
+    /// Lays out `unified`, what `diff` printed for the comparison `id`, again, side by side
+    /// where `split`, in `colors`, in a task of its own, unless `cancel` stops it.
     fn show_diff(
         &self,
         id: u64,
-        (unified, look, colors): (Vec<u8>, Look, DiffColors),
+        (unified, split, colors): (Vec<u8>, bool, DiffColors),
         cancel: CancellationToken,
     ) {
-        let (context, done) = (Arc::clone(&self.context), self.done.clone());
-        #[cfg(debug_assertions)]
-        let held = self.slow_tool();
+        let done = self.done.clone();
         tokio::spawn(async move {
-            let show = async {
-                #[cfg(debug_assertions)]
-                held.await;
-                let diff = tokio::task::spawn_blocking(move || context.diff())
-                    .await
-                    .map_err(|error| describe::reason(&error))?;
-                show_unified(&diff, unified, (look, colors)).await
-            };
             let result = tokio::select! {
                 biased;
                 () = cancel.cancelled() => return,
-                result = show => result,
+                result = lay_out(unified, (split, colors)) => result,
             };
             let _ = done.send(Done::Diffed { id, result });
         });
@@ -1065,13 +1049,7 @@ impl Tasks {
                 }
             }
             .boxed(),
-            Tool::Diff => async move {
-                match tokio::task::spawn_blocking(move || context.diff()).await {
-                    Ok(diff) => about::detect_diff(&diff).await,
-                    Err(_) => Program::default(),
-                }
-            }
-            .boxed(),
+            Tool::Diff => about::detect_diff().boxed(),
         };
         tokio::spawn(async move {
             let _ = done.send(Done::Detected(tool, detection.await));
@@ -1990,7 +1968,7 @@ async fn follow(link: &Location, host: Option<HostHandle>) -> Result<Location, R
     result.map_err(|error| describe::vfs_reason(&error))
 }
 
-/// Why `diff` on a host compared nothing: why ssh did not start it, or what a program did.
+/// Why `diff` on a host compared nothing: why ssh did not start it, or what it did.
 enum OnHost {
     Ssh(String),
     Tool(ToolError),
@@ -2002,19 +1980,17 @@ impl From<ToolError> for OnHost {
     }
 }
 
-/// What `diff` makes of `left` and `right`, as the comparison `id`, shown as `look` says, `diff`
-/// alone in `colors` ([`show_unified`]): here, or on the host of `host`, where both are; or that
+/// What `diff` makes of `left` and `right`, as the comparison `id`, laid out side by side where
+/// `split`, in `colors` ([`lay_out`]): here, or on the host of `host`, where both are; or that
 /// the host has no `diff`, as its shell says with 127.
 async fn compare(
     id: u64,
-    diff: &Diff,
     (left, right): (Location, Location),
     host: Option<HostHandle>,
-    (look, colors): (Look, DiffColors),
+    (split, colors): (bool, DiffColors),
 ) -> Done {
     let result = match (left, right, host) {
-        (Location::Local(left), Location::Local(right), _) => diff
-            .compare((&left, &right), diff_width(), look.clone())
+        (Location::Local(left), Location::Local(right), _) => diff::compare((&left, &right))
             .await
             .map_err(|error| describe::diff_error(&error)),
         (
@@ -2034,14 +2010,11 @@ async fn compare(
                 OsStr::from_bytes(left.as_bytes()),
                 OsStr::from_bytes(right.as_bytes()),
             );
-            match diff
-                .compare_by(run, paths, diff_width(), look.clone())
-                .await
-            {
+            match diff::compare_by(run, paths).await {
                 Ok(compared) => Ok(compared),
-                Err(OnHost::Tool(ToolError::Failed {
-                    program, status, ..
-                })) if program == Path::new(DIFF) && status.code() == Some(127) => {
+                Err(OnHost::Tool(ToolError::Failed { status, .. }))
+                    if status.code() == Some(127) =>
+                {
                     return Done::NoDiffOnHost { id };
                 }
                 Err(OnHost::Tool(error)) => Err(describe::diff_error(&error)),
@@ -2051,41 +2024,31 @@ async fn compare(
         _ => Err(fl!("error-connection-closed").into()),
     };
     let result = match result {
-        Ok(printed) if !diff.has_delta() && !printed.output.is_empty() => {
-            show_unified(diff, printed.output, (look, colors))
-                .await
-                .map(|shown| Compared {
-                    trouble: printed.trouble,
-                    ..shown
-                })
-        }
-        result => result,
+        Ok(printed) => lay_out(printed.output, (split, colors))
+            .await
+            .map(|shown| DiffShown {
+                trouble: printed.trouble,
+                ..shown
+            }),
+        Err(reason) => Err(reason),
     };
     Done::Diffed { id, result }
 }
 
-/// `unified`, what `diff -r -u` printed, as `look` says: shown by delta where `diff` has it,
-/// else laid out here in `colors`, away from the thread that draws (`unified::lay_out`).
-async fn show_unified(
-    diff: &Diff,
+/// `unified`, what `diff -r -u` printed, laid out side by side where `split`, in `colors`, away
+/// from the thread that draws (`unified::lay_out`).
+async fn lay_out(
     unified: Vec<u8>,
-    (look, colors): (Look, DiffColors),
-) -> Result<Compared, Reason> {
+    (split, colors): (bool, DiffColors),
+) -> Result<DiffShown, Reason> {
     let width = diff_width();
-    if diff.has_delta() {
-        return diff
-            .show(unified, width, look)
-            .await
-            .map_err(|error| describe::diff_error(&error));
-    }
     let lay_out = move || {
         let formats = noc_locale::current();
-        let output = super::unified::lay_out(&unified, (width, look.split), &formats, &colors);
-        Compared {
+        let output = super::unified::lay_out(&unified, (width, split), &formats, &colors);
+        DiffShown {
             output,
+            unified,
             trouble: None,
-            delta_trouble: None,
-            unified: Some(unified),
         }
     };
     tokio::task::spawn_blocking(lay_out)

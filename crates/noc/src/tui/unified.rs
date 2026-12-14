@@ -1,7 +1,7 @@
-//! What `diff -r -u` printed, as `f d` shows it without delta (ADR 0175): one below the other,
-//! as `diff` printed it, or side by side, what was taken out on the left and what was put in on
-//! the right, each line with its number; in the colors of the theme, the words that changed in
-//! a line apart, as SGR sequences that the viewer reads as it reads delta's.
+//! What `diff -r -u` printed, as `f d` shows it (ADR 0175): one below the other, as `diff`
+//! printed it, or side by side, what was taken out on the left and what was put in on the right,
+//! each line with its number; in the colors of the theme, the words that changed in a line
+//! apart, as SGR sequences that the viewer reads.
 
 use std::fmt::Write as _;
 use std::ops::Range;
@@ -334,9 +334,8 @@ fn changed_words(lines: &[Line<'_>], texts: &[String], skip: usize) -> Vec<Vec<R
 
 /// The bytes of the words of `old`, a line taken out, and of `new`, the one put in in its place,
 /// that are not among the most words both have in the same order. None where they changed in
-/// more than 60% of the bytes of both, as delta tells lines too unlike to pair, or where the
-/// pairs of words to compare are more than [`MOST_PAIRS`] or what is left of `work`, which they
-/// take.
+/// more than 60% of the bytes of both, lines too unlike to pair, or where the pairs of words to
+/// compare are more than [`MOST_PAIRS`] or what is left of `work`, which they take.
 ///
 /// shortcut: words are compared as they show, so a tab before a word that changed may show as
 /// blanks that changed too; compare the bytes of the files if that turns out to matter.

@@ -8,8 +8,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use noc_config::{
-    Borders, Config, DiffTool, LogLevel, MenuBar, Pause, Run, RunError, SearchMode, TabBar,
-    UiConfig, Wheel,
+    Borders, Config, LogLevel, MenuBar, Pause, Run, RunError, SearchMode, TabBar, UiConfig, Wheel,
 };
 use noc_scroll::Motion;
 use noc_scroll::scrollbar::{self, Bar};
@@ -83,9 +82,7 @@ enum Key {
     ViewerWindow,
     Editor,
     EditLarge,
-    DiffTool,
     DiffSplit,
-    DiffSyntaxTheme,
     LogLevel,
     LogFilter,
     LogKeep,
@@ -239,7 +236,7 @@ impl Setting {
             Key::Spinners => config.animations.spinners = self.on(),
             Key::FadeChanges => config.animations.changes = self.on(),
             Key::AtomicUpload => transfer.atomic_upload = self.on(),
-            Key::DiffTool | Key::DiffSplit | Key::DiffSyntaxTheme => self.apply_diff(config),
+            Key::DiffSplit => config.diff.split = self.on(),
             Key::SshProgram | Key::ZoxideProgram | Key::SearchProgram | Key::FdProgram => {
                 self.apply_program(config);
             }
@@ -283,22 +280,6 @@ impl Setting {
         })?;
         config.log = log;
         Ok(())
-    }
-
-    /// Writes a setting of `[diff]` into `config`.
-    fn apply_diff(&self, config: &mut Config) {
-        let diff = &mut config.diff;
-        match self.key {
-            Key::DiffTool => {
-                diff.tool = match self.text() {
-                    "diff" => DiffTool::Diff,
-                    "delta" => DiffTool::Delta,
-                    _ => DiffTool::Auto,
-                };
-            }
-            Key::DiffSplit => diff.split = self.on(),
-            _ => self.text().trim().clone_into(&mut diff.syntax_theme),
-        }
     }
 
     /// Writes a program into `config`; empty, Noon Commander finds it.
@@ -1785,15 +1766,10 @@ fn log(config: &Config) -> Category {
 }
 
 /// View and edit, `[viewer]`, `[edit]`, and `[diff]`: how much of a file F3 reads at once, and
-/// how much it keeps; the editor of F4, and the files it asks about first; and what `f d` shows
-/// the differences with, whether delta shows the two side by side, and its colors of code.
+/// how much it keeps; the editor of F4, and the files it asks about first; and whether `f d`
+/// shows the two side by side.
 fn viewer(config: &Config, home: &Path) -> Category {
     let viewer = &config.viewer;
-    let diff_tool = match config.diff.tool {
-        DiffTool::Auto => "auto",
-        DiffTool::Diff => "diff",
-        DiffTool::Delta => "delta",
-    };
     Category {
         icon: categories::VIEWER,
         title: fl!("config-viewer"),
@@ -1830,29 +1806,9 @@ fn viewer(config: &Config, home: &Path) -> Category {
                 text(&config.edit.large_mib.to_string()),
             ),
             Setting::new(
-                Key::DiffTool,
-                (fl!("config-diff-tool"), fl!("config-diff-tool-hint")),
-                choice(
-                    &[
-                        ("auto", fl!("config-diff-tool-auto")),
-                        ("diff", fl!("config-diff-tool-diff")),
-                        ("delta", fl!("config-diff-tool-delta")),
-                    ],
-                    diff_tool,
-                ),
-            ),
-            Setting::new(
                 Key::DiffSplit,
                 (fl!("config-diff-split"), fl!("config-diff-split-hint")),
                 Value::Toggle(config.diff.split),
-            ),
-            Setting::new(
-                Key::DiffSyntaxTheme,
-                (
-                    fl!("config-diff-syntax-theme"),
-                    fl!("config-diff-syntax-theme-hint"),
-                ),
-                text(&config.diff.syntax_theme),
             ),
         ],
     }
@@ -2193,11 +2149,7 @@ mod tests {
         dialog.handle(action(Action::Down));
         typed(&mut dialog, "0");
         dialog.handle(action(Action::Down));
-        dialog.handle(action(Action::Right));
-        dialog.handle(action(Action::Down));
         dialog.handle(action(Action::Toggle));
-        dialog.handle(action(Action::Down));
-        typed(&mut dialog, " GitHub ");
         category(&mut dialog, 9);
         dialog.handle(action(Action::Right));
         dialog.handle(action(Action::Down));
@@ -2238,9 +2190,7 @@ mod tests {
         expected.viewer.host_part_kib = NonZeroUsize::new(64).unwrap();
         expected.edit.editor = vec!["~/My Apps/hx".to_owned(), "--vsplit".to_owned()];
         expected.edit.large_mib = 0;
-        expected.diff.tool = DiffTool::Diff;
         expected.diff.split = true;
-        expected.diff.syntax_theme = "GitHub".to_owned();
         expected.log.level = LogLevel::Debug;
         expected.log.filter = "info,noc_ssh=trace".to_owned();
         expected.log.keep_days = 3;

@@ -4,9 +4,8 @@ use std::os::unix::ffi::OsStringExt as _;
 use std::path::Path;
 use std::process::Stdio;
 
-use noc_config::{Config, DiffTool, HostConfig, Hosts, Paths, SftpHost};
+use noc_config::{Config, HostConfig, Hosts, Paths, SftpHost};
 use noc_ops::{Event, Step};
-use noc_tools::diff::Look;
 use noc_tools::fd;
 use noc_tools::fd::Fd;
 use noc_tools::ripgrep::{Hit, Query, Reading, Ripgrep};
@@ -1640,13 +1639,10 @@ async fn the_copy_of_f4_has_a_private_directory_that_goes_with_it_once_empty() {
 }
 
 #[tokio::test]
-async fn f_d_runs_its_program_and_removes_the_copies_it_compared_once_it_ends_or_stops() {
+async fn f_d_runs_diff_and_removes_the_copies_it_compared_once_it_ends_or_stops() {
     let tmp = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(tmp.path()).unwrap();
     let (context, _runtime) = context_under(&root);
-    let mut config = Config::default();
-    config.diff.tool = DiffTool::Diff;
-    context.set_config(config);
     let (done, mut reports) = mpsc::unbounded_channel();
     let mut tasks = Tasks::start(context, done).await;
     let copies = root.join("diff-1-2-web");
@@ -1658,7 +1654,7 @@ async fn f_d_runs_its_program_and_removes_the_copies_it_compared_once_it_ends_or
             left: Location::Local(copies.join("a")),
             right: Location::Local(root.join("b")),
             host: None,
-            look: below(),
+            split: false,
             colors: Theme::terminal().diff,
             copies: vec![copies.clone()],
             cancel,
@@ -1678,7 +1674,7 @@ async fn f_d_runs_its_program_and_removes_the_copies_it_compared_once_it_ends_or
         text.contains("\x1b[38;5;1m-one") && text.contains("+two"),
         "{text}"
     );
-    let unified = compared.unified.unwrap();
+    let unified = compared.unified;
     assert!(
         unified.ends_with(b"-one\n+two\n"),
         "kept as diff printed it"
@@ -1689,10 +1685,7 @@ async fn f_d_runs_its_program_and_removes_the_copies_it_compared_once_it_ends_or
     tasks.run(vec![Effect::ShowDiff {
         id: 8,
         unified: unified.clone(),
-        look: Look {
-            split: true,
-            ..below()
-        },
+        split: true,
         colors: Theme::terminal().diff,
         cancel: CancellationToken::new(),
     }]);
@@ -1704,7 +1697,7 @@ async fn f_d_runs_its_program_and_removes_the_copies_it_compared_once_it_ends_or
     let shown = result.unwrap();
     let text = String::from_utf8(shown.output).unwrap();
     assert!(text.contains("\x1b[38;5;1mone\x1b[39m"), "{text}");
-    assert_eq!((id, shown.unified), (8, Some(unified)));
+    assert_eq!((id, shown.unified), (8, unified));
 
     let stopped = CancellationToken::new();
     stopped.cancel();
@@ -1720,7 +1713,7 @@ async fn f_d_runs_its_program_and_removes_the_copies_it_compared_once_it_ends_or
 
 #[cfg(debug_assertions)]
 #[tokio::test]
-async fn slow_tools_hold_back_the_program_of_f_d_until_it_stops() {
+async fn slow_tools_hold_back_diff_until_it_stops() {
     let tmp = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(tmp.path()).unwrap();
     let (context, _runtime) = context_under(&root);
@@ -1740,7 +1733,7 @@ async fn slow_tools_hold_back_the_program_of_f_d_until_it_stops() {
         left: on_host("a"),
         right: on_host("b"),
         host: Some(host),
-        look: below(),
+        split: false,
         colors: Theme::terminal().diff,
         copies: vec![copies.clone()],
         cancel: cancel.clone(),
@@ -1757,16 +1750,6 @@ async fn slow_tools_hold_back_the_program_of_f_d_until_it_stops() {
     .await
     .unwrap();
     assert!(asked.await.unwrap().is_empty(), "diff never started");
-}
-
-/// How delta shows what `f d` compared: one below the other, as its config says.
-fn below() -> Look {
-    Look {
-        split: false,
-        background: None,
-        true_color: true,
-        syntax_theme: "ansi".to_owned(),
-    }
 }
 
 /// A host that starts each program it is asked to, `diff` in the home directory, here; or runs
@@ -1802,9 +1785,6 @@ async fn f_d_on_a_host_runs_diff_there_or_says_that_it_has_none() {
     let tmp = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(tmp.path()).unwrap();
     let (context, _runtime) = context_under(&root);
-    let mut config = Config::default();
-    config.diff.tool = DiffTool::Diff;
-    context.set_config(config);
     let (done, mut reports) = mpsc::unbounded_channel();
     let mut tasks = Tasks::start(context, done).await;
     std::fs::write(root.join("a"), "one\n").unwrap();
@@ -1819,7 +1799,7 @@ async fn f_d_on_a_host_runs_diff_there_or_says_that_it_has_none() {
             left: on_host("a"),
             right: on_host("b"),
             host: Some(host),
-            look: below(),
+            split: false,
             colors: Theme::terminal().diff,
             copies: Vec::new(),
             cancel: CancellationToken::new(),
@@ -1850,6 +1830,18 @@ async fn f_d_on_a_host_runs_diff_there_or_says_that_it_has_none() {
     .await;
     assert_eq!(id, 8);
     assert_eq!(asked.await.unwrap().len(), 1);
+
+    // What went wrong after some of the differences comes with them, laid out.
+    let (host, _asked) = host_running(Some("echo '-a'; echo 'denied: x' >&2; exit 2"));
+    tasks.run(vec![request(9, host)]);
+    let (id, result) = next(&mut reports, |done| match done {
+        Done::Diffed { id, result } => Some((id, result)),
+        _ => None,
+    })
+    .await;
+    let shown = result.unwrap();
+    assert_eq!((id, shown.unified.as_slice()), (9, &b"-a\n"[..]));
+    assert_eq!(shown.trouble.as_deref(), Some("denied: x"));
 }
 
 #[tokio::test]

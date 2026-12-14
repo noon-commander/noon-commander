@@ -135,7 +135,7 @@ A count goes before a motion, a mark, n, or N, and repeats it: 3j goes three row
 | Hard links to the marked entries, or the one under the cursor | `hard_link` | ⏳ | f l | Ctrl+x l | — | Ctrl+- | p h l |
 | Change what the symlink under the cursor points to | `edit_symlink` | ⏳ | f S | Ctrl+x Ctrl+s | — | — | — |
 | Checksums of the marked files, or the one under the cursor | `checksum` | ✅ | f # | — | — | — | — |
-| What differs between the files, or the directories, under the cursors of both panels, as delta or diff tells it, in the viewer (mc: Ctrl+x d marks the files that differ between the directories of both panels, and Ctrl+x Ctrl+d compares two files side by side) | `diff` | ⏳ | f d | Ctrl+x d<br>Ctrl+x Ctrl+d | — | — | — |
+| What differs between the files, or the directories, under the cursors of both panels, as diff tells it, in the viewer (mc: Ctrl+x d marks the files that differ between the directories of both panels, and Ctrl+x Ctrl+d compares two files side by side) | `diff` | ⏳ | f d | Ctrl+x d<br>Ctrl+x Ctrl+d | — | — | — |
 | The running jobs: bring one to the front, or abort it | `jobs` | ✅ | f j | Ctrl+x j | — | w | w |
 | The pull-down menu | `pull_down` | ✅ | g m<br>F9 | F9 | F9 | — | — |
 | The pull-down menu, on the command that ran from it last | `pull_down_last` | ✅ | g M<br>Shift+F9 | Shift+F9 | Shift+F10 | — | — |

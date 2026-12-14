@@ -14,7 +14,6 @@ A two-panel terminal file manager for macOS and Linux, written in Rust, where SF
 - Optional:
   - [ripgrep](https://github.com/BurntSushi/ripgrep) for `f /`, locally and on the hosts searched;
   - [fd](https://github.com/sharkdp/fd) for `f f`, locally and on the hosts searched;
-  - [delta](https://github.com/dandavison/delta) for `f d`; without it, `diff`;
   - [zoxide](https://github.com/ajeetdsouza/zoxide) for `g z`.
 
 ## Installing

@@ -12,7 +12,7 @@ use crate::tui::spinner::{Shine, Spin};
 use crate::tui::theme::Theme;
 use crate::tui::window::{
     self, Colors, Tone, button_line, button_spots, draw_box, draw_separator, draw_title_dots,
-    gauge, mark_callout, ratio, right_frame, still_gauge, unknown_gauge,
+    gauge, ratio, right_frame, still_gauge, unknown_gauge,
 };
 
 use super::{
@@ -250,25 +250,28 @@ impl Dialog {
         }
     }
 
-    /// The lines of text `index`, `width` cells across; `shine` crosses a gauge not known yet.
-    fn text_lines(
+    /// Draws text `index` and returns the number of rows it took. `shine` crosses an unknown gauge.
+    fn draw_text(
         &self,
+        frame: &mut Frame<'_>,
         index: usize,
-        (width, limit): (usize, u16),
+        area: Rect,
         (colors, theme): (Colors, &Theme),
         shine: Option<Shine<'_>>,
-    ) -> Vec<Line<'static>> {
+    ) -> u16 {
+        let width = usize::from(area.width);
         let (body, mark) = colors.body_styles();
         let line = |text: &str, body| {
             let marks = theme.glyphs.marks;
             let cut = cells::fit(text, width, cells::Align::Left, (body, mark), marks);
             vec![Line::from(cut)]
         };
-        match &self.texts[index] {
+        let lines = match &self.texts[index] {
             Text::Line(text) => line(text, body),
             Text::Callout(kind, text) => {
-                kind.wrap(text, width)
-                    .lines((width, limit), (body, mark), theme)
+                let note = kind.wrap(text, width);
+                note.draw(frame, area, (body, mark), theme);
+                return note.height().min(area.height);
             }
             Text::Faint(text) => line(text, body.patch(theme.disabled)),
             Text::Spans {
@@ -307,7 +310,13 @@ impl Dialog {
                 Some((done, total)) => gauge(ratio(done, total), width, theme),
                 None => unknown_gauge(width, *still, shine, theme),
             }],
+        };
+        let mut drawn = 0;
+        for (y, line) in (area.y..area.bottom()).zip(lines) {
+            frame.render_widget(line, Rect::new(area.x, y, area.width, 1));
+            drawn += 1;
         }
+        drawn
     }
 
     /// Draws the parts under the message from row `index` of `inner`, the room inside the
@@ -358,7 +367,6 @@ impl Dialog {
                     index += 1;
                 }
                 Part::Text(number) => {
-                    let first = index;
                     let mut limit = inner.height - index;
                     if matches!(self.texts[number], Text::Callout(..)) {
                         // Keep the controls below the callout, including the separator and buttons.
@@ -367,18 +375,11 @@ impl Dialog {
                         });
                         limit = limit.saturating_sub(rest).max(1);
                     }
-                    for line in self.text_lines(number, (room, limit), style, shine) {
-                        if index >= inner.height {
-                            return None;
-                        }
-                        let row = Rect::new(inner.x, inner.y + index, inner.width, 1);
-                        frame.render_widget(line, row);
-                        index += 1;
-                    }
-                    if let Text::Callout(kind, _) = &self.texts[number] {
-                        let rows = Rect::new(inner.x, inner.y + first, inner.width, index - first);
-                        mark_callout(frame, rows, *kind, style.1);
-                    }
+                    let area = Rect {
+                        height: limit,
+                        ..row
+                    };
+                    index += self.draw_text(frame, number, area, style, shine);
                 }
                 Part::Picker => {
                     let Some(draw) = picker.as_mut() else {

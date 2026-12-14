@@ -2818,6 +2818,36 @@ mod tests {
     }
 
     #[test]
+    fn a_search_error_wraps_only_while_the_filter_hides_every_result() {
+        let mut window = window();
+        window.restart(1, CancellationToken::new(), Duration::ZERO);
+        window.found(1, vec![file("Cargo.toml")]);
+        window.finished(
+            1,
+            Ok(FindSummary {
+                errors: 1,
+                last_error: Some(format!("{}: Permission denied.", "x".repeat(48))),
+                ..FindSummary::default()
+            }),
+        );
+        to_rows(&mut window);
+        press(&mut window, Action::QuickSearch);
+        let results = draw(&mut window, 70);
+        assert!(
+            results.contains("Cargo.toml") && results.contains("»▐"),
+            "{results}"
+        );
+        filtered(&mut window, "zzz");
+        let empty = draw(&mut window, 70);
+        assert!(
+            empty.contains("Nothing matches.") && empty.contains("▌   Permission denied."),
+            "{empty}"
+        );
+        press(&mut window, Action::DeleteToStart);
+        assert_eq!(draw(&mut window, 70), results);
+    }
+
+    #[test]
     fn is_a_large_window() {
         let mut window = window();
         let screen = draw(&mut window, 160);

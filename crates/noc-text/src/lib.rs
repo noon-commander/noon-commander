@@ -260,6 +260,24 @@ pub fn rule(text: &str, width: usize, line: &str) -> Fitted {
 /// and inside words longer than a line. The spaces a line starts with indent it and the lines
 /// it breaks into, while room is left after them. Each line is made terminal-safe.
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
+    wrap_with(text, width, |word, limit| {
+        let cells = word.width();
+        if cells <= limit {
+            (word, cells)
+        } else {
+            let (head, used) = take_width(word.chars(), limit);
+            (&word[..head.len()], used)
+        }
+    })
+}
+
+/// As [`wrap`], measuring words as the renderer does. `prefix` returns the longest part of a
+/// word that fits and its width in cells, keeping the first grapheme even if it is too wide.
+pub fn wrap_with(
+    text: &str,
+    width: usize,
+    prefix: fn(&str, usize) -> (&str, usize),
+) -> Vec<String> {
     let width = width.max(1);
     let mut lines = Vec::new();
     for paragraph in text.lines() {
@@ -270,7 +288,7 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
             _ => 0,
         };
         let start = lines.len();
-        wrap_words(words, width - indent, &mut lines);
+        wrap_words(words, width - indent, prefix, &mut lines);
         if indent > 0 {
             for line in &mut lines[start..] {
                 line.insert_str(0, &" ".repeat(indent));
@@ -282,15 +300,20 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
 
 /// Breaks `words`, one line without its newline, into lines of at most `width` cells, which
 /// it adds to `lines`.
-fn wrap_words(words: &str, width: usize, lines: &mut Vec<String>) {
+fn wrap_words(
+    words: &str,
+    width: usize,
+    prefix: fn(&str, usize) -> (&str, usize),
+    lines: &mut Vec<String>,
+) {
     let mut line = String::new();
     let mut used = 0;
     for word in words.split(' ') {
         let mut word = word;
         loop {
-            let word_width = word.width();
+            let (head, word_width) = prefix(word, width);
             let gap = usize::from(used > 0);
-            if used + gap + word_width <= width {
+            if head.len() == word.len() && used + gap + word_width <= width {
                 if gap == 1 {
                     line.push(' ');
                 }
@@ -305,7 +328,6 @@ fn wrap_words(words: &str, width: usize, lines: &mut Vec<String>) {
             }
             // A word longer than a line goes on in the next one; a character wider than a
             // line gets one of its own.
-            let (head, _) = take_width(word.chars(), width);
             let head_len = head
                 .len()
                 .max(word.chars().next().map_or(0, char::len_utf8));

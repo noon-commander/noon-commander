@@ -19,7 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- Info, success, warning, and error callouts wrap long messages to the available width. A cut mark on the last visible line tells when more text would not fit ([ADR 0177](docs/adr/0177-callouts-wrap-to-the-available-width.md)).
+- Info, success, warning, and error callouts wrap long messages to the available width. While a list shows any results, each callout below them takes just one line. A cut mark on the last visible line tells when more text would not fit ([ADR 0177](docs/adr/0177-callouts-wrap-to-the-available-width.md)).
 - The viewer opens before `f d` copies files and stays open if the host has no `diff`. Read errors appear over the viewer. Retry keeps the requested line, and Cancel after a failed reload or step to another file brings back the file and position you were reading ([ADR 0176](docs/adr/0176-the-viewer-stays-open-while-it-waits.md)).
 - `ssh.program`, `zoxide.program`, `search.program`, `search.fd`, and `edit.editor` are empty by default, and an empty one finds the program in `PATH`: fd as `fd`, or else as `fdfind`, its name on Debian and Ubuntu; the editor as the first of `$VISUAL`, `$EDITOR`, `editor`, `vi`, and `nano` that `PATH` has. A program that is set runs as it is: a `config.toml` that `noc config init` wrote before sets `fd = "fd"`, which finds no `fdfind` until it is emptied. `ssh.config_file` is empty, not left out, where it is not set ([ADR 0174](docs/adr/0174-an-empty-program-setting-finds-the-program.md)).
 

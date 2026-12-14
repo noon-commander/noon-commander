@@ -4,12 +4,13 @@
 //! it.
 
 use ratatui::Frame;
+use ratatui::buffer::CellWidth as _;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
-use ratatui::text::{Line, Span};
+use ratatui::widgets::Clear;
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use crate::tui::cells::{self, Align, Cut};
+use crate::tui::cells;
 use crate::tui::glyphs;
 use crate::tui::theme::Theme;
 
@@ -33,9 +34,17 @@ impl Callout {
         let lines = if room == 0 {
             vec![String::new()]
         } else {
-            cells::wrap(text, room)
+            noc_text::wrap_with(text, room, prefix)
         };
         WrappedCallout { kind: self, lines }
+    }
+
+    /// Keeps the message on one row, cutting its end only when drawn.
+    pub(crate) fn single_line(self, text: &str) -> WrappedCallout {
+        WrappedCallout {
+            kind: self,
+            lines: vec![cells::sanitize(text.as_bytes())],
+        }
     }
 
     /// The icon in front of its text.
@@ -52,16 +61,16 @@ impl Callout {
 
 /// Cells in front of the text of a callout, after the margin where its bar is: a blank, its
 /// icon, and a blank.
-const LEAD: usize = 3;
+const LEAD: u16 = 3;
 
 /// The cells that a callout leaves its text in the room inside a window `width` cells across.
 pub(crate) fn callout_width(width: usize) -> usize {
-    width.saturating_sub(LEAD)
+    width.saturating_sub(usize::from(LEAD))
 }
 
 /// The cells across the room inside a window that a callout needs to show `text` whole.
 pub(crate) fn callout_cells(text: &str) -> usize {
-    LEAD + cells::width(text)
+    usize::from(LEAD) + cells::width(text)
 }
 
 /// The same lines determine how much space to reserve and where the next widget starts.
@@ -75,84 +84,61 @@ impl WrappedCallout {
         u16::try_from(self.lines.len()).unwrap_or(u16::MAX)
     }
 
-    /// The lines that fit, with a cut mark where further rows would be hidden.
-    pub(crate) fn lines(
-        &self,
-        (width, height): (usize, u16),
-        (style, mark): (Style, Style),
-        theme: &Theme,
-    ) -> Vec<Line<'static>> {
-        let (bar, _) = theme.callout(self.kind);
-        let room = callout_width(width);
-        let fit = (Align::Left, Cut::End);
-        let limit = usize::from(height);
-        self.lines
-            .iter()
-            .take(limit)
-            .enumerate()
-            .map(|(index, text)| {
-                let icon = if index == 0 {
-                    self.kind.icon(theme)
-                } else {
-                    ' '
-                };
-                let mut spans = vec![
-                    Span::styled(" ", style),
-                    Span::styled(icon.to_string(), style.patch(bar)),
-                    Span::styled(" ", style),
-                ];
-                let marks = theme.glyphs.marks;
-                if index + 1 == limit && self.lines.len() > limit && room > 0 {
-                    spans.push(Span::styled(before_mark(text, room - 1), style));
-                    spans.push(Span::styled(marks.after, style.patch(mark)));
-                } else {
-                    spans.extend(cells::fitted(text, room, fit, (style, mark), marks).spans);
-                }
-                Line::from(spans).style(style)
-            })
-            .collect()
-    }
-
-    /// Draws as many rows as fit in `area`, with bars in the margins on either side.
+    /// Draws as many rows as fit, marking text that runs past the right or bottom edge.
     pub(crate) fn draw(
         &self,
         frame: &mut Frame<'_>,
         mut area: Rect,
-        styles: (Style, Style),
+        (style, mark): (Style, Style),
         theme: &Theme,
     ) {
         area.height = area.height.min(self.height());
-        let lines = self.lines((usize::from(area.width), area.height), styles, theme);
-        for (y, line) in (area.y..).zip(lines) {
-            let row = Rect {
-                y,
-                height: 1,
-                ..area
-            };
-            frame.render_widget(line, row);
+        let area = area.intersection(frame.area());
+        frame.render_widget(Clear, area);
+        let buffer = frame.buffer_mut();
+        buffer.set_style(area, style);
+        if area.width >= 2 && area.height > 0 {
+            let (bar, _) = theme.callout(self.kind);
+            buffer[(area.x + 1, area.y)]
+                .set_char(self.kind.icon(theme))
+                .set_style(bar);
+        }
+        if area.width > LEAD {
+            let room = usize::from(area.width - LEAD);
+            for (y, text) in (area.y..area.bottom()).zip(&self.lines) {
+                let more = y + 1 == area.bottom() && self.lines.len() > usize::from(area.height);
+                let (head, used) = prefix(text, room);
+                let cut = more || head.len() < text.len() || used > room;
+                let width = room - usize::from(cut);
+                buffer.set_stringn(area.x + LEAD, y, text, width, style);
+                if cut {
+                    buffer[(area.right() - 1, y)]
+                        .set_symbol(theme.glyphs.marks.after)
+                        .set_style(mark);
+                }
+            }
         }
         mark_callout(frame, area, self.kind, theme);
     }
 }
 
-/// Ratatui draws whole graphemes. Counting their code points separately can hide the cut mark.
-fn before_mark(text: &str, mut room: usize) -> String {
-    let mut head = String::new();
-    for grapheme in text.graphemes(true) {
-        let Some(left) = room.checked_sub(cells::width(grapheme)) else {
-            break;
-        };
-        head.push_str(grapheme);
-        room = left;
+/// Use the same grapheme widths as `Buffer::set_stringn`; a span's width can differ.
+fn prefix(text: &str, room: usize) -> (&str, usize) {
+    let mut used = 0;
+    for (at, grapheme) in text.grapheme_indices(true) {
+        let width = usize::from(grapheme.cell_width());
+        if used + width > room && at > 0 {
+            return (&text[..at], used);
+        }
+        used += width;
     }
-    head.push_str(&" ".repeat(room));
-    head
+    (text, used)
 }
 
 /// Marks the rows of `area`, a part of the room inside a window as wide as it, as a callout of
 /// `kind`: its bars in the margins on either side of them, and its background across them and
 /// both margins.
-pub(crate) fn mark_callout(frame: &mut Frame<'_>, area: Rect, kind: Callout, theme: &Theme) {
+fn mark_callout(frame: &mut Frame<'_>, area: Rect, kind: Callout, theme: &Theme) {
     let (bar, tint) = theme.callout(kind);
     let across = Rect {
         x: area.x.saturating_sub(1),
@@ -184,17 +170,38 @@ mod tests {
     use crate::tui::window::{Colors, draw_box};
 
     #[test]
-    fn an_emoji_before_the_cut_leaves_the_last_cell_for_the_mark() {
+    fn whole_graphemes_leave_the_last_cell_for_the_mark() {
         let theme = Theme::terminal();
         let styles = (theme.dialog, theme.truncated_dialog);
-        let mut terminal = Terminal::new(TestBackend::new(10, 1)).unwrap();
-        let note = Callout::Info.wrap("a#\u{fe0f}b next", 8);
+        let text = "a#\u{fe0f}b next";
+        for (note, last) in [
+            (Callout::Info.wrap(text, 8), "b"),
+            (Callout::Info.single_line(text), "b"),
+            (Callout::Info.single_line("aaｶﾞbc"), " "),
+        ] {
+            let mut terminal = Terminal::new(TestBackend::new(10, 1)).unwrap();
+            terminal
+                .draw(|frame| note.draw(frame, Rect::new(1, 0, 8, 1), styles, &theme))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            assert_eq!(buffer[(7, 0)].symbol(), last);
+            assert_eq!(buffer[(8, 0)].symbol(), theme.glyphs.marks.after);
+        }
+    }
+
+    #[test]
+    fn wrapping_moves_the_whole_remainder_to_the_next_row() {
+        let theme = Theme::terminal();
+        let styles = (theme.dialog, theme.truncated_dialog);
+        let mut terminal = Terminal::new(TestBackend::new(10, 2)).unwrap();
+        let note = Callout::Info.wrap("aaｶﾞbc", 8);
         terminal
-            .draw(|frame| note.draw(frame, Rect::new(1, 0, 8, 1), styles, &theme))
+            .draw(|frame| note.draw(frame, Rect::new(1, 0, 8, 2), styles, &theme))
             .unwrap();
         let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(7, 0)].symbol(), "b");
-        assert_eq!(buffer[(8, 0)].symbol(), theme.glyphs.marks.after);
+        let text = |y| -> String { (4..9).map(|x| buffer[(x, y)].symbol()).collect() };
+        assert_eq!(text(0).trim_end(), "aaｶﾞ");
+        assert_eq!(text(1).trim_end(), "bc");
     }
 
     #[test]

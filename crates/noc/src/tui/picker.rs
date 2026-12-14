@@ -91,6 +91,7 @@ pub(crate) struct Body<'a> {
     /// The box is a large window, of a size that its lines do not change, and `width` goes
     /// unused.
     pub(crate) large: bool,
+    /// The rows the filter shows, with their headings.
     pub(crate) lines: &'a [MenuLine],
     /// Lines the box shows at most; as many as fit without.
     pub(crate) max_lines: Option<u16>,
@@ -105,7 +106,7 @@ pub(crate) struct Body<'a> {
     /// stands in their place, and dots turn in front of the title while the window waits for
     /// them; while it waits for those of what was typed, a skeleton stands for the last ones.
     pub(crate) loading: Option<(&'a Loading, &'a Spin)>,
-    /// Wrapped callouts below the rows, such as why the search of a tree stopped.
+    /// Callouts below the rows, one line each while the filter shows any rows.
     pub(crate) callouts: Vec<(Callout, String)>,
     /// Lines under the rows, apart from them, such as where the command under the cursor ran.
     pub(crate) footer: Vec<Line<'static>>,
@@ -225,7 +226,13 @@ impl<'a> Body<'a> {
         let callouts: Vec<_> = self
             .callouts
             .iter()
-            .map(|(kind, text)| kind.wrap(text, width))
+            .map(|(kind, text)| {
+                if self.lines.is_empty() {
+                    kind.wrap(text, width)
+                } else {
+                    kind.single_line(text)
+                }
+            })
             .collect();
         let height = callouts
             .iter()
@@ -1233,7 +1240,7 @@ mod tests {
     }
 
     #[test]
-    fn wrapped_notes_keep_a_result_visible_and_leave_room_for_each_other() {
+    fn notes_under_results_take_one_row_each() {
         let mut picker = picker(&["result"], SearchMode::Plain);
         let body = Body {
             width: 30,
@@ -1248,10 +1255,10 @@ mod tests {
             ..Body::default()
         };
         let text = drawn(&mut picker, body);
-        assert!(text.contains("▌ ! Stopped at the"), "{text}");
-        assert!(text.contains("▌   configured limit."), "{text}");
+        assert!(text.contains("▌ ! Stopped at the configu»▐"), "{text}");
         assert!(text.contains("▌ ✗ Permission denied."), "{text}");
-        assert!(text.contains("»▐"), "{text}");
+        assert_eq!(text.matches("»▐").count(), 2, "{text}");
+        assert_eq!(picker.drawn.frame.height, 7, "{text}");
         assert_eq!(picker.drawn.rows.len(), 1);
     }
 

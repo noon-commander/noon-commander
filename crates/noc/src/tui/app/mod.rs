@@ -180,12 +180,14 @@ pub(crate) enum Effect {
     },
     /// Run `diff` for the request, and pass what it printed, laid out, to [`App::diffed`].
     Diff(DiffRequest),
-    /// Lay out what `diff` printed for the comparison `id` again, side by side where `split`,
-    /// in `colors`, and pass it to [`App::diffed`], unless `cancel` stops it.
+    /// Lay out what `diff` printed for the comparison `id` again, side by side where `split` in
+    /// lines `width` cells wide, in `colors`, and pass it to [`App::diffed`], unless `cancel`
+    /// stops it.
     ShowDiff {
         id: u64,
         unified: Vec<u8>,
         split: bool,
+        width: u16,
         colors: DiffColors,
         cancel: CancellationToken,
     },
@@ -381,8 +383,8 @@ pub(crate) struct LinkRequest {
 
 /// The comparison `id` of `f d` of `left` and `right`, both files or both directories: here, or
 /// both on the host of `host`, where `diff` runs; it shows here side by side where `split`, in
-/// `colors`. `copies` are the directories of the copies of what is on a host among them, which
-/// go once it ends, or once `cancel` stops it.
+/// lines `width` cells wide, in `colors`. `copies` are the directories of the copies of what is
+/// on a host among them, which go once it ends, or once `cancel` stops it.
 #[derive(Debug)]
 pub(crate) struct DiffRequest {
     pub(crate) id: u64,
@@ -390,18 +392,22 @@ pub(crate) struct DiffRequest {
     pub(crate) right: Location,
     pub(crate) host: Option<HostHandle>,
     pub(crate) split: bool,
+    pub(crate) width: u16,
     pub(crate) colors: DiffColors,
     pub(crate) copies: Vec<PathBuf>,
     pub(crate) cancel: CancellationToken,
 }
 
-/// What `f d` shows of a comparison: `unified`, what `diff -r -u` printed, laid out as `output`,
-/// both empty where the two are the same; and `trouble`, the last line of the stderr of `diff`
-/// after partial output.
+/// What `f d` shows of a comparison: `unified`, what `diff -r -u` printed, laid out as `output`
+/// for lines `width` cells wide, its lines starting on the lines of `starts`
+/// (`unified::lay_out`), all empty where the two are the same; and `trouble`, the last line of
+/// the stderr of `diff` after partial output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DiffShown {
     pub(crate) output: Vec<u8>,
     pub(crate) unified: Vec<u8>,
+    pub(crate) starts: Vec<usize>,
+    pub(crate) width: u16,
     pub(crate) trouble: Option<String>,
 }
 
@@ -1282,18 +1288,25 @@ enum Source {
         results: Option<Box<Results>>,
     },
     /// What `diff` printed of the comparison `id` of `sides`, titled `name`, `unified`, laid out
-    /// as `output` in the colors of the theme, side by side where `split`; `None` and empty until
-    /// it ends, which the viewer waits for, and which `cancel` stops. The comparison's `callout`
-    /// survives a change of view. While `R` compares again, `before` is what it showed.
+    /// as `output` in the colors of the theme, side by side where `split`, for lines `width`
+    /// cells wide, its lines starting on the lines of `starts`; `None` and empty until it ends,
+    /// which the viewer waits for, and which `cancel` stops, and `top`, the line of `diff` on top
+    /// before Ctrl+w v, goes on top then. The comparison's `callout` survives a change of view.
+    /// `fitting` is the width that the job `id` lays it out for again, while it shows as it was.
+    /// While `R` compares again, `before` is what it showed.
     Diff {
         id: u64,
-        sides: [DiffSide; 2],
+        sides: Box<[DiffSide; 2]>,
         name: String,
         output: Option<Vec<u8>>,
         unified: Vec<u8>,
+        starts: Vec<usize>,
+        width: u16,
         callout: Option<(Callout, String)>,
         split: bool,
         cancel: CancellationToken,
+        top: Option<usize>,
+        fitting: Option<u16>,
         before: Option<Box<Source>>,
     },
 }
@@ -1550,6 +1563,8 @@ pub(crate) struct App {
     diffing: Option<Diffing>,
     /// The hosts that `f d` copies from without asking, until Noon Commander quits.
     diff_copies: HashSet<String>,
+    /// How many columns the screen has, as the terminal said last (`App::resized`).
+    columns: u16,
     /// What the event loop is to hand the terminal to next.
     handover: Option<Handover>,
     /// The command line of `!` and `:`, above the F-key bar.
@@ -1725,6 +1740,7 @@ enum Front {
 impl App {
     /// Both panels on the local directory `start`, and the listings to request for them. The
     /// location menu opens `home`, which `~` in dialogs stands for too.
+    #[expect(clippy::too_many_lines, reason = "a line for each field of the app")]
     pub(crate) fn new(start: &Path, home: &Path, config: &Config) -> (Self, Vec<Effect>) {
         let (ui, transfer) = (&config.ui, &config.transfer);
         let (left, left_request) = start_panel(start, home, ui);
@@ -1774,6 +1790,7 @@ impl App {
             sniffing: None,
             diffing: None,
             diff_copies: HashSet::new(),
+            columns: 80,
             handover: None,
             command_line: None,
             history: Vec::new(),

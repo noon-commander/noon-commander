@@ -3,12 +3,14 @@
 //! each line with its number; in the colors of the theme, the words that changed in a line
 //! apart, as SGR sequences that the viewer reads.
 
+use std::cmp::Reverse;
 use std::fmt::Write as _;
 use std::ops::Range;
 
 use noc_locale::Formats;
 use ratatui::backend::IntoCrossterm as _;
 use ratatui::style::Style;
+use tokio_util::sync::CancellationToken;
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::cells;
@@ -29,30 +31,57 @@ const MOST_WORK: usize = 1 << 24;
 
 /// `unified`, what `diff -r -u` printed, as `f d` shows it: where `split`, side by side in lines
 /// `width` cells wide, with numbers in `formats`; else as it is. In `colors`, its escape
-/// sequences and those of the files made safe.
+/// sequences and those of the files made safe. Beside it, the line of the layout where each line
+/// of `diff` shows first ([`line_at`]). Nothing once `cancel` stops it.
 pub(crate) fn lay_out(
     unified: &[u8],
     (width, split): (u16, bool),
     formats: &Formats,
     colors: &DiffColors,
-) -> Vec<u8> {
+    cancel: &CancellationToken,
+) -> Option<(Vec<u8>, Vec<usize>)> {
     if unified.is_empty() {
-        return Vec::new();
+        return Some((Vec::new(), Vec::new()));
     }
     let (lines, largest) = read(unified);
-    let mut out = String::with_capacity(unified.len() * 2);
+    let mut sheet = Sheet {
+        text: String::with_capacity(unified.len() * 2),
+        rows: 0,
+        starts: (0..lines.len()).collect(),
+    };
     if split {
         let numbers = cells::width(&formats.integer(largest));
         beside(
             &lines,
             (usize::from(width), numbers),
             (formats, colors),
-            &mut out,
-        );
+            &mut sheet,
+            cancel,
+        )?;
     } else {
-        below(&lines, colors, &mut out);
+        below(&lines, colors, &mut sheet.text, cancel)?;
     }
-    out.into_bytes()
+    Some((sheet.text.into_bytes(), sheet.starts))
+}
+
+/// The line of what `diff` printed on the line `row` of a layout where its lines start at
+/// `starts`: of those that start there or before, the one that starts last; the first of them
+/// where several start on one row, as a line taken out beside the one put in.
+pub(crate) fn line_at(starts: &[usize], row: usize) -> Option<usize> {
+    starts
+        .iter()
+        .enumerate()
+        .filter(|&(_, &start)| start <= row)
+        .max_by_key(|&(line, &start)| (start, Reverse(line)))
+        .map(|(line, _)| line)
+}
+
+/// The text laid out so far, how many rows it has, and the row where each line of what `diff`
+/// printed shows first.
+struct Sheet {
+    text: String,
+    rows: usize,
+    starts: Vec<usize>,
 }
 
 /// What a run of text is, which gives its color.
@@ -294,20 +323,48 @@ impl Kind {
     }
 }
 
-/// Adds `lines` to `out` one below the other, in `colors`, and the words that changed.
-fn below(lines: &[Line<'_>], colors: &DiffColors, out: &mut String) {
-    let texts: Vec<String> = lines.iter().map(Line::text).collect();
-    let words = changed_words(lines, &texts, 1);
+/// Adds `lines` to `out` one below the other, in `colors`, and the words that changed; or
+/// nothing more once `cancel` stops it.
+fn below(
+    lines: &[Line<'_>],
+    colors: &DiffColors,
+    out: &mut String,
+    cancel: &CancellationToken,
+) -> Option<()> {
+    let texts = shown(lines, Line::text, cancel)?;
+    let words = changed_words(lines, &texts, 1, cancel)?;
     for ((line, text), words) in lines.iter().zip(&texts).zip(&words) {
+        if cancel.is_cancelled() {
+            return None;
+        }
         paint_words(out, line.kind.paint().with_words(colors), text, (0, words));
         out.push('\n');
     }
+    Some(())
+}
+
+/// Each of `lines` as `show` makes it, or nothing once `cancel` stops it.
+fn shown<'a>(
+    lines: &[Line<'a>],
+    show: fn(&Line<'a>) -> String,
+    cancel: &CancellationToken,
+) -> Option<Vec<String>> {
+    lines
+        .iter()
+        .map(|line| (!cancel.is_cancelled()).then(|| show(line)))
+        .collect()
 }
 
 /// The bytes of the words that changed in each line of `lines` taken out or put in, `texts` as
 /// they show, by the line in its place on the other side of its change, as side by side shows
-/// them; `skip` bytes of each, its mark, left out. None in the other lines.
-fn changed_words(lines: &[Line<'_>], texts: &[String], skip: usize) -> Vec<Vec<Range<usize>>> {
+/// them; `skip` bytes of each, its mark, left out. None in the other lines; nothing at all once
+/// `cancel` stops it.
+fn changed_words(
+    lines: &[Line<'_>],
+    texts: &[String],
+    skip: usize,
+    cancel: &CancellationToken,
+) -> Option<Vec<Vec<Range<usize>>>> {
     let mut words = vec![Vec::new(); lines.len()];
     let mut work = MOST_WORK;
     let mut change: [Vec<usize>; 2] = Default::default();
@@ -327,6 +384,9 @@ fn changed_words(lines: &[Line<'_>], texts: &[String], skip: usize) -> Vec<Vec<R
         change.iter_mut().for_each(Vec::clear);
     };
     for (index, line) in lines.iter().enumerate() {
+        if cancel.is_cancelled() {
+            return None;
+        }
         match line.kind {
             Kind::Removed(_) => {
                 if !change[1].is_empty() {
@@ -340,7 +400,7 @@ fn changed_words(lines: &[Line<'_>], texts: &[String], skip: usize) -> Vec<Vec<R
         }
     }
     pair(&mut change);
-    words
+    Some(words)
 }
 
 /// The bytes of the words of `old`, a line taken out, and of `new`, the one put in in its place,
@@ -426,10 +486,11 @@ fn words(text: &str) -> Vec<Range<usize>> {
     words
 }
 
-/// A line on one side: its number, if it has one, its text, the bytes of the words that changed
-/// in it, and how it looks.
+/// A line on one side: which of `diff` it is, its number, if it has one, its text, the bytes of
+/// the words that changed in it, and how it looks.
 #[derive(Debug, Clone, Copy)]
 struct Cell<'a> {
+    line: usize,
     number: Option<u64>,
     text: &'a str,
     words: &'a [Range<usize>],
@@ -450,13 +511,15 @@ struct Columns<'a> {
 /// Adds `lines` to `out` side by side, in rows `width` cells wide, the numbers of their lines
 /// `numbers` cells wide: the lines that were taken out on the left beside those put in on the
 /// right, as many rows as the longer side has, the lines in both on both, each wrapped in its
-/// column; what is not of a hunk across the whole row, but `---` beside `+++`.
+/// column; what is not of a hunk across the whole row, but `---` beside `+++`. Nothing more
+/// once `cancel` stops it.
 fn beside(
     lines: &[Line<'_>],
     (width, numbers): (usize, usize),
     (formats, colors): (&Formats, &DiffColors),
-    out: &mut String,
-) {
+    out: &mut Sheet,
+    cancel: &CancellationToken,
+) -> Option<()> {
     let room = width.saturating_sub(SEPARATOR);
     let sides = [room / 2, room - room / 2];
     let columns = Columns {
@@ -470,9 +533,10 @@ fn beside(
         formats,
         colors,
     };
-    let texts: Vec<String> = lines.iter().map(Line::in_column).collect();
-    let words = changed_words(lines, &texts, 0);
+    let texts = shown(lines, Line::in_column, cancel)?;
+    let words = changed_words(lines, &texts, 0, cancel)?;
     let cell = |index: usize, number, paint| Cell {
+        line: index,
         number,
         text: &texts[index],
         words: &words[index],
@@ -482,6 +546,9 @@ fn beside(
     let mut before = Kind::Other;
     let mut index = 0;
     while let Some(line) = lines.get(index) {
+        if cancel.is_cancelled() {
+            return None;
+        }
         match line.kind {
             Kind::Removed(number) => {
                 if !change[1].is_empty() {
@@ -520,8 +587,14 @@ fn beside(
             }
             Kind::Header | Kind::Hunk | Kind::Other => {
                 flush(&mut change, &columns, out);
-                paint(out, line.kind.paint().style(colors), &texts[index]);
-                out.push('\n');
+                out.starts[index] = out.rows;
+                paint(
+                    &mut out.text,
+                    line.kind.paint().style(colors),
+                    &texts[index],
+                );
+                out.text.push('\n');
+                out.rows += 1;
             }
         }
         if line.kind != Kind::NoNewline {
@@ -530,11 +603,12 @@ fn beside(
         index += 1;
     }
     flush(&mut change, &columns, out);
+    Some(())
 }
 
 /// Adds the lines taken out and put in of a change to `out`, each beside the one in its place
 /// on the other side, and empties them.
-fn flush(change: &mut [Vec<Cell<'_>>; 2], columns: &Columns<'_>, out: &mut String) {
+fn flush(change: &mut [Vec<Cell<'_>>; 2], columns: &Columns<'_>, out: &mut Sheet) {
     for index in 0..change[0].len().max(change[1].len()) {
         row([change[0].get(index), change[1].get(index)], columns, out);
     }
@@ -542,22 +616,27 @@ fn flush(change: &mut [Vec<Cell<'_>>; 2], columns: &Columns<'_>, out: &mut Strin
 }
 
 /// Adds a line of each side, or none, beside each other to `out`, in as many rows as the
-/// longer one wraps to in its column; blanks at the end of a row go.
-fn row(cells: [Option<&Cell<'_>>; 2], columns: &Columns<'_>, out: &mut String) {
+/// longer one wraps to in its column, where both start; blanks at the end of a row go.
+fn row(cells: [Option<&Cell<'_>>; 2], columns: &Columns<'_>, out: &mut Sheet) {
+    for cell in cells.into_iter().flatten() {
+        out.starts[cell.line] = out.rows;
+    }
     let [left, right] = [0, 1].map(|index| side(cells[index], columns.sides[index], columns));
     let blank = " ".repeat(columns.sides[0]);
+    let text = &mut out.text;
     for index in 0..left.len().max(right.len()) {
-        let start = out.len();
-        out.push_str(left.get(index).unwrap_or(&blank));
-        out.push(' ');
-        out.push(glyphs::COLUMN);
-        out.push(' ');
-        if let Some(text) = right.get(index) {
-            out.push_str(text);
+        let start = text.len();
+        text.push_str(left.get(index).unwrap_or(&blank));
+        text.push(' ');
+        text.push(glyphs::COLUMN);
+        text.push(' ');
+        if let Some(right) = right.get(index) {
+            text.push_str(right);
         }
-        let end = start + out[start..].trim_end_matches(' ').len();
-        out.truncate(end);
-        out.push('\n');
+        let end = start + text[start..].trim_end_matches(' ').len();
+        text.truncate(end);
+        text.push('\n');
+        out.rows += 1;
     }
 }
 
@@ -604,14 +683,29 @@ mod tests {
     /// What `lay_out` makes of `unified`, in ISO formats and the colors of the terminal theme:
     /// each SGR sequence as `<…>`, a color of the palette as `<fgN>`, the ends of both as `</>`.
     fn laid_out(unified: &str, width: u16, split: bool) -> String {
-        let colors = Theme::terminal().diff;
-        let bytes = lay_out(unified.as_bytes(), (width, split), &Formats::iso(), &colors);
+        let (bytes, _) = laid(unified, width, split);
         String::from_utf8(bytes)
             .unwrap()
             .replace("\x1b[0m", "</>")
             .replace("\x1b[39m", "</>")
             .replace("\x1b[38;5;", "<fg")
             .replace("\x1b[", "<")
+    }
+
+    /// What `lay_out` makes of `unified`, in ISO formats and the colors of the terminal theme,
+    /// and the row where each line of `diff` starts.
+    fn laid(unified: &str, width: u16, split: bool) -> (Vec<u8>, Vec<usize>) {
+        let colors = Theme::terminal().diff;
+        let cancel = CancellationToken::new();
+        let formats = Formats::iso();
+        lay_out(
+            unified.as_bytes(),
+            (width, split),
+            &formats,
+            &colors,
+            &cancel,
+        )
+        .unwrap()
     }
 
     const TWO_FILES: &str = "\
@@ -643,8 +737,7 @@ Only in a: g
 <1mOnly in a: g</>
 "
         );
-        let colors = Theme::terminal().diff;
-        assert_eq!(lay_out(b"", (40, true), &Formats::iso(), &colors), b"");
+        assert_eq!(laid("", 40, true), (Vec::new(), Vec::new()));
         assert_eq!(
             laid_out("diff -r -u a/x b/x\nOnly in a: y\n", 40, false),
             "<1mdiff -r -u a/x b/x</>\n<1mOnly in a: y</>\n",
@@ -675,6 +768,40 @@ Only in a: g
 <1mOnly in a: g</>
 "
         );
+    }
+
+    #[test]
+    fn each_line_of_diff_starts_on_a_row_that_tells_where_it_is_the_other_way() {
+        let (_, below) = laid(TWO_FILES, 30, false);
+        assert_eq!(below, (0..9).collect::<Vec<_>>());
+        let (_, beside) = laid(TWO_FILES, 30, true);
+        assert_eq!(beside, [0, 0, 2, 3, 4, 4, 5, 6, 7]);
+        assert_eq!(line_at(&beside, 1), Some(0), "the date of --- wrapped");
+        assert_eq!(line_at(&beside, 4), Some(4), "-two, not +2 beside it");
+        assert_eq!(line_at(&beside, 6), Some(7));
+        assert_eq!(beside[line_at(&below, 5).unwrap()], 4, "+2 beside -two");
+        let wrapped = "@@ -1,2 +1,2 @@\n-同 同 同 旧旧旧旧旧\n+同 同 同 新新新新新\n x\n";
+        let (_, starts) = laid(wrapped, 25, true);
+        assert_eq!(starts, [0, 1, 1, 4]);
+        assert_eq!(line_at(&starts, 3), Some(1), "a row the line wrapped to");
+        assert_eq!(line_at(&[], 0), None);
+    }
+
+    #[test]
+    fn a_layout_that_is_stopped_gives_nothing() {
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let colors = Theme::terminal().diff;
+        for split in [false, true] {
+            let laid = lay_out(
+                TWO_FILES.as_bytes(),
+                (30, split),
+                &Formats::iso(),
+                &colors,
+                &cancel,
+            );
+            assert_eq!(laid, None, "split: {split}");
+        }
     }
 
     #[test]

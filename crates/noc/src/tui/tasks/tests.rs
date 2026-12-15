@@ -1699,6 +1699,7 @@ async fn f_d_runs_diff_and_removes_the_copies_it_compared_once_it_ends_or_stops(
             right: Location::Local(root.join("b")),
             host: None,
             split: false,
+            width: 79,
             colors: Theme::terminal().diff,
             copies: vec![copies.clone()],
             cancel,
@@ -1725,11 +1726,12 @@ async fn f_d_runs_diff_and_removes_the_copies_it_compared_once_it_ends_or_stops(
     );
     assert!(!copies.exists(), "the copies go");
 
-    // Side by side, from what diff printed.
+    // Side by side, from what diff printed, as wide as asked.
     tasks.run(vec![Effect::ShowDiff {
         id: 8,
         unified: unified.clone(),
         split: true,
+        width: 30,
         colors: Theme::terminal().diff,
         cancel: CancellationToken::new(),
     }]);
@@ -1741,7 +1743,12 @@ async fn f_d_runs_diff_and_removes_the_copies_it_compared_once_it_ends_or_stops(
     let shown = result.unwrap();
     let text = String::from_utf8(shown.output).unwrap();
     assert!(text.contains("\x1b[38;5;1mone\x1b[39m"), "{text}");
-    assert_eq!((id, shown.unified), (8, unified));
+    assert_eq!((id, shown.unified, shown.width), (8, unified, 30));
+    assert!(
+        matches!(shown.starts[..], [.., one, two] if one == two),
+        "-one beside +two: {:?}",
+        shown.starts
+    );
 
     let stopped = CancellationToken::new();
     stopped.cancel();
@@ -1778,6 +1785,7 @@ async fn slow_tools_hold_back_diff_until_it_stops() {
         right: on_host("b"),
         host: Some(host),
         split: false,
+        width: 79,
         colors: Theme::terminal().diff,
         copies: vec![copies.clone()],
         cancel: cancel.clone(),
@@ -1844,6 +1852,7 @@ async fn f_d_on_a_host_runs_diff_there_or_says_that_it_has_none() {
             right: on_host("b"),
             host: Some(host),
             split: false,
+            width: 79,
             colors: Theme::terminal().diff,
             copies: Vec::new(),
             cancel: CancellationToken::new(),

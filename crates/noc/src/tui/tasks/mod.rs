@@ -617,9 +617,10 @@ impl Tasks {
                     id,
                     unified,
                     split,
+                    width,
                     colors,
                     cancel,
-                } => self.show_diff(id, (unified, split, colors), cancel),
+                } => self.show_diff(id, unified, (split, width, colors), cancel),
                 Effect::Read(request) => self.read(request),
                 Effect::Poll(request) => self.poll(request),
                 Effect::ListSiblings { id, dir, host } => self.list_siblings(id, dir, host),
@@ -839,8 +840,8 @@ impl Tasks {
         });
     }
 
-    /// Runs `diff` for `request` in a task of its own, the lines it shows as wide as the viewer
-    /// ([`diff_width`]), and removes the copies it compares once it ends, or `cancel` stops it.
+    /// Runs `diff` for `request` in a task of its own, and removes the copies it compares once
+    /// it ends, or `cancel` stops it.
     fn diff(&self, request: DiffRequest) {
         let DiffRequest {
             id,
@@ -848,6 +849,7 @@ impl Tasks {
             right,
             host,
             split,
+            width,
             colors,
             copies,
             cancel,
@@ -861,12 +863,13 @@ impl Tasks {
             let compare = async {
                 #[cfg(debug_assertions)]
                 held.await;
-                compare(id, (&diff, left, right), host, (split, colors)).await
+                let layout = (split, width, colors);
+                compare(id, (&diff, left, right), host, layout, &cancel).await
             };
             let compared = tokio::select! {
                 biased;
                 () = cancel.cancelled() => None,
-                compared = compare => Some(compared),
+                compared = compare => compared,
             };
             remove_copies(copies).await;
             if let Some(compared) = compared {
@@ -875,22 +878,25 @@ impl Tasks {
         });
     }
 
-    /// Lays out `unified`, what `diff` printed for the comparison `id`, again, side by side
-    /// where `split`, in `colors`, in a task of its own, unless `cancel` stops it.
+    /// Lays out `unified`, what `diff` printed for the comparison `id`, again, as `layout` says
+    /// ([`lay_out`]), in a task of its own, unless `cancel` stops it.
     fn show_diff(
         &self,
         id: u64,
-        (unified, split, colors): (Vec<u8>, bool, DiffColors),
+        unified: Vec<u8>,
+        layout: (bool, u16, DiffColors),
         cancel: CancellationToken,
     ) {
         let done = self.done.clone();
         tokio::spawn(async move {
             let result = tokio::select! {
                 biased;
-                () = cancel.cancelled() => return,
-                result = lay_out(unified, (split, colors)) => result,
+                () = cancel.cancelled() => None,
+                result = lay_out(unified, layout, cancel.clone()) => result,
             };
-            let _ = done.send(Done::Diffed { id, result });
+            if let Some(result) = result {
+                let _ = done.send(Done::Diffed { id, result });
+            }
         });
     }
 
@@ -1984,15 +1990,17 @@ impl From<ToolError> for OnHost {
     }
 }
 
-/// What diff makes of `left` and `right`, as the comparison `id`, laid out side by side where
-/// `split`, in `colors` ([`lay_out`]): here, with `diff`, or on the host of `host`, where both
-/// are; or that the host has no `diff`, as its shell says with 127, or runs no programs.
+/// What diff makes of `left` and `right`, as the comparison `id`, laid out as `layout` says
+/// ([`lay_out`]): here, with `diff`, or on the host of `host`, where both are; or that the host
+/// has no `diff`, as its shell says with 127, or runs no programs. Nothing once `cancel` stops
+/// the layout.
 async fn compare(
     id: u64,
     (diff, left, right): (&Diff, Location, Location),
     host: Option<HostHandle>,
-    (split, colors): (bool, DiffColors),
-) -> Done {
+    layout: (bool, u16, DiffColors),
+    cancel: &CancellationToken,
+) -> Option<Done> {
     let result = match (left, right, host) {
         (Location::Local(left), Location::Local(right), _) => diff
             .compare((&left, &right))
@@ -2020,9 +2028,9 @@ async fn compare(
                 Err(OnHost::Tool(ToolError::Failed { status, .. }))
                     if status.code() == Some(127) =>
                 {
-                    return Done::NoDiffOnHost { id };
+                    return Some(Done::NoDiffOnHost { id });
                 }
-                Err(OnHost::Ssh(SshError::NoPrograms)) => return Done::NoDiffOnHost { id },
+                Err(OnHost::Ssh(SshError::NoPrograms)) => return Some(Done::NoDiffOnHost { id }),
                 Err(OnHost::Tool(error)) => Err(describe::diff_error(&error)),
                 Err(OnHost::Ssh(error)) => Err(describe::ssh_error(&error)
                     .unwrap_or_else(|| fl!("error-connection-closed"))
@@ -2032,42 +2040,41 @@ async fn compare(
         _ => Err(fl!("error-connection-closed").into()),
     };
     let result = match result {
-        Ok(printed) => lay_out(printed.output, (split, colors))
-            .await
+        Ok(printed) => lay_out(printed.output, layout, cancel.clone())
+            .await?
             .map(|shown| DiffShown {
                 trouble: printed.trouble,
                 ..shown
             }),
         Err(reason) => Err(reason),
     };
-    Done::Diffed { id, result }
+    Some(Done::Diffed { id, result })
 }
 
-/// `unified`, what `diff -r -u` printed, laid out side by side where `split`, in `colors`, away
-/// from the thread that draws (`unified::lay_out`).
+/// `unified`, what `diff -r -u` printed, laid out side by side where `split`, in lines `width`
+/// cells wide, in `colors`, away from the thread that draws (`unified::lay_out`); nothing once
+/// `cancel` stops it, which stops the thread too.
 async fn lay_out(
     unified: Vec<u8>,
-    (split, colors): (bool, DiffColors),
-) -> Result<DiffShown, Reason> {
-    let width = diff_width();
+    (split, width, colors): (bool, u16, DiffColors),
+    cancel: CancellationToken,
+) -> Option<Result<DiffShown, Reason>> {
     let lay_out = move || {
         let formats = noc_locale::current();
-        let output = super::unified::lay_out(&unified, (width, split), &formats, &colors);
-        DiffShown {
+        let laid = super::unified::lay_out(&unified, (width, split), &formats, &colors, &cancel);
+        let (output, starts) = laid?;
+        Some(DiffShown {
             output,
             unified,
+            starts,
+            width,
             trouble: None,
-        }
+        })
     };
-    tokio::task::spawn_blocking(lay_out)
-        .await
-        .map_err(|error| describe::reason(&error))
-}
-
-/// How wide the lines of `f d` are drawn: the whole screen, but the scroll bar of the viewer.
-fn diff_width() -> u16 {
-    let width = crossterm::terminal::size().map_or(80, |(columns, _)| columns);
-    width.saturating_sub(1).max(1)
+    match tokio::task::spawn_blocking(lay_out).await {
+        Ok(shown) => shown.map(Ok),
+        Err(error) => Some(Err(describe::reason(&error))),
+    }
 }
 
 /// Lists a local directory.

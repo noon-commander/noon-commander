@@ -304,7 +304,8 @@ impl App {
 
     /// Reads the part the viewer wants next, unless it reads one already; while it follows the
     /// file and wants none, looks at the file again a moment later. Text that the app holds
-    /// gives every part it wants at once; the output of `f d`, once it came, in its colors.
+    /// gives every part it wants at once; the output of `f d`, once it came, in its colors, and
+    /// is laid out again where the screen is no longer as wide as it was laid out for.
     pub(super) fn read_more(&mut self) -> Vec<Effect> {
         let Some(viewing) = &mut self.viewing else {
             return Vec::new();
@@ -323,7 +324,7 @@ impl App {
                 ..
             } => {
                 take_parts(&mut viewing.viewer, |want| part_of_painted(bytes, want));
-                return Vec::new();
+                return self.fit_diff();
             }
             Source::Diff { output: None, .. } => return Vec::new(),
         };

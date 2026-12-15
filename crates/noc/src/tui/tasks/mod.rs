@@ -16,6 +16,7 @@ use futures_util::future::{BoxFuture, FutureExt as _, join_all};
 use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use jiff::tz::TimeZone;
 use noc_config::{Config, HistoryEntry, HostConfig, Hosts, Recent, Run, Workspaces};
+use noc_diff::{CopyNames, DiffShown, Layout};
 use noc_locale::Formats;
 use noc_ops::{Algorithm, Conflict, Outcome, Resolution, Step, Sum};
 use noc_ssh::SshError;
@@ -35,8 +36,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument as _;
 
 use super::app::{
-    CopyRequest, DiffRequest, DiffShown, Effect, FindRequest, HistoryChange, LinkRequest,
-    PollRequest, ReadRequest, RecentChange, Sniffed, WorkspaceChange, file_name,
+    CopyRequest, DiffRequest, Effect, FindRequest, HistoryChange, LinkRequest, PollRequest,
+    ReadRequest, RecentChange, Sniffed, WorkspaceChange, file_name,
 };
 use super::cells;
 use super::describe::{self, Reason};
@@ -47,8 +48,6 @@ use super::panel::{ListError, ListRequest, Listed, Listing, location_text};
 use super::places::{self, Places};
 use super::progress::{Counts, Found};
 use super::tabs::PanelId;
-use super::theme::DiffColors;
-use super::unified::CopyNames;
 use crate::about::{self, Program, Tool};
 use crate::context::Context;
 use crate::i18n::fl;
@@ -618,12 +617,9 @@ impl Tasks {
                 Effect::ShowDiff {
                     id,
                     unified,
-                    split,
-                    width,
-                    colors,
-                    icons,
+                    layout,
                     cancel,
-                } => self.show_diff(id, unified, (split, width, colors, icons), cancel),
+                } => self.show_diff(id, unified, layout, cancel),
                 Effect::Read(request) => self.read(request),
                 Effect::Poll(request) => self.poll(request),
                 Effect::ListSiblings { id, dir, host } => self.list_siblings(id, dir, host),
@@ -851,10 +847,7 @@ impl Tasks {
             left,
             right,
             host,
-            split,
-            width,
-            colors,
-            icons,
+            layout,
             copies,
             names,
             cancel,
@@ -868,7 +861,6 @@ impl Tasks {
             let compare = async {
                 #[cfg(debug_assertions)]
                 held.await;
-                let layout = (split, width, colors, icons);
                 compare(id, (&diff, left, right), host, names, layout, &cancel).await
             };
             let compared = tokio::select! {
@@ -885,13 +877,7 @@ impl Tasks {
 
     /// Lays out `unified`, what `diff` printed for the comparison `id`, again, as `layout` says
     /// ([`lay_out`]), in a task of its own, unless `cancel` stops it.
-    fn show_diff(
-        &self,
-        id: u64,
-        unified: Vec<u8>,
-        layout: (bool, u16, DiffColors, bool),
-        cancel: CancellationToken,
-    ) {
+    fn show_diff(&self, id: u64, unified: Vec<u8>, layout: Layout, cancel: CancellationToken) {
         let done = self.done.clone();
         tokio::spawn(async move {
             let result = tokio::select! {
@@ -2004,7 +1990,7 @@ async fn compare(
     (diff, left, right): (&Diff, Location, Location),
     host: Option<HostHandle>,
     names: Option<CopyNames>,
-    layout: (bool, u16, DiffColors, bool),
+    layout: Layout,
     cancel: &CancellationToken,
 ) -> Option<Done> {
     let result = match (left, right, host) {
@@ -2066,39 +2052,24 @@ async fn compare(
     Some(Done::Diffed { id, result })
 }
 
-/// `unified`, what `diff -r -u` printed, laid out side by side where `split`, in lines `width`
-/// cells wide, in `colors`, with icons where `icons`, the times of the files in the zone here,
-/// away from the thread that draws (`unified::lay_out`); nothing once `cancel` stops it, which
-/// stops the thread too.
+/// Lay out the comparison away from the thread that draws, the times of the files in the zone
+/// here. Nothing once `cancel` stops it, which stops the thread too.
 async fn lay_out(
     unified: Vec<u8>,
     names: Option<CopyNames>,
-    (split, width, colors, icons): (bool, u16, DiffColors, bool),
+    layout: Layout,
     cancel: CancellationToken,
 ) -> Option<Result<DiffShown, Reason>> {
-    let lay_out = move || {
-        let unified = match names {
-            Some(names) => names.original(&unified, &cancel)?,
-            None => unified,
-        };
-        let (formats, tz) = (noc_locale::current(), TimeZone::system());
-        let laid = super::unified::lay_out(
-            &unified,
-            (width, split, icons),
-            (&formats, &tz),
-            &colors,
-            &cancel,
-        );
-        let (output, starts) = laid?;
-        Some(DiffShown {
-            output,
+    let render = move || {
+        layout.lay_out(
             unified,
-            starts,
-            width,
-            trouble: None,
-        })
+            names.as_ref(),
+            &noc_locale::current(),
+            &TimeZone::system(),
+            &cancel,
+        )
     };
-    match tokio::task::spawn_blocking(lay_out).await {
+    match tokio::task::spawn_blocking(render).await {
         Ok(shown) => shown.map(Ok),
         Err(error) => Some(Err(describe::reason(&error))),
     }

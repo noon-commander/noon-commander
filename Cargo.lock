@@ -1751,6 +1751,7 @@ dependencies = [
  "mio",
  "nix 0.32.0",
  "noc-config",
+ "noc-diff",
  "noc-locale",
  "noc-ops",
  "noc-pattern",
@@ -1790,6 +1791,19 @@ dependencies = [
  "thiserror 2.0.21",
  "toml 1.2.3+spec-1.1.0",
  "toml_edit",
+]
+
+[[package]]
+name = "noc-diff"
+version = "0.4.0"
+dependencies = [
+ "jiff",
+ "noc-locale",
+ "noc-text",
+ "noc-viewer",
+ "ratatui",
+ "tokio-util",
+ "unicode-segmentation",
 ]
 
 [[package]]

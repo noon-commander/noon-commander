@@ -6,10 +6,11 @@
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
+use noc_diff::{CopyNames, DiffShown, DiffView};
 use noc_ops::CopyOptions;
 use noc_tools::diff::from_shared;
 use noc_vfs::{DirEntry, FileKind, Location};
-use noc_viewer::{Command as ViewerCommand, Viewer};
+use noc_viewer::Viewer;
 use tokio_util::sync::CancellationToken;
 
 use crate::i18n::fl;
@@ -21,13 +22,12 @@ use crate::tui::panel::{child, place_text};
 use crate::tui::spinner::Wait;
 use crate::tui::tasks::HostHandle;
 use crate::tui::transfer;
-use crate::tui::unified;
 use crate::tui::window::{Callout, Tone};
 
 use super::editing::copy_path;
 use super::{
-    Again, App, CopyRequest, DiffRequest, DiffShown, DiffSide, Diffing, Effect, Job, JobKind,
-    Neighbours, Open, Purpose, Source, Then, Viewing, Way, file_name,
+    Again, App, CopyRequest, DiffRequest, DiffSide, Diffing, Effect, Job, JobKind, Neighbours,
+    Open, Purpose, Source, Then, Viewing, Way, file_name,
 };
 
 impl DiffSide {
@@ -41,9 +41,9 @@ impl DiffSide {
 }
 
 impl Diffing {
-    /// The comparison `id` of `sides`, side by side where `split`, where nothing is known yet but
-    /// what is local; `diff` runs first on the host of both, if they are on one.
-    fn new(id: u64, sides: [DiffSide; 2], split: bool) -> Self {
+    /// The comparison `id` of `sides` for `view`, where nothing is known yet but what is local;
+    /// `diff` runs first on the host of both, if they are on one.
+    fn new(id: u64, sides: [DiffSide; 2], view: &DiffView) -> Self {
         let real = sides.clone().map(|side| (!side.link).then_some(side.shown));
         let paths = sides.clone().map(|side| match side.shown {
             Location::Local(path) => Some(path),
@@ -55,9 +55,9 @@ impl Diffing {
         );
         Self {
             id,
-            cancel: CancellationToken::new(),
+            cancel: view.token().clone(),
             sides,
-            split,
+            split: view.split(),
             on_host,
             real,
             paths,
@@ -86,7 +86,7 @@ impl Diffing {
     }
 
     /// Copies keep their names, even symlinks. Only what comes before the name changes.
-    fn copy_names(&self) -> Option<unified::CopyNames> {
+    fn copy_names(&self) -> Option<CopyNames> {
         let [Some(left), Some(right)] = &self.paths else {
             return None;
         };
@@ -115,7 +115,7 @@ impl Diffing {
             }),
         };
         let (_, paths) = from_shared((left.as_os_str(), right.as_os_str()));
-        Some(unified::CopyNames {
+        Some(CopyNames {
             printed: paths.map(directory),
             shown,
         })
@@ -124,57 +124,26 @@ impl Diffing {
 
 impl Viewing {
     fn waits_for_diff(&self, id: u64) -> bool {
-        matches!(&self.source, Source::Diff { id: shown, output: None, .. } if *shown == id)
+        matches!(
+            &self.source,
+            Source::Diff { id: job, view, .. } if *job == id && view.shown().is_none()
+        )
     }
 
     /// Whether what `diff` printed shows as it was while the job `id` lays it out again for the
     /// width of the screen.
     fn fits_diff(&self, id: u64) -> bool {
-        matches!(&self.source, Source::Diff { id: shown, fitting: Some(_), .. } if *shown == id)
-    }
-
-    /// The line of what `diff` printed on top, by the lines where its lines start in the layout
-    /// shown; none while it loads.
-    fn diff_line_on_top(&self) -> Option<usize> {
-        let Source::Diff { starts, .. } = &self.source else {
-            return None;
-        };
-        unified::line_at(starts, self.viewer.line()?)
-    }
-
-    /// Shows `shown`, what `diff` printed laid out again for the width of the screen, the same
-    /// line of `diff` on top, as it wraps or cuts long lines.
-    fn fitted(&mut self, shown: DiffShown) {
-        let line = self.diff_line_on_top();
-        let Source::Diff {
-            output,
-            starts,
-            width,
-            fitting,
-            ..
-        } = &mut self.source
-        else {
-            return;
-        };
-        let row = line.and_then(|line| shown.starts.get(line).copied());
-        (*output, *starts, *width, *fitting) =
-            (Some(shown.output), shown.starts, shown.width, None);
-        self.viewer.reload();
-        self.viewer
-            .handle(ViewerCommand::Top(row.unwrap_or_default()));
+        matches!(&self.source, Source::Diff { id: job, view, .. } if *job == id && view.fitting())
     }
 
     /// Whether Ctrl+w v and F8 show the differences the other way.
     pub(super) fn splits(&self) -> bool {
-        matches!(
-            &self.source,
-            Source::Diff { output: Some(output), .. } if !output.is_empty()
-        )
+        matches!(&self.source, Source::Diff { view, .. } if view.can_split())
     }
 
     /// Whether what `f d` compared shows side by side.
     pub(super) fn side_by_side(&self) -> bool {
-        matches!(&self.source, Source::Diff { split: true, .. }) && self.splits()
+        matches!(&self.source, Source::Diff { view, .. } if view.split() && view.can_split())
     }
 }
 
@@ -232,22 +201,14 @@ impl App {
             left = place_text(&sides[0].shown, &self.home),
             right = place_text(&sides[1].shown, &self.home)
         );
-        let diffing = Diffing::new(id, sides.clone(), self.config.diff.split);
-        let viewer = Viewer::new(name.clone(), self.viewer_sizes(None));
+        let view = DiffView::new(self.config.diff.split);
+        let diffing = Diffing::new(id, sides.clone(), &view);
+        let viewer = Viewer::new(name, self.viewer_sizes(None));
         let source = Source::Diff {
             id,
             sides: Box::new(sides),
-            name,
-            output: None,
-            unified: Vec::new(),
-            starts: Vec::new(),
-            width: 0,
+            view,
             callout: None,
-            split: diffing.split,
-            cancel: diffing.cancel.clone(),
-            top: None,
-            fitting: None,
-            before: None,
         };
         self.open_viewer(viewer, source, Neighbours::Alone);
         self.diffing = Some(diffing);
@@ -348,10 +309,7 @@ impl App {
             left,
             right,
             host,
-            split: diffing.split,
-            width: self.diff_width(),
-            colors: self.theme.diff,
-            icons: self.theme.glyphs.icons,
+            layout: self.theme.diff_layout(self.diff_width(), diffing.split),
             copies: diffing.copies(),
             names: diffing.copy_names(),
             cancel: diffing.cancel.clone(),
@@ -374,46 +332,24 @@ impl App {
     /// another width than the screen's, while it shows as it was; a layout for a width no
     /// longer wanted stops.
     pub(super) fn fit_diff(&mut self) -> Vec<Effect> {
-        let want = self.diff_width();
-        let (colors, icons) = (self.theme.diff, self.theme.glyphs.icons);
+        let width = self.diff_width();
         let Some(Viewing {
-            source:
-                Source::Diff {
-                    id,
-                    output: Some(output),
-                    unified,
-                    width,
-                    split: true,
-                    cancel,
-                    fitting,
-                    ..
-                },
+            source: Source::Diff { id, view, .. },
             ..
         }) = &mut self.viewing
         else {
             return Vec::new();
         };
-        if output.is_empty() || *fitting == Some(want) {
+        let Some(unified) = view.fit(width) else {
             return Vec::new();
-        }
-        if fitting.take().is_some() {
-            cancel.cancel();
-        }
-        if *width == want {
-            return Vec::new();
-        }
+        };
         self.last_job += 1;
-        (*id, *cancel, *fitting) = (self.last_job, CancellationToken::new(), Some(want));
+        *id = self.last_job;
         vec![Effect::ShowDiff {
             id: *id,
-            // shortcut: each layout copies what diff printed; share it (`Arc`) if large
-            // comparisons make resizing slow.
-            unified: unified.clone(),
-            split: true,
-            width: want,
-            colors,
-            icons,
-            cancel: cancel.clone(),
+            unified,
+            layout: self.theme.diff_layout(width, view.split()),
+            cancel: view.token().clone(),
         }]
     }
 
@@ -423,50 +359,27 @@ impl App {
     /// nothing happens.
     pub(super) fn switch_split(&mut self) -> Vec<Effect> {
         let sizes = self.viewer_sizes(None);
-        let (colors, icons) = (self.theme.diff, self.theme.glyphs.icons);
         let width = self.diff_width();
-        let Some(viewing) = &mut self.viewing else {
-            return Vec::new();
-        };
-        let line = viewing.diff_line_on_top();
-        let Source::Diff {
-            id,
-            name,
-            output,
-            unified,
-            split,
-            cancel,
-            top,
-            fitting,
+        let Some(Viewing {
+            source: Source::Diff { id, view, .. },
+            viewer,
+            wait,
             ..
-        } = &mut viewing.source
+        }) = &mut self.viewing
         else {
             return Vec::new();
         };
-        if output.as_ref().is_none_or(Vec::is_empty) {
+        let Some(unified) = view.switch_split(viewer, sizes) else {
             return Vec::new();
-        }
-        let printed = std::mem::take(unified);
-        if fitting.take().is_some() {
-            cancel.cancel();
-        }
+        };
         self.last_job += 1;
-        (*id, *output, *split) = (self.last_job, None, !*split);
-        (*cancel, *top) = (CancellationToken::new(), line);
-        let wraps = viewing.viewer.wraps();
-        viewing.viewer = Viewer::new(name.clone(), sizes);
-        if viewing.viewer.wraps() != wraps {
-            viewing.viewer.handle(ViewerCommand::ToggleWrap);
-        }
-        viewing.wait = Wait::default();
+        *id = self.last_job;
+        *wait = Wait::default();
         vec![Effect::ShowDiff {
             id: *id,
-            unified: printed,
-            split: *split,
-            width,
-            colors,
-            icons,
-            cancel: cancel.clone(),
+            unified,
+            layout: self.theme.diff_layout(width, view.split()),
+            cancel: view.token().clone(),
         }]
     }
 
@@ -480,46 +393,18 @@ impl App {
             return Vec::new();
         };
         let Source::Diff {
-            sides,
-            name,
-            output: Some(_),
-            split,
-            cancel,
-            fitting,
-            ..
+            id, sides, view, ..
         } = &mut viewing.source
         else {
             return Vec::new();
         };
-        if viewing.viewer.loading() {
+        if !view.reload(&mut viewing.viewer) {
             return Vec::new();
         }
-        if fitting.take().is_some() {
-            cancel.cancel();
-        }
         self.last_job += 1;
-        let mut diffing = Diffing::new(self.last_job, (**sides).clone(), *split);
+        *id = self.last_job;
+        let mut diffing = Diffing::new(*id, (**sides).clone(), view);
         diffing.copy_allowed = true;
-        let again = Source::Diff {
-            id: diffing.id,
-            sides: sides.clone(),
-            name: name.clone(),
-            output: None,
-            unified: Vec::new(),
-            starts: Vec::new(),
-            width: 0,
-            callout: None,
-            split: *split,
-            cancel: diffing.cancel.clone(),
-            top: None,
-            fitting: None,
-            before: None,
-        };
-        let shown = std::mem::replace(&mut viewing.source, again);
-        if let Source::Diff { before, .. } = &mut viewing.source {
-            *before = Some(Box::new(shown));
-        }
-        viewing.viewer.reload();
         viewing.wait = Wait::default();
         let id = diffing.id;
         // No other comparison gets ready: `f d` does not run while a viewer is on top.
@@ -693,62 +578,39 @@ impl App {
     /// differs, it says so. Laid out again for the width of the screen, it takes the place of
     /// what shows, or, where that failed, what shows stays.
     pub(crate) fn diffed(&mut self, id: u64, result: Result<DiffShown, Reason>) -> Vec<Effect> {
-        if let Some((viewing, visible)) = self.find_viewer(|viewing| viewing.fits_diff(id)) {
-            let Ok(shown) = result else {
-                // Not again until the screen changes: the next would fail as well.
-                return Vec::new();
-            };
-            viewing.fitted(shown);
-            return if visible {
-                self.read_more()
-            } else {
-                Vec::new()
-            };
-        }
         if let Some(diffing) = self.diffing.as_ref().filter(|diffing| diffing.id == id) {
             if !diffing.on_host {
                 return Vec::new();
             }
             self.diffing = None;
         }
-        let Some((viewing, visible)) = self.find_viewer(|viewing| viewing.waits_for_diff(id))
+        let Some((viewing, visible)) =
+            self.find_viewer(|v| v.waits_for_diff(id) || v.fits_diff(id))
         else {
             return Vec::new();
         };
+        let Source::Diff { view, callout, .. } = &mut viewing.source else {
+            return Vec::new();
+        };
         match result {
-            Ok(shown) => {
-                if let Source::Diff {
-                    output,
-                    unified,
-                    starts,
-                    width,
-                    callout,
-                    top,
-                    before,
-                    ..
-                } = &mut viewing.source
-                {
-                    *before = None;
-                    if let Some(line) = shown.trouble {
-                        let reason = cells::sanitize(line.as_bytes());
-                        *callout = Some((Callout::Warning, fl!("diff-trouble", reason = reason)));
-                    } else if shown.output.is_empty() {
-                        *callout = Some((Callout::Info, fl!("diff-same")));
-                    }
-                    if let Some(&row) = top.take().and_then(|line| shown.starts.get(line)) {
-                        viewing.viewer.handle(ViewerCommand::Top(row));
-                    }
-                    *output = Some(shown.output);
-                    *unified = shown.unified;
-                    *starts = shown.starts;
-                    *width = shown.width;
+            Ok(mut shown) => {
+                if let Some(line) = shown.trouble.take() {
+                    let reason = cells::sanitize(line.as_bytes());
+                    *callout = Some((Callout::Warning, fl!("diff-trouble", reason = reason)));
+                } else if shown.output.is_empty() {
+                    *callout = Some((Callout::Info, fl!("diff-same")));
+                } else if view.reloading() {
+                    *callout = None;
                 }
+                view.take(&mut viewing.viewer, shown);
                 if visible {
                     self.read_more()
                 } else {
                     Vec::new()
                 }
             }
+            // Keep the old layout. Do not retry until the screen changes.
+            Err(_) if view.fitting() => Vec::new(),
             Err(reason) => {
                 let problem =
                     Problem::new(fl!("diff-error"), reason.sanitized()).at(viewing.name());
@@ -777,15 +639,12 @@ impl App {
         let Some((viewing, _)) = self.find_viewer(|viewing| viewing.waits_for_diff(id)) else {
             return Vec::new();
         };
-        let Source::Diff { before, cancel, .. } = &mut viewing.source else {
+        let Source::Diff { view, .. } = &mut viewing.source else {
             return Vec::new();
         };
-        let Some(before) = before.take() else {
+        if !view.cancel_reload(&mut viewing.viewer) {
             return self.close_matching_viewer(|viewing| viewing.waits_for_diff(id));
-        };
-        cancel.cancel();
-        viewing.source = *before;
-        viewing.viewer.cancel_reload();
+        }
         self.pending
             .retain(|again| !matches!(again, Again::Diff { id: waiting, .. } if *waiting == id));
         let mut effects = self.give_up_diff(id);

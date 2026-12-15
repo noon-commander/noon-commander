@@ -49,6 +49,7 @@ strip = true
 # >>> custom
 [workspace.dependencies]
 noc-config = { path = "crates/noc-config" }
+noc-diff = { path = "crates/noc-diff" }
 noc-locale = { path = "crates/noc-locale" }
 noc-ops = { path = "crates/noc-ops" }
 noc-pattern = { path = "crates/noc-pattern" }

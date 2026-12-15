@@ -6,7 +6,7 @@ use noc_scroll::Motion;
 use noc_vfs::{DirEntry, Location};
 use noc_viewer::{
     Checked, Command as ViewerCommand, Part as ViewerPart, Progress as ReadProgress,
-    Sizes as ViewerSizes, Stamp, Taken, Viewer, Want, part_of, part_of_painted,
+    Sizes as ViewerSizes, Stamp, Taken, Viewer, Want, part_of,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -319,14 +319,13 @@ impl App {
                 take_parts(&mut viewing.viewer, |want| part_of(bytes, want));
                 return Vec::new();
             }
-            Source::Diff {
-                output: Some(bytes),
-                ..
-            } => {
-                take_parts(&mut viewing.viewer, |want| part_of_painted(bytes, want));
+            Source::Diff { view, .. } => {
+                let Some(shown) = view.shown() else {
+                    return Vec::new();
+                };
+                take_parts(&mut viewing.viewer, |want| shown.part(want));
                 return self.fit_diff();
             }
-            Source::Diff { output: None, .. } => return Vec::new(),
         };
         let want = viewing.viewer.want();
         if want.is_none() && (!viewing.viewer.following() || viewing.polling) {
@@ -774,8 +773,8 @@ impl App {
                 |again| !matches!(again, Again::Read { id: waiting, .. } if *waiting == id),
             );
         }
-        if let Source::Diff { id, cancel, .. } = &viewing.source {
-            cancel.cancel();
+        if let Source::Diff { id, view, .. } = &viewing.source {
+            view.token().cancel();
             self.pending
                 .retain(|again| !matches!(again, Again::Diff { id: waiting, .. } if waiting == id));
             effects.extend(self.give_up_diff(*id));

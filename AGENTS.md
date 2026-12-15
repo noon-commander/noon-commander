@@ -39,7 +39,7 @@ Two-panel, Midnight Commander-style terminal file manager for macOS and Linux. A
 - No blocking I/O in async code; use `spawn_blocking`.
 - Cancellation: remote operations are cancel-safe; dropping the future abandons them cleanly. Long work (connect, transfer, recursive walk) also takes a `CancellationToken`.
 - No `core` or `utils` crate. Shared code stays where it is used until a second crate needs it, then moves to a crate named for its topic.
-- Library crates: no UI code, no user-facing text. Exceptions: `noc-viewer`, which knows nothing of the keymap, theme, or app (ADR 0015); `noc-scroll`, which draws the scroll bar but has no text (ADR 0023).
+- Library crates: no UI code, no user-facing text. Exceptions: `noc-viewer`, which knows nothing of the keymap, theme, or app (ADR 0015); `noc-scroll`, which draws the scroll bar but has no text (ADR 0023); `noc-diff`, which lays out a comparison for `noc-viewer` and takes colors and glyphs from the app, with no text of its own (ADR 0175).
   <!-- <<< custom code_conventions -->
 
 ## Workflow

@@ -5,12 +5,14 @@
 #   scripts/glyphs.sh
 set -euo pipefail
 
-# The perl program's `$` are perl's.
+# The index may still name files removed from the working tree.
 # shellcheck disable=SC2016
-git ls-files -z -- crates/noc crates/noc-viewer crates/noc-scroll crates/noc-text \
+git ls-files -z --cached --others --exclude-standard -- \
+    crates/noc crates/noc-diff crates/noc-viewer crates/noc-scroll crates/noc-text \
     ':!crates/noc/src/tui/glyphs.rs' ':!crates/*/tests/*' |
     grep -z '\.rs$' |
     xargs -0 perl -CSD -ne '
+        BEGIN { @ARGV = grep { -f } @ARGV }
         $tests = 1 if /^\s*mod tests\b/ || $ARGV =~ m{/tests\.rs$};
         if (!$tests && !m{^\s*//}
             && /[\x{2190}-\x{2BFF}\x{E000}-\x{F8FF}\x{F0000}-\x{FFFFD}\x{AB}\x{BB}\x{2022}\x{2026}]/) {

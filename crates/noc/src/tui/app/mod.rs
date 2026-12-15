@@ -10,6 +10,7 @@ use jiff::tz::TimeZone;
 use noc_config::{
     Config, HistoryEntry, HostConfig, Hosts, LogConfig, Recent, UiConfig, Workspace, Workspaces,
 };
+use noc_diff::{CopyNames, DiffView, Layout};
 use noc_ops::{Algorithm, Conflict, CopyOptions, LinkKind, Resolution, Sum};
 use noc_vfs::{DirEntry, Location, RemotePath, Volume};
 use noc_viewer::{Command as ViewerCommand, Stamp, Styles as ViewerStyles, Viewer, Want};
@@ -45,9 +46,8 @@ use super::sums::SumsWindow;
 use super::tab_menu::TabMenu;
 use super::tabs::{PanelId, Tab, Tabs};
 use super::tasks::{HostHandle, HostLink, Relink, Watched};
-use super::theme::{ColorDepth, DiffColors, Theme};
+use super::theme::{ColorDepth, Theme};
 use super::transfer::{self, Sources};
-use super::unified::CopyNames;
 use super::window::{Callout, Tone};
 use super::workspaces::WorkspacesWindow;
 use crate::about::{Build, Program, Tool};
@@ -181,16 +181,12 @@ pub(crate) enum Effect {
     },
     /// Run `diff` for the request, and pass what it printed, laid out, to [`App::diffed`].
     Diff(DiffRequest),
-    /// Lay out what `diff` printed for the comparison `id` again, side by side where `split` in
-    /// lines `width` cells wide, in `colors`, with icons where `icons`, and pass it to
-    /// [`App::diffed`], unless `cancel` stops it.
+    /// Lay out what `diff` printed for the comparison `id` again and pass it to [`App::diffed`],
+    /// unless `cancel` stops it.
     ShowDiff {
         id: u64,
         unified: Vec<u8>,
-        split: bool,
-        width: u16,
-        colors: DiffColors,
-        icons: bool,
+        layout: Layout,
         cancel: CancellationToken,
     },
     /// Make the directory at `location` and report to [`App::created`]. Remote ones go to the
@@ -384,37 +380,19 @@ pub(crate) struct LinkRequest {
 }
 
 /// The comparison `id` of `f d` of `left` and `right`, both files or both directories: here, or
-/// both on the host of `host`, where `diff` runs; it shows here side by side where `split`, in
-/// lines `width` cells wide, in `colors`, with icons where `icons`. `copies` are the directories
-/// of the copies of what is on a host among them, which go once it ends, or once `cancel` stops
-/// it. `names` gives the original paths to show in place of the paths of copies.
+/// both on the host of `host`, where `diff` runs. `copies` are the directories of the copies of
+/// what is on a host among them, which go once it ends, or once `cancel` stops it. `names` gives
+/// the original paths to show in place of the paths of copies.
 #[derive(Debug)]
 pub(crate) struct DiffRequest {
     pub(crate) id: u64,
     pub(crate) left: Location,
     pub(crate) right: Location,
     pub(crate) host: Option<HostHandle>,
-    pub(crate) split: bool,
-    pub(crate) width: u16,
-    pub(crate) colors: DiffColors,
-    pub(crate) icons: bool,
+    pub(crate) layout: Layout,
     pub(crate) copies: Vec<PathBuf>,
     pub(crate) names: Option<CopyNames>,
     pub(crate) cancel: CancellationToken,
-}
-
-/// What `f d` shows of a comparison: `unified`, what `diff -r -u` printed with the original
-/// names in place of those of copies, laid out as `output`
-/// for lines `width` cells wide, its lines starting on the lines of `starts`
-/// (`unified::lay_out`), all empty where the two are the same; and `trouble`, the last line of
-/// the stderr of `diff` after partial output.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DiffShown {
-    pub(crate) output: Vec<u8>,
-    pub(crate) unified: Vec<u8>,
-    pub(crate) starts: Vec<usize>,
-    pub(crate) width: u16,
-    pub(crate) trouble: Option<String>,
 }
 
 /// A look at how the file of the viewer `id` at `location` is now, through `host` if it is
@@ -1293,27 +1271,13 @@ enum Source {
         bytes: Vec<u8>,
         results: Option<Box<Results>>,
     },
-    /// What `diff` printed of the comparison `id` of `sides`, titled `name`, `unified`, laid out
-    /// as `output` in the colors of the theme, side by side where `split`, for lines `width`
-    /// cells wide, its lines starting on the lines of `starts`; `None` and empty until it ends,
-    /// which the viewer waits for, and which `cancel` stops, and `top`, the line of `diff` on top
-    /// before Ctrl+w v, goes on top then. The comparison's `callout` survives a change of view.
-    /// `fitting` is the width that the job `id` lays it out for again, while it shows as it was.
-    /// While `R` compares again, `before` is what it showed.
+    /// The comparison of `sides`, with the job `id` that may update it. Its callout survives
+    /// changes of layout and a failed reload.
     Diff {
         id: u64,
         sides: Box<[DiffSide; 2]>,
-        name: String,
-        output: Option<Vec<u8>>,
-        unified: Vec<u8>,
-        starts: Vec<usize>,
-        width: u16,
+        view: DiffView,
         callout: Option<(Callout, String)>,
-        split: bool,
-        cancel: CancellationToken,
-        top: Option<usize>,
-        fitting: Option<u16>,
-        before: Option<Box<Source>>,
     },
 }
 
@@ -1425,7 +1389,10 @@ impl Viewing {
             Source::File(location) => (file_name(location).unwrap_or_default(), None),
             Source::Text { name, .. } => (name.clone().into_bytes(), None),
             // The icon of a patch, which its extension tells.
-            Source::Diff { callout, .. } => (b".diff".to_vec(), callout.as_ref()),
+            Source::Diff { view, callout, .. } => (
+                b".diff".to_vec(),
+                callout.as_ref().filter(|_| !view.reloading()),
+            ),
         };
         let icon = spin
             .wait_dots(&self.wait)

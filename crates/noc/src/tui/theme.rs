@@ -1,11 +1,12 @@
 //! Colors, text styles, frame lines, and scroll bar arrows of the UI.
 
 use noc_config::Borders;
+use noc_diff::{DiffColors, Layout};
 use noc_vfs::{DirEntry, FileKind};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::BorderType;
 
-use super::glyphs::{Glyphs, Lines};
+use super::glyphs::{self, Glyphs, Lines};
 use super::panel::HostStatus;
 use super::window::Callout;
 
@@ -228,26 +229,6 @@ pub(crate) struct Theme {
     pub(crate) glyphs: &'static Glyphs,
 }
 
-/// The colors of what `diff` alone printed, which noc lays out in the viewer of `f d`, over
-/// `panel` (ADR 0175).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct DiffColors {
-    /// `---` and `+++`, which name the two files, and what `diff` says of files, such as
-    /// `Only in a: x`.
-    pub(crate) header: Style,
-    /// `@@`, where a hunk starts in each.
-    pub(crate) hunk: Style,
-    /// The numbers of the lines in both side by side: quieter than the text.
-    pub(crate) number: Style,
-    /// The lines taken out, and those put in, with their numbers side by side.
-    pub(crate) removed: Style,
-    pub(crate) added: Style,
-    /// The words that changed in them, apart from the rest of their line: a background of the
-    /// line's color where the theme has one, else reversed, as git's `diff-highlight`.
-    pub(crate) removed_word: Style,
-    pub(crate) added_word: Style,
-}
-
 /// The colors the terminal can show: 24-bit RGB, or only its 256-color palette, to which
 /// themes in RGB are brought down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -276,6 +257,16 @@ impl ColorDepth {
 }
 
 impl Theme {
+    pub(crate) fn diff_layout(&self, width: u16, split: bool) -> Layout {
+        Layout {
+            width,
+            split,
+            colors: self.diff,
+            column: glyphs::COLUMN,
+            clock: self.glyphs.icons.then_some(glyphs::CLOCK),
+        }
+    }
+
     /// Names of the built-in themes, for `ui.theme`.
     pub(crate) const NAMES: &'static [&'static str] = &[
         "mc-classic",

@@ -1,5 +1,7 @@
 use std::assert_matches;
 
+use noc_diff::DiffShown;
+
 use super::*;
 use crate::tui::window::Tone;
 
@@ -54,24 +56,16 @@ fn printed(output: &[u8]) -> DiffShown {
 /// `unified`, what `diff` printed, as `f d` lays it out in lines `width` cells wide, side by
 /// side where `split`, in ISO formats, UTC, and the colors and the icons of the theme of `app`.
 fn laid(app: &App, unified: &[u8], width: u16, split: bool) -> DiffShown {
-    let formats = noc_locale::Formats::iso();
-    let cancel = CancellationToken::new();
-    let (colors, icons) = (&app.theme.diff, app.theme.glyphs.icons);
-    let laid = crate::tui::unified::lay_out(
-        unified,
-        (width, split, icons),
-        (&formats, &TimeZone::UTC),
-        colors,
-        &cancel,
-    );
-    let (output, starts) = laid.unwrap();
-    DiffShown {
-        output,
-        unified: unified.to_vec(),
-        starts,
-        width,
-        trouble: None,
-    }
+    app.theme
+        .diff_layout(width, split)
+        .lay_out(
+            unified.to_vec(),
+            None,
+            &noc_locale::Formats::iso(),
+            &TimeZone::UTC,
+            &CancellationToken::new(),
+        )
+        .unwrap()
 }
 
 #[test]
@@ -110,10 +104,9 @@ fn shown_again(effects: Vec<Effect>) -> (u64, Vec<u8>, bool, CancellationToken) 
         Effect::ShowDiff {
             id,
             unified,
-            split,
+            layout,
             cancel,
-            ..
-        } => (id, unified, split, cancel),
+        } => (id, unified, layout.split, cancel),
         other => panic!("expected the diff again, got {other:?}"),
     }
 }
@@ -123,7 +116,7 @@ fn ctrl_w_v_shows_what_diff_printed_side_by_side_and_back_again() {
     let mut app = on_two_files();
     app.config.diff.split = true;
     let request = diff_request(keys(&mut app, &["f", "d"]));
-    assert!(request.split, "as [diff] split says");
+    assert!(request.layout.split, "as [diff] split says");
     assert!(keys(&mut app, &["ctrl-w", "v"]).is_empty(), "it waits");
     let beside = DiffShown {
         unified: b"-a\n+b\n".to_vec(),
@@ -195,26 +188,27 @@ fn f8_switches_as_ctrl_w_v_and_the_bar_shows_it_only_where_it_can() {
 fn ctrl_w_v_lays_out_what_diff_printed_in_the_colors_of_the_theme_now() {
     let mut app = on_two_files();
     let request = diff_request(keys(&mut app, &["f", "d"]));
-    assert!(!request.split);
+    assert!(!request.layout.split);
     let shown = DiffShown {
         unified: b"-a\n".to_vec(),
         ..printed(b"\x1b[31m-a\x1b[0m\n")
     };
     app.diffed(request.id, Ok(shown));
-    assert_eq!(request.colors, app.theme.diff);
-    assert_eq!(request.icons, app.config.ui.icons);
+    assert_eq!(request.layout.colors, app.theme.diff);
+    assert_eq!(request.layout.clock.is_some(), app.config.ui.icons);
     app.config.ui.theme = "catppuccin-latte".to_owned();
-    app.config.ui.icons = !request.icons;
+    app.config.ui.icons = !app.config.ui.icons;
     app.set_color_depth(ColorDepth::Indexed);
     let effects = keys(&mut app, &["ctrl-w", "v"]);
     assert_matches!(
         &effects[..],
-        [Effect::ShowDiff { unified, split, colors, icons, .. }]
-            if unified == b"-a\n" && *split && *colors == app.theme.diff
-                && *icons == app.config.ui.icons,
+        [Effect::ShowDiff { unified, layout, .. }]
+            if unified == b"-a\n" && layout.split && layout.colors == app.theme.diff
+                && layout.clock == app.config.ui.icons.then_some(glyphs::CLOCK)
+                && layout.column == glyphs::COLUMN,
         "in the colors and the icons of the theme now"
     );
-    assert_ne!(request.colors, app.theme.diff);
+    assert_ne!(request.layout.colors, app.theme.diff);
 }
 
 #[test]
@@ -238,7 +232,7 @@ fn r_compares_the_same_two_again_as_they_show_up_to_the_line_on_top() {
     keys(&mut app, &["j", "j", "j"]);
     let again = diff_request(keys(&mut app, &["shift-r"]));
     assert_eq!(
-        (again.left, again.right, again.split),
+        (again.left, again.right, again.layout.split),
         (local("/srv/a"), local("/srv/b"), true),
         "the same two, as they show"
     );
@@ -401,7 +395,7 @@ fn what_diff_printed_shows_in_the_colors_of_the_theme() {
     app.set_color_depth(ColorDepth::TrueColor);
     let request = diff_request(keys(&mut app, &["f", "d"]));
     let unified = b"@@ -1 +1 @@\n-let x = 1;\n+let y = 1;\n";
-    assert_eq!(request.colors, app.theme.diff);
+    assert_eq!(request.layout.colors, app.theme.diff);
     app.diffed(request.id, Ok(laid(&app, unified, 39, false)));
     let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
     terminal
@@ -482,8 +476,9 @@ fn laid_again(effects: Vec<Effect>) -> (u64, u16, CancellationToken) {
     match one(effects) {
         Effect::ShowDiff {
             id,
-            split: true,
-            width,
+            layout: Layout {
+                split: true, width, ..
+            },
             cancel,
             ..
         } => (id, width, cancel),
@@ -510,7 +505,7 @@ fn a_new_width_lays_out_what_shows_side_by_side_again_the_same_line_of_diff_on_t
     let mut app = on_two_files();
     app.config.diff.split = true;
     let request = diff_request(keys(&mut app, &["f", "d"]));
-    assert_eq!(request.width, 79, "the screen but the scroll bar");
+    assert_eq!(request.layout.width, 79, "the screen but the scroll bar");
     let unified = thirty_changed();
     assert!(
         app.diffed(request.id, Ok(laid(&app, &unified, 79, true)))
@@ -582,7 +577,7 @@ fn one_below_the_other_a_new_width_lays_out_nothing_and_esc_or_r_stop_a_layout()
     let (_, _, cancel) = laid_again(app.resized(50));
     let again = diff_request(keys(&mut app, &["shift-r"]));
     assert!(cancel.is_cancelled());
-    assert_eq!(again.width, 49);
+    assert_eq!(again.layout.width, 49);
     app.resized(40);
     app.diffed(again.id, Err("diff is not installed".to_owned().into()));
     let (_, width, _) = laid_again(app.handle(action(Action::Cancel)));
@@ -1069,10 +1064,17 @@ fn copies_from_one_host_use_the_shared_directory_of_the_originals() {
     assert_eq!(names.shown, ["v2/", "v1/"], "active panel first");
     let [a, b] = names.printed.each_ref().map(|dir| dir.display());
     let printed = format!("--- {a}notes\n+++ {b}notes\n");
-    assert_eq!(
-        names.original(printed.as_bytes(), &local.cancel).unwrap(),
-        b"--- v2/notes\n+++ v1/notes\n"
-    );
+    let shown = local
+        .layout
+        .lay_out(
+            printed.into_bytes(),
+            Some(&names),
+            &noc_locale::Formats::iso(),
+            &TimeZone::UTC,
+            &local.cancel,
+        )
+        .unwrap();
+    assert_eq!(shown.unified, b"--- v2/notes\n+++ v1/notes\n");
 }
 
 #[test]

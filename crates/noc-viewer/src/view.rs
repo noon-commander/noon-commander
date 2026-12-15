@@ -14,7 +14,7 @@ use ratatui::text::{Line, Span};
 
 use crate::i18n::fl;
 use crate::kept::{Change, Kept};
-use crate::paint::Paint;
+use crate::paint::{Paint, Paired};
 use crate::parts::{Known, Parts};
 use crate::read::{Part, Stamp, Want};
 use crate::text::{Columns, cut, row_range, row_starts, rows_of_lines, width};
@@ -217,8 +217,8 @@ pub struct Viewer {
     /// again. Two widths, as a render wraps in the whole width to tell whether the text needs
     /// the scroll bar, then in the width beside it.
     wrapped: RefCell<[(usize, Kept<[usize]>); 2]>,
-    /// The cells of the long lines cut lately, by line.
-    columns: RefCell<Kept<Columns>>,
+    /// The cells of the long lines cut lately, one index per scrollable stretch of a line.
+    columns: RefCell<Kept<[Columns]>>,
 }
 
 impl Viewer {
@@ -792,9 +792,9 @@ impl Viewer {
             Command::HalfLeft(count) => {
                 self.column = self
                     .column
-                    .saturating_sub(count.saturating_mul(self.width / 2));
+                    .saturating_sub(count.saturating_mul(self.half_width()));
             }
-            Command::HalfRight(count) => self.go_right(count.saturating_mul(self.width / 2)),
+            Command::HalfRight(count) => self.go_right(count.saturating_mul(self.half_width())),
             Command::ScrollStart => self.column = 0,
             Command::ScrollEnd => self.column = self.last_column(),
         }
@@ -815,38 +815,62 @@ impl Viewer {
         }
     }
 
-    /// The cells of the longest line on screen at the last render, lines cut.
-    fn longest_on_screen(&self) -> usize {
-        let on_screen = (self.top.0..self.lines().len()).take(self.page);
-        on_screen
-            .map(|index| self.width_of(index))
-            .max()
-            .unwrap_or(0)
+    fn paired(&self, index: usize) -> Option<&Paired> {
+        self.paint(index)?.paired.as_deref()
     }
 
-    /// The cells of line `index`.
-    fn width_of(&self, index: usize) -> usize {
-        match self.columns(index) {
-            Some(columns) => columns.width(),
-            None => self.lines().get(index).map_or(0, |line| width(line)),
-        }
+    /// Half a text column, excluding the fixed parts of paired lines.
+    fn half_width(&self) -> usize {
+        (self.top.0..self.lines().len())
+            .take(self.page)
+            .filter_map(|index| self.paired(index))
+            .map(|pair| pair.widths[0])
+            .min()
+            .unwrap_or(self.width)
+            / 2
+    }
+
+    /// The bytes that scroll and the cells they have on screen.
+    fn stretches(&self, index: usize) -> impl Iterator<Item = (Range<usize>, usize)> {
+        let (first, second) = match self.paired(index) {
+            Some(Paired {
+                text: [left, right],
+                widths: [a, b],
+            }) => ((left.clone(), *a), Some((right.clone(), *b))),
+            None => ((0..self.lines()[index].len(), self.width), None),
+        };
+        std::iter::once(first).chain(second)
     }
 
     /// The cells of line `index`, counted once while it is among the last ones cut; `None` for
     /// a line short enough to count each time.
-    fn columns(&self, index: usize) -> Option<Rc<Columns>> {
+    fn columns(&self, index: usize) -> Option<Rc<[Columns]>> {
         let line = self.lines().get(index)?;
         if line.len() <= LONG_LINE {
             return None;
         }
         let mut columns = self.columns.borrow_mut();
-        Some(columns.get(index, || Rc::new(Columns::of(line))))
+        Some(columns.get(index, || {
+            self.stretches(index)
+                .map(|(range, _)| Columns::of(&line[range]))
+                .collect()
+        }))
     }
 
     /// How far the lines can scroll left: until the end of the longest line on screen is at the
     /// right edge, as `ze` puts it, so that scrolling never leaves the screen empty.
     fn last_column(&self) -> usize {
-        self.longest_on_screen().saturating_sub(self.width)
+        let mut last = 0;
+        for index in (self.top.0..self.lines().len()).take(self.page) {
+            let columns = self.columns(index);
+            for (side, (range, room)) in self.stretches(index).enumerate() {
+                let cells = columns
+                    .as_ref()
+                    .map_or_else(|| width(&self.lines()[index][range]), |c| c[side].width());
+                last = last.max(cells.saturating_sub(room));
+            }
+        }
+        last
     }
 
     /// `count` columns right, as vim's `zl`, but no further than [`Self::last_column`].
@@ -864,7 +888,7 @@ impl Viewer {
     fn row_starts(&self, index: usize) -> Option<Rc<[usize]>> {
         let line = self.lines().get(index)?;
         // No cell takes less than a byte.
-        if !self.wrap || line.len() <= self.width {
+        if !self.wrap || line.len() <= self.width || self.paired(index).is_some() {
             return None;
         }
         let mut wrapped = self.wrapped.borrow_mut();
@@ -1066,7 +1090,7 @@ impl Viewer {
                 break;
             };
             let paint = self.paint(position.0);
-            let text = if self.wrap {
+            let text = if self.wrap && self.paired(position.0).is_none() {
                 let range = match self.row_starts(position.0) {
                     Some(starts) => row_range(line, &starts, position.1),
                     None if position.1 == 0 => 0..line.len(),
@@ -1094,37 +1118,65 @@ impl Viewer {
     /// `styles` where text goes on past either edge: a mark takes the place of the cell of text
     /// under it.
     fn cut_line(&self, index: usize, line: &str, styles: &Styles) -> Line<'static> {
-        let (marks, mark) = (styles.marks, styles.mark);
         let columns = self.columns(index);
-        let cells = columns
-            .as_ref()
-            .map_or_else(|| width(line), |columns| columns.width());
-        let extends = cells > self.column + self.width;
-        let precedes = self.column > 0 && cells > 0 && (self.width > 1 || !extends);
-        let taken = usize::from(precedes) + usize::from(extends);
-        let room = self.width.saturating_sub(taken);
         let mut spans = Vec::with_capacity(3);
+        let mut start = 0;
+        for (side, (range, room)) in self.stretches(index).enumerate() {
+            if start < range.start {
+                push_painted(
+                    &mut spans,
+                    (line, start..range.start),
+                    self.paint(index),
+                    styles,
+                );
+            }
+            start = range.end;
+            let marks = columns.as_ref().map(|c| &c[side]);
+            self.push_cut(&mut spans, index, range, room, marks, styles);
+        }
+        Line::from(spans)
+    }
+
+    fn push_cut(
+        &self,
+        spans: &mut Vec<Span<'static>>,
+        index: usize,
+        range: Range<usize>,
+        cells_wide: usize,
+        columns: Option<&Columns>,
+        styles: &Styles,
+    ) {
+        if cells_wide == 0 {
+            return;
+        }
+        let (marks, mark) = (styles.marks, styles.mark);
+        let line = &self.lines()[index];
+        let text = &line[range.clone()];
+        let cells = columns.map_or_else(|| width(text), Columns::width);
+        let extends = cells > self.column + cells_wide;
+        let precedes = self.column > 0 && cells > 0 && (cells_wide > 1 || !extends);
+        let taken = usize::from(precedes) + usize::from(extends);
+        let room = cells_wide.saturating_sub(taken);
         if precedes {
             spans.push(Span::styled(marks.before, mark));
         }
         let skip = self.column + usize::from(precedes);
         let (byte, before) = columns.map_or((0, 0), |columns| columns.before(skip));
-        let (spaces, range) = cut(&line[byte..], skip - before, room);
-        let range = byte + range.start..byte + range.end;
+        let (spaces, shown) = cut(&text[byte..], skip - before, room);
+        let at = range.start + byte;
+        let shown = at + shown.start..at + shown.end;
         if spaces > 0 {
             spans.push(Span::raw(" ".repeat(spaces)));
         }
-        let shown = spaces + width(&line[range.clone()]);
-        push_painted(&mut spans, (line, range), self.paint(index), styles);
+        let gap = room.saturating_sub(spaces + width(&line[shown.clone()]));
+        push_painted(spans, (line, shown), self.paint(index), styles);
+        // A wide character that does not fit leaves a gap before the mark at the edge.
+        if gap > 0 && (extends || range.end < line.len()) {
+            spans.push(Span::raw(" ".repeat(gap)));
+        }
         if extends {
-            // A wide character that does not fit leaves a gap before the mark at the edge.
-            let gap = room.saturating_sub(shown);
-            if gap > 0 {
-                spans.push(Span::raw(" ".repeat(gap)));
-            }
             spans.push(Span::styled(marks.after, mark));
         }
-        Line::from(spans)
     }
 
     /// The line that marks the end of the text.
@@ -2733,6 +2785,55 @@ mod tests {
         }
         viewer.handle(Command::Scroll(Motion::Home));
         assert!(checked(&mut viewer, text.as_bytes()) > 0);
+    }
+
+    #[test]
+    fn paired_columns_keep_their_marks_and_colors_after_a_jump() {
+        use ratatui::style::Color;
+
+        let before = "a line to jump past\n".repeat(1024);
+        let long = "x".repeat(LONG_LINE + 2);
+        let left = format!("{long}❤️12345");
+        let right = format!("{long}abcdefg");
+        let middle = " │ 2 ";
+        let text = format!("{before}1 \x1b[31m{left}\x1b[0m{middle}\x1b[32m{right}\x1b[0m\n");
+        let start = 2 + left.len() + middle.len();
+        let paired = Paired {
+            text: [2..2 + left.len(), start..start + right.len()],
+            widths: [7, 7],
+        };
+        let mut viewer = Viewer::new(
+            "columns".to_owned(),
+            Sizes {
+                part: u64::try_from(text.len() - before.len() + 5).unwrap(),
+                ..SIZES
+            },
+        );
+        viewer.handle(Command::ToggleWrap);
+        viewer.handle(Command::Scroll(Motion::End));
+        let pairs = [(before.len(), paired)];
+        for _ in 0..2 {
+            let want = viewer.want().unwrap();
+            let part =
+                crate::part_of_painted(text.as_bytes(), want).with_columns(text.as_bytes(), &pairs);
+            viewer.take(part);
+        }
+        assert_eq!(viewer.line(), None, "it jumped");
+        let mut terminal = Terminal::new(TestBackend::new(22, 3)).unwrap();
+        let mut draw = |viewer: &mut Viewer| {
+            terminal
+                .draw(|frame| viewer.render(frame, frame.area(), &STYLES, '*', &bytes, &pair))
+                .unwrap();
+        };
+        draw(&mut viewer);
+        viewer.handle(Command::ScrollEnd);
+        draw(&mut viewer);
+        let buffer = terminal.backend().buffer();
+        assert_eq!(viewer.column, long.len());
+        assert_eq!(buffer[(4, 1)].fg, Color::Indexed(1));
+        assert_eq!(buffer[(15, 1)].fg, Color::Indexed(2));
+        let screen = terminal.backend().to_string();
+        assert!(screen.contains("1 « 12345 │ 2 «bcdefg"), "{screen}");
     }
 
     #[test]

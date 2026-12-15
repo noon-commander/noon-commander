@@ -1,9 +1,19 @@
 //! The colors a program's output asks a terminal for: the SGR sequences of each line as the
 //! styles of its runs of text. Other sequences go; the text is made safe as any other.
 
+use std::ops::Range;
+
 use ratatui::style::{Color, Modifier, Style};
 
 use crate::text::{in_parallel, pieces, threads_for};
+
+/// Two stretches of a painted line that scroll together. The text before and between them
+/// stays in place. Ranges count bytes after removing the escape sequences; widths count cells.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Paired {
+    pub text: [Range<usize>; 2],
+    pub widths: [usize; 2],
+}
 
 /// How a line looks.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -11,6 +21,7 @@ pub(crate) struct Paint {
     /// Where each style starts, in bytes of the line, and the style, in order; the text before
     /// the first is plain.
     pub(crate) runs: Vec<(usize, Style)>,
+    pub(crate) paired: Option<Box<Paired>>,
 }
 
 /// The lines of `bytes`, made as [`crate::text::lines_of`] makes them but without their escape

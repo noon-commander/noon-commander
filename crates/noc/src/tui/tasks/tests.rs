@@ -1697,7 +1697,7 @@ async fn f_d_runs_diff_and_removes_the_copies_it_compared_once_it_ends_or_stops(
             left: Location::Local(copies.join("a")),
             right: Location::Local(root.join("b")),
             host: None,
-            layout: Theme::terminal().diff_layout(79, false),
+            layout: Theme::terminal().diff_layout(79, false, true),
             copies: vec![copies.clone()],
             names: Some(CopyNames {
                 printed: ["diff-1-2-web/".into(), PathBuf::new()],
@@ -1736,7 +1736,7 @@ async fn f_d_runs_diff_and_removes_the_copies_it_compared_once_it_ends_or_stops(
     tasks.run(vec![Effect::ShowDiff {
         id: 8,
         unified: unified.clone(),
-        layout: Theme::terminal().diff_layout(30, true),
+        layout: Theme::terminal().diff_layout(30, true, true),
         cancel: CancellationToken::new(),
     }]);
     let (id, result) = next(&mut reports, |done| match done {
@@ -1791,7 +1791,7 @@ async fn diff_names_the_two_hosts_in_a_tree_and_in_an_error() {
                 printed: ["diff-1-2-web/".into(), "diff-1-3-db/".into()],
                 shown: ["web:".into(), "db:".into()],
             }),
-            Theme::terminal().diff_layout(80, false),
+            Theme::terminal().diff_layout(80, false, true),
             &cancel,
         )
     };
@@ -1842,7 +1842,7 @@ async fn slow_tools_hold_back_diff_until_it_stops() {
         left: on_host("a"),
         right: on_host("b"),
         host: Some(host),
-        layout: Theme::terminal().diff_layout(79, false),
+        layout: Theme::terminal().diff_layout(79, false, true),
         copies: vec![copies.clone()],
         names: None,
         cancel: cancel.clone(),
@@ -1911,7 +1911,7 @@ async fn f_d_on_a_host_runs_diff_there_or_says_that_it_has_none() {
             left: on_host("a"),
             right: on_host("b"),
             host: Some(host),
-            layout: Theme::terminal().diff_layout(79, false),
+            layout: Theme::terminal().diff_layout(79, false, true),
             copies: Vec::new(),
             names: None,
             cancel: CancellationToken::new(),

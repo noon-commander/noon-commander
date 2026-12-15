@@ -57,7 +57,6 @@ impl Diffing {
             id,
             cancel: view.token().clone(),
             sides,
-            split: view.split(),
             on_host,
             real,
             paths,
@@ -130,8 +129,7 @@ impl Viewing {
         )
     }
 
-    /// Whether what `diff` printed shows as it was while the job `id` lays it out again for the
-    /// width of the screen.
+    /// Whether what `diff` printed shows as it was while the job `id` lays it out again.
     fn fits_diff(&self, id: u64) -> bool {
         matches!(&self.source, Source::Diff { id: job, view, .. } if *job == id && view.fitting())
     }
@@ -304,12 +302,24 @@ impl App {
         [left, right]: [Location; 2],
         host: Option<HostHandle>,
     ) -> Vec<Effect> {
+        // F2 may have changed while the copies were being made, even before the log opened.
+        let Some(Viewing {
+            source: Source::Diff { view, .. },
+            viewer,
+            ..
+        }) = std::iter::successors(self.viewing.as_ref(), |v| v.under.as_deref())
+            .find(|v| v.waits_for_diff(diffing.id))
+        else {
+            return Vec::new();
+        };
         vec![Effect::Diff(DiffRequest {
             id: diffing.id,
             left,
             right,
             host,
-            layout: self.theme.diff_layout(self.diff_width(), diffing.split),
+            layout: self
+                .theme
+                .diff_layout(self.diff_width(), view.split(), viewer.wraps()),
             copies: diffing.copies(),
             names: diffing.copy_names(),
             cancel: diffing.cancel.clone(),
@@ -328,19 +338,19 @@ impl App {
         self.fit_diff()
     }
 
-    /// Lays out what `diff` printed again where the viewer on screen shows it side by side for
-    /// another width than the screen's, while it shows as it was; a layout for a width no
-    /// longer wanted stops.
+    /// Fit the columns to the screen and the viewer's wrapping choice. The old layout stays
+    /// visible until its replacement arrives.
     pub(super) fn fit_diff(&mut self) -> Vec<Effect> {
         let width = self.diff_width();
         let Some(Viewing {
             source: Source::Diff { id, view, .. },
+            viewer,
             ..
         }) = &mut self.viewing
         else {
             return Vec::new();
         };
-        let Some(unified) = view.fit(width) else {
+        let Some(unified) = view.fit(width, viewer.wraps()) else {
             return Vec::new();
         };
         self.last_job += 1;
@@ -348,7 +358,7 @@ impl App {
         vec![Effect::ShowDiff {
             id: *id,
             unified,
-            layout: self.theme.diff_layout(width, view.split()),
+            layout: self.theme.diff_layout(width, view.split(), viewer.wraps()),
             cancel: view.token().clone(),
         }]
     }
@@ -378,7 +388,7 @@ impl App {
         vec![Effect::ShowDiff {
             id: *id,
             unified,
-            layout: self.theme.diff_layout(width, view.split()),
+            layout: self.theme.diff_layout(width, view.split(), viewer.wraps()),
             cancel: view.token().clone(),
         }]
     }

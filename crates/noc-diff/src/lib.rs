@@ -17,8 +17,8 @@ pub use unified::CopyNames;
 enum Change {
     /// The other way, with the line of `diff` that was on top when the switch was requested.
     Switch(Option<usize>),
-    /// A new width, while the old layout can still scroll.
-    Fit(u16),
+    /// New column dimensions or wrapping, while the old layout can still scroll.
+    Fit(u16, bool),
     /// A fresh comparison. Keep the old one until the new one succeeds.
     Reload,
 }
@@ -63,28 +63,28 @@ impl DiffView {
     }
 
     pub fn fitting(&self) -> bool {
-        matches!(self.change, Some(Change::Fit(_)))
+        matches!(self.change, Some(Change::Fit(..)))
     }
 
     pub fn reloading(&self) -> bool {
         matches!(self.change, Some(Change::Reload))
     }
 
-    /// Lay out the same comparison again if the columns need a new width. Stop a layout no
-    /// longer wanted even if the screen is back to the width on display.
-    pub fn fit(&mut self, width: u16) -> Option<Vec<u8>> {
+    /// Lay out the columns again for a new width or wrapping choice. Stop a layout no longer
+    /// wanted even if the columns are back to the way they are on display.
+    pub fn fit(&mut self, width: u16, wrap: bool) -> Option<Vec<u8>> {
         if !self.split
             || !self.can_split()
-            || matches!(self.change, Some(Change::Fit(w)) if w == width)
+            || matches!(self.change, Some(Change::Fit(w, r)) if (w, r) == (width, wrap))
         {
             return None;
         }
         self.stop_fitting();
         let shown = self.shown.as_ref()?;
-        if shown.width == width {
+        if (shown.width, shown.wrap) == (width, wrap) {
             return None;
         }
-        self.change = Some(Change::Fit(width));
+        self.change = Some(Change::Fit(width, wrap));
         self.cancel = CancellationToken::new();
         // shortcut: each layout copies what diff printed; share it if large comparisons make
         // resizing slow.
@@ -144,7 +144,7 @@ impl DiffView {
     /// layout arrives, since the user could scroll while it was being prepared.
     pub fn take(&mut self, viewer: &mut Viewer, shown: DiffShown) {
         let top = match self.change.take() {
-            Some(Change::Fit(_)) => {
+            Some(Change::Fit(..)) => {
                 let line = viewer.line().and_then(|n| self.shown.as_ref()?.line_at(n));
                 viewer.reload();
                 Some(line.unwrap_or_default())

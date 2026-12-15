@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use jiff::tz::TimeZone;
 use noc_locale::Formats;
-use noc_viewer::{Part, Want, part_of_painted};
+use noc_viewer::{Paired, Part, Want, part_of_painted};
 use ratatui::backend::IntoCrossterm as _;
 use ratatui::style::Style;
 use tokio_util::sync::CancellationToken;
@@ -42,6 +42,8 @@ pub struct Layout {
     /// Cells available for text, without the viewer's scroll bar.
     pub width: u16,
     pub split: bool,
+    /// Break long lines in their columns; otherwise the viewer scrolls both together.
+    pub wrap: bool,
     pub colors: DiffColors,
     /// The one-cell divider between columns, and the optional mark before file times.
     pub column: char,
@@ -59,6 +61,9 @@ pub struct DiffShown {
     /// The row on which each line of the unified diff starts.
     pub starts: Vec<usize>,
     pub width: u16,
+    pub wrap: bool,
+    /// Scrollable ranges of unwrapped pairs, by byte offset in `output`.
+    pub pairs: Vec<(usize, Paired)>,
     /// The last line of stderr when only part of the comparison succeeded.
     pub trouble: Option<String>,
 }
@@ -66,7 +71,7 @@ pub struct DiffShown {
 impl DiffShown {
     /// The part of the painted text the viewer asks for.
     pub fn part(&self, want: Want) -> Part {
-        part_of_painted(&self.output, want)
+        part_of_painted(&self.output, want).with_columns(&self.output, &self.pairs)
     }
 
     /// Of the lines starting at or before `row`, the one that starts last; the first of them
@@ -101,6 +106,7 @@ impl Layout {
             text: String::with_capacity(unified.len() * 2),
             rows: 0,
             starts: (0..lines.len()).collect(),
+            pairs: Vec::new(),
         };
         if self.split {
             let numbers = noc_text::width(&formats.integer(largest));
@@ -113,6 +119,8 @@ impl Layout {
             unified,
             starts: sheet.starts,
             width: self.width,
+            wrap: self.wrap,
+            pairs: sheet.pairs,
             trouble: None,
         })
     }
@@ -124,6 +132,7 @@ struct Sheet {
     text: String,
     rows: usize,
     starts: Vec<usize>,
+    pairs: Vec<(usize, Paired)>,
 }
 
 /// What a run of text is, which gives its color.

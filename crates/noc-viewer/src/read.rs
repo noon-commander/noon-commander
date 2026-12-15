@@ -5,7 +5,7 @@ use std::time::SystemTime;
 
 use noc_vfs::{FileKind, FileReader as _, Vfs, VfsError};
 
-use crate::paint::{Paint, painted_lines_of};
+use crate::paint::{Paint, Paired, painted_lines_of};
 use crate::text::lines_of;
 
 /// A part of a file the viewer asks for.
@@ -115,6 +115,45 @@ impl Part {
             stopped,
             stamp,
         }
+    }
+
+    /// Attach the columns of painted lines from `text`, keyed by their starting byte in `text`
+    /// in ascending order. A jump can skip the first partial line of the requested part.
+    #[must_use]
+    pub fn with_columns(mut self, text: &[u8], pairs: &[(usize, Paired)]) -> Self {
+        if pairs.is_empty() {
+            return self;
+        }
+        let mut offset = usize::try_from(self.offset).unwrap_or(usize::MAX);
+        let mut pairs = &pairs[pairs.partition_point(|(start, _)| *start < offset)..];
+        let end = offset.saturating_add(usize::try_from(self.len).unwrap_or(usize::MAX));
+        let Some(rest) = text.get(offset..end) else {
+            return self;
+        };
+        for ((line, paint), raw) in self
+            .lines
+            .iter()
+            .zip(&mut self.paint)
+            .zip(rest.split_inclusive(|&byte| byte == b'\n'))
+        {
+            let Some((start, pair)) = pairs.first() else {
+                break;
+            };
+            if *start == offset {
+                let [left, right] = &pair.text;
+                // A line longer than the largest part can be cut in the middle.
+                if left.end <= right.start
+                    && right.end == line.len()
+                    && line.get(left.clone()).is_some()
+                    && line.get(right.clone()).is_some()
+                {
+                    paint.paired = Some(Box::new(pair.clone()));
+                }
+                pairs = &pairs[1..];
+            }
+            offset += raw.len();
+        }
+        self
     }
 
     /// Whether no byte was read.

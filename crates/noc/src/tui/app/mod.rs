@@ -1102,8 +1102,6 @@ struct Diffing {
     id: u64,
     cancel: CancellationToken,
     sides: [DiffSide; 2],
-    /// What `diff` prints shows side by side.
-    split: bool,
     /// Both are on one host, where `diff` runs, until the host says it has none or runs no
     /// programs.
     on_host: bool,

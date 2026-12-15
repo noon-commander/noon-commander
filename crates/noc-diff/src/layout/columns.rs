@@ -1,10 +1,11 @@
-//! Pair changed lines and file headers, wrapping each side in its own column.
+//! Pair changed lines and file headers, wrapping or scrolling each side in its own column.
 
 use std::ops::Range;
 
 use jiff::fmt::strtime::BrokenDownTime;
 use jiff::tz::TimeZone;
 use noc_locale::Formats;
+use noc_viewer::Paired;
 use tokio_util::sync::CancellationToken;
 
 use super::{Kind, Layout, Line, Paint, Sheet, paint, paint_words, shown};
@@ -42,7 +43,7 @@ struct Columns<'a> {
 
 /// Adds `lines` to `out` side by side: the lines that were taken out on the left beside those
 /// put in on the right, as many rows as the longer side has, the lines in both on both, each
-/// wrapped in its column; what is not of a hunk across the whole row, but `---` beside `+++`,
+/// in its column; what is not of a hunk across the whole row, but `---` beside `+++`,
 /// their times below them. Nothing more once `cancel` stops it.
 pub(super) fn beside(
     lines: &[Line<'_>],
@@ -259,6 +260,12 @@ fn row(cells: [Option<&Cell<'_>>; 2], columns: &Columns<'_>, out: &mut Sheet) {
 
 /// Adds the rows of [`row`] to `out`, which start no line of `diff`.
 fn put(cells: [Option<&Cell<'_>>; 2], columns: &Columns<'_>, out: &mut Sheet) {
+    if !columns.layout.wrap {
+        if cells.iter().any(Option::is_some) {
+            unwrapped(cells, columns, out);
+        }
+        return;
+    }
     let [left, right] = [0, 1].map(|index| side(cells[index], columns.sides[index], columns));
     let blank = " ".repeat(columns.sides[0]);
     let text = &mut out.text;
@@ -278,6 +285,59 @@ fn put(cells: [Option<&Cell<'_>>; 2], columns: &Columns<'_>, out: &mut Sheet) {
     }
 }
 
+/// Keep both sides whole. Only their text scrolls, even if it contains the divider itself.
+fn unwrapped(cells: [Option<&Cell<'_>>; 2], columns: &Columns<'_>, out: &mut Sheet) {
+    let offset = out.text.len();
+    let mut at = 0;
+    let text = [0, 1].map(|index| {
+        if index == 1 {
+            out.text.push(' ');
+            out.text.push(columns.layout.column);
+            out.text.push(' ');
+            at += 2 + columns.layout.column.len_utf8();
+        }
+        let cell = cells[index];
+        at += gutter(&mut out.text, cell, columns);
+        let start = at;
+        if let Some(cell) = cell {
+            let styles = cell.paint.with_words(&columns.layout.colors);
+            paint_words(&mut out.text, styles, cell.text, (0, cell.words));
+            at += cell.text.len();
+        }
+        start..at
+    });
+    let widths = columns.sides.map(|width| width - columns.gutter);
+    out.pairs.push((offset, Paired { text, widths }));
+    out.text.push('\n');
+    out.rows += 1;
+}
+
+/// Write the fixed part before a line and return its byte length without the colors.
+fn gutter(out: &mut String, cell: Option<&Cell<'_>>, columns: &Columns<'_>) -> usize {
+    if columns.gutter == 0 {
+        return 0;
+    }
+    let Some(cell) = cell else {
+        out.push_str(&" ".repeat(columns.gutter));
+        return columns.gutter;
+    };
+    let number = cell
+        .number
+        .map(|number| columns.formats.integer(number))
+        .or_else(|| cell.mark.map(String::from))
+        .unwrap_or_default();
+    let style = match cell.paint {
+        Paint::Removed | Paint::Added => cell.paint,
+        _ => Paint::Number,
+    }
+    .style(&columns.layout.colors);
+    let blanks = (columns.gutter - 1).saturating_sub(noc_text::width(&number));
+    out.push_str(&" ".repeat(blanks));
+    paint(out, style, &number);
+    out.push(' ');
+    blanks + number.len() + 1
+}
+
 /// The rows of `cell` in a column `width` cells wide, broken after a blank where one fits: in
 /// front of the first, its number or its mark, in front of the others blanks; each row padded to
 /// the width.
@@ -286,27 +346,11 @@ fn side(cell: Option<&Cell<'_>>, width: usize, columns: &Columns<'_>) -> Vec<Str
         return Vec::new();
     };
     let text_width = width.saturating_sub(columns.gutter).max(1);
-    let number = cell
-        .number
-        .map(|number| columns.formats.integer(number))
-        .or_else(|| cell.mark.map(String::from))
-        .unwrap_or_default();
-    let number_style = match cell.paint {
-        Paint::Removed | Paint::Added => cell.paint,
-        _ => Paint::Number,
-    }
-    .style(&columns.layout.colors);
     let mut rows = Vec::new();
     let mut start = 0;
     for chunk in noc_text::chop(cell.text, text_width, Some(' ')) {
         let mut row = String::new();
-        if columns.gutter > 0 {
-            let shown = if rows.is_empty() { number.as_str() } else { "" };
-            let room = columns.gutter - 1;
-            row.push_str(&" ".repeat(room.saturating_sub(noc_text::width(shown))));
-            paint(&mut row, number_style, shown);
-            row.push(' ');
-        }
+        gutter(&mut row, rows.is_empty().then_some(cell), columns);
         let styles = cell.paint.with_words(&columns.layout.colors);
         paint_words(&mut row, styles, &chunk, (start, cell.words));
         row.push_str(&" ".repeat(text_width.saturating_sub(noc_text::width(&chunk))));

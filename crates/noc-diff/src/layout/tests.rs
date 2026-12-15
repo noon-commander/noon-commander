@@ -12,6 +12,7 @@ fn layout(width: u16, split: bool) -> Layout {
     Layout {
         width,
         split,
+        wrap: true,
         column: '│',
         clock: None,
         colors: DiffColors {
@@ -211,6 +212,29 @@ fn each_line_of_diff_starts_on_a_row_that_tells_where_it_is_the_other_way() {
 }
 
 #[test]
+fn unwrapped_columns_keep_one_row_per_pair_and_the_time_below_the_path() {
+    let unified = "--- a/long/path\t2026-12-14 09:18:43\n+++ b\t2026-12-15 09:18:43\n\
+                   @@ -1 +1 @@\n-ab\t中 │ old\n+ab\t中 │ new\n\\ No newline at end of file\n";
+    let shown = laid_with(
+        unified,
+        Layout {
+            wrap: false,
+            clock: Some(CLOCK),
+            ..layout(21, true)
+        },
+    );
+    assert_eq!(shown.starts, [0, 0, 2, 3, 3, 4]);
+    let rows = readable(shown.output);
+    let lines: Vec<_> = rows.lines().collect();
+    assert_eq!(lines.len(), 5, "{rows}");
+    assert_eq!(lines[0], "<1m--- a/long/path</> │ <1m+++ b</>");
+    assert!(lines[1].contains("09:18:43"), "{rows}");
+    assert!(lines[3].contains("ab      中 │ "), "{rows}");
+    assert!(lines[4].ends_with("\\ No newline at end of file"), "{rows}");
+    assert_eq!(shown.pairs.len(), 4, "the hunk header spans the row");
+}
+
+#[test]
 fn resizing_keeps_the_line_scrolled_to_while_the_new_layout_was_on_its_way() {
     let sizes = Sizes {
         part: 4096,
@@ -221,7 +245,7 @@ fn resizing_keeps_the_line_scrolled_to_while_the_new_layout_was_on_its_way() {
     let mut view = DiffView::new(true);
     view.take(&mut viewer, laid(TWO_FILES, 56, true));
     viewer.take(view.shown().unwrap().part(viewer.want().unwrap()));
-    let text = view.fit(30).unwrap();
+    let text = view.fit(30, true).unwrap();
     viewer.handle(Command::Top(4)); // The pair of lines containing "two" and "2".
     assert_eq!(viewer.line(), Some(4));
     let narrow = layout(30, true)

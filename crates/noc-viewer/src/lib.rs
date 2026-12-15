@@ -18,5 +18,6 @@ mod text;
 mod view;
 
 pub use i18n::{end_mark, select_language};
+pub use paint::Paired;
 pub use read::{Part, Progress, Stamp, Want, part_of, part_of_painted, read_part};
 pub use view::{Checked, Command, Sizes, Styles, Taken, Viewer};

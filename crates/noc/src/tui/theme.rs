@@ -257,10 +257,11 @@ impl ColorDepth {
 }
 
 impl Theme {
-    pub(crate) fn diff_layout(&self, width: u16, split: bool) -> Layout {
+    pub(crate) fn diff_layout(&self, width: u16, split: bool, wrap: bool) -> Layout {
         Layout {
             width,
             split,
+            wrap,
             colors: self.diff,
             column: glyphs::COLUMN,
             clock: self.glyphs.icons.then_some(glyphs::CLOCK),

@@ -1,7 +1,7 @@
 //! What `diff -r -u` printed, as `f d` shows it (ADR 0175): one below the other, as `diff`
 //! printed it, or side by side, what was taken out on the left and what was put in on the right,
-//! each line with its number; in the colors of the theme, the words that changed in a line
-//! apart, as SGR sequences that the viewer reads.
+//! each line with its number, the times of the files under their paths; in the colors of the
+//! theme, the words that changed in a line apart, as SGR sequences that the viewer reads.
 
 use std::cmp::Reverse;
 use std::fmt::Write as _;
@@ -9,6 +9,8 @@ use std::ops::Range;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
 
+use jiff::fmt::strtime::BrokenDownTime;
+use jiff::tz::TimeZone;
 use noc_locale::Formats;
 use ratatui::backend::IntoCrossterm as _;
 use ratatui::style::Style;
@@ -21,6 +23,10 @@ use super::theme::DiffColors;
 
 /// The cells between the two sides: the line between columns, a blank on either side of it.
 const SEPARATOR: usize = 3;
+
+/// The cells of `--- ` and `+++ ` in front of the paths of the files, which their times stand
+/// under side by side.
+const HEADER_MARK: usize = 4;
 
 /// Most pairs of words that the words of two lines are compared by, between what they start and
 /// end with alike: 16,384, as 128 words of each. Past it, the two show no words apart, as lines
@@ -88,13 +94,14 @@ impl CopyNames {
 }
 
 /// `unified`, what `diff -r -u` printed, as `f d` shows it: where `split`, side by side in lines
-/// `width` cells wide, with numbers in `formats`; else as it is. In `colors`, its escape
-/// sequences and those of the files made safe. Beside it, the line of the layout where each line
-/// of `diff` shows first ([`line_at`]). Nothing once `cancel` stops it.
+/// `width` cells wide, with numbers and the times of the files in `formats`, those times in `tz`,
+/// after a clock where `icons`; else as it is. In `colors`, its escape sequences and those of the
+/// files made safe. Beside it, the line of the layout where each line of `diff` shows first
+/// ([`line_at`]). Nothing once `cancel` stops it.
 pub(crate) fn lay_out(
     unified: &[u8],
-    (width, split): (u16, bool),
-    formats: &Formats,
+    (width, split, icons): (u16, bool, bool),
+    (formats, tz): (&Formats, &TimeZone),
     colors: &DiffColors,
     cancel: &CancellationToken,
 ) -> Option<(Vec<u8>, Vec<usize>)> {
@@ -111,8 +118,8 @@ pub(crate) fn lay_out(
         let numbers = cells::width(&formats.integer(largest));
         beside(
             &lines,
-            (usize::from(width), numbers),
-            (formats, colors),
+            (usize::from(width), numbers, icons),
+            (formats, tz, colors),
             &mut sheet,
             cancel,
         )?;
@@ -158,6 +165,10 @@ enum Paint {
     AddedWord,
     /// The number of a line in both, side by side.
     Number,
+    /// The time of the file things were taken out of, and of the one they were put in, under
+    /// their paths side by side: as quiet as the numbers, but the parts that differ.
+    RemovedTime,
+    AddedTime,
 }
 
 impl Paint {
@@ -171,15 +182,15 @@ impl Paint {
             Self::Added => colors.added,
             Self::RemovedWord => colors.removed_word,
             Self::AddedWord => colors.added_word,
-            Self::Number => colors.number,
+            Self::Number | Self::RemovedTime | Self::AddedTime => colors.number,
         }
     }
 
     /// How it looks in `colors`, and how the words that changed in text that looks as this do.
     fn with_words(self, colors: &DiffColors) -> [Style; 2] {
         let word = match self {
-            Self::Removed => Self::RemovedWord,
-            Self::Added => Self::AddedWord,
+            Self::Removed | Self::RemovedTime => Self::RemovedWord,
+            Self::Added | Self::AddedTime => Self::AddedWord,
             other => other,
         };
         [self.style(colors), word.style(colors)]
@@ -535,11 +546,21 @@ fn changed(old: &str, new: &str, work: &mut usize) -> Option<[Vec<Range<usize>>;
 /// of blanks, and each other character alone; by graphemes, so that an accent stays with its
 /// letter, which a run of its own would draw apart.
 fn words(text: &str) -> Vec<Range<usize>> {
-    let class = |grapheme: &str| match grapheme.chars().next() {
-        Some(c) if c.is_alphanumeric() || c == '_' => 1,
-        Some(c) if c.is_whitespace() => 2,
-        _ => 0,
-    };
+    runs(text, |c| {
+        if c.is_alphanumeric() || c == '_' {
+            1
+        } else if c.is_whitespace() {
+            2
+        } else {
+            0
+        }
+    })
+}
+
+/// The bytes of the runs of `text`, which cover it: graphemes whose first characters `class`
+/// puts in the same class together, but those of class 0, each alone.
+fn runs(text: &str, class: fn(char) -> u8) -> Vec<Range<usize>> {
+    let class = |grapheme: &str| grapheme.chars().next().map_or(0, class);
     let mut words: Vec<Range<usize>> = Vec::new();
     let mut last = 0;
     for (at, grapheme) in text.grapheme_indices(true) {
@@ -553,37 +574,40 @@ fn words(text: &str) -> Vec<Range<usize>> {
     words
 }
 
-/// A line on one side: which of `diff` it is, its number, if it has one, its text, the bytes of
-/// the words that changed in it, and how it looks.
+/// A line on one side: which of `diff` it is, its number, if it has one, or a mark in its place,
+/// as the clock of a time, its text, the bytes of the words that changed in it, and how it looks.
 #[derive(Debug, Clone, Copy)]
 struct Cell<'a> {
     line: usize,
     number: Option<u64>,
+    mark: Option<char>,
     text: &'a str,
     words: &'a [Range<usize>],
     paint: Paint,
 }
 
 /// How the rows side by side are laid out: the cells of each side, and of the numbers in front
-/// of the lines of a hunk, a blank after them; and how the numbers are written, and in what
-/// colors all is.
+/// of the lines of a hunk, a blank after them; and how the numbers and the times of the files are
+/// written, those times in `tz`, after a clock where `icons`, and in what colors all is.
 #[derive(Debug, Clone, Copy)]
 struct Columns<'a> {
     sides: [usize; 2],
     gutter: usize,
     formats: &'a Formats,
+    tz: &'a TimeZone,
+    icons: bool,
     colors: &'a DiffColors,
 }
 
 /// Adds `lines` to `out` side by side, in rows `width` cells wide, the numbers of their lines
 /// `numbers` cells wide: the lines that were taken out on the left beside those put in on the
 /// right, as many rows as the longer side has, the lines in both on both, each wrapped in its
-/// column; what is not of a hunk across the whole row, but `---` beside `+++`. Nothing more
-/// once `cancel` stops it.
+/// column; what is not of a hunk across the whole row, but `---` beside `+++`, their times below
+/// them, after a clock where `icons`. Nothing more once `cancel` stops it.
 fn beside(
     lines: &[Line<'_>],
-    (width, numbers): (usize, usize),
-    (formats, colors): (&Formats, &DiffColors),
+    (width, numbers, icons): (usize, usize, bool),
+    (formats, tz, colors): (&Formats, &TimeZone, &DiffColors),
     out: &mut Sheet,
     cancel: &CancellationToken,
 ) -> Option<()> {
@@ -598,6 +622,8 @@ fn beside(
             0
         },
         formats,
+        tz,
+        icons,
         colors,
     };
     let texts = shown(lines, Line::in_column, cancel)?;
@@ -605,6 +631,7 @@ fn beside(
     let cell = |index: usize, number, paint| Cell {
         line: index,
         number,
+        mark: None,
         text: &texts[index],
         words: &words[index],
         paint,
@@ -644,12 +671,7 @@ fn beside(
                     }) =>
             {
                 flush(&mut change, &columns, out);
-                let [old, new] = [index, index + 1].map(|index| cell(index, None, Paint::Header));
-                let across = Columns {
-                    gutter: 0,
-                    ..columns
-                };
-                row([Some(&old), Some(&new)], &across, out);
+                headers(index, [line.raw, lines[index + 1].raw], &columns, out);
                 index += 1;
             }
             Kind::Header | Kind::Hunk | Kind::Other => {
@@ -682,12 +704,121 @@ fn flush(change: &mut [Vec<Cell<'_>>; 2], columns: &Columns<'_>, out: &mut Sheet
     change.iter_mut().for_each(Vec::clear);
 }
 
+/// Adds `---` and `+++`, the lines `raw` of what `diff` printed from `line` on, beside each other
+/// to `out`: their paths, and on the rows below, under the paths, the times `diff` printed after
+/// them, if any, with icons a clock under the last `-` of `---`, each part that differs from the
+/// one in its place on the other side apart.
+fn headers(line: usize, raw: [&[u8]; 2], columns: &Columns<'_>, out: &mut Sheet) {
+    // GNU's `diff` quotes a path with a tab in it, so the last tab starts the time.
+    // shortcut: a path with a tab that `diff` prints neither quoted nor dated shows past its last
+    // tab as a time; check the shape of the time if such a `diff` turns up.
+    let parts = raw.map(|raw| match raw.iter().rposition(|&byte| byte == b'\t') {
+        Some(tab) => (&raw[..tab], Some(&raw[tab + 1..])),
+        None => (raw, None),
+    });
+    let paths = parts.map(|(path, _)| cells::file_text(path, &mut 0));
+    let [old, new] = [0, 1].map(|side| Cell {
+        line: line + side,
+        number: None,
+        mark: None,
+        text: &paths[side],
+        words: &[],
+        paint: Paint::Header,
+    });
+    let across = Columns {
+        gutter: 0,
+        ..*columns
+    };
+    row([Some(&old), Some(&new)], &across, out);
+    let times = parts.map(|(_, time)| {
+        let printed = cells::file_text(time?, &mut 0);
+        Some(time_text(&printed, (columns.formats, columns.tz)))
+    });
+    let words = match &times {
+        [Some(old), Some(new)] => parts_changed(old, new),
+        _ => Default::default(),
+    };
+    let [old, new] = [(0, Paint::RemovedTime), (1, Paint::AddedTime)].map(|(side, paint)| {
+        times[side].as_deref().map(|text| Cell {
+            line: line + side,
+            number: None,
+            mark: columns.icons.then_some(glyphs::CLOCK),
+            text,
+            words: &words[side],
+            paint,
+        })
+    });
+    let under = Columns {
+        // Under the paths, the clock as a number under the last `-`, but where that would leave
+        // no room for the time.
+        gutter: if HEADER_MARK < columns.sides[0] {
+            HEADER_MARK
+        } else {
+            0
+        },
+        ..*columns
+    };
+    put([old.as_ref(), new.as_ref()], &under, out);
+}
+
+/// `printed`, the time `diff` printed after the path of a file, in `formats` to the second: in
+/// `tz` where it has an offset, as GNU's has, else as printed, as Apple's; as it is where it is
+/// no such time.
+fn time_text(printed: &str, (formats, tz): (&Formats, &TimeZone)) -> String {
+    let zoned = BrokenDownTime::parse("%Y-%m-%d %H:%M:%S%.f %z", printed)
+        .and_then(|time| time.to_timestamp())
+        .map(|stamp| stamp.to_zoned_datetime(tz.clone()).datetime());
+    let civil =
+        zoned.or_else(|_| BrokenDownTime::parse("%Y-%m-%d %H:%M:%S%.f", printed)?.to_datetime());
+    civil.map_or_else(|_| printed.to_owned(), |at| formats.date_time_seconds(at))
+}
+
+/// The bytes of the parts of `old` and `new`, two times written alike, that differ from the part
+/// in the same place in the other, as a minute from a minute: by their places, not as the words
+/// of lines are paired, which could pair the day of one with the hour of the other. Parts are
+/// runs of digits, of letters, and of blanks, and each other character alone, so that `14日`
+/// is two.
+fn parts_changed(old: &str, new: &str) -> [Vec<Range<usize>>; 2] {
+    let texts = [old, new];
+    let words = texts.map(|text| {
+        runs(text, |c| {
+            if c.is_numeric() {
+                1
+            } else if c.is_alphabetic() {
+                2
+            } else if c.is_whitespace() {
+                3
+            } else {
+                0
+            }
+        })
+    });
+    [0, 1].map(|side| {
+        let (theirs, text) = (&words[1 - side], texts[1 - side]);
+        words[side]
+            .iter()
+            .enumerate()
+            .filter(|&(at, word)| {
+                theirs
+                    .get(at)
+                    .is_none_or(|other| texts[side][word.clone()] != text[other.clone()])
+            })
+            .map(|(_, word)| word.clone())
+            .collect()
+    })
+}
+
 /// Adds a line of each side, or none, beside each other to `out`, in as many rows as the
 /// longer one wraps to in its column, where both start; blanks at the end of a row go.
 fn row(cells: [Option<&Cell<'_>>; 2], columns: &Columns<'_>, out: &mut Sheet) {
     for cell in cells.into_iter().flatten() {
         out.starts[cell.line] = out.rows;
     }
+    put(cells, columns, out);
+}
+
+/// Adds the rows of [`row`] to `out`, which start no line of `diff`.
+fn put(cells: [Option<&Cell<'_>>; 2], columns: &Columns<'_>, out: &mut Sheet) {
     let [left, right] = [0, 1].map(|index| side(cells[index], columns.sides[index], columns));
     let blank = " ".repeat(columns.sides[0]);
     let text = &mut out.text;
@@ -708,7 +839,8 @@ fn row(cells: [Option<&Cell<'_>>; 2], columns: &Columns<'_>, out: &mut Sheet) {
 }
 
 /// The rows of `cell` in a column `width` cells wide, broken after a blank where one fits: in
-/// front of the first, its number, in front of the others blanks; each row padded to the width.
+/// front of the first, its number or its mark, in front of the others blanks; each row padded to
+/// the width.
 fn side(cell: Option<&Cell<'_>>, width: usize, columns: &Columns<'_>) -> Vec<String> {
     let Some(cell) = cell else {
         return Vec::new();
@@ -716,7 +848,9 @@ fn side(cell: Option<&Cell<'_>>, width: usize, columns: &Columns<'_>) -> Vec<Str
     let text_width = width.saturating_sub(columns.gutter).max(1);
     let number = cell
         .number
-        .map_or_default(|number| columns.formats.integer(number));
+        .map(|number| columns.formats.integer(number))
+        .or_else(|| cell.mark.map(String::from))
+        .unwrap_or_default();
     let number_style = match cell.paint {
         Paint::Removed | Paint::Added => cell.paint,
         _ => Paint::Number,
@@ -750,7 +884,32 @@ mod tests {
     /// What `lay_out` makes of `unified`, in ISO formats and the colors of the terminal theme:
     /// each SGR sequence as `<…>`, a color of the palette as `<fgN>`, the ends of both as `</>`.
     fn laid_out(unified: &str, width: u16, split: bool) -> String {
-        let (bytes, _) = laid(unified, width, split);
+        readable(laid(unified, width, split).0)
+    }
+
+    /// What `lay_out` makes of `unified`, in ISO formats, UTC, and the colors of the terminal
+    /// theme, without icons, and the row where each line of `diff` starts.
+    fn laid(unified: &str, width: u16, split: bool) -> (Vec<u8>, Vec<usize>) {
+        laid_with(unified, (width, split, false))
+    }
+
+    /// [`laid`], with icons where `icons`.
+    fn laid_with(unified: &str, (width, split, icons): (u16, bool, bool)) -> (Vec<u8>, Vec<usize>) {
+        let colors = Theme::terminal().diff;
+        let cancel = CancellationToken::new();
+        let formats = Formats::iso();
+        lay_out(
+            unified.as_bytes(),
+            (width, split, icons),
+            (&formats, &TimeZone::UTC),
+            &colors,
+            &cancel,
+        )
+        .unwrap()
+    }
+
+    /// The bytes of `laid`, its escape sequences as [`laid_out`] writes them.
+    fn readable(bytes: Vec<u8>) -> String {
         String::from_utf8(bytes)
             .unwrap()
             .replace("\x1b[0m", "</>")
@@ -759,26 +918,10 @@ mod tests {
             .replace("\x1b[", "<")
     }
 
-    /// What `lay_out` makes of `unified`, in ISO formats and the colors of the terminal theme,
-    /// and the row where each line of `diff` starts.
-    fn laid(unified: &str, width: u16, split: bool) -> (Vec<u8>, Vec<usize>) {
-        let colors = Theme::terminal().diff;
-        let cancel = CancellationToken::new();
-        let formats = Formats::iso();
-        lay_out(
-            unified.as_bytes(),
-            (width, split),
-            &formats,
-            &colors,
-            &cancel,
-        )
-        .unwrap()
-    }
-
     const TWO_FILES: &str = "\
 diff -r -u a/f b/f
---- a/f\t2026-12-14
-+++ b/f\t2026-12-14
+--- a/f\t2026-12-14 09:18:43.018000000 +0300
++++ b/f\t2026-12-15 09:21:43.524000000 +0300
 @@ -1,3 +1,4 @@
  one
 -two
@@ -828,8 +971,8 @@ Only in a: g
         assert_eq!(
             laid_out(TWO_FILES, 40, false),
             "\
-<1m--- a/f 2026-12-14</>
-<1m+++ b/f 2026-12-14</>
+<1m--- a/f 2026-12-14 09:18:43.018000000 +0300</>
+<1m+++ b/f 2026-12-15 09:21:43.524000000 +0300</>
 <fg6m@@ -1,3 +1,4 @@</>
  one
 <fg1m-two</>
@@ -860,8 +1003,10 @@ Only in a: g
         assert_eq!(
             laid_out(TWO_FILES, 30, true),
             "\
-<1m--- a/f </>      │ <1m+++ b/f </>
-<1m2026-12-14</>    │ <1m2026-12-14</>
+<1m--- a/f</>       │ <1m+++ b/f</>
+    <2m2026-12-</><fg1m<7m1</> │     <2m2026-12-</><fg2m<7m15</>
+    <fg1m<7m4</><2m </>        │     <2m 06:</><fg2m<7m21</><2m:43</>
+    <2m06:</><fg1m<7m18</><2m:43</>  │
 <fg6m@@ -1,3 +1,4 @@</>
 <2m1</> one         │ <2m1</> one
 <fg1m2</> <fg1mtwo</>         │ <fg2m2</> <fg2m2</>
@@ -873,12 +1018,102 @@ Only in a: g
     }
 
     #[test]
+    fn side_by_side_the_times_stand_under_the_paths_to_the_second_and_differ_by_their_parts() {
+        let headers =
+            |old: &str, new: &str| laid_out(&format!("--- a\t{old}\n+++ b\t{new}\n"), 60, true);
+        let paths = format!("<1m--- a</>{}│ <1m+++ b</>\n", " ".repeat(24));
+        assert_eq!(
+            headers(
+                "2026-12-14 09:18:43.018000000 +0300",
+                "2026-12-14 06:18:43.900000000 +0000"
+            ),
+            format!("{paths}    <2m2026-12-14 06:18:43</>      │     <2m2026-12-14 06:18:43</>\n"),
+            "GNU's, in the zone here"
+        );
+        assert_eq!(
+            headers("2026-12-14 09:18:43", "2026-12-15 14:02:07"),
+            format!(
+                "{paths}    <2m2026-12-</><fg1m<7m14</><2m </><fg1m<7m09</><2m:</><fg1m<7m18</>\
+                 <2m:</><fg1m<7m43</>      │     <2m2026-12-</><fg2m<7m15</><2m </>\
+                 <fg2m<7m14</><2m:</><fg2m<7m02</><2m:</><fg2m<7m07</>\n"
+            ),
+            "Apple's, as printed, each part beside the one in its place"
+        );
+        assert_eq!(
+            headers("Mon Dec 14 09:18:43 2026", "Tue Dec 15 09:18:43 2026"),
+            format!(
+                "{paths}    <fg1m<7mMon</><2m Dec </><fg1m<7m14</><2m 09:18:43 2026</> │     \
+                 <fg2m<7mTue</><2m Dec </><fg2m<7m15</><2m 09:18:43 2026</>\n"
+            ),
+            "another, as it is"
+        );
+        assert_eq!(
+            laid_out("--- a\n+++ b\n", 60, true),
+            paths,
+            "BusyBox's, none"
+        );
+        assert_eq!(
+            laid_out("--- a\n+++ b\n", 60, false),
+            "<1m--- a</>\n<1m+++ b</>\n"
+        );
+    }
+
+    #[test]
+    fn the_parts_of_times_are_digits_apart_from_letters_in_their_places() {
+        let changed = |old, new| {
+            parts_changed(old, new).map(|ranges| {
+                ranges
+                    .iter()
+                    .map(|range| (range.start, range.end))
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(
+            changed("26年12月14日", "26年12月15日"),
+            [vec![(10, 12)], vec![(10, 12)]],
+            "the day alone"
+        );
+        assert_eq!(
+            changed("9:05:07 AM", "11:05:07 PM"),
+            [vec![(0, 1), (8, 10)], vec![(0, 2), (9, 11)]]
+        );
+        assert_eq!(
+            changed("1 2", "1"),
+            [vec![(1, 2), (2, 3)], vec![]],
+            "past the other"
+        );
+    }
+
+    #[test]
+    fn with_icons_a_clock_stands_under_the_last_dash_and_the_time_under_the_path() {
+        let unified = "--- a\t2026-12-14 09:18:43\n+++ b\t2026-12-14 09:18:43\n";
+        let time = format!("  <2m{}</> <2m2026-12-14 09:18:43</>", glyphs::CLOCK);
+        let with = readable(laid_with(unified, (60, true, true)).0);
+        assert_eq!(
+            with.lines().nth(1).unwrap(),
+            format!("{time}      │ {time}"),
+            "{with}"
+        );
+        let narrow = readable(laid_with(unified, (30, true, true)).0);
+        let rows: Vec<_> = narrow.lines().skip(1).collect();
+        assert!(
+            rows[0].starts_with(&format!("  <2m{}</> <2m2026-12-", glyphs::CLOCK))
+                && rows[1].starts_with("    <"),
+            "wrapped, still under the path: {narrow}"
+        );
+        let without = readable(laid_with(unified, (60, false, true)).0);
+        assert!(!without.contains(glyphs::CLOCK), "{without}");
+    }
+
+    #[test]
     fn each_line_of_diff_starts_on_a_row_that_tells_where_it_is_the_other_way() {
         let (_, below) = laid(TWO_FILES, 30, false);
         assert_eq!(below, (0..9).collect::<Vec<_>>());
-        let (_, beside) = laid(TWO_FILES, 30, true);
+        let (_, beside) = laid(TWO_FILES, 56, true);
         assert_eq!(beside, [0, 0, 2, 3, 4, 4, 5, 6, 7]);
-        assert_eq!(line_at(&beside, 1), Some(0), "the date of --- wrapped");
+        assert_eq!(line_at(&beside, 1), Some(0), "the times under the paths");
+        let (_, narrow) = laid(TWO_FILES, 30, true);
+        assert_eq!(narrow[..3], [0, 0, 4], "the times wrapped");
         assert_eq!(line_at(&beside, 4), Some(4), "-two, not +2 beside it");
         assert_eq!(line_at(&beside, 6), Some(7));
         assert_eq!(beside[line_at(&below, 5).unwrap()], 4, "+2 beside -two");
@@ -897,8 +1132,8 @@ Only in a: g
         for split in [false, true] {
             let laid = lay_out(
                 TWO_FILES.as_bytes(),
-                (30, split),
-                &Formats::iso(),
+                (30, split, false),
+                (&Formats::iso(), &TimeZone::UTC),
                 &colors,
                 &cancel,
             );

@@ -52,12 +52,18 @@ fn printed(output: &[u8]) -> DiffShown {
 }
 
 /// `unified`, what `diff` printed, as `f d` lays it out in lines `width` cells wide, side by
-/// side where `split`, in ISO formats and the colors of the theme of `app`.
+/// side where `split`, in ISO formats, UTC, and the colors and the icons of the theme of `app`.
 fn laid(app: &App, unified: &[u8], width: u16, split: bool) -> DiffShown {
     let formats = noc_locale::Formats::iso();
     let cancel = CancellationToken::new();
-    let colors = &app.theme.diff;
-    let laid = crate::tui::unified::lay_out(unified, (width, split), &formats, colors, &cancel);
+    let (colors, icons) = (&app.theme.diff, app.theme.glyphs.icons);
+    let laid = crate::tui::unified::lay_out(
+        unified,
+        (width, split, icons),
+        (&formats, &TimeZone::UTC),
+        colors,
+        &cancel,
+    );
     let (output, starts) = laid.unwrap();
     DiffShown {
         output,
@@ -196,14 +202,17 @@ fn ctrl_w_v_lays_out_what_diff_printed_in_the_colors_of_the_theme_now() {
     };
     app.diffed(request.id, Ok(shown));
     assert_eq!(request.colors, app.theme.diff);
+    assert_eq!(request.icons, app.config.ui.icons);
     app.config.ui.theme = "catppuccin-latte".to_owned();
+    app.config.ui.icons = !request.icons;
     app.set_color_depth(ColorDepth::Indexed);
     let effects = keys(&mut app, &["ctrl-w", "v"]);
     assert_matches!(
         &effects[..],
-        [Effect::ShowDiff { unified, split, colors, .. }]
-            if unified == b"-a\n" && *split && *colors == app.theme.diff,
-        "in the colors of the theme now"
+        [Effect::ShowDiff { unified, split, colors, icons, .. }]
+            if unified == b"-a\n" && *split && *colors == app.theme.diff
+                && *icons == app.config.ui.icons,
+        "in the colors and the icons of the theme now"
     );
     assert_ne!(request.colors, app.theme.diff);
 }
@@ -372,11 +381,13 @@ fn a_partial_comparison_keeps_its_warning_above_the_text_when_scrolled_or_split(
 fn what_diff_printed_fits_the_viewer_side_by_side() {
     let mut app = on_two_files();
     let request = diff_request(keys(&mut app, &["f", "d"]));
-    let unified = b"diff -r -u /srv/a /srv/b\n--- /srv/a\n+++ /srv/b\n@@ -98,3 +98,4 @@\n \
+    let unified = b"diff -r -u /srv/a /srv/b\n\
+        --- /srv/a\t2026-12-14 09:18:43.018000000 +0300\n\
+        +++ /srv/b\t2026-12-15 09:21:43.524000000 +0300\n@@ -98,3 +98,4 @@\n \
         one\n-two\n+2\n three\n+a line too long for its column\n";
-    app.resized(40);
-    app.diffed(request.id, Ok(laid(&app, unified, 39, true)));
-    let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+    app.resized(56);
+    app.diffed(request.id, Ok(laid(&app, unified, 55, true)));
+    let mut terminal = Terminal::new(TestBackend::new(56, 12)).unwrap();
     terminal
         .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
         .unwrap();

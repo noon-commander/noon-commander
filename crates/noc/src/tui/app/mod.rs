@@ -182,14 +182,15 @@ pub(crate) enum Effect {
     /// Run `diff` for the request, and pass what it printed, laid out, to [`App::diffed`].
     Diff(DiffRequest),
     /// Lay out what `diff` printed for the comparison `id` again, side by side where `split` in
-    /// lines `width` cells wide, in `colors`, and pass it to [`App::diffed`], unless `cancel`
-    /// stops it.
+    /// lines `width` cells wide, in `colors`, with icons where `icons`, and pass it to
+    /// [`App::diffed`], unless `cancel` stops it.
     ShowDiff {
         id: u64,
         unified: Vec<u8>,
         split: bool,
         width: u16,
         colors: DiffColors,
+        icons: bool,
         cancel: CancellationToken,
     },
     /// Make the directory at `location` and report to [`App::created`]. Remote ones go to the
@@ -384,9 +385,9 @@ pub(crate) struct LinkRequest {
 
 /// The comparison `id` of `f d` of `left` and `right`, both files or both directories: here, or
 /// both on the host of `host`, where `diff` runs; it shows here side by side where `split`, in
-/// lines `width` cells wide, in `colors`. `copies` are the directories of the copies of what is
-/// on a host among them, which go once it ends, or once `cancel` stops it. `names` gives the
-/// original paths to show in place of the paths of copies.
+/// lines `width` cells wide, in `colors`, with icons where `icons`. `copies` are the directories
+/// of the copies of what is on a host among them, which go once it ends, or once `cancel` stops
+/// it. `names` gives the original paths to show in place of the paths of copies.
 #[derive(Debug)]
 pub(crate) struct DiffRequest {
     pub(crate) id: u64,
@@ -396,6 +397,7 @@ pub(crate) struct DiffRequest {
     pub(crate) split: bool,
     pub(crate) width: u16,
     pub(crate) colors: DiffColors,
+    pub(crate) icons: bool,
     pub(crate) copies: Vec<PathBuf>,
     pub(crate) names: Option<CopyNames>,
     pub(crate) cancel: CancellationToken,

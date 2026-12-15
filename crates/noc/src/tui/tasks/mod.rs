@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::future::{BoxFuture, FutureExt as _, join_all};
 use futures_util::stream::{FuturesUnordered, StreamExt as _};
+use jiff::tz::TimeZone;
 use noc_config::{Config, HistoryEntry, HostConfig, Hosts, Recent, Run, Workspaces};
 use noc_locale::Formats;
 use noc_ops::{Algorithm, Conflict, Outcome, Resolution, Step, Sum};
@@ -620,8 +621,9 @@ impl Tasks {
                     split,
                     width,
                     colors,
+                    icons,
                     cancel,
-                } => self.show_diff(id, unified, (split, width, colors), cancel),
+                } => self.show_diff(id, unified, (split, width, colors, icons), cancel),
                 Effect::Read(request) => self.read(request),
                 Effect::Poll(request) => self.poll(request),
                 Effect::ListSiblings { id, dir, host } => self.list_siblings(id, dir, host),
@@ -852,6 +854,7 @@ impl Tasks {
             split,
             width,
             colors,
+            icons,
             copies,
             names,
             cancel,
@@ -865,7 +868,7 @@ impl Tasks {
             let compare = async {
                 #[cfg(debug_assertions)]
                 held.await;
-                let layout = (split, width, colors);
+                let layout = (split, width, colors, icons);
                 compare(id, (&diff, left, right), host, names, layout, &cancel).await
             };
             let compared = tokio::select! {
@@ -886,7 +889,7 @@ impl Tasks {
         &self,
         id: u64,
         unified: Vec<u8>,
-        layout: (bool, u16, DiffColors),
+        layout: (bool, u16, DiffColors, bool),
         cancel: CancellationToken,
     ) {
         let done = self.done.clone();
@@ -2001,7 +2004,7 @@ async fn compare(
     (diff, left, right): (&Diff, Location, Location),
     host: Option<HostHandle>,
     names: Option<CopyNames>,
-    layout: (bool, u16, DiffColors),
+    layout: (bool, u16, DiffColors, bool),
     cancel: &CancellationToken,
 ) -> Option<Done> {
     let result = match (left, right, host) {
@@ -2064,12 +2067,13 @@ async fn compare(
 }
 
 /// `unified`, what `diff -r -u` printed, laid out side by side where `split`, in lines `width`
-/// cells wide, in `colors`, away from the thread that draws (`unified::lay_out`); nothing once
-/// `cancel` stops it, which stops the thread too.
+/// cells wide, in `colors`, with icons where `icons`, the times of the files in the zone here,
+/// away from the thread that draws (`unified::lay_out`); nothing once `cancel` stops it, which
+/// stops the thread too.
 async fn lay_out(
     unified: Vec<u8>,
     names: Option<CopyNames>,
-    (split, width, colors): (bool, u16, DiffColors),
+    (split, width, colors, icons): (bool, u16, DiffColors, bool),
     cancel: CancellationToken,
 ) -> Option<Result<DiffShown, Reason>> {
     let lay_out = move || {
@@ -2077,8 +2081,14 @@ async fn lay_out(
             Some(names) => names.original(&unified, &cancel)?,
             None => unified,
         };
-        let formats = noc_locale::current();
-        let laid = super::unified::lay_out(&unified, (width, split), &formats, &colors, &cancel);
+        let (formats, tz) = (noc_locale::current(), TimeZone::system());
+        let laid = super::unified::lay_out(
+            &unified,
+            (width, split, icons),
+            (&formats, &tz),
+            &colors,
+            &cancel,
+        );
         let (output, starts) = laid?;
         Some(DiffShown {
             output,

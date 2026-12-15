@@ -351,6 +351,7 @@ impl App {
             split: diffing.split,
             width: self.diff_width(),
             colors: self.theme.diff,
+            icons: self.theme.glyphs.icons,
             copies: diffing.copies(),
             names: diffing.copy_names(),
             cancel: diffing.cancel.clone(),
@@ -374,7 +375,7 @@ impl App {
     /// longer wanted stops.
     pub(super) fn fit_diff(&mut self) -> Vec<Effect> {
         let want = self.diff_width();
-        let colors = self.theme.diff;
+        let (colors, icons) = (self.theme.diff, self.theme.glyphs.icons);
         let Some(Viewing {
             source:
                 Source::Diff {
@@ -411,6 +412,7 @@ impl App {
             split: true,
             width: want,
             colors,
+            icons,
             cancel: cancel.clone(),
         }]
     }
@@ -421,7 +423,7 @@ impl App {
     /// nothing happens.
     pub(super) fn switch_split(&mut self) -> Vec<Effect> {
         let sizes = self.viewer_sizes(None);
-        let colors = self.theme.diff;
+        let (colors, icons) = (self.theme.diff, self.theme.glyphs.icons);
         let width = self.diff_width();
         let Some(viewing) = &mut self.viewing else {
             return Vec::new();
@@ -463,6 +465,7 @@ impl App {
             split: *split,
             width,
             colors,
+            icons,
             cancel: cancel.clone(),
         }]
     }

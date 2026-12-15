@@ -385,6 +385,9 @@ pub(crate) const SKIPPED: char = '-';
 /// With `ui.icons` only, in front of the whole checksum under the list of checksums:
 /// nf-md-pound, as `f #`.
 pub(crate) const CHECKSUM: char = '󰐣';
+/// With `ui.icons` only, in front of the time of each file under its path, as `f d` shows them
+/// side by side: nf-md-clock_outline.
+pub(crate) const CLOCK: char = '󰅐';
 
 /// In the frame of a panel, beside a marked row; in the margin inside the frame of a window,
 /// left of a callout.
@@ -549,6 +552,13 @@ mod tests {
         // nf-md-pound, in one cell.
         assert_eq!(u32::from(CHECKSUM), 0xf0423);
         assert_eq!(noc_text::width(&CHECKSUM.to_string()), 1);
+    }
+
+    #[test]
+    fn the_time_of_a_file_is_a_clock() {
+        // nf-md-clock_outline, in one cell.
+        assert_eq!(u32::from(CLOCK), 0xf0150);
+        assert_eq!(noc_text::width(&CLOCK.to_string()), 1);
     }
 
     #[test]

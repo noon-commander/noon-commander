@@ -2,6 +2,8 @@
 
 use std::ops::Range;
 
+use ratatui::buffer::CellWidth as _;
+use unicode_segmentation::UnicodeSegmentation as _;
 use unicode_width::UnicodeWidthChar as _;
 
 /// The lines of `bytes`, as UTF-8: `\r\n` ends a line too, tabs go to the next stop, and
@@ -133,15 +135,20 @@ pub(crate) fn row_count(line: &str, first: usize, rest: usize) -> usize {
     count
 }
 
-/// The cells `line` takes, counted as [`cut`] counts them.
+/// The cells `line` takes, counted by grapheme as ratatui draws them.
 pub(crate) fn width(line: &str) -> usize {
-    line.chars().map(|c| c.width().unwrap_or(0)).sum()
+    if line.is_ascii() {
+        return line.len();
+    }
+    line.graphemes(true)
+        .map(|g| usize::from(g.cell_width()))
+        .sum()
 }
 
-/// Characters between the marks of [`Columns`].
+/// Graphemes between the marks of [`Columns`].
 const STRIDE: usize = 1024;
 
-/// The cells of a line, counted once, with a mark every [`STRIDE`] characters: so that a line of
+/// The cells of a line, counted once, with a mark every [`STRIDE`] graphemes: so that a line of
 /// megabytes is not counted from its start again for each frame it shows in.
 #[derive(Debug)]
 pub(crate) struct Columns {
@@ -154,11 +161,11 @@ impl Columns {
     pub(crate) fn of(line: &str) -> Self {
         let mut marks = Vec::with_capacity(line.len() / STRIDE + 1);
         let mut cells = 0;
-        for (count, (byte, c)) in line.char_indices().enumerate() {
+        for (count, (byte, grapheme)) in line.grapheme_indices(true).enumerate() {
             if count % STRIDE == 0 {
                 marks.push((byte, cells));
             }
-            cells += c.width().unwrap_or(0);
+            cells += usize::from(grapheme.cell_width());
         }
         if marks.is_empty() {
             marks.push((0, 0));
@@ -185,28 +192,24 @@ impl Columns {
     }
 }
 
-/// The cells `skip` … `skip + width` of `line`: as many spaces as the cells of a wide character
-/// cut in two that show, then the bytes of the characters that show whole.
+/// The cells `skip` … `skip + width` of `line`: as many spaces as the cells of a wide grapheme
+/// cut in two that show, then the bytes of the graphemes that show whole.
 pub(crate) fn cut(line: &str, skip: usize, width: usize) -> (usize, Range<usize>) {
     let (mut column, mut used, mut spaces) = (0, 0, 0);
     let (mut start, mut end) = (None, line.len());
-    for (index, c) in line.char_indices() {
-        let char_width = c.width().unwrap_or(0);
+    for (index, grapheme) in line.grapheme_indices(true) {
+        let cells = usize::from(grapheme.cell_width());
         let first = column;
-        column += char_width;
+        column += cells;
         if column <= skip {
             continue;
         }
-        let shown = if first < skip {
-            column - skip
-        } else {
-            char_width
-        };
+        let shown = if first < skip { column - skip } else { cells };
         if used + shown > width {
             end = index;
             break;
         }
-        if shown < char_width {
+        if shown < cells {
             spaces = shown;
         } else {
             start.get_or_insert(index);
@@ -307,6 +310,9 @@ mod tests {
     #[test]
     fn counts_cells_as_cut_does() {
         assert_eq!(width("a文\u{301}b"), 4);
+        assert_eq!(width("a❤️b"), 4);
+        assert_eq!(cut_text("a❤️b", 0, 2), "a");
+        assert_eq!(cut_text("a❤️b", 2, 2), " b");
         assert_eq!(width(""), 0);
         assert_eq!(Columns::of("").width(), 0);
         assert_eq!(Columns::of("\u{301}").width(), 0, "nothing shows");

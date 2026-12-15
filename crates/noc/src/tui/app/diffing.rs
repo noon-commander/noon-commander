@@ -3,9 +3,11 @@
 //! and F8 switch, as wide as the screen. `diff` runs on the host where both are on one that has
 //! it; else what is on a host is copied here first, once asked.
 
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
 use noc_ops::CopyOptions;
+use noc_tools::diff::from_shared;
 use noc_vfs::{DirEntry, FileKind, Location};
 use noc_viewer::{Command as ViewerCommand, Viewer};
 use tokio_util::sync::CancellationToken;
@@ -81,6 +83,42 @@ impl Diffing {
             .filter(|(side, _)| matches!(side.shown, Location::Remote { .. }))
             .filter_map(|(_, path)| path.as_deref()?.parent().map(Path::to_path_buf))
             .collect()
+    }
+
+    /// Copies keep their names, even symlinks. Only what comes before the name changes.
+    fn copy_names(&self) -> Option<unified::CopyNames> {
+        let [Some(left), Some(right)] = &self.paths else {
+            return None;
+        };
+        let directory = |mut path: PathBuf| {
+            path.pop();
+            path.push("");
+            path
+        };
+        let sides = self.sides.each_ref().map(|side| &side.shown);
+        let shown = match sides {
+            [Location::Local(_), Location::Local(_)] => return None,
+            [
+                Location::Remote { host, path: a },
+                Location::Remote {
+                    host: other,
+                    path: b,
+                },
+            ] if host == other => {
+                let (_, paths) = from_shared((a.as_path().as_os_str(), b.as_path().as_os_str()));
+                // shortcut: keep local diff's quoting, revisit if these labels serve as patches.
+                paths.map(|path| cells::sanitize(directory(path).as_os_str().as_bytes()))
+            }
+            _ => sides.map(|side| match side {
+                Location::Local(_) => String::new(),
+                Location::Remote { host, .. } => format!("{}:", cells::sanitize(host.as_bytes())),
+            }),
+        };
+        let (_, paths) = from_shared((left.as_os_str(), right.as_os_str()));
+        Some(unified::CopyNames {
+            printed: paths.map(directory),
+            shown,
+        })
     }
 }
 
@@ -314,6 +352,7 @@ impl App {
             width: self.diff_width(),
             colors: self.theme.diff,
             copies: diffing.copies(),
+            names: diffing.copy_names(),
             cancel: diffing.cancel.clone(),
         })]
     }

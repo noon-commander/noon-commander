@@ -2,7 +2,7 @@
 //! the background, here or on a host; the caller shows what it printed.
 
 use std::ffi::{OsStr, OsString};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::time::Duration;
 
@@ -64,17 +64,27 @@ impl Diff {
     ///
     /// # Errors
     ///
-    /// As [`compare_by`](Self::compare_by), [`ToolError::Spawn`] where diff cannot be started.
+    /// As [`compare_by`](Self::compare_by), [`ToolError::Spawn`] where diff cannot be started,
+    /// [`ToolError::Io`] where the directory it runs in is gone.
     pub async fn compare(&self, (left, right): (&Path, &Path)) -> Result<Compared, ToolError> {
-        let here = |args: Vec<OsString>| std::future::ready(start(&self.program, &args));
+        let here = |dir: PathBuf, args: Vec<OsString>| async move {
+            let started = start(&self.program, &dir, &args);
+            // A directory gone fails to start it as a program not installed does.
+            if started.as_ref().is_err_and(ToolError::is_not_found) && !dir.as_os_str().is_empty() {
+                tokio::fs::metadata(&dir).await?;
+            }
+            started
+        };
         self.compare_by(here, (left.as_os_str(), right.as_os_str()))
             .await
     }
 
     /// Compares `left` and `right`, both files or both directories, with `diff -r -u`, which
-    /// `run` starts with the arguments it is given, here or on a host, and returns what it
-    /// printed, without colors: nothing where they are the same, as its status 0 says. It fails
-    /// where nothing was printed and diff said otherwise. Dropping the future drops the child.
+    /// `run` starts with the arguments it is given in the directory it is given, here or on a
+    /// host, and returns what it printed, without colors: nothing where they are the same, as
+    /// its status 0 says. It runs in the deepest directory that holds both, so that what it
+    /// prints names them from there ([`from_shared`]). It fails where nothing was printed and
+    /// diff said otherwise. Dropping the future drops the child.
     ///
     /// # Errors
     ///
@@ -82,10 +92,11 @@ impl Diff {
     /// failed without anything printed, or [`ToolError::Io`] if reading its output fails.
     pub async fn compare_by<E: From<ToolError>, F: Future<Output = Result<Child, E>>>(
         &self,
-        run: impl Fn(Vec<OsString>) -> F,
+        run: impl Fn(PathBuf, Vec<OsString>) -> F,
         paths: (&OsStr, &OsStr),
     ) -> Result<Compared, E> {
-        let output = run(diff_args(paths))
+        let (dir, [left, right]) = from_shared(paths);
+        let output = run(dir, diff_args((left.as_os_str(), right.as_os_str())))
             .await?
             .wait_with_output()
             .await
@@ -103,11 +114,48 @@ fn diff_args((left, right): (&OsStr, &OsStr)) -> Vec<OsString> {
         .collect()
 }
 
-/// Starts `program` with `args`, without input, its stdout and stderr piped, killed when
-/// dropped.
-fn start(program: &Path, args: &[OsString]) -> Result<Child, ToolError> {
+/// Where `diff` runs for `left` and `right`, and their paths from there: the deepest directory
+/// that holds both, such as `/p` for `/p/v1/src` and `/p/v2/src`, which leaves each a name of
+/// its own, even where one holds the other. Where that is `/`, or they share nothing, the empty
+/// path, which runs it where it would run anyway, and the paths as they are. Splits only between
+/// components, so the paths lead where they did.
+pub fn from_shared((left, right): (&OsStr, &OsStr)) -> (PathBuf, [PathBuf; 2]) {
+    let (left, right) = (Path::new(left), Path::new(right));
+    let [ones, twos] = [left, right].map(|path| path.components().collect::<Vec<_>>());
+    let most = ones.len().min(twos.len()).saturating_sub(1);
+    let shared = ones
+        .iter()
+        .zip(&twos)
+        .take(most)
+        .take_while(|(one, two)| one == two)
+        .count();
+    let dir: PathBuf = ones[..shared].iter().collect();
+    let (dir, paths) = if dir.file_name().is_some() {
+        let from_dir = |parts: &[Component<'_>]| parts[shared..].iter().collect();
+        (dir, [from_dir(&ones), from_dir(&twos)])
+    } else {
+        (PathBuf::new(), [left, right].map(Path::to_path_buf))
+    };
+    // Even after `--`, a lone dash means stdin rather than the file of that name.
+    let paths = paths.map(|path| {
+        if path.as_os_str() == "-" {
+            PathBuf::from("./-")
+        } else {
+            path
+        }
+    });
+    (dir, paths)
+}
+
+/// Starts `program` with `args` in `dir`, unless it is empty, without input, its stdout and
+/// stderr piped, killed when dropped.
+fn start(program: &Path, dir: &Path, args: &[OsString]) -> Result<Child, ToolError> {
+    let mut command = Command::new(program);
+    if !dir.as_os_str().is_empty() {
+        command.current_dir(dir);
+    }
     noc_process::spawn(
-        Command::new(program)
+        command
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -181,7 +229,7 @@ mod tests {
 
     /// What `diff`, here `fake` in its place, printed for `/a` and `/b`, as `compare_by` tells.
     async fn compared_by(fake: &Path) -> Result<Compared, ToolError> {
-        let run = |args: Vec<OsString>| std::future::ready(start(fake, &args));
+        let run = |dir: PathBuf, args: Vec<OsString>| std::future::ready(start(fake, &dir, &args));
         Diff::new(fake.to_path_buf())
             .compare_by(run, (OsStr::new("/a"), OsStr::new("/b")))
             .await
@@ -197,6 +245,37 @@ mod tests {
         assert_eq!(args, ["-r", "-u", "--", "/a/-x", "/b/y"]);
     }
 
+    #[test]
+    fn diff_runs_where_both_are_and_names_them_from_there() {
+        let split = |left: &str, right: &str| {
+            let (dir, [left, right]) = from_shared((OsStr::new(left), OsStr::new(right)));
+            let text = |path: PathBuf| path.into_os_string().into_string().unwrap();
+            (text(dir), text(left), text(right))
+        };
+        let owned = |(dir, left, right): (&str, &str, &str)| {
+            (dir.to_owned(), left.to_owned(), right.to_owned())
+        };
+        let cases = [
+            (("/p/v1/src", "/p/v2/src"), ("/p", "v1/src", "v2/src")),
+            (("/p/a", "/p/-b"), ("/p", "a", "-b")),
+            (("/p/-", "/p/b"), ("/p", "./-", "b")),
+            (("/p/a", "/p/a"), ("/p", "a", "a")),
+            (("/p/q", "/p/q/r"), ("/p", "q", "q/r")),
+            (("/p//a/", "/p/./b"), ("/p", "a", "b")),
+            // On a host, from its home directory.
+            (("a/x", "a/y"), ("a", "x", "y")),
+            // Nothing shorter than the paths themselves.
+            (("/a", "/b"), ("", "/a", "/b")),
+            (("/p", "/p/a"), ("", "/p", "/p/a")),
+            (("x", "y"), ("", "x", "y")),
+            (("/p/x", "p/y"), ("", "/p/x", "p/y")),
+            (("/p/../x", "/p/../y"), ("", "/p/../x", "/p/../y")),
+        ];
+        for ((left, right), expected) in cases {
+            assert_eq!(split(left, right), owned(expected), "{left} {right}");
+        }
+    }
+
     #[tokio::test]
     async fn the_same_print_nothing_and_what_differs_is_printed() {
         let dir = tempfile::tempdir().unwrap();
@@ -205,11 +284,25 @@ mod tests {
         std::fs::write(&b, "one\nthree\n").unwrap();
         let diff = Diff::new(PathBuf::from(DIFF));
         let same = diff.compare((&a, &a)).await.unwrap();
-        assert_eq!((same.output.as_slice(), same.trouble), (&b""[..], None));
+        assert_eq!(same.output, b"");
+        assert_eq!(same.trouble, None);
         let differ = diff.compare((&a, &b)).await.unwrap();
         let text = String::from_utf8(differ.output).unwrap();
         assert!(text.contains("-two\n+three\n"), "{text}");
+        assert!(
+            text.starts_with("--- a\t") && text.contains("\n+++ b\t"),
+            "{text}"
+        );
         assert_eq!(differ.trouble, None);
+        let dash = dir.path().join("-");
+        std::fs::copy(&a, &dash).unwrap();
+        assert_eq!(diff.compare((&dash, &a)).await.unwrap(), same);
+        // Where diff would run is gone, not diff.
+        let gone = dir.path().join("gone");
+        match diff.compare((&gone.join("a"), &gone.join("b"))).await {
+            Err(ToolError::Io(error)) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound),
+            other => panic!("expected the directory gone, got {other:?}"),
+        }
         // What diff says of a path it cannot reach, as diff says it.
         match diff.compare((&a, &dir.path().join("gone"))).await {
             Err(ToolError::Failed {
@@ -229,7 +322,7 @@ mod tests {
         let compared = compared_by(&fake).await.unwrap();
         assert_eq!(compared.output, b"-r|-u|--|/a|/b|");
         // Why it could not be started is the starter's own.
-        let gone = |_| std::future::ready(Err::<Child, _>(Started::Gone));
+        let gone = |_, _| std::future::ready(Err::<Child, _>(Started::Gone));
         let compared = Diff::new(PathBuf::from(DIFF))
             .compare_by(gone, (OsStr::new("/a"), OsStr::new("/b")))
             .await;

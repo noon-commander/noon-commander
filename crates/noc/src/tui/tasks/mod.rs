@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::io::{self, Write as _};
 use std::ops::ControlFlow;
-use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::pin::pin;
@@ -47,6 +47,7 @@ use super::places::{self, Places};
 use super::progress::{Counts, Found};
 use super::tabs::PanelId;
 use super::theme::DiffColors;
+use super::unified::CopyNames;
 use crate::about::{self, Program, Tool};
 use crate::context::Context;
 use crate::i18n::fl;
@@ -852,6 +853,7 @@ impl Tasks {
             width,
             colors,
             copies,
+            names,
             cancel,
         } = request;
         let (done, diff) = (self.done.clone(), self.context.diff());
@@ -864,7 +866,7 @@ impl Tasks {
                 #[cfg(debug_assertions)]
                 held.await;
                 let layout = (split, width, colors);
-                compare(id, (&diff, left, right), host, layout, &cancel).await
+                compare(id, (&diff, left, right), host, names, layout, &cancel).await
             };
             let compared = tokio::select! {
                 biased;
@@ -892,7 +894,7 @@ impl Tasks {
             let result = tokio::select! {
                 biased;
                 () = cancel.cancelled() => None,
-                result = lay_out(unified, layout, cancel.clone()) => result,
+                result = lay_out(unified, None, layout, cancel.clone()) => result,
             };
             if let Some(result) = result {
                 let _ = done.send(Done::Diffed { id, result });
@@ -1998,23 +2000,33 @@ async fn compare(
     id: u64,
     (diff, left, right): (&Diff, Location, Location),
     host: Option<HostHandle>,
+    names: Option<CopyNames>,
     layout: (bool, u16, DiffColors),
     cancel: &CancellationToken,
 ) -> Option<Done> {
     let result = match (left, right, host) {
-        (Location::Local(left), Location::Local(right), _) => diff
-            .compare((&left, &right))
-            .await
-            .map_err(|error| describe::diff_error(&error)),
+        (Location::Local(left), Location::Local(right), _) => {
+            let mut result = diff.compare((&left, &right)).await;
+            let line = match &mut result {
+                Ok(printed) => printed.trouble.as_mut(),
+                Err(ToolError::Failed { stderr, .. }) => Some(stderr),
+                Err(_) => None,
+            };
+            if let (Some(names), Some(line)) = (&names, line) {
+                names.diagnostic(line);
+            }
+            result.map_err(|error| describe::diff_error(&error))
+        }
         (
             Location::Remote { path: left, .. },
             Location::Remote { path: right, .. },
             Some(handle),
         ) => {
-            let run = |args| {
+            let run = |dir: PathBuf, args| {
                 let handle = handle.clone();
                 async move {
-                    remote_spawn(&handle, RemotePath::default(), DIFF, args)
+                    let dir = RemotePath::new(dir.into_os_string().into_vec());
+                    remote_spawn(&handle, dir, DIFF, args)
                         .await
                         .map_err(OnHost::Ssh)
                 }
@@ -2040,7 +2052,7 @@ async fn compare(
         _ => Err(fl!("error-connection-closed").into()),
     };
     let result = match result {
-        Ok(printed) => lay_out(printed.output, layout, cancel.clone())
+        Ok(printed) => lay_out(printed.output, names, layout, cancel.clone())
             .await?
             .map(|shown| DiffShown {
                 trouble: printed.trouble,
@@ -2056,10 +2068,15 @@ async fn compare(
 /// `cancel` stops it, which stops the thread too.
 async fn lay_out(
     unified: Vec<u8>,
+    names: Option<CopyNames>,
     (split, width, colors): (bool, u16, DiffColors),
     cancel: CancellationToken,
 ) -> Option<Result<DiffShown, Reason>> {
     let lay_out = move || {
+        let unified = match names {
+            Some(names) => names.original(&unified, &cancel)?,
+            None => unified,
+        };
         let formats = noc_locale::current();
         let laid = super::unified::lay_out(&unified, (width, split), &formats, &colors, &cancel);
         let (output, starts) = laid?;

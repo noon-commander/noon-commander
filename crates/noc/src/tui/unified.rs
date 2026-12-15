@@ -6,6 +6,8 @@
 use std::cmp::Reverse;
 use std::fmt::Write as _;
 use std::ops::Range;
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::PathBuf;
 
 use noc_locale::Formats;
 use ratatui::backend::IntoCrossterm as _;
@@ -28,6 +30,62 @@ const MOST_PAIRS: usize = 1 << 14;
 /// Most pairs of words that all the lines of a comparison are compared by: past it, the rest
 /// show no words apart, so that a large comparison shows soon.
 const MOST_WORK: usize = 1 << 24;
+
+/// Directory prefixes of the two arguments of a local `diff` with copies, and what to show
+/// instead, such as `web:` for `diff-123-4-web/` or nothing for `/srv/`.
+#[derive(Debug)]
+pub(crate) struct CopyNames {
+    pub(crate) printed: [PathBuf; 2],
+    pub(crate) shown: [String; 2],
+}
+
+impl CopyNames {
+    /// Name the originals once, before the first layout. A file may itself contain a diff,
+    /// including the very same paths as the headers.
+    pub(crate) fn original(&self, unified: &[u8], cancel: &CancellationToken) -> Option<Vec<u8>> {
+        let mut out = Vec::with_capacity(unified.len());
+        for (kind, line) in classified(unified) {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            if matches!(kind, Kind::Header | Kind::Other) {
+                self.write(&mut out, line);
+            } else {
+                out.extend_from_slice(line);
+            }
+        }
+        Some(out)
+    }
+
+    pub(crate) fn diagnostic(&self, text: &mut String) {
+        let mut out = Vec::new();
+        self.write(&mut out, text.as_bytes());
+        *text = String::from_utf8_lossy(&out).into_owned();
+    }
+
+    /// Match each prefix at most once, at the beginning of a path. A message may name both
+    /// sides, in either order and in any language. `/` can be a prefix of the longer one.
+    fn write(&self, out: &mut Vec<u8>, line: &[u8]) {
+        let mut prefixes = self.printed.each_ref().map(|p| p.as_os_str().as_bytes());
+        let mut start = 0;
+        for at in 0..line.len() {
+            if at < start || at > 0 && !matches!(line[at - 1], b' ' | b'\t' | b'"' | b'\'') {
+                continue;
+            }
+            let Some(side) = (0..2)
+                .filter(|&i| !prefixes[i].is_empty() && line[at..].starts_with(prefixes[i]))
+                .max_by_key(|&i| prefixes[i].len())
+            else {
+                continue;
+            };
+            out.extend_from_slice(&line[start..at]);
+            out.extend_from_slice(self.shown[side].as_bytes());
+            start = at + prefixes[side].len();
+            prefixes[side] = &[];
+        }
+        out.extend_from_slice(&line[start..]);
+    }
+}
 
 /// `unified`, what `diff -r -u` printed, as `f d` shows it: where `split`, side by side in lines
 /// `width` cells wide, with numbers in `formats`; else as it is. In `colors`, its escape
@@ -252,18 +310,14 @@ impl Hunk {
     }
 }
 
-/// The lines of `unified`, each with what it is, and the largest number of a line in a hunk. A
-/// hunk ends after as many lines as its `@@` counts, so that a line taken out that starts with
-/// `--` is no header. A carriage return at the end of a line goes, as the viewer drops it, but
-/// from a line taken out or put in, where it may be what changed. The command line `diff -r`
-/// repeats before the `---` of each pair goes, as `---` and `+++` name the pair too.
-fn read(unified: &[u8]) -> (Vec<Line<'_>>, u64) {
-    let unified = unified.strip_suffix(b"\n").unwrap_or(unified);
-    let mut lines: Vec<Line<'_>> = Vec::new();
+/// Each line as printed, including its line feed. A hunk ends after as many lines as its `@@`
+/// counts, so that a line taken out that starts with `--` is no header.
+fn classified(unified: &[u8]) -> impl Iterator<Item = (Kind, &[u8])> {
     let mut hunk = Hunk::default();
-    let mut largest = 0;
     let mut in_hunk = false;
-    for raw in unified.split(|&byte| byte == b'\n') {
+    let lines = unified.split_inclusive(|&byte| byte == b'\n');
+    lines.map(move |line| {
+        let raw = line.strip_suffix(b"\n").unwrap_or(line);
         let kind = match raw.first() {
             Some(b' ') | None if hunk.old_left > 0 && hunk.new_left > 0 => {
                 Kind::Context(hunk.take_old(), hunk.take_new())
@@ -283,15 +337,28 @@ fn read(unified: &[u8]) -> (Vec<Line<'_>>, u64) {
                 }
             }
         };
+        in_hunk = matches!(
+            kind,
+            Kind::Context(..) | Kind::Removed(_) | Kind::Added(_) | Kind::NoNewline
+        );
+        (kind, line)
+    })
+}
+
+/// The lines of `unified`, each with what it is, and the largest number of a line in a hunk.
+/// A carriage return at the end of a line goes, as the viewer drops it, but from a line taken
+/// out or put in, where it may be what changed. The command line `diff -r` repeats before the
+/// `---` of each pair goes, as `---` and `+++` name the pair too.
+fn read(unified: &[u8]) -> (Vec<Line<'_>>, u64) {
+    let mut lines: Vec<Line<'_>> = Vec::new();
+    let mut largest = 0;
+    for (kind, line) in classified(unified) {
+        let raw = line.strip_suffix(b"\n").unwrap_or(line);
         largest = match kind {
             Kind::Context(old, new) => largest.max(old).max(new),
             Kind::Removed(number) | Kind::Added(number) => largest.max(number),
             _ => largest,
         };
-        in_hunk = matches!(
-            kind,
-            Kind::Context(..) | Kind::Removed(_) | Kind::Added(_) | Kind::NoNewline
-        );
         let raw = match kind {
             Kind::Removed(_) | Kind::Added(_) => raw,
             _ => raw.strip_suffix(b"\r").unwrap_or(raw),
@@ -720,6 +787,41 @@ diff -r -u a/f b/f
 +four
 Only in a: g
 ";
+
+    #[test]
+    fn copies_show_their_original_names_but_the_same_paths_in_a_file_stay_as_written() {
+        let names = CopyNames {
+            printed: ["diff-1-2-web/".into(), "diff-1-3-db/".into()],
+            shown: ["web:".into(), "db:".into()],
+        };
+        let printed = b"--- \"diff-1-2-web/src/a b\"\tdate\n+++ diff-1-3-db/src/b\tdate\n\
+            @@ -1,2 +1,2 @@\n --- diff-1-2-web/src/a\n--- diff-1-2-web/src/a\r\n\
+            +++ diff-1-3-db/src/b\nOnly in diff-1-3-db/src: x\n\
+            Binary files diff-1-2-web/src/x and diff-1-3-db/src/x differ\n\
+            Only in diff-1-2-web/src/diff-1-2-web/y: \xff";
+        let expected = b"--- \"web:src/a b\"\tdate\n+++ db:src/b\tdate\n\
+            @@ -1,2 +1,2 @@\n --- diff-1-2-web/src/a\n--- diff-1-2-web/src/a\r\n\
+            +++ diff-1-3-db/src/b\nOnly in db:src: x\n\
+            Binary files web:src/x and db:src/x differ\nOnly in web:src/diff-1-2-web/y: \xff";
+        let cancel = CancellationToken::new();
+        assert_eq!(names.original(printed, &cancel).unwrap(), expected);
+        cancel.cancel();
+        assert_eq!(names.original(printed, &cancel), None);
+    }
+
+    #[test]
+    fn a_local_directory_and_a_copy_show_by_name_in_messages_in_any_language() {
+        let names = CopyNames {
+            printed: ["/".into(), "/run/noc/diff-1-2-web/".into()],
+            shown: [String::new(), "web:".into()],
+        };
+        let mut message = "Только в /run/noc/diff-1-2-web/src: a".to_owned();
+        names.diagnostic(&mut message);
+        assert_eq!(message, "Только в web:src: a");
+        let mut message = "diff: '/a b' and '/run/noc/diff-1-2-web/a b'".to_owned();
+        names.diagnostic(&mut message);
+        assert_eq!(message, "diff: 'a b' and 'web:a b'");
+    }
 
     #[test]
     fn one_below_the_other_it_is_as_diff_printed_it_in_its_colors_but_its_command_lines() {

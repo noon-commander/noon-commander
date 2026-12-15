@@ -77,6 +77,7 @@ fn f_d_shows_what_differs_between_the_entries_under_both_cursors_in_their_colors
         (local("/srv/a"), local("/srv/b"), Vec::new())
     );
     assert!(request.host.is_none());
+    assert!(request.names.is_none());
     assert_eq!(app.context(), Context::Viewer);
     let text = screen_of(&mut app, 12);
     assert!(text.contains("/srv/a ↔ /srv/b"), "{text}");
@@ -269,6 +270,7 @@ fn r_copies_what_is_on_a_host_again_without_asking() {
     let effects = keys(&mut app, &["f", "d"]);
     let (id, ..) = copy_job(copy_first(&mut app, &effects));
     let request = diff_request(app.job_event(id, JobEvent::Finished { complete: true }));
+    let names = request.names.unwrap();
     app.diffed(request.id, Ok(printed(b"-a\n")));
     let (id, sources, ..) = copy_job(keys(&mut app, &["shift-r"]));
     assert_eq!(sources, [remote("web", "/home/deploy/notes")]);
@@ -278,7 +280,10 @@ fn r_copies_what_is_on_a_host_again_without_asking() {
     assert_eq!(app.context(), Context::Viewer);
     assert!(screen_of(&mut app, 12).contains("-a"), "as before");
     let (id, ..) = copy_job(keys(&mut app, &["shift-r"]));
-    diff_request(app.job_event(id, JobEvent::Finished { complete: true }));
+    let again = diff_request(app.job_event(id, JobEvent::Finished { complete: true }));
+    let fresh = again.names.unwrap();
+    assert_eq!(fresh.shown, names.shown);
+    assert_ne!(fresh.printed, names.printed, "a new copy");
 }
 
 #[test]
@@ -733,6 +738,9 @@ fn what_is_on_a_host_is_copied_first_and_the_copies_go_once_it_is_compared() {
         (local(&own), local("/notes"))
     );
     let dir = PathBuf::from(&own).parent().unwrap().to_path_buf();
+    let names = request.names.unwrap();
+    assert_eq!(names.printed, [dir.join(""), PathBuf::from("/")]);
+    assert_eq!(names.shown, ["web:", ""]);
     assert_eq!(request.copies, [dir]);
     let text = screen_of(&mut app, 12);
     assert!(text.contains(title), "{text}");
@@ -824,6 +832,7 @@ fn from_two_hosts_it_names_both_and_asks_until_both_are_checked() {
     assert_eq!(sources, [remote("worker", "/srv/notes")]);
     let request = diff_request(app.job_event(second, JobEvent::Finished { complete: true }));
     assert_eq!(request.copies.len(), 2);
+    assert_eq!(request.names.unwrap().shown, ["web:", "worker:"]);
     keys(&mut app, &["esc"]);
     let (id, ..) = copy_job(keys(&mut app, &["f", "d"]));
     app.job_event(id, JobEvent::Finished { complete: false });
@@ -984,6 +993,7 @@ fn on_one_host_diff_runs_there_and_where_it_has_none_they_are_copied_here() {
         "the symlink as it is, which diff follows there"
     );
     assert!(request.host.is_some());
+    assert!(request.names.is_none());
     let text = screen_of(&mut app, 12);
     assert!(
         text.contains("web:/home/deploy/notes ↔ web:/home/deploy/old"),
@@ -1012,12 +1022,46 @@ fn on_one_host_diff_runs_there_and_where_it_has_none_they_are_copied_here() {
     let local = diff_request(app.job_event(second, JobEvent::Finished { complete: true }));
     assert!(local.host.is_none());
     assert_eq!(local.copies.len(), 2);
+    assert_eq!(local.names.unwrap().shown, ["", ""]);
     assert!(!request.cancel.is_cancelled());
     app.diffed(local.id, Ok(printed(b"-old\n+new\n")));
     assert_eq!(app.viewing.as_ref().unwrap().id, viewer);
     assert!(screen_of(&mut app, 12).contains("+new"));
     keys(&mut app, &["esc"]);
     assert_eq!(app.context(), Context::Panel);
+}
+
+#[test]
+fn copies_from_one_host_use_the_shared_directory_of_the_originals() {
+    let mut app = both_on_a_host();
+    for (side, dir) in [(Side::Left, "/p/v1"), (Side::Right, "/p/v2")] {
+        app.active = side;
+        let Effect::List { panel, request, .. } = one(app.handle(action(Action::Reload))) else {
+            panic!("expected a listing");
+        };
+        let listed = Listed {
+            location: remote("web", dir),
+            listing: Listing::Dir(vec![file("notes", 1)]),
+            this: None,
+            space: None,
+            owners: Names::default(),
+        };
+        app.listed(panel, request.generation, Ok(listed));
+        keys(&mut app, &["g", "g", "j"]);
+    }
+    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let effects = app.no_diff_on_host(request.id);
+    let (first, ..) = copy_job(copy_first(&mut app, &effects));
+    let (second, ..) = copy_job(app.job_event(first, JobEvent::Finished { complete: true }));
+    let local = diff_request(app.job_event(second, JobEvent::Finished { complete: true }));
+    let names = local.names.unwrap();
+    assert_eq!(names.shown, ["v2/", "v1/"], "active panel first");
+    let [a, b] = names.printed.each_ref().map(|dir| dir.display());
+    let printed = format!("--- {a}notes\n+++ {b}notes\n");
+    assert_eq!(
+        names.original(printed.as_bytes(), &local.cancel).unwrap(),
+        b"--- v2/notes\n+++ v1/notes\n"
+    );
 }
 
 #[test]

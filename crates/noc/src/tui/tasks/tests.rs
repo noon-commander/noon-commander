@@ -1,6 +1,5 @@
 use std::assert_matches;
 use std::ffi::OsString;
-use std::os::unix::ffi::OsStringExt as _;
 use std::path::Path;
 use std::process::Stdio;
 
@@ -1702,6 +1701,10 @@ async fn f_d_runs_diff_and_removes_the_copies_it_compared_once_it_ends_or_stops(
             width: 79,
             colors: Theme::terminal().diff,
             copies: vec![copies.clone()],
+            names: Some(CopyNames {
+                printed: ["diff-1-2-web/".into(), PathBuf::new()],
+                shown: ["web:".into(), String::new()],
+            }),
             cancel,
         })
     };
@@ -1720,6 +1723,11 @@ async fn f_d_runs_diff_and_removes_the_copies_it_compared_once_it_ends_or_stops(
         "{text}"
     );
     let unified = compared.unified;
+    assert!(unified.starts_with(b"--- web:a\t"));
+    assert!(
+        text.contains("web:a") && !text.contains("diff-1-2-web"),
+        "{text}"
+    );
     assert!(
         unified.ends_with(b"-one\n+two\n"),
         "kept as diff printed it"
@@ -1742,6 +1750,10 @@ async fn f_d_runs_diff_and_removes_the_copies_it_compared_once_it_ends_or_stops(
     .await;
     let shown = result.unwrap();
     let text = String::from_utf8(shown.output).unwrap();
+    assert!(
+        text.contains("web:a") && !text.contains("diff-1-2-web"),
+        "{text}"
+    );
     assert!(text.contains("\x1b[38;5;1mone\x1b[39m"), "{text}");
     assert_eq!((id, shown.unified, shown.width), (8, unified, 30));
     assert!(
@@ -1760,6 +1772,56 @@ async fn f_d_runs_diff_and_removes_the_copies_it_compared_once_it_ends_or_stops(
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn diff_names_the_two_hosts_in_a_tree_and_in_an_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let [one, two] = ["diff-1-2-web", "diff-1-3-db"].map(|dir| tmp.path().join(dir).join("src"));
+    for (dir, data) in [(&one, "a"), (&two, "b")] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("x"), data).unwrap();
+        std::fs::write(dir.join("binary"), format!("\0{data}")).unwrap();
+    }
+    std::fs::write(two.join("extra"), "").unwrap();
+    let diff = Diff::new(DIFF.into());
+    let cancel = CancellationToken::new();
+    let run = |right| {
+        compare(
+            1,
+            (&diff, Location::Local(one.clone()), Location::Local(right)),
+            None,
+            Some(CopyNames {
+                printed: ["diff-1-2-web/".into(), "diff-1-3-db/".into()],
+                shown: ["web:".into(), "db:".into()],
+            }),
+            (false, 80, Theme::terminal().diff),
+            &cancel,
+        )
+    };
+    let Some(Done::Diffed { result, .. }) = run(two.clone()).await else {
+        panic!("expected a comparison");
+    };
+    let text = String::from_utf8(result.unwrap().unified).unwrap();
+    for name in [
+        "web:src/x",
+        "db:src/x",
+        "web:src/binary",
+        "db:src/binary",
+        "db:src: extra",
+    ] {
+        assert!(text.contains(name), "{name}: {text}");
+    }
+    assert!(!text.contains("diff-1-"), "{text}");
+
+    let Some(Done::Diffed { result, .. }) = run(two.join("gone")).await else {
+        panic!("expected a failure");
+    };
+    let text = result.unwrap_err().text;
+    assert!(
+        text.contains("db:src/gone") && !text.contains("diff-1-"),
+        "{text}"
+    );
 }
 
 #[cfg(debug_assertions)]
@@ -1788,6 +1850,7 @@ async fn slow_tools_hold_back_diff_until_it_stops() {
         width: 79,
         colors: Theme::terminal().diff,
         copies: vec![copies.clone()],
+        names: None,
         cancel: cancel.clone(),
     })]);
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1804,11 +1867,13 @@ async fn slow_tools_hold_back_diff_until_it_stops() {
     assert!(asked.await.unwrap().is_empty(), "diff never started");
 }
 
-/// A host that starts each program it is asked to, `diff` in the home directory, here; or runs
-/// `script` in its place where there is one. And the arguments it got, once its handle goes.
-fn host_running(
-    script: Option<&'static str>,
-) -> (HostHandle, tokio::task::JoinHandle<Vec<Vec<OsString>>>) {
+/// The directories a host was asked to run a program in, and its arguments.
+type Asked = Vec<(RemotePath, Vec<OsString>)>;
+
+/// A host that starts each program it is asked to, `diff`, in the directory it is asked to,
+/// here; or runs `script` in its place where there is one. And what it was asked, once its
+/// handle goes.
+fn host_running(script: Option<&'static str>) -> (HostHandle, tokio::task::JoinHandle<Asked>) {
     let (handle, mut requests) = HostHandle::channel();
     let asked = tokio::spawn(async move {
         let mut asked = Vec::new();
@@ -1819,13 +1884,14 @@ fn host_running(
             reply,
         }) = requests.recv().await
         {
-            assert_eq!((dir, program), (RemotePath::default(), "diff"));
+            assert_eq!(program, "diff");
             let script = script.unwrap_or(r#"exec "$0" "$@""#);
             let mut command = Command::new("/bin/sh");
             command.args(["-c", script, program]).args(&args);
+            command.current_dir(dir.as_path());
             command.stdout(Stdio::piped()).stderr(Stdio::piped());
             let _ = reply.send(noc_process::spawn(&mut command).map_err(SshError::Io));
-            asked.push(args);
+            asked.push((dir, args));
         }
         asked
     });
@@ -1855,6 +1921,7 @@ async fn f_d_on_a_host_runs_diff_there_or_says_that_it_has_none() {
             width: 79,
             colors: Theme::terminal().diff,
             copies: Vec::new(),
+            names: None,
             cancel: CancellationToken::new(),
         })
     };
@@ -1868,11 +1935,10 @@ async fn f_d_on_a_host_runs_diff_there_or_says_that_it_has_none() {
     assert_eq!(id, 7);
     let text = String::from_utf8(result.unwrap().output).unwrap();
     assert!(text.contains("-one") && text.contains("+two"), "{text}");
-    let args = ["-r", "-u", "--"]
-        .map(OsString::from)
-        .into_iter()
-        .chain([root.join("a"), root.join("b")].map(OsString::from));
-    assert_eq!(asked.await.unwrap(), [args.collect::<Vec<_>>()]);
+    // In the directory of both, which the output names them from.
+    let args = ["-r", "-u", "--", "a", "b"].map(OsString::from).to_vec();
+    let dir = RemotePath::new(root.clone().into_os_string().into_vec());
+    assert_eq!(asked.await.unwrap(), [(dir, args)]);
 
     let (host, asked) = host_running(Some("echo 'sh: diff: not found' >&2; exit 127"));
     tasks.run(vec![request(8, host)]);

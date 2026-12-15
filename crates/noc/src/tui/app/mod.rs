@@ -47,6 +47,7 @@ use super::tabs::{PanelId, Tab, Tabs};
 use super::tasks::{HostHandle, HostLink, Relink, Watched};
 use super::theme::{ColorDepth, DiffColors, Theme};
 use super::transfer::{self, Sources};
+use super::unified::CopyNames;
 use super::window::{Callout, Tone};
 use super::workspaces::WorkspacesWindow;
 use crate::about::{Build, Program, Tool};
@@ -384,7 +385,8 @@ pub(crate) struct LinkRequest {
 /// The comparison `id` of `f d` of `left` and `right`, both files or both directories: here, or
 /// both on the host of `host`, where `diff` runs; it shows here side by side where `split`, in
 /// lines `width` cells wide, in `colors`. `copies` are the directories of the copies of what is
-/// on a host among them, which go once it ends, or once `cancel` stops it.
+/// on a host among them, which go once it ends, or once `cancel` stops it. `names` gives the
+/// original paths to show in place of the paths of copies.
 #[derive(Debug)]
 pub(crate) struct DiffRequest {
     pub(crate) id: u64,
@@ -395,10 +397,12 @@ pub(crate) struct DiffRequest {
     pub(crate) width: u16,
     pub(crate) colors: DiffColors,
     pub(crate) copies: Vec<PathBuf>,
+    pub(crate) names: Option<CopyNames>,
     pub(crate) cancel: CancellationToken,
 }
 
-/// What `f d` shows of a comparison: `unified`, what `diff -r -u` printed, laid out as `output`
+/// What `f d` shows of a comparison: `unified`, what `diff -r -u` printed with the original
+/// names in place of those of copies, laid out as `output`
 /// for lines `width` cells wide, its lines starting on the lines of `starts`
 /// (`unified::lay_out`), all empty where the two are the same; and `trouble`, the last line of
 /// the stderr of `diff` after partial output.

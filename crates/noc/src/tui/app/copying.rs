@@ -8,6 +8,7 @@ use noc_ops::{Choice, Conflict, CopyOptions, Resolution, Rest};
 use noc_vfs::{Location, Metadata, RemotePath};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::i18n::fl;
 use crate::tui::cells::{self};
@@ -42,7 +43,7 @@ impl App {
         let names = chosen.iter().map(|entry| entry.name.clone()).collect();
         let other = self.panel(self.active.other()).location().clone();
         let text = location_text(&other);
-        let field = (text.clone(), text.chars().count());
+        let field = (text.clone(), text.graphemes(true).count());
         let panel = (self.shown(self.active), dir);
         self.open_transfer_in(panel, kind, &sources, names, field, Some((text, other)));
     }

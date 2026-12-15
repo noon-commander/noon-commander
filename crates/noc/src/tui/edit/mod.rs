@@ -6,10 +6,14 @@
 //! whole lines when typed twice. In Visual mode, the motions select, and the operators act on
 //! what is selected. A count repeats a motion or a change; undo takes back a change at a time,
 //! where all that one stay in Insert mode typed is one change.
+//!
+//! Positions and counts are in extended grapheme clusters. Motions classify their first
+//! characters, but edits and registers always use the original bytes of the whole clusters.
 
 use std::collections::HashMap;
 use std::ops::Range;
 
+use unicode_segmentation::UnicodeSegmentation as _;
 use zeroize::Zeroizing;
 
 use super::keymap::{Action, Extra, MAX_COUNT, Mode};
@@ -269,7 +273,7 @@ impl Editor {
     pub(crate) fn new(text: &str, mode: Mode) -> Self {
         let mut editor = Self {
             text: Zeroizing::new(text.to_owned()),
-            cursor: text.chars().count(),
+            cursor: text.graphemes(true).count(),
             holds: Holds::Line,
             mode,
             anchor: 0,
@@ -309,9 +313,21 @@ impl Editor {
         &self.text
     }
 
-    /// The cursor, in characters.
+    /// The cursor, in graphemes.
     pub(crate) fn cursor(&self) -> usize {
         self.cursor
+    }
+
+    pub(super) fn around_cursor(&self) -> (&str, &str) {
+        self.text.split_at(self.offset(self.cursor))
+    }
+
+    /// A completion keeps the suffix, even if the new prefix has a different byte length.
+    pub(super) fn replace_before_cursor(&mut self, before: &str) {
+        if !self.is_secret() {
+            let text = format!("{before}{}", self.around_cursor().1);
+            self.replace(&text, before.graphemes(true).count());
+        }
     }
 
     pub(crate) fn mode(&self) -> Mode {
@@ -460,7 +476,7 @@ impl Editor {
         self.begin_change();
         let offset = self.offset(self.cursor);
         self.text.insert(offset, c);
-        self.cursor += 1;
+        self.cursor = self.after_insert(offset + c.len_utf8());
     }
 
     /// Puts `text` at the cursor, as pasted: line breaks only where the text may have them,
@@ -480,7 +496,7 @@ impl Editor {
         self.begin_change();
         let offset = self.offset(self.cursor);
         self.text.insert_str(offset, &text);
-        self.cursor += text.chars().count();
+        self.cursor = self.after_insert(offset + text.len());
     }
 
     /// Puts pasted `text` as one change, as vim does: at the cursor in Insert mode. In Normal
@@ -508,9 +524,8 @@ impl Editor {
         if text.is_empty() {
             return;
         }
-        let chars = self.chars();
-        let at = if let Some(selected) = self.selection() {
-            let taken: String = chars[selected.clone()].iter().collect();
+        let target = if let Some(selected) = self.selection() {
+            let taken = self.slice(selected.clone()).to_owned();
             if !taken.is_empty() {
                 registers.keep(
                     None,
@@ -524,19 +539,18 @@ impl Editor {
             self.mode = Mode::Normal;
             // Undo puts the cursor back where the change starts.
             self.cursor = selected.start;
-            self.begin_change();
-            self.remove(selected.start, selected.end);
-            selected.start
+            selected
         } else {
-            let (start, _) = line_bounds(&chars, self.cursor);
+            let (start, _) = line_bounds(&self.chars(), self.cursor);
             self.cursor += usize::from(self.cursor > start);
-            self.begin_change();
-            self.cursor
+            self.cursor..self.cursor
         };
-        let offset = self.offset(at);
-        self.text.insert_str(offset, &text);
+        self.begin_change();
+        // Deleting first could join the two neighbours and move the insertion point.
+        let (offset, to) = (self.offset(target.start), self.offset(target.end));
+        self.text.replace_range(offset..to, &text);
         // Esc puts the cursor on the character before, unless it is at the start of a line.
-        let end = at + text.chars().count();
+        let end = self.after_insert(offset + text.len());
         let chars = self.chars();
         self.cursor = if line_bounds(&chars, end).0 == end {
             end
@@ -929,7 +943,7 @@ impl Editor {
                     let replaced: String = std::iter::repeat_n(c, count).collect();
                     let (from, to) = (self.offset(self.cursor), self.offset(self.cursor + count));
                     self.text.replace_range(from..to, &replaced);
-                    self.cursor += count - 1;
+                    self.cursor = self.after_insert(from + replaced.len()).saturating_sub(1);
                 }
             }
             Action::ToggleCase => {
@@ -1183,7 +1197,7 @@ impl Editor {
             self.operate_on_nothing(operator, range.start, false, register, registers);
             return;
         }
-        let text: String = self.chars()[range.clone()].iter().collect();
+        let text = self.slice(range.clone()).to_owned();
         let taken = Register { text, lines: false };
         self.operate_taking(operator, range, register, taken, registers);
     }
@@ -1302,7 +1316,7 @@ impl Editor {
             && chars[range.end - 1] == '\n'
             && line_bounds(&chars, range.start).0 == range.start;
         if as_lines {
-            let text: String = chars[range.start..range.end - 1].iter().collect();
+            let text = self.slice(range.start..range.end - 1).to_owned();
             let taken = Register { text, lines: true };
             self.operate_taking(pending.operator, range, pending.register, taken, registers);
             return;
@@ -1359,7 +1373,7 @@ impl Editor {
         }
         // Where the text has no line, vim's delete and change take none.
         if !self.no_line || pending.operator == Operator::Yank {
-            let text: String = chars[start..end].iter().collect();
+            let text = self.slice(start..end).to_owned();
             registers.keep(
                 pending.register,
                 Register { text, lines: true },
@@ -1447,7 +1461,7 @@ impl Editor {
             };
             let offset = self.offset(at.min(chars.len()));
             self.text.insert_str(offset, &text);
-            self.cursor = at + text.chars().count() - 1;
+            self.cursor = self.after_insert(offset + text.len()).saturating_sub(1);
             // As vim's Ctrl+o p, which goes back to Insert mode after the text put.
             if let Some(once) = &mut self.once
                 && !text.contains('\n')
@@ -1600,26 +1614,35 @@ impl Editor {
         }
     }
 
-    /// The characters of the text, in memory reserved for all of them up front and wiped when
-    /// it goes, so that the copy of a secret is never left behind.
-    fn chars(&self) -> Zeroizing<Vec<char>> {
+    /// One representative per grapheme for motions only. Reserve up front and wipe the copy
+    /// so that a secret is never left behind.
+    pub(super) fn chars(&self) -> Zeroizing<Vec<char>> {
         let mut chars = Zeroizing::new(Vec::with_capacity(self.text.len()));
-        chars.extend(self.text.chars());
+        chars.extend(self.text.graphemes(true).filter_map(|g| g.chars().next()));
         chars
     }
 
-    fn len(&self) -> usize {
-        self.text.chars().count()
+    pub(super) fn len(&self) -> usize {
+        self.text.graphemes(true).count()
     }
 
     fn char_at(&self, index: usize) -> Option<char> {
-        self.text.chars().nth(index)
+        self.text.graphemes(true).nth(index)?.chars().next()
     }
 
-    /// The byte offset of character `index`.
+    /// A typed accent or joiner can extend the grapheme before the insertion.
+    fn after_insert(&self, end: usize) -> usize {
+        self.text[..end].graphemes(true).count()
+    }
+
+    pub(super) fn slice(&self, range: Range<usize>) -> &str {
+        &self.text[self.offset(range.start)..self.offset(range.end)]
+    }
+
+    /// The byte offset of grapheme `index`.
     fn offset(&self, index: usize) -> usize {
         self.text
-            .char_indices()
+            .grapheme_indices(true)
             .nth(index)
             .map_or(self.text.len(), |(offset, _)| offset)
     }

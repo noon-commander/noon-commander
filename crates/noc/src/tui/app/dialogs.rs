@@ -6,6 +6,7 @@ use std::path::Path;
 use noc_config::{HostConfig, SftpHost};
 use noc_ops::{Decision, Later, Resolution};
 use noc_vfs::Location;
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::i18n::fl;
 use crate::tui::command::CommandLine;
@@ -640,7 +641,7 @@ impl App {
                 sources,
                 text,
             } => {
-                let field = (text.clone(), text.chars().count());
+                let field = (text.clone(), text.graphemes(true).count());
                 self.open_transfer_in((panel, dir), kind, &sources, names, field, None);
             }
             Change::Mkdir { panel, text } => self.ask_mkdir_in(panel, &text),

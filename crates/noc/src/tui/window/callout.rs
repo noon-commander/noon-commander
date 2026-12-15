@@ -4,11 +4,9 @@
 //! it.
 
 use ratatui::Frame;
-use ratatui::buffer::CellWidth as _;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::widgets::Clear;
-use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::tui::cells;
 use crate::tui::glyphs;
@@ -34,7 +32,7 @@ impl Callout {
         let lines = if room == 0 {
             vec![String::new()]
         } else {
-            noc_text::wrap_with(text, room, prefix)
+            cells::wrap(text, room)
         };
         WrappedCallout { kind: self, lines }
     }
@@ -107,8 +105,8 @@ impl WrappedCallout {
             let room = usize::from(area.width - LEAD);
             for (y, text) in (area.y..area.bottom()).zip(&self.lines) {
                 let more = y + 1 == area.bottom() && self.lines.len() > usize::from(area.height);
-                let (head, used) = prefix(text, room);
-                let cut = more || head.len() < text.len() || used > room;
+                let (head, _) = noc_text::prefix(text, room);
+                let cut = more || head.len() < text.len();
                 let width = room - usize::from(cut);
                 buffer.set_stringn(area.x + LEAD, y, text, width, style);
                 if cut {
@@ -120,19 +118,6 @@ impl WrappedCallout {
         }
         mark_callout(frame, area, self.kind, theme);
     }
-}
-
-/// Use the same grapheme widths as `Buffer::set_stringn`; a span's width can differ.
-fn prefix(text: &str, room: usize) -> (&str, usize) {
-    let mut used = 0;
-    for (at, grapheme) in text.grapheme_indices(true) {
-        let width = usize::from(grapheme.cell_width());
-        if used + width > room && at > 0 {
-            return (&text[..at], used);
-        }
-        used += width;
-    }
-    (text, used)
 }
 
 /// Marks the rows of `area`, a part of the room inside a window as wide as it, as a callout of

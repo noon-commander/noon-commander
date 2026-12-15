@@ -1776,7 +1776,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unicode-segmentation",
- "unicode-width",
  "zeroize",
 ]
 
@@ -1894,7 +1893,8 @@ dependencies = [
 name = "noc-text"
 version = "0.4.0"
 dependencies = [
- "unicode-width",
+ "ratatui",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -1952,8 +1952,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
- "unicode-segmentation",
- "unicode-width",
 ]
 
 [[package]]

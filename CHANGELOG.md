@@ -30,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - F2 in the viewer reads `Unwrap` on the F-key bar while long lines wrap, as they do from the start, and `Wrap` only while they are cut.
 - F2 now cuts long lines in both columns of a side-by-side diff. `h`, `l`, Left, Right and the z keys scroll both sides together, keeping the line numbers and divider in place.
 - The viewer cuts and scrolls lines by the width of whole graphemes, so an emoji made of several characters stays together and takes the right number of cells.
+- Text wrapping, tab stops, clipped names and cursor positions now account for whole graphemes. In fields and on the command line, moving, selecting, deleting and replacing keep a letter with its accents and an emoji with its modifiers. Renaming and completing a path preserve its original spelling ([ADR 0179](docs/adr/0179-graphemes-in-terminal-text.md)).
 - The viewer's title, the windows of jobs and checksums, the question about a taken name, and error dialogs and messages, those about `config.toml`, `hosts.toml`, and the other state files too, show a local path under the home directory with `~`, as the panels' titles do.
 
 ## [0.4.0] - 2026-12-11

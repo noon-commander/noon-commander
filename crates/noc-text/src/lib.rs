@@ -4,7 +4,8 @@
 //! Every crate that draws text shares these, so that what is safe to show, how wide a
 //! character is, and what counts as a binary file are decided in one place.
 
-use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
+use ratatui::buffer::CellWidth as _;
+use unicode_segmentation::UnicodeSegmentation as _;
 
 /// Where text goes in a cell wider than the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,34 +68,30 @@ const TAB: usize = 8;
 /// would act on as U+FFFD, the bytes of a binary file too.
 pub fn file_text(bytes: &[u8], column: &mut usize) -> String {
     let mut text = String::with_capacity(bytes.len());
+    // Measure up to each tab after sanitizing: the last character can join the one before it.
+    let mut start = 0;
     for chunk in bytes.utf8_chunks() {
         for c in chunk.valid().chars() {
-            push(&mut text, column, c);
+            if c == '\t' {
+                *column += width(&text[start..]);
+                let spaces = TAB - *column % TAB;
+                text.extend(std::iter::repeat_n(' ', spaces));
+                *column += spaces;
+                start = text.len();
+            } else {
+                text.push(if is_unsafe(c) {
+                    char::REPLACEMENT_CHARACTER
+                } else {
+                    c
+                });
+            }
         }
         if !chunk.invalid().is_empty() {
-            push(&mut text, column, char::REPLACEMENT_CHARACTER);
+            text.push(char::REPLACEMENT_CHARACTER);
         }
     }
+    *column += width(&text[start..]);
     text
-}
-
-fn push(text: &mut String, column: &mut usize, c: char) {
-    if c.is_ascii_graphic() || c == ' ' {
-        text.push(c);
-        *column += 1;
-    } else if c == '\t' {
-        let spaces = TAB - *column % TAB;
-        text.extend(std::iter::repeat_n(' ', spaces));
-        *column += spaces;
-    } else {
-        let c = if is_unsafe(c) {
-            char::REPLACEMENT_CHARACTER
-        } else {
-            c
-        };
-        text.push(c);
-        *column += c.width().unwrap_or(0);
-    }
 }
 
 /// The bytes at the start of a file that [`is_binary`] looks at: as many as git looks at.
@@ -106,9 +103,24 @@ pub fn is_binary(start: &[u8]) -> bool {
     start.iter().take(BINARY_START).any(|&byte| byte == 0)
 }
 
-/// Width of `text` in terminal cells.
+/// The byte offset, text and cell width of each grapheme as ratatui draws it.
+pub fn graphemes(text: &str) -> impl DoubleEndedIterator<Item = (usize, &str, usize)> {
+    text.grapheme_indices(true).map(|(at, g)| {
+        let cells = if g.len() == 1 {
+            1
+        } else {
+            usize::from(g.cell_width())
+        };
+        (at, g, cells)
+    })
+}
+
+/// Width of terminal-safe `text` in cells.
 pub fn width(text: &str) -> usize {
-    text.width()
+    if text.is_ascii() {
+        return text.len();
+    }
+    graphemes(text).map(|(_, _, cells)| cells).sum()
 }
 
 /// The marks of text that goes on past where it shows, one cell each. The app picks them.
@@ -169,7 +181,7 @@ pub fn fit(text: &str, width: usize, align: Align, marks: Marks) -> String {
 /// loses cells where `cut` says, and a mark takes one of them. A wide character that does not
 /// fit leaves a blank next to the mark.
 pub fn fit_cut(text: &str, width: usize, align: Align, cut: Cut) -> Fitted {
-    let text_width = text.width();
+    let text_width = self::width(text);
     if text_width <= width {
         let gap = width - text_width;
         let (left, right) = match align {
@@ -191,13 +203,13 @@ pub fn fit_cut(text: &str, width: usize, align: Align, cut: Cut) -> Fitted {
         Cut::Start => (0, kept),
         Cut::End => (kept, 0),
     };
-    let (head, head_width) = take_width(text.chars(), head_cells);
-    let (tail, tail_width) = take_width(text.chars().rev(), tail_cells);
-    let tail: String = tail.chars().rev().collect();
+    let (head, head_width) = prefix(text, head_cells);
+    let (tail, tail_width) = take_width(graphemes(text).rev(), tail_cells);
+    let tail = &text[text.len() - tail..];
     let gap = " ".repeat(kept - head_width - tail_width);
     let (head, tail) = match cut {
-        Cut::End => (head + &gap, tail),
-        Cut::Middle | Cut::Start => (head, gap + &tail),
+        Cut::End => (head.to_owned() + &gap, tail.to_owned()),
+        Cut::Middle | Cut::Start => (head.to_owned(), gap + tail),
     };
     Fitted {
         head,
@@ -213,23 +225,21 @@ pub fn chop(text: &str, width: usize, after: Option<char>) -> Vec<String> {
     let width = width.max(1);
     let mut rows = Vec::new();
     let mut rest = text;
-    // Measured once, less each row: a line of a minified file may be megabytes.
-    let mut left = rest.width();
-    while left > width && !rest.is_empty() {
-        let (head, _) = take_width(rest.chars(), width);
-        let mut end = head
-            .len()
-            .max(rest.chars().next().map_or(0, char::len_utf8));
-        if let Some(after) = after
-            && let Some(at) = head.rfind(after)
-            && at > 0
-            && at + after.len_utf8() < head.len()
-        {
-            end = at + after.len_utf8();
+    // A line of a minified file may be megabytes. Look only as far as the next break.
+    while !rest.is_empty() {
+        let (head, _) = prefix(rest, width);
+        if head.len() == rest.len() {
+            break;
         }
-        let row = &rest[..end];
-        left = left.saturating_sub(row.width());
-        rows.push(row.to_owned());
+        let mut end = head.len().max(first_len(rest));
+        if let Some(after) = after
+            && let Some((at, g, _)) = graphemes(head).rfind(|(_, g, _)| g.starts_with(after))
+            && at > 0
+            && at + g.len() < head.len()
+        {
+            end = at + g.len();
+        }
+        rows.push(rest[..end].to_owned());
         rest = &rest[end..];
     }
     if !rest.is_empty() || rows.is_empty() {
@@ -246,7 +256,7 @@ pub fn rule(text: &str, width: usize, line: &str) -> Fitted {
         line.repeat(width)
     } else {
         let label = format!(" {text} ");
-        let label_width = label.width();
+        let label_width = self::width(&label);
         if label_width + 2 > width {
             return fit_cut(text, width, Align::Center, Cut::Middle);
         }
@@ -264,35 +274,18 @@ pub fn rule(text: &str, width: usize, line: &str) -> Fitted {
 /// and inside words longer than a line. The spaces a line starts with indent it and the lines
 /// it breaks into, while room is left after them. Each line is made terminal-safe.
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
-    wrap_with(text, width, |word, limit| {
-        let cells = word.width();
-        if cells <= limit {
-            (word, cells)
-        } else {
-            let (head, used) = take_width(word.chars(), limit);
-            (&word[..head.len()], used)
-        }
-    })
-}
-
-/// As [`wrap`], measuring words as the renderer does. `prefix` returns the longest part of a
-/// word that fits and its width in cells, keeping the first grapheme even if it is too wide.
-pub fn wrap_with(
-    text: &str,
-    width: usize,
-    prefix: fn(&str, usize) -> (&str, usize),
-) -> Vec<String> {
     let width = width.max(1);
     let mut lines = Vec::new();
     for paragraph in text.lines() {
         let paragraph = sanitize(paragraph.as_bytes());
-        let words = paragraph.trim_start_matches(' ');
-        let indent = match paragraph.len() - words.len() {
+        let blanks = paragraph.graphemes(true).take_while(|&g| g == " ").count();
+        let words = &paragraph[blanks..];
+        let indent = match blanks {
             indent if indent < width && !words.is_empty() => indent,
             _ => 0,
         };
         let start = lines.len();
-        wrap_words(words, width - indent, prefix, &mut lines);
+        wrap_words(words, width - indent, &mut lines);
         if indent > 0 {
             for line in &mut lines[start..] {
                 line.insert_str(0, &" ".repeat(indent));
@@ -304,16 +297,18 @@ pub fn wrap_with(
 
 /// Breaks `words`, one line without its newline, into lines of at most `width` cells, which
 /// it adds to `lines`.
-fn wrap_words(
-    words: &str,
-    width: usize,
-    prefix: fn(&str, usize) -> (&str, usize),
-    lines: &mut Vec<String>,
-) {
+fn wrap_words(words: &str, width: usize, lines: &mut Vec<String>) {
+    let start = lines.len();
     let mut line = String::new();
     let mut used = 0;
-    for word in words.split(' ') {
-        let mut word = word;
+    // A space with a combining mark is a grapheme of its own, not a word break.
+    let spaces = words
+        .grapheme_indices(true)
+        .filter_map(|(at, g)| (g == " ").then_some(at));
+    let mut from = 0;
+    for to in spaces.chain(std::iter::once(words.len())) {
+        let mut word = &words[from..to];
+        from = to + 1;
         loop {
             let (head, word_width) = prefix(word, width);
             let gap = usize::from(used > 0);
@@ -332,9 +327,7 @@ fn wrap_words(
             }
             // A word longer than a line goes on in the next one; a character wider than a
             // line gets one of its own.
-            let head_len = head
-                .len()
-                .max(word.chars().next().map_or(0, char::len_utf8));
+            let head_len = head.len().max(first_len(word));
             lines.push(word[..head_len].to_owned());
             word = &word[head_len..];
             if word.is_empty() {
@@ -342,38 +335,51 @@ fn wrap_words(
             }
         }
     }
-    lines.push(line);
+    if start == lines.len() || !line.is_empty() {
+        lines.push(line);
+    }
 }
 
-/// The longest prefix of `chars` that fits into `limit` cells, and its width.
-fn take_width(chars: impl Iterator<Item = char>, limit: usize) -> (String, usize) {
-    let mut taken = String::new();
-    let mut used = 0;
-    for c in chars {
-        let char_width = c.width().unwrap_or(0);
-        if used + char_width > limit {
+fn first_len(text: &str) -> usize {
+    text.graphemes(true).next().map_or(0, str::len)
+}
+
+/// The longest prefix that fits in `limit` cells, and its width in cells.
+pub fn prefix(text: &str, limit: usize) -> (&str, usize) {
+    let (bytes, used) = take_width(graphemes(text), limit);
+    (&text[..bytes], used)
+}
+
+/// The bytes and cells that fit, from either end of a string.
+fn take_width<'a>(
+    parts: impl Iterator<Item = (usize, &'a str, usize)>,
+    limit: usize,
+) -> (usize, usize) {
+    let (mut bytes, mut used) = (0, 0);
+    for (_, g, cells) in parts {
+        if used + cells > limit {
             break;
         }
-        used += char_width;
-        taken.push(c);
+        used += cells;
+        bytes += g.len();
     }
-    (taken, used)
+    (bytes, used)
 }
 
 /// `text` cut in two at `at` cells; a wide character across the cut becomes a space on either
 /// side, so that both halves keep their widths.
 pub fn split(text: &str, at: usize) -> (String, String) {
-    let (mut head, head_width) = take_width(text.chars(), at);
-    let mut rest = text[head.len()..].chars();
-    let mut tail = String::new();
-    if head_width < at {
-        head.push_str(&" ".repeat(at - head_width));
-        if let Some(c) = rest.next() {
-            let cut = c.width().unwrap_or(0);
-            tail.push_str(&" ".repeat((head_width + cut).saturating_sub(at)));
-        }
+    let (head, used) = prefix(text, at);
+    let rest = &text[head.len()..];
+    if used == at {
+        return (head.to_owned(), rest.to_owned());
     }
-    tail.extend(rest);
+    let head = head.to_owned() + &" ".repeat(at - used);
+    let tail = graphemes(rest)
+        .next()
+        .map_or_else(String::new, |(_, g, cells)| {
+            " ".repeat(cells - (at - used)) + &rest[g.len()..]
+        });
     (head, tail)
 }
 
@@ -437,6 +443,32 @@ mod tests {
         assert_eq!(width("abc"), 3);
         assert_eq!(width("文件"), 4);
         assert_eq!(width("é"), 1);
+        assert_eq!(width("e\u{301}❤️"), 3);
+    }
+
+    #[test]
+    fn fitting_and_splitting_respect_both_edges_of_a_grapheme() {
+        let text = "a❤️bc";
+        assert_eq!(fit_cut(text, 3, Align::Left, Cut::End).text(MARKS), "a >");
+        assert_eq!(split(text, 2), ("a ".to_owned(), " bc".to_owned()));
+        assert_eq!(chop(text, 2, None), ["a", "❤️", "bc"]);
+        assert_eq!(wrap(text, 2), ["a", "❤️", "bc"]);
+        let tail = fit_cut("long-e\u{301}", 2, Align::Left, Cut::Start);
+        assert_eq!(tail.text(MARKS), "<e\u{301}");
+        assert_eq!(chop("👩‍💻x", 1, None), ["👩‍💻", "x"]);
+        assert_eq!(wrap("👩‍💻x", 1), ["👩‍💻", "x"]);
+        assert_eq!(wrap("👩‍💻", 1), ["👩‍💻"]);
+        assert_eq!(wrap("a \u{301}b", 1), ["a", " \u{301}", "b"]);
+    }
+
+    #[test]
+    fn a_tab_follows_the_cells_the_terminal_draws() {
+        let mut column = 0;
+        let text = file_text("❤️\tx".as_bytes(), &mut column);
+        assert_eq!(text, "❤️      x");
+        assert_eq!((column, width(&text)), (9, 9));
+        assert_eq!(file_text("👩‍💻\t".as_bytes(), &mut column), "👩‍💻     ");
+        assert_eq!(column, 16);
     }
 
     #[test]

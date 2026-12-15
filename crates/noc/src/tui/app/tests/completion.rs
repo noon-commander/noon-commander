@@ -15,6 +15,18 @@ fn ctrl_c_in_the_list_of_completions_closes_the_dialog_as_everywhere() {
 }
 
 #[test]
+fn completing_a_path_preserves_graphemes_on_both_sides_of_the_cursor() {
+    let mut app = loaded();
+    app.handle(action(Action::GoToDir));
+    type_text(&mut app, "cafe\u{301}/p👩‍💻");
+    keys(&mut app, &["left"]);
+    let (generation, dir, ..) = names_request(&keys(&mut app, &["tab"]));
+    assert_eq!(dir, local("/srv/cafe\u{301}"));
+    app.names(generation, Ok(names_of(&[("p❤️", true)])), &[]);
+    assert_eq!(field(&app), "cafe\u{301}/p❤️/|👩‍💻");
+}
+
+#[test]
 fn tab_completes_go_to_dir_from_the_directory_typed() {
     let mut app = loaded();
     app.handle(action(Action::GoToDir));

@@ -14,7 +14,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Block;
-use unicode_width::UnicodeWidthChar as _;
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::cells;
 use super::edit::{Editor, Registers, line_bounds};
@@ -111,7 +111,7 @@ pub(crate) struct CommandLine {
 }
 
 /// A row of the command line as drawn: the prompt or the mark of a continued line, if it
-/// starts a line, the text, and what of it Visual mode selects, in characters.
+/// starts a line, the text, and what of it Visual mode selects, in bytes.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Row {
     lead: String,
@@ -233,17 +233,12 @@ impl CommandLine {
     /// cursor after it.
     pub(crate) fn set_text(&mut self, text: &str) {
         let text = clean(text.trim_end_matches(['\n', '\r']));
-        self.editor.replace(&text, text.chars().count());
+        self.editor.replace(&text, text.graphemes(true).count());
     }
 
     /// The text before the cursor.
     pub(crate) fn before_cursor(&self) -> &str {
-        let text = self.text();
-        let offset = text
-            .char_indices()
-            .nth(self.editor.cursor())
-            .map_or(text.len(), |(offset, _)| offset);
-        &text[..offset]
+        self.editor.around_cursor().0
     }
 
     /// The shell command before the cursor, after what leads it on the line: `!` on the line
@@ -259,9 +254,7 @@ impl CommandLine {
     /// Replaces the text before the cursor with `before`, as a completion does, keeping what
     /// is after it, with the cursor after `before`.
     pub(crate) fn replace_before_cursor(&mut self, before: &str) {
-        let after = &self.text()[self.before_cursor().len()..];
-        let text = format!("{before}{after}");
-        self.editor.replace(&text, before.chars().count());
+        self.editor.replace_before_cursor(before);
     }
 
     /// The column, from the left of a line `width` cells wide, where character `index` of the
@@ -281,13 +274,9 @@ impl CommandLine {
         self.editor.give_up();
     }
 
-    fn chars(&self) -> Vec<char> {
-        self.text().chars().collect()
-    }
-
     /// The first character of the line the cursor is on, and the end of that line.
     fn line_bounds(&self) -> (usize, usize) {
-        line_bounds(&self.chars(), self.editor.cursor())
+        line_bounds(&self.editor.chars(), self.editor.cursor())
     }
 
     /// Takes a key, as typed without a count or a register.
@@ -325,19 +314,12 @@ impl CommandLine {
             }
             self.editor.give_up();
         }
-        let length = self.text().chars().count();
+        let length = self.editor.len();
         let end = self.line_bounds().1;
         let event = match action {
             Action::Up | Action::Down => {
                 let mut event = CommandEvent::None;
-                let (start, _) = self.line_bounds();
-                // After Ctrl+o at the end of a line, vim's `curswant` is after its end.
-                let here = if self.editor.once_at_end() {
-                    self.line_bounds().1
-                } else {
-                    self.editor.cursor()
-                };
-                let column = column.unwrap_or(here - start);
+                let column = column.unwrap_or_else(|| self.wanted_column());
                 self.column = Some(column);
                 // What Visual mode selects stays within the command, as in vim's window.
                 let history = self.mode() != Mode::Visual;
@@ -419,7 +401,7 @@ impl CommandLine {
     /// on the first line, `+` on the last, and `_` with a count on the last.
     fn line_motion_fails(&self, action: Action, count: usize) -> bool {
         let (start, end) = self.line_bounds();
-        let last = end == self.text().chars().count();
+        let last = end == self.editor.len();
         match action {
             Action::PrevLine => start == 0,
             Action::NextLine => last,
@@ -428,10 +410,23 @@ impl CommandLine {
         }
     }
 
+    /// The column `j` and `k` keep. After Ctrl+o at the end it is just past the last character.
+    fn wanted_column(&self) -> usize {
+        let (start, end) = self.line_bounds();
+        let here = if self.editor.once_at_end() {
+            end
+        } else {
+            self.editor.cursor()
+        };
+        cells::input_columns(self.editor.slice(start..here))
+            .last()
+            .unwrap_or(0)
+    }
+
     /// Puts the cursor on the next line, or the one before, in `column` or at the end of a
     /// shorter line. From the last line or the first one, it stays.
     fn move_line(&mut self, next: bool, column: usize) {
-        let chars = self.chars();
+        let chars = self.editor.chars();
         let (start, end) = self.line_bounds();
         let (start, end) = if next {
             if end == chars.len() {
@@ -444,14 +439,16 @@ impl CommandLine {
             }
             line_bounds(&chars, start - 1)
         };
-        self.editor
-            .set_cursor(start.saturating_add(column).min(end));
+        let before = cells::input_columns(self.editor.slice(start..end))
+            .take_while(|&cell| cell <= column)
+            .count();
+        self.editor.set_cursor(start + before);
     }
 
     /// Enter: a new line after an odd number of `\` at the end of the line, as a shell
     /// continues one; otherwise the command to run, if there is one.
     fn confirm(&mut self, end: usize) -> CommandEvent {
-        let chars = self.chars();
+        let chars = self.editor.chars();
         let cursor = self.editor.cursor();
         let escapes = chars[..cursor]
             .iter()
@@ -499,9 +496,11 @@ impl CommandLine {
                 ..Row::default()
             };
             let mut used = cells::width(lead);
-            for c in line.chars() {
-                let c = shown(c);
-                let cell = c.width().unwrap_or(0);
+            let mut glyph = String::new();
+            for grapheme in line.graphemes(true) {
+                glyph.clear();
+                glyph.extend(grapheme.chars().map(shown));
+                let cell = cells::width(&glyph);
                 if used + cell > width && used > 0 {
                     rows.push(std::mem::take(&mut row));
                     used = 0;
@@ -513,11 +512,11 @@ impl CommandLine {
                     .as_ref()
                     .is_some_and(|selected| selected.contains(&index))
                 {
-                    let column = row.text.chars().count();
-                    let selected = row.selected.get_or_insert(column..column);
-                    selected.end = column + 1;
+                    let start = row.text.len();
+                    let selected = row.selected.get_or_insert(start..start);
+                    selected.end = start + glyph.len();
                 }
-                row.text.push(c);
+                row.text.push_str(&glyph);
                 used += cell;
                 index += 1;
             }
@@ -619,14 +618,12 @@ impl CommandLine {
             };
             match shown.selected {
                 Some(selected) => {
-                    let chars: Vec<char> = shown.text.chars().collect();
-                    let part = |range: Range<usize>| chars[range].iter().collect::<String>();
-                    spans.push(Span::raw(part(0..selected.start)));
+                    spans.push(Span::raw(&shown.text[..selected.start]));
                     spans.push(Span::styled(
-                        part(selected.clone()),
+                        &shown.text[selected.clone()],
                         style.add_modifier(Modifier::REVERSED),
                     ));
-                    spans.push(Span::raw(part(selected.end..chars.len())));
+                    spans.push(Span::raw(&shown.text[selected.end..]));
                 }
                 None => spans.push(Span::raw(shown.text)),
             }
@@ -662,11 +659,7 @@ pub(super) fn shown(c: char) -> char {
     if c == '\t' {
         return ' ';
     }
-    let mut bytes = [0; 4];
-    cells::sanitize(c.encode_utf8(&mut bytes).as_bytes())
-        .chars()
-        .next()
-        .unwrap_or('?')
+    if noc_text::is_unsafe(c) { '?' } else { c }
 }
 
 #[cfg(test)]
@@ -1157,6 +1150,35 @@ mod tests {
         let mut other = CommandLine::new(Kind::Noc);
         typed(&mut other, "wq");
         assert_eq!(other.command_before_cursor(), None, "no shell command");
+    }
+
+    #[test]
+    fn vertical_movement_keeps_the_column_across_a_sanitized_grapheme() {
+        let mut line = shell("\u{602}Rabc\nxy");
+        press(&mut line, Action::Up);
+        assert_eq!(line.before_cursor(), "\u{602}R");
+        assert_eq!(line.layout("", 10).1, (0, 2));
+    }
+
+    #[test]
+    fn composed_text_wraps_and_moves_by_the_cells_on_screen() {
+        let mut line = shell("a❤️e\u{301}");
+        let (rows, at) = line.layout("$ ", 4);
+        assert_eq!(
+            (rows[0].text.as_str(), rows[1].text.as_str()),
+            ("a", "❤️e\u{301}")
+        );
+        assert_eq!(at, (1, 3));
+        assert_eq!(line.column_of("$ ", 4, 2), 2);
+        press(&mut line, Action::Left);
+        line.replace_before_cursor("👩‍💻/");
+        assert_eq!(line.editor.around_cursor(), ("👩‍💻/", "e\u{301}"));
+
+        let mut line = shell("abcd\n❤️");
+        press(&mut line, Action::Up);
+        assert_eq!(line.before_cursor(), "ab");
+        press(&mut line, Action::Down);
+        assert_eq!(line.before_cursor(), "abcd\n❤️");
     }
 
     #[test]

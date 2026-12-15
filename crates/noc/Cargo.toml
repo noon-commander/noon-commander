@@ -55,7 +55,6 @@ tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 unicode-segmentation.workspace = true
-unicode-width.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]

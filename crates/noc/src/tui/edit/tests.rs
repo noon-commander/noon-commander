@@ -57,6 +57,75 @@ fn text_register(text: &str) -> Register {
 }
 
 #[test]
+fn typing_a_grapheme_in_parts_keeps_the_cursor_after_it() {
+    let mut editor = Editor::new("ab", Mode::Insert);
+    editor.set_cursor(1);
+    for c in "e\u{301}👩‍💻".chars() {
+        editor.insert(c);
+    }
+    assert_eq!(editor.around_cursor(), ("ae\u{301}👩‍💻", "b"));
+    assert_eq!(editor.cursor(), 3);
+    editor.edit(Action::Left);
+    editor.edit(Action::Backspace);
+    assert_eq!(editor.around_cursor(), ("a", "👩‍💻b"));
+    editor.edit(Action::DeleteChar);
+    assert_eq!(editor.text(), "ab");
+}
+
+#[test]
+fn visual_edits_and_registers_keep_the_original_bytes_of_whole_graphemes() {
+    let mut registers = Registers::default();
+    let mut editor = at("ae\u{301}👨‍👩‍👧‍👦b", 1);
+    run(
+        &mut editor,
+        &mut registers,
+        &[plain(Action::VisualMode), plain(Action::Right)],
+    );
+    assert_eq!(editor.selection_size(), Some(2));
+    press(&mut editor, &mut registers, Action::DeleteOperator);
+    assert_eq!(editor.text(), "ab");
+    assert_eq!(registers.text(None), Some("e\u{301}👨‍👩‍👧‍👦"));
+    press(&mut editor, &mut registers, Action::PutBefore);
+    assert_eq!(editor.text(), "ae\u{301}👨‍👩‍👧‍👦b");
+    assert_eq!(editor.cursor(), 2);
+    run(
+        &mut editor,
+        &mut registers,
+        &[plain(Action::Left), char(Action::ReplaceChar, 'x')],
+    );
+    assert_eq!(editor.text(), "ax👨‍👩‍👧‍👦b");
+    press(&mut editor, &mut registers, Action::Undo);
+    assert_eq!(editor.around_cursor(), ("a", "e\u{301}👨‍👩‍👧‍👦b"));
+    press(&mut editor, &mut registers, Action::Redo);
+    assert_eq!(editor.text(), "ax👨‍👩‍👧‍👦b");
+}
+
+#[test]
+fn pasting_over_a_selection_does_not_join_its_neighbours_first() {
+    let mut editor = at("🇺x🇸", 1);
+    let mut registers = Registers::default();
+    press(&mut editor, &mut registers, Action::VisualMode);
+    editor.paste("Y", &mut registers);
+    assert_eq!(editor.around_cursor(), ("🇺", "Y🇸"));
+    assert_eq!(registers.text(None), Some("x"));
+    press(&mut editor, &mut registers, Action::Undo);
+    assert_eq!(editor.text(), "🇺x🇸");
+}
+
+#[test]
+fn a_line_yank_keeps_combining_marks_and_joiners() {
+    let mut editor = Editor::new("e\u{301} 👩‍💻\nother", Mode::Normal).with_lines();
+    editor.set_cursor(0);
+    let mut registers = Registers::default();
+    run(
+        &mut editor,
+        &mut registers,
+        &[plain(Action::YankOperator); 2],
+    );
+    assert_eq!(registers.text(None), Some("e\u{301} 👩‍💻"));
+}
+
+#[test]
 fn motions_move_by_characters_words_and_finds() {
     let mut registers = Registers::default();
     let mut editor = at("foo.bar baz  qux", 0);

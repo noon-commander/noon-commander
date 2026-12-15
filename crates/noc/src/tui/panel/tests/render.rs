@@ -378,6 +378,21 @@ fn name_rows(panel: &mut Panel) -> Vec<String> {
 }
 
 #[test]
+fn scrolling_past_half_an_emoji_keeps_the_rest_of_the_name_in_place() {
+    let name = "a❤️bcdefghijklmnop";
+    let mut panel = loaded("/srv", vec![entry(name, FileKind::File, 1)]);
+    panel.handle(Action::Down);
+    let screen = draw(&mut panel, 14, 9, true);
+    assert_eq!(screen.buffer()[(3, 3)].symbol(), "❤️");
+    assert_eq!(screen.buffer()[(7, 3)].symbol(), "»");
+    panel.handle(Action::ScrollRight);
+    let screen = draw(&mut panel, 14, 9, true);
+    assert_eq!(screen.buffer()[(2, 3)].symbol(), "«");
+    assert_eq!(screen.buffer()[(3, 3)].symbol(), " ");
+    assert_eq!(screen.buffer()[(4, 3)].symbol(), "b");
+}
+
+#[test]
 fn z_scrolls_the_names_as_vim_scrolls_lines_that_do_not_wrap() {
     let mut panel = loaded(
         "/srv",

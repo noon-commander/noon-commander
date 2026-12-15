@@ -12,6 +12,7 @@ pub(crate) use noc_text::{
 };
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::i18n::fl;
 
@@ -33,6 +34,19 @@ static UNITS: LazyLock<[String; 7]> = LazyLock::new(|| {
 pub(crate) fn sanitize_lines(text: &str) -> String {
     let lines: Vec<String> = text.lines().map(|line| sanitize(line.as_bytes())).collect();
     lines.join("\n")
+}
+
+/// Cell after each input grapheme. Replacing a control or a Prepend character can change the
+/// number of graphemes on screen. The editor still addresses the original ones.
+pub(crate) fn input_columns(text: &str) -> impl Iterator<Item = usize> {
+    text.graphemes(true).scan(0, |column, g| {
+        *column += if g.chars().any(noc_text::is_unsafe) {
+            width(&sanitize(g.as_bytes()))
+        } else {
+            width(g)
+        };
+        Some(*column)
+    })
 }
 
 /// A size with its unit, in powers of 1024, with a decimal below 100 so that a slow transfer
@@ -218,7 +232,7 @@ pub(crate) fn fit_spans(
     (pad, mark): (Style, Style),
     marks: Marks,
 ) -> Vec<Span<'static>> {
-    let total: usize = spans.iter().map(Span::width).sum();
+    let total: usize = spans.iter().map(|span| self::width(&span.content)).sum();
     if total <= width {
         let mut spans = spans;
         if total < width {
@@ -230,7 +244,7 @@ pub(crate) fn fit_spans(
     let mut used = 0;
     let mut fitted = Vec::with_capacity(spans.len() + 1);
     for span in spans {
-        let cells = span.width();
+        let cells = self::width(&span.content);
         if used + cells <= room {
             used += cells;
             fitted.push(span);
@@ -256,7 +270,7 @@ pub(crate) fn fit_spans_end(
     (pad, mark): (Style, Style),
     marks: Marks,
 ) -> Vec<Span<'static>> {
-    let total: usize = spans.iter().map(Span::width).sum();
+    let total: usize = spans.iter().map(|span| self::width(&span.content)).sum();
     if total <= width {
         return fit_spans(spans, width, (pad, mark), marks);
     }
@@ -264,7 +278,7 @@ pub(crate) fn fit_spans_end(
     let mut used = 0;
     let mut kept = Vec::with_capacity(spans.len() + 1);
     for span in spans.into_iter().rev() {
-        let cells = span.width();
+        let cells = self::width(&span.content);
         if used + cells <= room {
             used += cells;
             kept.push(span);

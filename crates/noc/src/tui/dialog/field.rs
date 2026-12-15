@@ -8,7 +8,6 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use unicode_width::UnicodeWidthChar as _;
 
 use crate::tui::cells;
 use crate::tui::edit::{Editor, Registers};
@@ -143,75 +142,63 @@ impl Field {
     /// Puts the cursor at `column` of the `room` cells the field was drawn in, as a click does,
     /// in Insert mode.
     pub(crate) fn click(&mut self, column: usize, room: usize) {
-        let (first, shown, _) = self.window(room);
-        let mut used = 0;
-        let before = shown
-            .chars()
-            .take_while(|&c| {
-                used += c.width().unwrap_or(0);
-                used <= column
-            })
-            .count();
+        let (shown, columns) = self.window(room);
+        let at = columns[shown.start].saturating_add(column);
+        let cursor = columns[..=shown.end].partition_point(|&cell| cell <= at) - 1;
         self.editor.set_mode(Mode::Insert);
-        self.editor.set_cursor(first + before);
+        self.editor.set_cursor(cursor);
     }
 
     /// What fits in `room` cells, as shown (stars for a secret), from where the cursor stays
     /// on screen, and the cursor's column in it.
     pub(crate) fn visible(&self, room: usize) -> (String, usize) {
-        let (_, shown, column) = self.window(room);
-        (shown, column)
+        let (parts, column) = self.visible_parts(room);
+        (parts.concat(), column)
     }
 
     /// What [`visible`](Self::visible) shows, cut in three: before what Visual mode selects,
     /// the selection, and after it; and the cursor's column.
     pub(crate) fn visible_parts(&self, room: usize) -> ([String; 3], usize) {
-        let (first, shown, column) = self.window(room);
-        let chars: Vec<char> = shown.chars().collect();
-        let (start, end) = self.editor.selection().map_or((0, 0), |selected| {
-            let clamp = |index: usize| index.saturating_sub(first).min(chars.len());
-            (clamp(selected.start), clamp(selected.end))
+        let (shown, columns) = self.window(room);
+        let clamp = |index: usize| index.clamp(shown.start, shown.end);
+        let selected = self.editor.selection().unwrap_or(0..0);
+        let (start, end) = (clamp(selected.start), clamp(selected.end));
+        let parts = [shown.start..start, start..end, end..shown.end].map(|part| {
+            if self.editor.is_secret() {
+                glyphs::SECRET.to_string().repeat(part.len())
+            } else {
+                cells::sanitize(self.editor.slice(part).as_bytes())
+            }
         });
-        let part = |range: Range<usize>| chars[range].iter().collect::<String>();
-        let parts = [part(0..start), part(start..end), part(end..chars.len())];
-        (parts, column)
+        (parts, columns[self.editor.cursor()] - columns[shown.start])
     }
 
-    /// The first character shown, what fits from there, and the cursor's column. The text
+    /// The visible graphemes and the column of each position in the field. The text
     /// shown stays while the cursor shows; once it would not, the cursor goes to the middle,
     /// as vim's 'sidescroll' 0 has it.
-    fn window(&self, room: usize) -> (usize, String, usize) {
-        let chars: Vec<char> = if self.editor.is_secret() {
-            vec![glyphs::SECRET; self.editor.text().chars().count()]
+    fn window(&self, room: usize) -> (Range<usize>, Vec<usize>) {
+        let columns: Vec<_> = if self.editor.is_secret() {
+            (0..=self.editor.len()).collect()
         } else {
-            self.editor.text().chars().collect()
+            std::iter::once(0)
+                .chain(cells::input_columns(self.text()))
+                .collect()
         };
-        let cursor = self.editor.cursor().min(chars.len());
-        let width = |c: char| c.width().unwrap_or(0);
-        let cells = |range: Range<usize>| chars[range].iter().map(|&c| width(c)).sum::<usize>();
-        let first = self.first.get().min(chars.len());
-        let (left, start) = (cells(0..first), cells(0..cursor));
-        let end = start + chars.get(cursor).map_or(1, |&c| width(c).max(1));
-        let first = if start < left || end > left + room {
+        let cursor = self.editor.cursor();
+        let first = self.first.get().min(cursor);
+        let start = columns[cursor];
+        let end = columns
+            .get(cursor + 1)
+            .map_or(start + 1, |&next| next.max(start + 1));
+        let first = if cursor < self.first.get() || end > columns[first] + room {
             let target = start.saturating_sub(room / 2);
-            (0..=cursor)
-                .find(|&index| cells(0..index) >= target)
-                .unwrap_or(cursor)
+            columns.partition_point(|&cell| cell < target)
         } else {
             first
         };
         self.first.set(first);
-        let column = cells(first..cursor);
-        let mut used = 0;
-        let shown: String = chars[first..]
-            .iter()
-            .take_while(|&&c| {
-                used += width(c);
-                used <= room
-            })
-            .collect();
-        // Character for character: `shown` is UTF-8, and only control characters change.
-        (first, cells::sanitize(shown.as_bytes()), column)
+        let last = columns.partition_point(|&cell| cell <= columns[first] + room) - 1;
+        (first..last, columns)
     }
 }
 

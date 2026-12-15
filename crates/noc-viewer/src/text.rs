@@ -2,9 +2,8 @@
 
 use std::ops::Range;
 
-use ratatui::buffer::CellWidth as _;
-use unicode_segmentation::UnicodeSegmentation as _;
-use unicode_width::UnicodeWidthChar as _;
+use noc_text::graphemes;
+pub(crate) use noc_text::width;
 
 /// The lines of `bytes`, as UTF-8: `\r\n` ends a line too, tabs go to the next stop, and
 /// invalid bytes and what a terminal would act on become U+FFFD, which the screen shows as
@@ -90,17 +89,28 @@ fn line_of(bytes: &[u8]) -> String {
 /// further rows of at most `rest`, broken anywhere, as mc wraps: at least one row, and at least
 /// one character in each.
 pub(crate) fn row_starts(line: &str, first: usize, rest: usize) -> Vec<usize> {
-    let mut starts = vec![0];
-    let (mut start, mut used, mut room) = (0, 0, first.max(1));
-    for (index, c) in line.char_indices() {
-        let char_width = c.width().unwrap_or(0);
-        if used + char_width > room && index > start {
-            starts.push(index);
-            (start, used, room) = (index, 0, rest.max(1));
-        }
-        used += char_width;
+    if line.is_ascii() {
+        return std::iter::once(0)
+            .chain((first.max(1)..line.len()).step_by(rest.max(1)))
+            .collect();
     }
-    starts
+    std::iter::once(0)
+        .chain(breaks(line, first, rest))
+        .collect()
+}
+
+/// Keep the scroll bar's count and the rows drawn on the same grapheme boundaries.
+fn breaks(line: &str, first: usize, rest: usize) -> impl Iterator<Item = usize> {
+    let (mut start, mut used, mut room) = (0, 0, first.max(1));
+    graphemes(line).filter_map(move |(index, _, cells)| {
+        if used + cells > room && index > start {
+            (start, used, room) = (index, cells, rest.max(1));
+            Some(index)
+        } else {
+            used += cells;
+            None
+        }
+    })
 }
 
 /// The bytes of row `row` of `line`, whose rows start at `starts`; none past the last.
@@ -122,27 +132,7 @@ pub(crate) fn row_count(line: &str, first: usize, rest: usize) -> usize {
     if line.is_ascii() {
         return 1 + (line.len() - first).div_ceil(rest);
     }
-    let (mut count, mut used, mut room, mut empty) = (1, 0, first, true);
-    for c in line.chars() {
-        let char_width = c.width().unwrap_or(0);
-        if used + char_width > room && !empty {
-            count += 1;
-            (used, room) = (0, rest.max(1));
-        }
-        used += char_width;
-        empty = false;
-    }
-    count
-}
-
-/// The cells `line` takes, counted by grapheme as ratatui draws them.
-pub(crate) fn width(line: &str) -> usize {
-    if line.is_ascii() {
-        return line.len();
-    }
-    line.graphemes(true)
-        .map(|g| usize::from(g.cell_width()))
-        .sum()
+    1 + breaks(line, first, rest).count()
 }
 
 /// Graphemes between the marks of [`Columns`].
@@ -161,11 +151,11 @@ impl Columns {
     pub(crate) fn of(line: &str) -> Self {
         let mut marks = Vec::with_capacity(line.len() / STRIDE + 1);
         let mut cells = 0;
-        for (count, (byte, grapheme)) in line.grapheme_indices(true).enumerate() {
+        for (count, (byte, _, size)) in graphemes(line).enumerate() {
             if count % STRIDE == 0 {
                 marks.push((byte, cells));
             }
-            cells += usize::from(grapheme.cell_width());
+            cells += size;
         }
         if marks.is_empty() {
             marks.push((0, 0));
@@ -197,8 +187,7 @@ impl Columns {
 pub(crate) fn cut(line: &str, skip: usize, width: usize) -> (usize, Range<usize>) {
     let (mut column, mut used, mut spaces) = (0, 0, 0);
     let (mut start, mut end) = (None, line.len());
-    for (index, grapheme) in line.grapheme_indices(true) {
-        let cells = usize::from(grapheme.cell_width());
+    for (index, _, cells) in graphemes(line) {
         let first = column;
         column += cells;
         if column <= skip {
@@ -261,6 +250,9 @@ mod tests {
             ("文文文", 5, 5),
             ("文", 1, 1),
             ("a\u{301}bc", 1, 1),
+            ("a❤️bc", 2, 2),
+            ("👩‍💻x", 1, 1),
+            ("aｶﾞbc", 2, 3),
             ("abcdefg", 3, 2),
             ("abcdefgh", 4, 3),
             ("文文文文", 4, 3),
@@ -274,6 +266,8 @@ mod tests {
             );
         }
         assert_eq!(rows("", 3), [""]);
+        assert_eq!(rows("a❤️bc", 2), ["a", "❤️", "bc"]);
+        assert_eq!(rows("👩‍💻x", 1), ["👩‍💻", "x"]);
         assert_eq!(rows("文文文", 5), ["文文", "文"]);
         assert_eq!(
             rows("文", 1),

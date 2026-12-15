@@ -16,9 +16,8 @@ fn cursor_to(panel: &mut Panel, name: &str) {
 /// The text of the field of the entry being renamed before its cursor, and all of it.
 fn rename_field(panel: &mut Panel) -> (String, String) {
     let field = panel.rename_field().unwrap();
-    let (shown, column) = field.visible(80);
-    let before = shown.chars().take(column).collect();
-    (before, field.text().to_owned())
+    let before = field.editor().around_cursor().0;
+    (before.to_owned(), field.text().to_owned())
 }
 
 #[test]
@@ -31,6 +30,7 @@ fn renaming_puts_the_cursor_before_the_last_extension_of_a_file() {
     assert_eq!(stem_chars("odd.", false), 4, "no extension after the dot");
     assert_eq!(stem_chars("photos.d", true), 8, "a directory is all name");
     assert_eq!(stem_chars("файл.txt", false), 4, "characters, not bytes");
+    assert_eq!(stem_chars("e\u{301}👩‍💻.txt", false), 2);
 
     let mut panel = loaded("/srv", rename_listing());
     assert!(
@@ -66,6 +66,19 @@ fn renaming_puts_the_cursor_before_the_last_extension_of_a_file() {
         !odd.start_rename(),
         "the field could not give the name back"
     );
+}
+
+#[test]
+fn a_rename_edits_the_stem_without_normalizing_its_name() {
+    let name = "cafe\u{301}❤️.txt";
+    let mut panel = loaded("/srv", vec![entry(name, FileKind::File, 1)]);
+    cursor_to(&mut panel, name);
+    assert!(panel.start_rename());
+    assert_eq!(rename_field(&mut panel).0, "cafe\u{301}❤️");
+    let field = panel.rename_field().unwrap();
+    field.edit(Action::Backspace);
+    field.insert('2');
+    assert_eq!(panel.end_rename().unwrap().1, "cafe\u{301}2.txt");
 }
 
 #[test]

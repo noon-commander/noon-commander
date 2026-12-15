@@ -17,7 +17,8 @@ workspace = true
 [features]
 
 [dependencies]
-unicode-width.workspace = true
+ratatui.workspace = true
+unicode-segmentation.workspace = true
 
 [dev-dependencies]
 # <<< custom

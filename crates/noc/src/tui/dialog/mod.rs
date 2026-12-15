@@ -728,12 +728,7 @@ impl Dialog {
     pub(crate) fn around_cursor(&self) -> (&str, &str) {
         match self.fields.first() {
             Some(LabelledField { field, .. }) if !field.editor.is_secret() => {
-                let text = field.text();
-                let offset = text
-                    .char_indices()
-                    .nth(field.editor.cursor())
-                    .map_or(text.len(), |(offset, _)| offset);
-                text.split_at(offset)
+                field.editor.around_cursor()
             }
             _ => ("", ""),
         }
@@ -742,16 +737,9 @@ impl Dialog {
     /// Replaces the text of the first field before its cursor with `before`, keeping what is
     /// after it, with the cursor after `before`.
     pub(crate) fn replace_before_cursor(&mut self, before: &str) {
-        let after = self.around_cursor().1.to_owned();
-        let Some(LabelledField { field, .. }) = self.fields.first_mut() else {
-            return;
-        };
-        if field.editor.is_secret() {
-            return;
+        if let Some(first) = self.fields.first_mut() {
+            first.field.editor.replace_before_cursor(before);
         }
-        field
-            .editor
-            .replace(&format!("{before}{after}"), before.chars().count());
     }
 
     /// The same dialog with `message` above the rest.

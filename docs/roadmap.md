@@ -128,8 +128,9 @@
 - [ ] Yanks copied to the system clipboard through OSC 52, behind a setting
 - [ ] A key of vim's for editing the command line in `$EDITOR`
 - [ ] Words as vim's 'iskeyword' parts them: also where the script changes (Latin, Han, kana, emoji), with `×` and `÷` as letters, and with U+200B as a blank
-- [ ] A character and its combining marks as one, as vim's: an `e` with U+0301 (names in NFD, as macOS has them) is moved over, deleted, replaced, yanked, and typed after as one character, and the cursor never stops on the mark
-- [ ] `j` and `k` keep the column on the screen, as vim's, rather than the character: a wide character takes two cells, and a tab goes to the next multiple of 8, as the command line would show it
+- [x] A character and its combining marks as one: `e` with U+0301 (names in NFD, as macOS has them) and composed emoji move, delete, replace and yank as whole graphemes. The cursor never stops on the mark ([ADR 0179](adr/0179-graphemes-in-terminal-text.md)).
+- [x] `j` and `k` on the command line keep the screen column across wide characters ([ADR 0179](adr/0179-graphemes-in-terminal-text.md)).
+- [ ] Show tabs on the command line to the next multiple of 8 as vim does, rather than as one space
 - [ ] `~` switches the case of `ß` and `İ` as vim's does, to `ẞ` and `i`
 - [ ] More of vim's commands in text fields: `r`, `u`, `U`, `D`, `X`, `C`, `S`, and `J` in Visual mode, and `U` in Normal mode; Shift and Ctrl with Left and Right move in Visual mode as `w`, `W`, `b`, and `B`; Ctrl+r Ctrl+r, Ctrl+r Ctrl+o, and Ctrl+r Ctrl+p put a register in Insert mode, as Ctrl+r does
 - [ ] More of vim's keys: in text fields `g e`, `g E`, `|`, the operators `g u`, `g U`, and `g ~`, Ctrl+a and Ctrl+x, `g v`, `g i`, `g I`, `g p`, and `g P`; in the panels a count before `%`, and in Visual mode Ctrl+o, Tab, `O`, and `g v`

@@ -22,6 +22,52 @@ fn a_long_field_keeps_its_text_still_while_the_cursor_shows_as_vim() {
 }
 
 #[test]
+fn field_clicks_and_selections_use_whole_graphemes() {
+    let mut field = Field::plain("e\u{301}❤️x");
+    assert_eq!(field.visible(6), ("e\u{301}❤️x".to_owned(), 4));
+    field.click(2, 6);
+    assert_eq!(field.editor.around_cursor(), ("e\u{301}", "❤️x"));
+    field.editor.set_mode(Mode::Normal);
+    field.handle(
+        Action::VisualMode,
+        Extra::default(),
+        &mut Registers::default(),
+    );
+    assert_eq!(
+        field.visible_parts(6),
+        (["e\u{301}", "❤️", "x"].map(str::to_owned), 1)
+    );
+    field.click(3, 6);
+    assert_eq!(field.editor.around_cursor(), ("e\u{301}❤️", "x"));
+    let mut secret = Field::secret();
+    for c in "👩‍💻e\u{301}".chars() {
+        secret.insert(c);
+    }
+    assert_eq!(secret.visible(6), ("**".to_owned(), 2));
+    secret.edit(Action::Backspace);
+    assert_eq!(secret.visible(6), ("*".to_owned(), 1));
+}
+
+#[test]
+fn sanitizing_a_prepend_mark_keeps_the_fields_original_positions() {
+    let mut field = Field::plain("\u{602}Rabc");
+    assert_eq!(field.visible(8), ("?Rabc".to_owned(), 5));
+    field.click(2, 8);
+    assert_eq!(field.editor.around_cursor(), ("\u{602}R", "abc"));
+    field.click(1, 8);
+    field.editor.set_mode(Mode::Normal);
+    field.handle(
+        Action::VisualMode,
+        Extra::default(),
+        &mut Registers::default(),
+    );
+    assert_eq!(
+        field.visible_parts(8),
+        (["", "?R", "abc"].map(str::to_owned), 0)
+    );
+}
+
+#[test]
 fn ctrl_w_deletes_the_word_before_the_cursor_as_vim_does() {
     let mut field = Field::plain("cp a.txt  backup");
     assert!(field.edit(Action::DeleteWord));

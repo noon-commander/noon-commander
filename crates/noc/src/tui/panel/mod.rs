@@ -11,6 +11,7 @@ use noc_locale::Formats;
 use noc_scroll::scrollbar::Bar;
 use noc_vfs::{Code, DirEntry, Location, RemotePath, Space, VfsError};
 use ratatui::layout::Rect;
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::cd;
 use super::cells;
@@ -1577,13 +1578,13 @@ pub(crate) fn home_text(path: &Path, home: &Path) -> String {
 /// without its last extension, unless that would leave nothing, as for `.profile`, or the name
 /// ends with the dot.
 pub(crate) fn stem_chars(name: &str, dir: bool) -> usize {
-    let whole = name.chars().count();
+    let whole = name.graphemes(true).count();
     if dir {
         return whole;
     }
     match name.rfind('.') {
         Some(dot) if !name[..dot].trim_start_matches('.').is_empty() && dot + 1 < name.len() => {
-            name[..dot].chars().count()
+            name[..dot].graphemes(true).count()
         }
         _ => whole,
     }
@@ -1591,9 +1592,6 @@ pub(crate) fn stem_chars(name: &str, dir: bool) -> usize {
 
 /// The text of `field` as it would be with `c` typed at its cursor.
 fn typed_at_cursor(field: &Field, c: char) -> String {
-    let at = field.editor().cursor();
-    let mut text: String = field.text().chars().take(at).collect();
-    text.push(c);
-    text.extend(field.text().chars().skip(at));
-    text
+    let (before, after) = field.editor().around_cursor();
+    format!("{before}{c}{after}")
 }

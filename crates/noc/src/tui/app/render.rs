@@ -11,6 +11,7 @@ use ratatui::buffer::{Buffer, Cell};
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::i18n::fl;
 use crate::tui::cells::{self, Align};
@@ -468,7 +469,8 @@ impl App {
         else {
             return;
         };
-        let column = command_line.column_of(prompt, line.width, completing.keep.chars().count());
+        let index = completing.keep.graphemes(true).count();
+        let column = command_line.column_of(prompt, line.width, index);
         let Some(choices) = &completing.choices else {
             return;
         };

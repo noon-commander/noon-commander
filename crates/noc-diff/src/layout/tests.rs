@@ -212,6 +212,15 @@ fn each_line_of_diff_starts_on_a_row_that_tells_where_it_is_the_other_way() {
 }
 
 #[test]
+fn wrapping_keeps_the_divider_after_a_composed_character() {
+    let unified = "@@ -1 +1 @@\n a❤️bc\n";
+    assert_eq!(
+        laid_out(unified, 11, true),
+        "<fg6m@@ -1 +1 @@</>\n<2m1</> a  │ <2m1</> a\n  ❤️ │   ❤️\n  bc │   bc\n"
+    );
+}
+
+#[test]
 fn unwrapped_columns_keep_one_row_per_pair_and_the_time_below_the_path() {
     let unified = "--- a/long/path\t2026-12-14 09:18:43\n+++ b\t2026-12-15 09:18:43\n\
                    @@ -1 +1 @@\n-ab\t中 │ old\n+ab\t中 │ new\n\\ No newline at end of file\n";

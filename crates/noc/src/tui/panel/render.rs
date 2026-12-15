@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear};
-use unicode_width::UnicodeWidthChar as _;
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::format;
 use crate::i18n::fl;
@@ -1198,13 +1198,18 @@ impl NameSpans {
         };
         let mut run = String::new();
         let mut in_found = false;
-        for (index, &c) in chars.iter().enumerate() {
-            let hit = source(index).is_some_and(|at| found.get(at) == Some(&true));
+        // Search results count characters. A style change inside a grapheme splits it on screen.
+        let mut index = 0;
+        for g in part.graphemes(true) {
+            let end = index + g.chars().count();
+            let hit =
+                (index..end).any(|i| source(i).is_some_and(|at| found.get(at) == Some(&true)));
             if hit != in_found && !run.is_empty() {
                 self.run(std::mem::take(&mut run), style, in_found);
             }
             in_found = hit;
-            run.push(c);
+            run.push_str(g);
+            index = end;
         }
         if !run.is_empty() || chars.is_empty() {
             self.run(run, style, in_found);
@@ -1226,27 +1231,29 @@ impl NameSpans {
 }
 
 /// How many characters at the end of `text` fit in `cells`, as [`cells::fit_cut`] keeps them.
-fn last_fitting(text: &[char], cells: usize) -> usize {
+fn last_fitting(text: &str, cells: usize) -> usize {
     let mut used = 0;
-    text.iter()
+    noc_text::graphemes(text)
         .rev()
-        .take_while(|c| {
-            used += c.width().unwrap_or(0);
+        .take_while(|&(_, _, width)| {
+            used += width;
             used <= cells
         })
-        .count()
+        .map(|(_, g, _)| g.chars().count())
+        .sum()
 }
 
 /// The index of the first character of `text` that starts at cell `cells` or after.
-fn first_from(text: &[char], cells: usize) -> usize {
+fn first_from(text: &str, cells: usize) -> usize {
     let mut at = 0;
-    text.iter()
-        .take_while(|c| {
+    noc_text::graphemes(text)
+        .take_while(|&(_, _, width)| {
             let before = at;
-            at += c.width().unwrap_or(0);
+            at += width;
             before < cells
         })
-        .count()
+        .map(|(_, g, _)| g.chars().count())
+        .sum()
 }
 
 /// The name cell, `cells` wide, in `style`, with the icon of its `prefix` in a toned-down
@@ -1293,7 +1300,7 @@ fn name_spans(
         let fitted = cells::fit_cut(&rest, room, Align::Left, Cut::End);
         // The characters of the name that start past the cells scrolled and the mark, after the
         // blanks left of a wide character cut.
-        let start = offset + first_from(&chars[offset..], shift + 1);
+        let start = offset + first_from(name, shift + 1);
         let skip = rest.chars().count().saturating_sub(chars.len() - start);
         spans.push(&fitted.head, style, Shows::From { start, skip }, of);
         fitted
@@ -1313,7 +1320,7 @@ fn name_spans(
         fitted
     };
     let tail = if fitted.cut == Some(Cut::Middle) {
-        Shows::Last(last_fitting(&chars, cells.saturating_sub(1) / 2))
+        Shows::Last(last_fitting(&text, cells.saturating_sub(1) / 2))
     } else {
         Shows::Nothing
     };

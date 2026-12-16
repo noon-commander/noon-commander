@@ -239,10 +239,11 @@ fn below(
 ) -> Option<()> {
     let texts = shown(lines, false, cancel)?;
     let words = changed_words(lines, &texts, 1, cancel)?;
-    for ((line, text), words) in lines.iter().zip(&texts).zip(&words) {
+    for (index, line) in lines.iter().enumerate() {
         if cancel.is_cancelled() {
             return None;
         }
+        let text = &texts[index];
         let tone = line.kind.paint();
         if tone.on_band() {
             // Erase to the end of the line in the band's color before painting the text.
@@ -252,17 +253,37 @@ fn below(
             let (sign, path) = text.split_at(HEADER_PREFIX);
             paint(out, colors.detail, sign);
             paint(out, colors.header, path);
-            if let Some(time) = line.inline_time(text) {
+            if let Some(tab) = line.header_tab() {
+                out.extend(std::iter::repeat_n(' ', time_gap(lines, &texts, index)));
+                let time = noc_text::file_text(&line.raw[tab + 1..], &mut 0);
                 paint(out, colors.detail, &time);
             }
         } else {
-            paint_words(tone.with_words(colors), text, words, |s, style| {
+            paint_words(tone.with_words(colors), text, &words[index], |s, style| {
                 paint(out, style, s);
             });
         }
         out.push('\n');
     }
     Some(())
+}
+
+/// Both times start one cell past the wider header of this `---` / `+++` pair.
+fn time_gap(lines: &[Line<'_>], texts: &[String], index: usize) -> usize {
+    let (other, prefix) = if texts[index].starts_with("--- ") {
+        (index + 1, "+++ ")
+    } else {
+        (index.saturating_sub(1), "--- ")
+    };
+    if lines
+        .get(other)
+        .is_some_and(|line| line.kind == Kind::Header)
+        && texts[other].starts_with(prefix)
+    {
+        noc_text::width(&texts[other]).saturating_sub(noc_text::width(&texts[index])) + 1
+    } else {
+        1
+    }
 }
 
 impl Line<'_> {

@@ -83,8 +83,8 @@ fn one_below_the_other_the_times_stay_on_the_paths_and_only_metadata_gets_a_band
     assert_eq!(
         below(TWO_FILES),
         "\
-<band><2m--- </><1ma/f</><2m 2026-12-14 09:18:43.018000000 +0300</>
-<band><2m+++ </><1mb/f</><2m 2026-12-15 09:21:43.524000000 +0300</>
+<band><2m--- </><1ma/f</> <2m2026-12-14 09:18:43.018000000 +0300</>
+<band><2m+++ </><1mb/f</> <2m2026-12-15 09:21:43.524000000 +0300</>
 <band><fg6m@@ -1,3 +1,4 @@</>
  one
 <fg1m-two</>
@@ -98,6 +98,25 @@ fn one_below_the_other_the_times_stay_on_the_paths_and_only_metadata_gets_a_band
         below("diff -r -u a/x b/x\nOnly in a: y\n"),
         "<band><2mdiff -r -u a/x b/x</>\n<band><2mOnly in a: y</>\n",
         "only before ---"
+    );
+}
+
+#[test]
+fn unified_times_line_up_one_cell_after_the_wider_path_of_each_pair() {
+    let unified = "\
+--- old\t2026-12-14 09:18:43
++++ new/long\t2026-12-15 09:21:43
+--- a/文\t2026-12-16 10:00:00
++++ b/x\t2026-12-17 11:00:00
+";
+    assert_eq!(
+        below(unified),
+        "\
+<band><2m--- </><1mold</>      <2m2026-12-14 09:18:43</>
+<band><2m+++ </><1mnew/long</> <2m2026-12-15 09:21:43</>
+<band><2m--- </><1ma/文</> <2m2026-12-16 10:00:00</>
+<band><2m+++ </><1mb/x</>  <2m2026-12-17 11:00:00</>
+"
     );
 }
 
@@ -220,7 +239,12 @@ fn times_share_the_paths_row_to_the_second_and_differ_by_their_parts() {
 
 #[test]
 fn a_time_on_only_one_side_stays_with_its_path() {
-    let document = split("--- a\n+++ b\t2026-12-14 09:18:43\n");
+    let unified = "--- long\n+++ b\t2026-12-14 09:18:43\n";
+    assert_eq!(
+        below(unified),
+        "<band><2m--- </><1mlong</>\n<band><2m+++ </><1mb</>    <2m2026-12-14 09:18:43</>\n"
+    );
+    let document = split(unified);
     let [left, right] = pair(&document.as_slice()[0]);
     assert!(left.suffix.is_none());
     assert_eq!(

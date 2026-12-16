@@ -448,8 +448,8 @@ fn metadata_fills_the_row_but_header_lookalikes_in_a_hunk_are_file_text() {
             for y in (1..first).chain([if split { 6 } else { 9 }]) {
                 assert_eq!(buffer[(x, y)].bg, band, "{x},{y} split={split}");
             }
-            // Both numbers have one cell of padding after them. The right one joins the divider.
-            let body = if split && matches!(x, 1..=2 | 30..=34) {
+            // Both number fields have a space on each side, even when the number is short.
+            let body = if split && matches!(x, 0..=3 | 30..=34) {
                 band
             } else {
                 panel
@@ -542,23 +542,23 @@ fn f2_cuts_both_columns_and_scrolls_their_text_together() {
         terminal.backend().to_string()
     };
     let wrapped = draw(&mut app);
-    assert!(wrapped.contains("1 abcdefghi   1 abcdefghi"), "{wrapped}");
+    assert!(wrapped.contains(" 1 abcdefghi  1 abcdefghi"), "{wrapped}");
     assert!(keys(&mut app, &["f2"]).is_empty());
     let cut = draw(&mut app);
-    assert!(cut.contains("1 abcdefgh»   1 abcdefgh»"), "{cut}");
-    assert!(cut.lines().nth(3).unwrap().contains("2 x           2 x"));
+    assert!(cut.contains(" 1 abcdefgh»  1 abcdefgh»"), "{cut}");
+    assert!(cut.lines().nth(3).unwrap().contains(" 2 x          2 x"));
     assert!(cut.contains("              3 abcdefgh»"), "{cut}");
     assert!(keys(&mut app, &["l"]).is_empty());
     let shifted = draw(&mut app);
-    assert!(shifted.contains("1 «cdefghi»   1 «cdefghi»"), "{shifted}");
+    assert!(shifted.contains(" 1 «cdefghi»  1 «cdefghi»"), "{shifted}");
     keys(&mut app, &["h"]);
     assert_eq!(draw(&mut app), cut);
     keys(&mut app, &["z", "shift-l"]);
     let half = draw(&mut app);
-    assert!(half.contains("1 «fghij o»   1 «fghij n»"), "{half}");
+    assert!(half.contains(" 1 «fghij o»  1 «fghij n»"), "{half}");
     keys(&mut app, &["z", "e"]);
     let end = draw(&mut app);
-    assert!(end.contains("1 «ij old     1 «ij new"), "{end}");
+    assert!(end.contains(" 1 «ij old    1 «ij new"), "{end}");
     assert!(end.contains("              3 «ij alone"), "{end}");
     keys(&mut app, &["z", "s"]);
     assert_eq!(draw(&mut app), cut);
@@ -590,13 +590,15 @@ fn a_wide_grapheme_does_not_move_the_other_column_wrapped_or_cut() {
         }
         assert_eq!(cells[(16, 2)].symbol(), "a");
         let unpaired = if wrapped { 4 } else { 3 };
-        assert_eq!(cells[(1, unpaired)].bg, band);
+        for x in 0..=2 {
+            assert_eq!(cells[(x, unpaired)].bg, band);
+        }
         for x in 13..=15 {
             assert_eq!(cells[(x, unpaired)].bg, panel);
         }
         if wrapped {
             assert_eq!(cells[(12, 3)].bg, band);
-            for x in [0, 1, 13, 14, 15] {
+            for x in [0, 1, 2, 13, 14, 15] {
                 assert_eq!(cells[(x, 3)].bg, panel);
             }
             assert!(keys(&mut app, &["f2"]).is_empty());
@@ -619,7 +621,7 @@ fn a_changed_word_keeps_its_colors_across_a_column_break() {
         .unwrap();
     let cells = terminal.backend().buffer();
     let colors = app.theme.diff;
-    for (x, letter, style) in [(2, "b", colors.removed_word), (16, "c", colors.added_word)] {
+    for (x, letter, style) in [(3, "b", colors.removed_word), (16, "c", colors.added_word)] {
         for y in [5, 6] {
             assert_eq!(cells[(x, y)].symbol(), letter, "{:?}", terminal.backend());
             assert_eq!(cells[(x, y)].bg, style.bg.unwrap());
@@ -638,8 +640,8 @@ fn f2_needs_no_task_and_f8_and_r_keep_the_wrapping_and_position() {
     assert!(keys(&mut app, &["f2"]).is_empty());
     keys(&mut app, &["j"; 10]);
     let [top, next] = on_top(&mut app, 18);
-    assert!(top.starts_with("10 old»   10 new»"), "{top}");
-    assert!(next.starts_with("11 old»   11 new»"), "{next}");
+    assert!(top.starts_with(" 10 old»  10 new»"), "{top}");
+    assert!(next.starts_with(" 11 old»  11 new»"), "{next}");
     for _ in 0..2 {
         let effects = keys(&mut app, &["f8"]);
         finish_layout(&mut app, effects);
@@ -649,7 +651,8 @@ fn f2_needs_no_task_and_f8_and_r_keep_the_wrapping_and_position() {
     assert!(again.layout.split && !app.viewing.as_ref().unwrap().viewer.wraps());
     app.diffed(again.id, Ok(laid_with(again.layout, &unified)));
     assert_eq!(on_top(&mut app, 18)[0], top);
-    assert!(on_top(&mut app, 80)[0].starts_with("10 old 10"));
+    assert!(on_top(&mut app, 10)[0].starts_with("ol»   ne»"));
+    assert!(on_top(&mut app, 80)[0].starts_with(" 10 old 10"));
 }
 
 #[test]
@@ -764,14 +767,14 @@ fn the_viewer_fits_both_columns_to_each_frame_keeping_the_pair_on_top() {
     );
     keys(&mut app, &["j"; 10]);
     let before = on_top(&mut app, 80);
-    assert!(before[0].starts_with("10 old 10"), "{before:?}");
+    assert!(before[0].starts_with(" 10 old 10"), "{before:?}");
     let narrow = on_top(&mut app, 18);
     assert!(
-        narrow[0].starts_with("10 old    10 new") && narrow[1].starts_with("   10        10"),
+        narrow[0].starts_with(" 10 old   10 new") && narrow[1].starts_with("    10       10"),
         "{narrow:?}"
     );
     assert!(keys(&mut app, &["j"]).is_empty());
-    assert!(on_top(&mut app, 18)[0].starts_with("   10        10"));
+    assert!(on_top(&mut app, 18)[0].starts_with("    10       10"));
     assert_eq!(on_top(&mut app, 80), before);
     assert!(app.read_more().is_empty());
     assert!(!request.cancel.is_cancelled());
@@ -790,7 +793,7 @@ fn a_failed_r_restores_the_columns_at_the_current_width() {
     assert!(app.handle(action(Action::Cancel)).is_empty());
     let [top, _] = on_top(&mut app, 40);
     assert!(
-        top.starts_with("10 old 10") && top.find("10 new") == Some(21),
+        top.starts_with(" 10 old 10") && top.find("10 new") == Some(21),
         "{top}"
     );
 }
@@ -823,7 +826,7 @@ fn ctrl_w_v_shows_the_same_line_of_diff_on_top_both_ways() {
     let effects = keys(&mut app, &["ctrl-w", "v"]);
     finish_layout(&mut app, effects);
     let [beside, _] = on_top(&mut app, 80);
-    assert!(beside.starts_with("10 old 10"), "beside -old 10: {beside}");
+    assert!(beside.starts_with(" 10 old 10"), "beside -old 10: {beside}");
     let effects = keys(&mut app, &["f8"]);
     finish_layout(&mut app, effects);
     let [below, _] = on_top(&mut app, 80);

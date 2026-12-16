@@ -1260,7 +1260,9 @@ impl Viewer {
                 .set_style(Rect::new(divider, area.y, 1, 1), styles.divider);
             fills[0].width = divider - area.x;
             fills[1] = Rect::new(divider + 1, area.y, area.right() - divider - 1, 1);
-            let origins = [area.x + gutter, area.right() - widths[1]];
+            // Move the space before the divider to the left of the label so text wraps as before.
+            let left = area.x + gutter + u16::from(gutter > 0);
+            let origins = [left, area.right() - widths[1]];
             for side in 0..2 {
                 let x = origins[side];
                 areas[side] = Rect::new(x, area.y, widths[side], 1);
@@ -1269,8 +1271,7 @@ impl Viewer {
                     && let Some(cell) = &cells[side]
                     && !cell.label.content.is_empty()
                 {
-                    // The right label joins the divider even when it has leading padding.
-                    let start = if side == 0 { x - 1 } else { divider + 1 };
+                    let start = fills[side].x;
                     frame
                         .buffer_mut()
                         .set_style(Rect::new(start, area.y, x - start, 1), styles.divider);
@@ -3052,13 +3053,13 @@ mod tests {
         read_rows(&mut viewer, &Arc::new(rows));
         let screen = draw(&mut viewer, 22, 4);
         assert!(screen.contains("1/2"), "{screen}");
-        assert!(screen.contains("1 cat       2 black"), "{screen}");
+        assert!(screen.contains(" 1 cat      2 black"), "{screen}");
         assert!(screen.contains("              cat"), "{screen}");
         assert!(viewer.bar().is_some());
         viewer.handle(Command::Scroll(Motion::Down));
         assert_eq!(viewer.top, (0, 1));
         let screen = draw(&mut viewer, 22, 4);
-        assert!(screen.contains("  long"), "{screen}");
+        assert!(screen.contains("   long"), "{screen}");
         assert_eq!(viewer.line(), Some(0));
         assert!(draw(&mut viewer, 48, 4).contains("1/2 (END)"));
         assert_eq!(viewer.top, (0, 0));
@@ -3149,17 +3150,20 @@ mod tests {
         paint(&mut viewer);
         let buffer = terminal.backend().buffer();
         assert_eq!(viewer.column, long.len());
-        assert_eq!(buffer[(4, 1)].fg, Color::Red);
+        assert_eq!(buffer[(5, 1)].fg, Color::Red);
         assert_eq!(buffer[(15, 1)].fg, Color::Green);
         let screen = terminal.backend().to_string();
-        assert!(screen.contains("1 « 12345   2 «bcdefg"), "{screen}");
+        assert!(screen.contains(" 1 « 12345  2 «bcdefg"), "{screen}");
         assert_eq!(buffer[(10, 1)].bg, Color::Blue);
         assert_eq!(viewer.line(), Some(1024));
         viewer.handle(Command::Scroll(Motion::PageUp));
         read_rows(&mut viewer, &rows);
         viewer.handle(Command::Scroll(Motion::WindowUp));
         viewer.handle(Command::ScrollStart);
-        assert!(draw(&mut viewer, 22, 3).contains("1 a line"), "back a part");
+        assert!(
+            draw(&mut viewer, 22, 3).contains(" 1 a line"),
+            "back a part"
+        );
     }
 
     #[test]

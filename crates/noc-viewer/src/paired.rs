@@ -48,23 +48,35 @@ impl Cell {
     }
 }
 
-/// A logical row. A missing side leaves its column blank, including on continuation rows.
+/// A logical row. A missing side leaves its text blank but keeps the gutter.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Row {
     Full(Cell),
     Pair {
         cells: [Option<Cell>; 2],
-        /// Width of each fixed label column, including the space after the label.
+        /// Width of each fixed label column, including the space after the label. A nonzero
+        /// gutter has a vertical guide in its leading margin.
         gutter: usize,
+        /// Start the line beside the labels with a corner instead of a label.
+        heading: bool,
+        /// Close the group on a screen row below both cells, after any wrapping.
+        closing: bool,
     },
 }
 
 /// Drop the margins beside the divider on a very narrow screen, and both gutters when the
 /// narrower side has no room left for text.
-pub(crate) fn geometry(width: usize, gutter: usize) -> ([usize; 2], usize) {
+pub(crate) fn geometry(width: usize, gutter: usize, heading: bool) -> ([usize; 2], usize) {
     let room = width.saturating_sub(if width >= 5 { 3 } else { 1 });
     let left = room / 2;
-    let gutter = if gutter < left { gutter } else { 0 };
+    let gutter = if gutter == 0 || gutter >= left {
+        0
+    } else if heading {
+        // A corner and two spaces, counting the leading margin as the first cell.
+        3.min(left - 1)
+    } else {
+        gutter
+    };
     ([left - gutter, room - left - gutter], gutter)
 }
 
@@ -98,6 +110,17 @@ impl Rows {
 
     pub fn as_slice(&self) -> &[Row] {
         &self.rows
+    }
+
+    /// End a run of labelled pairs without adding a logical row or changing its byte offsets.
+    pub fn close_group(&mut self) {
+        if let Some(Row::Pair {
+            gutter, closing, ..
+        }) = self.rows.last_mut()
+            && *gutter > 0
+        {
+            *closing = true;
+        }
     }
 
     pub(crate) fn offset(&self, index: usize) -> u64 {

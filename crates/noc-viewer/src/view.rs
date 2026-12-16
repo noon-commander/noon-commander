@@ -102,6 +102,10 @@ pub struct Styles {
     /// The background of the end line and the space below it, the divider between linked columns
     /// and their fixed label fields, even when empty.
     pub divider: Style,
+    /// Two-cell opening and closing corners and the line beside the labels between them.
+    pub corners: (&'static str, &'static str),
+    pub vertical: char,
+    pub guide: Style,
     /// The style of the marks of text that goes on past the screen.
     pub mark: Style,
     /// In place of what cannot be shown as it is: invalid UTF-8, and characters a terminal
@@ -893,12 +897,19 @@ impl Viewer {
         }
     }
 
+    /// Only visible text can scroll sideways. A closing row can take up a line even without wrap.
+    fn visible_unwrapped(&self) -> Range<usize> {
+        let first = self.top.0 + usize::from(self.top.1 > 0);
+        first..self.len().min(self.bottom().0 + 1)
+    }
+
     /// Half a text column, excluding the fixed parts of paired lines.
     fn half_width(&self) -> usize {
-        (self.top.0..self.len())
-            .take(self.page)
+        self.visible_unwrapped()
             .filter_map(|index| match self.row(index)? {
-                Row::Pair { gutter, .. } => Some(geometry(self.width, *gutter).0[0]),
+                Row::Pair {
+                    gutter, heading, ..
+                } => Some(geometry(self.width, *gutter, *heading).0[0]),
                 Row::Full(_) => None,
             })
             .min()
@@ -909,8 +920,13 @@ impl Viewer {
     /// What scrolls, and the room it has. A full-width line uses only the first stretch.
     fn stretches(&self, index: usize) -> [Stretch<'_>; 2] {
         let full = match self.row(index) {
-            Some(Row::Pair { cells, gutter }) => {
-                let (rooms, _) = geometry(self.width, *gutter);
+            Some(Row::Pair {
+                cells,
+                gutter,
+                heading,
+                ..
+            }) => {
+                let (rooms, _) = geometry(self.width, *gutter, *heading);
                 return [0, 1].map(|i| {
                     cells[i]
                         .as_ref()
@@ -946,7 +962,7 @@ impl Viewer {
     /// right edge, as `ze` puts it, so that scrolling never leaves the screen empty.
     fn last_column(&self) -> usize {
         let mut last = 0;
-        for index in (self.top.0..self.len()).take(self.page) {
+        for index in self.visible_unwrapped() {
             let columns = self.columns(index);
             for (side, stretch) in self.stretches(index).into_iter().enumerate() {
                 if stretch.room == 0 {
@@ -966,10 +982,19 @@ impl Viewer {
         self.column = self.column.saturating_add(count).min(self.last_column());
     }
 
-    /// The rows line `index` takes on screen.
-    fn rows_of(&self, index: usize) -> usize {
+    fn text_rows(&self, index: usize) -> usize {
         self.row_starts(index)
             .map_or(1, |starts| starts[0].len().max(starts[1].len()))
+    }
+
+    /// Closing corners scroll with the last pair but do not count as another logical line.
+    fn rows_of(&self, index: usize) -> usize {
+        let closes = matches!(
+            self.row(index),
+            Some(Row::Pair { gutter, closing: true, .. })
+                if geometry(self.width, *gutter, false).1 > 0
+        );
+        self.text_rows(index) + usize::from(closes)
     }
 
     /// Where the rows of line `index` start, wrapped; `None` for a line of one row however it
@@ -1173,6 +1198,7 @@ impl Viewer {
         }
         let start = 1 + styles.notice_rows.min(area.height - 1);
         let text_area = Rect::new(area.x, area.y + start, area.width, area.height - start);
+        let on_closing = self.top.1 > 0 && self.top.1 == self.text_rows(self.top.0);
         self.width = usize::from(area.width);
         self.page = usize::from(text_area.height.max(1));
         // The scroll bar takes the last column when the text, without the line that ends it,
@@ -1182,8 +1208,12 @@ impl Viewer {
         if bar {
             self.width -= 1;
         }
-        // The width may have changed since the position was taken.
-        self.top.1 = self.top.1.min(self.rows_of(self.top.0).saturating_sub(1));
+        // A wider screen can remove a wrap. Keep a continuation on text, not on the corners.
+        if on_closing {
+            self.top.1 = self.rows_of(self.top.0) - 1;
+        } else if self.top.1 > 0 {
+            self.top.1 = self.top.1.min(self.text_rows(self.top.0) - 1);
+        }
         // A taller or wider screen shows the text above rather than empty rows after its end.
         if self.at_file_end() {
             self.top = self.top.min(self.last_top());
@@ -1250,11 +1280,25 @@ impl Viewer {
         let mut areas = [area, Rect::default()];
         let mut fills = areas;
         let pair = self.row(index);
-        if let Some(Row::Pair { cells, gutter }) = pair {
-            let (rooms, gutter) = geometry(self.width, *gutter);
+        if let Some(Row::Pair {
+            cells,
+            gutter,
+            heading,
+            closing,
+        }) = pair
+        {
+            let (rooms, gutter) = geometry(self.width, *gutter, *heading);
             let gutter = u16::try_from(gutter).unwrap_or_default();
             let widths = rooms.map(|room| u16::try_from(room).unwrap_or_default());
             let divider = area.x + area.width.saturating_sub(1) / 2;
+            if *closing && row > 0 && row == self.text_rows(index) {
+                let buffer = frame.buffer_mut();
+                buffer.set_style(area, styles.divider);
+                for x in [area.x, divider + 1] {
+                    buffer.set_string(x, area.y, styles.corners.1, styles.guide);
+                }
+                return;
+            }
             frame
                 .buffer_mut()
                 .set_style(Rect::new(divider, area.y, 1, 1), styles.divider);
@@ -1270,9 +1314,15 @@ impl Viewer {
                     continue;
                 }
                 let start = fills[side].x;
-                frame
-                    .buffer_mut()
-                    .set_style(Rect::new(start, area.y, x - start, 1), styles.divider);
+                let buffer = frame.buffer_mut();
+                buffer.set_style(Rect::new(start, area.y, x - start, 1), styles.divider);
+                if *heading && row == 0 {
+                    buffer.set_string(start, area.y, styles.corners.0, styles.guide);
+                    continue;
+                }
+                buffer[(start, area.y)]
+                    .set_char(styles.vertical)
+                    .set_style(styles.guide);
                 if row == 0
                     && let Some(cell) = &cells[side]
                     && !cell.label.content.is_empty()
@@ -1555,6 +1605,9 @@ mod tests {
         },
         line: "─",
         divider: Style::new().bg(ratatui::style::Color::Blue),
+        corners: ("┌─", "└─"),
+        vertical: '│',
+        guide: Style::new().fg(ratatui::style::Color::Cyan),
         mark: Style::new(),
         marks: Marks {
             before: "«",
@@ -3033,7 +3086,12 @@ mod tests {
             cell.push(text, style);
             Some(cell)
         });
-        Row::Pair { cells, gutter: 2 }
+        Row::Pair {
+            cells,
+            gutter: 2,
+            heading: false,
+            closing: false,
+        }
     }
 
     fn read_rows(viewer: &mut Viewer, rows: &Arc<Rows>) {
@@ -3055,17 +3113,36 @@ mod tests {
         read_rows(&mut viewer, &Arc::new(rows));
         let screen = draw(&mut viewer, 22, 4);
         assert!(screen.contains("1/2"), "{screen}");
-        assert!(screen.contains(" 1 cat      2 black"), "{screen}");
-        assert!(screen.contains("              cat"), "{screen}");
+        assert!(screen.contains("│1 cat     │2 black"), "{screen}");
+        assert!(screen.contains("│          │  cat"), "{screen}");
         assert!(viewer.bar().is_some());
         viewer.handle(Command::Scroll(Motion::Down));
         assert_eq!(viewer.top, (0, 1));
         let screen = draw(&mut viewer, 22, 4);
-        assert!(screen.contains("   long"), "{screen}");
+        assert!(screen.contains("│  long"), "{screen}");
         assert_eq!(viewer.line(), Some(0));
         assert!(draw(&mut viewer, 48, 4).contains("1/2 (END)"));
         assert_eq!(viewer.top, (0, 0));
         assert!(viewer.bar().is_none());
+    }
+
+    #[test]
+    fn a_closing_row_keeps_offscreen_text_out_of_the_horizontal_scroll() {
+        let mut rows = Rows::default();
+        rows.push(linked("short", "text"));
+        rows.close_group();
+        rows.push(linked("a line outside the screen", ""));
+        let mut viewer = Viewer::new("columns".into(), SIZES);
+        read_rows(&mut viewer, &Arc::new(rows));
+        viewer.handle(Command::ToggleWrap);
+        let screen = draw(&mut viewer, 22, 3);
+        assert!(screen.contains("└─         └─"), "{screen}");
+        viewer.handle(Command::ScrollEnd);
+        assert_eq!(viewer.column, 0);
+        viewer.handle(Command::Scroll(Motion::Down));
+        assert_eq!(viewer.line(), Some(0));
+        viewer.handle(Command::ScrollEnd);
+        assert!(viewer.column > 0);
     }
 
     #[test]
@@ -3155,7 +3232,7 @@ mod tests {
         assert_eq!(buffer[(5, 1)].fg, Color::Red);
         assert_eq!(buffer[(15, 1)].fg, Color::Green);
         let screen = terminal.backend().to_string();
-        assert!(screen.contains(" 1 « 12345  2 «bcdefg"), "{screen}");
+        assert!(screen.contains("│1 « 12345 │2 «bcdefg"), "{screen}");
         assert_eq!(buffer[(10, 1)].bg, Color::Blue);
         assert_eq!(viewer.line(), Some(1024));
         viewer.handle(Command::Scroll(Motion::PageUp));
@@ -3163,7 +3240,7 @@ mod tests {
         viewer.handle(Command::Scroll(Motion::WindowUp));
         viewer.handle(Command::ScrollStart);
         assert!(
-            draw(&mut viewer, 22, 3).contains(" 1 a line"),
+            draw(&mut viewer, 22, 3).contains("│1 a line"),
             "back a part"
         );
     }

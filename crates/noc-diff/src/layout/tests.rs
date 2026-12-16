@@ -164,7 +164,7 @@ fn side_by_side_what_was_taken_out_is_beside_what_was_put_in_with_numbers() {
     }
     assert!(matches!(
         &rows[5],
-        Row::Pair { cells: [None, Some(cell)], .. }
+        Row::Pair { cells: [None, Some(cell)], closing: true, .. }
             if cell.text() == "four" && cell.label.content == "4"
     ));
 }
@@ -173,7 +173,15 @@ fn side_by_side_what_was_taken_out_is_beside_what_was_put_in_with_numbers() {
 fn each_range_keeps_its_count_as_printed_and_the_heading_follows_once() {
     let document = split("@@ -0,0 +1 @@ fn example() \x1b[2J\n+first\n@@ -9 +10,0 @@\n-last\n");
     let rows = document.as_slice();
-    assert_eq!(rows.len(), 4);
+    assert!(matches!(
+        rows,
+        [
+            Row::Pair { heading: true, .. },
+            Row::Pair { closing: true, .. },
+            Row::Pair { heading: true, .. },
+            Row::Pair { closing: true, .. },
+        ]
+    ));
     let [old, new] = pair(&rows[0]);
     assert_eq!(old.text(), "-0,0");
     assert_eq!(new.text(), "+1 fn example() \u{fffd}[2J");
@@ -353,7 +361,7 @@ fn columns_are_safe_and_no_newline_goes_on_its_side() {
     );
     assert!(matches!(
         &rows[2],
-        Row::Pair { cells: [Some(note), None], gutter: 3 } if note.text() == "\\ No newline"
+        Row::Pair { cells: [Some(note), None], gutter: 3, .. } if note.text() == "\\ No newline"
     ));
     let document = split("@@ -1 +1 @@\n x\n\\ y\n");
     assert_eq!(pair(&document.as_slice()[2]).map(Cell::text), ["\\ y"; 2]);

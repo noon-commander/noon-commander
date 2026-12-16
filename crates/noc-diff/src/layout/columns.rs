@@ -70,6 +70,10 @@ pub(super) fn beside(
         if cancel.is_cancelled() {
             return None;
         }
+        if matches!(line.kind, Kind::Header | Kind::Hunk | Kind::Other) {
+            flush(&mut change, &columns, out)?;
+            out.rows.close_group();
+        }
         match line.kind {
             Kind::Removed(number) => {
                 if !change[1].is_empty() {
@@ -97,7 +101,6 @@ pub(super) fn beside(
                         next.kind == Kind::Header && next.raw.starts_with(b"+++")
                     }) =>
             {
-                flush(&mut change, &columns, out)?;
                 out.starts[index..=index + 1].fill(out.rows.as_slice().len());
                 out.rows.push(headers(
                     [*line, lines[index + 1]],
@@ -107,7 +110,6 @@ pub(super) fn beside(
                 index += 1;
             }
             Kind::Hunk => {
-                flush(&mut change, &columns, out)?;
                 out.starts[index] = out.rows.as_slice().len();
                 let (ranges, suffix) = hunk_parts(line.raw)?;
                 let [left, mut right] = ranges.map(|range| {
@@ -121,11 +123,12 @@ pub(super) fn beside(
                 }
                 out.rows.push(Row::Pair {
                     cells: [Some(left), Some(right)],
-                    gutter: 0,
+                    gutter: columns.gutter,
+                    heading: true,
+                    closing: false,
                 });
             }
             Kind::Header | Kind::Other => {
-                flush(&mut change, &columns, out)?;
                 out.starts[index] = out.rows.as_slice().len();
                 let mut full = painted(&cell(index, None, line.kind.paint()), &columns);
                 if let Some(time) = line.inline_time(&texts[index]) {
@@ -139,7 +142,9 @@ pub(super) fn beside(
         }
         index += 1;
     }
-    flush(&mut change, &columns, out)
+    flush(&mut change, &columns, out)?;
+    out.rows.close_group();
+    Some(())
 }
 
 /// Adds the lines taken out and put in of a change to `out`, each beside the one in its place
@@ -183,7 +188,12 @@ fn headers(headers: [Line<'_>; 2], paths: [&str; 2], columns: &Columns<'_>) -> R
         }
         Some(cell)
     });
-    Row::Pair { cells, gutter: 0 }
+    Row::Pair {
+        cells,
+        gutter: 0,
+        heading: false,
+        closing: false,
+    }
 }
 
 /// `printed`, the time `diff` printed after the path of a file, in `formats` to the second: in
@@ -242,6 +252,8 @@ fn row(cells: [Option<&Cell<'_>>; 2], columns: &Columns<'_>, out: &mut Sheet) {
     out.rows.push(Row::Pair {
         cells,
         gutter: columns.gutter,
+        heading: false,
+        closing: false,
     });
 }
 

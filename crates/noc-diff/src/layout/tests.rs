@@ -91,12 +91,12 @@ fn one_below_the_other_the_times_stay_on_the_paths_and_only_metadata_gets_a_band
 <fg2m+2</>
  three
 <fg2m+four</>
-<band><2mOnly in a: g</>
+<band><1mOnly in a: g</>
 "
     );
     assert_eq!(
         below("diff -r -u a/x b/x\nOnly in a: y\n"),
-        "<band><2mdiff -r -u a/x b/x</>\n<band><2mOnly in a: y</>\n",
+        "<band><1mdiff -r -u a/x b/x</>\n<band><1mOnly in a: y</>\n",
         "only before ---"
     );
 }
@@ -121,19 +121,46 @@ fn unified_times_line_up_one_cell_after_the_wider_path_of_each_pair() {
 }
 
 #[test]
-fn what_diff_says_of_files_spans_both_columns_as_a_note_in_any_language() {
+fn messages_are_bold_in_the_text_color_on_the_band_in_any_language() {
     let said = "Binary files a/x and b/x differ\nТолько в a: g\n";
-    let expected = "<band><2mBinary files a/x and b/x differ</>\n<band><2mТолько в a: g</>\n";
+    let expected = "<band><1mBinary files a/x and b/x differ</>\n<band><1mТолько в a: g</>\n";
     assert_eq!(below(said), expected);
     let rows = split(said);
     assert_eq!(rows.as_slice().len(), 2);
-    for (row, line) in rows.as_slice().iter().zip(said.lines()) {
-        let Row::Full(cell) = row else {
-            panic!("expected a full row")
+    for (index, (row, line)) in rows.as_slice().iter().zip(said.lines()).enumerate() {
+        let Row::Bracketed {
+            cell,
+            opening,
+            closing,
+        } = row
+        else {
+            panic!("expected a bracketed row")
         };
+        assert_eq!((*opening, *closing), (index == 0, index == 1));
         assert_eq!(cell.text(), line);
-        assert_eq!(cell.runs(), [(0, layout(true).colors.detail)]);
+        assert_eq!(cell.runs(), [(0, Style::new().bold())]);
     }
+}
+
+#[test]
+fn a_lone_header_separates_message_groups_without_joining_either() {
+    let rows = split("Only in a: x\n--- a/path\nOnly in b: y\n");
+    assert!(matches!(
+        rows.as_slice(),
+        [
+            Row::Bracketed {
+                opening: true,
+                closing: true,
+                ..
+            },
+            Row::Full(_),
+            Row::Bracketed {
+                opening: true,
+                closing: true,
+                ..
+            },
+        ]
+    ));
 }
 
 #[test]

@@ -30,7 +30,7 @@ pub struct DiffColors {
     pub header: Style,
     /// The hunk ranges, together in `@@` or each over its column.
     pub hunk: Style,
-    /// `---` and `+++`, file times and messages such as `Only in a: x`.
+    /// `---` and `+++`, file times, hunk headings and missing-newline notes.
     pub detail: Style,
     /// The numbers of the lines in both side by side: quieter than the text.
     pub number: Style,
@@ -149,6 +149,7 @@ enum Paint {
     Plain,
     Header,
     Hunk,
+    Message,
     Note,
     Removed,
     Added,
@@ -158,12 +159,13 @@ enum Paint {
 
 impl Paint {
     fn on_band(self) -> bool {
-        matches!(self, Self::Header | Self::Hunk | Self::Note)
+        matches!(self, Self::Header | Self::Hunk | Self::Message | Self::Note)
     }
 
     fn style(self, colors: &DiffColors) -> Style {
         match self {
             Self::Plain => Style::new(),
+            Self::Message => Style::new().bold(),
             Self::Header => colors.header,
             Self::Hunk => colors.hunk,
             Self::Removed => colors.removed,
@@ -188,9 +190,10 @@ impl Paint {
 impl Kind {
     fn paint(self) -> Paint {
         match self {
-            // Not by its words, which `diff` may print in the language of its locale.
             Self::Header => Paint::Header,
-            Self::Other | Self::NoNewline => Paint::Note,
+            // Not by its words, which `diff` may print in the language of its locale.
+            Self::Other => Paint::Message,
+            Self::NoNewline => Paint::Note,
             Self::Hunk => Paint::Hunk,
             Self::Removed(_) => Paint::Removed,
             Self::Added(_) => Paint::Added,

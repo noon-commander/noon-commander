@@ -863,7 +863,9 @@ impl Viewer {
             Command::Left => self.column = self.column.saturating_sub(1),
             Command::ToggleWrap => {
                 self.wrap.toggle();
-                self.top.1 = 0;
+                if self.top.1 > 0 {
+                    self.top.1 = self.text_rows(self.top.0).start;
+                }
                 self.column = 0;
             }
             // Wrapped lines hold still sideways, as in vim.
@@ -897,10 +899,25 @@ impl Viewer {
         }
     }
 
-    /// Only visible text can scroll sideways. A closing row can take up a line even without wrap.
+    /// A corner at either edge of the screen can leave its text just outside the view.
     fn visible_unwrapped(&self) -> Range<usize> {
-        let first = self.top.0 + usize::from(self.top.1 > 0);
-        first..self.len().min(self.bottom().0 + 1)
+        let (first, top) = self.top;
+        let (last, bottom) = self.bottom();
+        let start = first + usize::from(top >= self.text_rows(first).end);
+        let end = last + usize::from(bottom >= self.text_rows(last).start);
+        start..end.min(self.len())
+    }
+
+    /// Align full-width groups with the headings, leaving room for a wide character.
+    fn group_margin(&self) -> usize {
+        if self.width >= 6 { 4 } else { 0 }
+    }
+
+    fn wraps_in_columns(&self, index: usize) -> bool {
+        matches!(
+            self.row(index),
+            Some(Row::Pair { .. } | Row::Bracketed { .. })
+        )
     }
 
     /// Half a text column, excluding the fixed parts of paired lines.
@@ -910,6 +927,7 @@ impl Viewer {
                 Row::Pair {
                     gutter, heading, ..
                 } => Some(geometry(self.width, *gutter, *heading).0[0]),
+                Row::Bracketed { .. } => Some(self.width - self.group_margin()),
                 Row::Full(_) => None,
             })
             .min()
@@ -932,6 +950,9 @@ impl Viewer {
                         .as_ref()
                         .map_or_else(Stretch::default, |cell| Stretch::cell(cell, rooms[i]))
                 });
+            }
+            Some(Row::Bracketed { cell, .. }) => {
+                Stretch::cell(cell, self.width - self.group_margin())
             }
             Some(Row::Full(cell)) => Stretch::cell(cell, self.width),
             None => match &self.state {
@@ -982,19 +1003,30 @@ impl Viewer {
         self.column = self.column.saturating_add(count).min(self.last_column());
     }
 
-    fn text_rows(&self, index: usize) -> usize {
-        self.row_starts(index)
-            .map_or(1, |starts| starts[0].len().max(starts[1].len()))
+    /// Screen rows occupied by text within a logical row, excluding both corners.
+    fn text_rows(&self, index: usize) -> Range<usize> {
+        let first = usize::from(
+            self.group_margin() > 0
+                && matches!(self.row(index), Some(Row::Bracketed { opening: true, .. })),
+        );
+        let count = self
+            .row_starts(index)
+            .map_or(1, |starts| starts[0].len().max(starts[1].len()));
+        first..first + count
     }
 
-    /// Closing corners scroll with the last pair but do not count as another logical line.
+    /// Corners scroll with the first and last rows without adding logical lines.
     fn rows_of(&self, index: usize) -> usize {
-        let closes = matches!(
-            self.row(index),
-            Some(Row::Pair { gutter, closing: true, .. })
-                if geometry(self.width, *gutter, false).1 > 0
-        );
-        self.text_rows(index) + usize::from(closes)
+        let closes = match self.row(index) {
+            Some(Row::Pair {
+                gutter,
+                closing: true,
+                ..
+            }) => geometry(self.width, *gutter, false).1 > 0,
+            Some(Row::Bracketed { closing: true, .. }) => self.group_margin() > 0,
+            _ => false,
+        };
+        self.text_rows(index).end + usize::from(closes)
     }
 
     /// Where the rows of line `index` start, wrapped; `None` for a line of one row however it
@@ -1016,7 +1048,7 @@ impl Viewer {
             }
         }
         Some(wrapped[0].1.get(index, || {
-            let starts = if matches!(self.row(index), Some(Row::Pair { .. })) {
+            let starts = if self.wraps_in_columns(index) {
                 stretches.map(|s| column_starts(s.text, s.room))
             } else {
                 let first = row_starts(stretches[0].text, self.width, continued(self.width));
@@ -1198,7 +1230,7 @@ impl Viewer {
         }
         let start = 1 + styles.notice_rows.min(area.height - 1);
         let text_area = Rect::new(area.x, area.y + start, area.width, area.height - start);
-        let on_closing = self.top.1 > 0 && self.top.1 == self.text_rows(self.top.0);
+        let old_text = (self.top.1 > 0).then(|| self.text_rows(self.top.0));
         self.width = usize::from(area.width);
         self.page = usize::from(text_area.height.max(1));
         // The scroll bar takes the last column when the text, without the line that ends it,
@@ -1208,11 +1240,14 @@ impl Viewer {
         if bar {
             self.width -= 1;
         }
-        // A wider screen can remove a wrap. Keep a continuation on text, not on the corners.
-        if on_closing {
-            self.top.1 = self.rows_of(self.top.0) - 1;
-        } else if self.top.1 > 0 {
-            self.top.1 = self.top.1.min(self.text_rows(self.top.0) - 1);
+        // A change of width can remove a wrap or a corner. Keep a continuation on text.
+        if let Some(old) = old_text {
+            self.top.1 = if self.top.1 == old.end {
+                self.rows_of(self.top.0) - 1
+            } else {
+                let new = self.text_rows(self.top.0);
+                (new.start + self.top.1 - old.start).min(new.end - 1)
+            };
         }
         // A taller or wider screen shows the text above rather than empty rows after its end.
         if self.at_file_end() {
@@ -1272,33 +1307,44 @@ impl Viewer {
         &self,
         frame: &mut Frame<'_>,
         area: Rect,
-        (index, row): (usize, usize),
+        (index, mut row): (usize, usize),
         styles: &Styles,
     ) {
-        let starts = self.row_starts(index);
-        let columns = if self.wrap { None } else { self.columns(index) };
         let mut areas = [area, Rect::default()];
         let mut fills = areas;
         let pair = self.row(index);
+        let divider = area.x + area.width.saturating_sub(1) / 2;
+        if matches!(
+            pair,
+            Some(Row::Bracketed { .. } | Row::Pair { closing: true, .. })
+        ) {
+            let text = self.text_rows(index);
+            if !text.contains(&row) {
+                let buffer = frame.buffer_mut();
+                let corner = if row < text.start {
+                    styles.corners.0
+                } else {
+                    styles.corners.1
+                };
+                buffer.set_style(area, styles.divider);
+                buffer.set_string(area.x, area.y, corner, styles.guide);
+                if matches!(pair, Some(Row::Pair { .. })) {
+                    buffer.set_string(divider + 1, area.y, corner, styles.guide);
+                }
+                return;
+            }
+            row -= text.start;
+        }
         if let Some(Row::Pair {
             cells,
             gutter,
             heading,
-            closing,
+            ..
         }) = pair
         {
             let (rooms, gutter) = geometry(self.width, *gutter, *heading);
             let gutter = u16::try_from(gutter).unwrap_or_default();
             let widths = rooms.map(|room| u16::try_from(room).unwrap_or_default());
-            let divider = area.x + area.width.saturating_sub(1) / 2;
-            if *closing && row > 0 && row == self.text_rows(index) {
-                let buffer = frame.buffer_mut();
-                buffer.set_style(area, styles.divider);
-                for x in [area.x, divider + 1] {
-                    buffer.set_string(x, area.y, styles.corners.1, styles.guide);
-                }
-                return;
-            }
             frame
                 .buffer_mut()
                 .set_style(Rect::new(divider, area.y, 1, 1), styles.divider);
@@ -1331,7 +1377,27 @@ impl Viewer {
                     frame.render_widget(label, Rect::new(x - gutter, area.y, gutter - 1, 1));
                 }
             }
+        } else if matches!(pair, Some(Row::Bracketed { .. })) && self.group_margin() > 0 {
+            let margin = u16::try_from(self.group_margin()).unwrap_or_default();
+            areas[0].x += margin;
+            areas[0].width -= margin;
+            frame.buffer_mut()[(area.x, area.y)]
+                .set_char(styles.vertical)
+                .set_style(styles.guide);
         }
+        self.draw_text(frame, areas, fills, (index, row), styles);
+    }
+
+    fn draw_text(
+        &self,
+        frame: &mut Frame<'_>,
+        areas: [Rect; 2],
+        fills: [Rect; 2],
+        (index, row): (usize, usize),
+        styles: &Styles,
+    ) {
+        let starts = self.row_starts(index);
+        let columns = if self.wrap { None } else { self.columns(index) };
         for (side, stretch) in self.stretches(index).into_iter().enumerate() {
             if let Some(paint) = stretch.paint
                 && paint.fill != Style::new()
@@ -1347,7 +1413,7 @@ impl Viewer {
                 let range = starts
                     .as_ref()
                     .map_or(0..text.len(), |s| row_range(text, &s[side], row));
-                if row > 0 && !matches!(pair, Some(Row::Pair { .. })) && breaks(self.width) {
+                if row > 0 && !self.wraps_in_columns(index) && breaks(self.width) {
                     spans.push(Span::styled(styles.marks.after, styles.mark));
                 }
                 push_painted(&mut spans, (text, range), stretch.paint, styles);
@@ -3143,6 +3209,36 @@ mod tests {
         assert_eq!(viewer.line(), Some(0));
         viewer.handle(Command::ScrollEnd);
         assert!(viewer.column > 0);
+    }
+
+    #[test]
+    fn a_full_width_group_scrolls_sideways_only_while_its_text_is_visible() {
+        let mut rows = Rows::default();
+        rows.push(linked("short", "text"));
+        let mut cell = Cell::default();
+        cell.push("abcdefghijklmnopqrstuv", Style::new());
+        rows.push(Row::Bracketed {
+            cell,
+            opening: true,
+            closing: true,
+        });
+        rows.push(linked("short", "text"));
+        let mut viewer = Viewer::new("columns".into(), SIZES);
+        read_rows(&mut viewer, &Arc::new(rows));
+        viewer.handle(Command::ToggleWrap);
+        // Two screen rows, 17 cells of text beside the guide and the scroll bar.
+        for (row, column) in [
+            ("┌─", 0),
+            ("┌─", 5),
+            ("│   «ghijklmnopqrstuv", 5),
+            ("└─", 0),
+        ] {
+            let screen = draw(&mut viewer, 22, 3);
+            assert!(screen.contains(row), "{screen}");
+            viewer.handle(Command::ScrollEnd);
+            assert_eq!(viewer.column, column, "{screen}");
+            viewer.handle(Command::Scroll(Motion::Down));
+        }
     }
 
     #[test]

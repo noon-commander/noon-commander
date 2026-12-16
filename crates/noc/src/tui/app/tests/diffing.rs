@@ -489,16 +489,59 @@ fn what_diff_printed_fits_the_viewer_side_by_side() {
     let mut app = on_two_files();
     app.config.diff.split = true;
     let request = diff_request(keys(&mut app, &["f", "d"]));
-    let unified = b"diff -r -u /srv/a /srv/b\n\
+    let unified = b"Only in /srv/a: README.md\nBinary files /srv/a/logo and /srv/b/logo differ\n\
+        diff -r -u /srv/a /srv/b\n\
         --- /srv/a\t2026-12-14 09:18:43.018000000 +0300\n\
         +++ /srv/b\t2026-12-15 09:21:43.524000000 +0300\n@@ -98,3 +98,4 @@\n \
-        one\n-two\n+2\n three\n+a line too long for its column\n";
+        one\n-two\n+2\n three\n+a line too long for its column\nOnly in /srv/b: config.toml\n";
     app.diffed(request.id, Ok(laid_with(request.layout, unified)));
-    let mut terminal = Terminal::new(TestBackend::new(56, 12)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(56, 19)).unwrap();
     terminal
         .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
         .unwrap();
     insta::assert_snapshot!(terminal.backend());
+}
+
+#[test]
+fn messages_wrap_inside_one_bracket_and_share_the_horizontal_scroll() {
+    let mut app = on_two_files();
+    app.config.diff.split = true;
+    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let mut unified = b"Only in a: abcdefghijklmn\nOnly in b: x\n".to_vec();
+    unified.extend(thirty_changed());
+    app.diffed(request.id, Ok(laid_with(request.layout, &unified)));
+
+    assert!(on_top(&mut app, 6)[0].starts_with("Only"));
+    assert!(on_top(&mut app, 20)[0].starts_with("┌─"));
+    keys(&mut app, &["j", "j"]);
+    let [continuation, second] = on_top(&mut app, 20);
+    assert!(
+        continuation.starts_with("│   abcdefghijklmn"),
+        "{continuation}"
+    );
+    assert!(second.starts_with("│   Only in b: x"), "{second}");
+    assert!(on_top(&mut app, 80)[0].starts_with("│   Only in a: abcdefghijklmn"));
+
+    keys(&mut app, &["f2"]);
+    assert!(on_top(&mut app, 20)[0].starts_with("│   Only in a: abc»"));
+    keys(&mut app, &["l"]);
+    let [first, second] = on_top(&mut app, 20);
+    assert!(first.starts_with("│   «ly in a: abcd»"), "{first}");
+    assert!(second.starts_with("│   «ly in b: x"), "{second}");
+    keys(&mut app, &["z", "e"]);
+    assert!(on_top(&mut app, 20)[0].starts_with("│   «abcdefghijklmn"));
+
+    keys(&mut app, &["j", "j"]);
+    let [closing, next] = on_top(&mut app, 80);
+    assert!(closing.starts_with("└─"), "{closing}");
+    assert!(next.starts_with("┌─  -1,30"), "{next}");
+    keys(&mut app, &["f6"]);
+    assert!(on_top(&mut app, 80)[0].starts_with("Only in b: x"));
+    keys(&mut app, &["f6"]);
+    assert!(on_top(&mut app, 80)[0].starts_with("│   Only in b: x"));
+    let effects = keys(&mut app, &["f8"]);
+    finish_layout(&mut app, effects);
+    assert!(on_top(&mut app, 80)[0].starts_with("Only in b: x"));
 }
 
 #[test]
@@ -584,6 +627,12 @@ fn metadata_fills_the_row_but_header_lookalikes_in_a_hunk_are_file_text() {
         let band = app.theme.diff.band.bg.unwrap();
         let panel = app.theme.panel.bg.unwrap();
         let first = if split { 3 } else { 4 };
+        let (x, y) = if split { (4, 8) } else { (0, 9) };
+        let message = &buffer[(x, y)];
+        assert_eq!(message.symbol(), "O");
+        assert_eq!(message.fg, app.theme.panel.fg.unwrap());
+        assert!(message.modifier.contains(ratatui::style::Modifier::BOLD));
+        assert_eq!(buffer[(x, first + 2)].fg, app.theme.diff.detail.fg.unwrap());
         if split {
             for x in [0, 31] {
                 for (y, symbol) in [(2, "┌"), (3, "│"), (4, "│"), (5, "│"), (6, "└")] {
@@ -592,9 +641,13 @@ fn metadata_fills_the_row_but_header_lookalikes_in_a_hunk_are_file_text() {
                     assert_eq!(cell.fg, app.theme.diff.hunk.fg.unwrap());
                 }
             }
+            for (y, symbol) in [(7, "┌"), (8, "│"), (9, "└")] {
+                assert_eq!(buffer[(0, y)].symbol(), symbol);
+                assert_eq!(buffer[(0, y)].fg, app.theme.diff.hunk.fg.unwrap());
+            }
         }
         for x in 0..61 {
-            for y in (1..first).chain(if split { 6..8 } else { 9..10 }) {
+            for y in (1..first).chain(if split { 6..10 } else { 9..10 }) {
                 assert_eq!(buffer[(x, y)].bg, band, "{x},{y} split={split}");
             }
             // Both fields include the guide and a space after the number, even for short numbers.

@@ -52,6 +52,12 @@ impl Cell {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Row {
     Full(Cell),
+    /// Full width, with a guide beside the text and corners on separate screen rows.
+    Bracketed {
+        cell: Cell,
+        opening: bool,
+        closing: bool,
+    },
     Pair {
         cells: [Option<Cell>; 2],
         /// Width of each fixed label column, including the space after the label. A nonzero
@@ -100,7 +106,7 @@ impl Rows {
             cell.text.len() + cell.label.content.len() + suffix
         };
         let len = match &row {
-            Row::Full(cell) => bytes(cell),
+            Row::Full(cell) | Row::Bracketed { cell, .. } => bytes(cell),
             Row::Pair { cells, .. } => cells.iter().flatten().map(bytes).sum(),
         };
         let end = self.offset(self.rows.len()) + u64::try_from(len).unwrap_or(u64::MAX) + 1;
@@ -112,12 +118,16 @@ impl Rows {
         &self.rows
     }
 
-    /// End a run of labelled pairs without adding a logical row or changing its byte offsets.
+    /// End a group without adding a logical row or changing its byte offsets.
     pub fn close_group(&mut self) {
-        if let Some(Row::Pair {
-            gutter, closing, ..
-        }) = self.rows.last_mut()
-            && *gutter > 0
+        if let Some(
+            Row::Pair {
+                gutter: 1..,
+                closing,
+                ..
+            }
+            | Row::Bracketed { closing, .. },
+        ) = self.rows.last_mut()
         {
             *closing = true;
         }

@@ -56,12 +56,12 @@ pub(super) fn beside(
     };
     let texts = shown(lines, true, cancel)?;
     let words = changed_words(lines, &texts, 0, cancel)?;
-    let cell = |index: usize, number, paint| Cell {
+    let cell = |index: usize, number| Cell {
         line: index,
         number,
         text: &texts[index],
         words: &words[index],
-        paint,
+        paint: lines[index].kind.paint(),
     };
     let mut change: [Vec<Cell<'_>>; 2] = Default::default();
     let mut before = Kind::Other;
@@ -70,7 +70,8 @@ pub(super) fn beside(
         if cancel.is_cancelled() {
             return None;
         }
-        if matches!(line.kind, Kind::Header | Kind::Hunk | Kind::Other) {
+        let continues = index > 0 && before == Kind::Other && line.kind == Kind::Other;
+        if !continues && matches!(line.kind, Kind::Header | Kind::Hunk | Kind::Other) {
             flush(&mut change, &columns, out)?;
             out.rows.close_group();
         }
@@ -79,11 +80,11 @@ pub(super) fn beside(
                 if !change[1].is_empty() {
                     flush(&mut change, &columns, out)?;
                 }
-                change[0].push(cell(index, Some(number), Paint::Removed));
+                change[0].push(cell(index, Some(number)));
             }
-            Kind::Added(number) => change[1].push(cell(index, Some(number), Paint::Added)),
+            Kind::Added(number) => change[1].push(cell(index, Some(number))),
             Kind::NoNewline => {
-                let note = cell(index, None, Paint::Note);
+                let note = cell(index, None);
                 match before {
                     Kind::Removed(_) => change[0].push(note),
                     Kind::Added(_) => change[1].push(note),
@@ -92,7 +93,7 @@ pub(super) fn beside(
             }
             Kind::Context(old, new) => {
                 flush(&mut change, &columns, out)?;
-                let [old, new] = [old, new].map(|number| cell(index, Some(number), Paint::Plain));
+                let [old, new] = [old, new].map(|number| cell(index, Some(number)));
                 row([Some(&old), Some(&new)], &columns, out);
             }
             Kind::Header
@@ -111,26 +112,19 @@ pub(super) fn beside(
             }
             Kind::Hunk => {
                 out.starts[index] = out.rows.as_slice().len();
-                let (ranges, suffix) = hunk_parts(line.raw)?;
-                let [left, mut right] = ranges.map(|range| {
-                    let mut cell = ViewerCell::default();
-                    cell.fill(layout.colors.band);
-                    cell.push(range, layout.colors.hunk);
-                    cell
-                });
-                if !suffix.is_empty() {
-                    right.push(&noc_text::file_text(suffix, &mut 0), layout.colors.detail);
-                }
-                out.rows.push(Row::Pair {
-                    cells: [Some(left), Some(right)],
-                    gutter: columns.gutter,
-                    heading: true,
+                out.rows.push(heading(line.raw, &columns)?);
+            }
+            Kind::Other => {
+                out.starts[index] = out.rows.as_slice().len();
+                out.rows.push(Row::Bracketed {
+                    cell: painted(&cell(index, None), &columns),
+                    opening: !continues,
                     closing: false,
                 });
             }
-            Kind::Header | Kind::Other => {
+            Kind::Header => {
                 out.starts[index] = out.rows.as_slice().len();
-                let mut full = painted(&cell(index, None, line.kind.paint()), &columns);
+                let mut full = painted(&cell(index, None), &columns);
                 if let Some(time) = line.inline_time(&texts[index]) {
                     full.push(&time, layout.colors.detail);
                 }
@@ -145,6 +139,26 @@ pub(super) fn beside(
     flush(&mut change, &columns, out)?;
     out.rows.close_group();
     Some(())
+}
+
+fn heading(raw: &[u8], columns: &Columns<'_>) -> Option<Row> {
+    let (ranges, suffix) = hunk_parts(raw)?;
+    let colors = &columns.layout.colors;
+    let [left, mut right] = ranges.map(|range| {
+        let mut cell = ViewerCell::default();
+        cell.fill(colors.band);
+        cell.push(range, colors.hunk);
+        cell
+    });
+    if !suffix.is_empty() {
+        right.push(&noc_text::file_text(suffix, &mut 0), colors.detail);
+    }
+    Some(Row::Pair {
+        cells: [Some(left), Some(right)],
+        gutter: columns.gutter,
+        heading: true,
+        closing: false,
+    })
 }
 
 /// Adds the lines taken out and put in of a change to `out`, each beside the one in its place

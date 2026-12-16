@@ -1834,8 +1834,6 @@ fn describe_panel(context: Context, action: Action) -> Option<String> {
         Action::PrevMatch => fl!("help-match-prev"),
         Action::FindFile => fl!("help-find-open"),
         Action::FindNames => fl!("help-find-names"),
-        Action::Shell => fl!("help-shell"),
-        Action::Command => fl!("help-command"),
         Action::CommandHistory => fl!("help-command-history"),
         Action::View => fl!("help-view"),
         Action::Edit => fl!("help-edit"),
@@ -1928,10 +1926,13 @@ fn describe_checksums(context: Context, action: Action) -> Option<String> {
     Some(text)
 }
 
-/// What keys do on the command line that they do not in other text fields.
+/// The keys that open the command line and those it adds to the keys of text fields.
 fn describe_command_line(context: Context, action: Action) -> Option<String> {
-    if context != Context::CommandLine {
-        return None;
+    match (context, action) {
+        (Context::Panel | Context::Viewer, Action::Shell) => return Some(fl!("help-shell")),
+        (Context::Panel | Context::Viewer, Action::Command) => return Some(fl!("help-command")),
+        (Context::CommandLine, _) => {}
+        _ => return None,
     }
     let text = match action {
         Action::Up => fl!("help-command-up"),
@@ -2584,7 +2585,7 @@ mod tests {
         );
         assert_eq!(
             subheadings("Viewer"),
-            ["Navigation", "Long lines", "Files", "Other"]
+            ["Navigation", "Long lines", "Files", "Command line", "Other"]
         );
         assert_eq!(subheadings("Menus and dialogs"), Vec::<&str>::new());
         // Each comes after a heading or a blank line, right before its keys.

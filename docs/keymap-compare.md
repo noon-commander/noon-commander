@@ -685,6 +685,8 @@ g f or F3, in Normal mode, and Ctrl+\\ for the log; it falls back to `global`. y
 
 Only the viewer of f d has g S and F6 (`Raw` or `Parsed`) and Ctrl+w v and F8 (`Split` or `Unsplit`), and only when there are differences to show. From raw text, F6 restores the previous formatted view and F8 always opens two columns ([ADR 0175](adr/0175-f-d-shows-what-differs-in-the-viewer.md)).
 
+In every viewer `!` and `:` open the command line of the active panel. Its directory and host are where `!command` and `:!command` run, even when the viewer shows a file elsewhere. Esc or the end of the command returns to the same place in the viewer ([ADR 0180](adr/0180-the-command-line-opens-in-the-viewer.md)).
+
 | Description | Action | Status | noc | mc | far | yazi | ranger |
 | ----------- | ------ | :----: | --- | -- | --- | ---- | ------ |
 | One line up | `up` | ✅ | k<br>Ctrl+y<br>Up<br>Ctrl+p | Up<br>k<br>y<br>Insert<br>Ctrl+p | Up | — | Up<br>k<br>Ctrl+p |
@@ -714,6 +716,8 @@ Only the viewer of f d has g S and F6 (`Raw` or `Parsed`) and Ctrl+w v and F8 (`
 | The next file, as vim-unimpaired's ] f: of the panel it was viewed from, whose cursor goes along, of the files the search of a tree found, or of the directory of the log; with a count, that many (mc, Far: of the panel) | `next_file` | ⏳ | ] f | Ctrl+f | Numpad+ | — | — |
 | The file before, likewise | `prev_file` | ⏳ | [ f | Ctrl+b | Numpad- | — | — |
 | Follow the end of the file as it grows, as tail -f and less's F; again, or a move up, stops | `follow` | ⏳ | F | — | — | — | — |
+| Open the command line for a shell command | `shell` | ✅ | ! | — | — | — | — |
+| Open the command line for a command of noc | `command` | ✅ | : | — | — | — | — |
 | Help | `help` | ✅ | g ?<br>F1 | F1 | F1 | — | — |
 | Close the viewer | `quit` | ✅ | q<br>Esc<br>Ctrl+[<br>Ctrl+c<br>F3<br>F10 | F3<br>F10<br>q<br>Esc | F10<br>F3<br>Numpad5<br>Esc | — | Esc<br>q<br>Q<br>i<br>F3 |
 | F1…F10 on terminals without function keys | — | 🚫 | — | Esc, then 1…9, 0 | — | — | — |

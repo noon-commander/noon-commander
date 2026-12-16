@@ -719,6 +719,10 @@ pub(super) const PRESET: Preset = &[
                 ],
             ),
             (
+                Group::CommandLine,
+                &[(Action::Shell, &["!"]), (Action::Command, &[":"])],
+            ),
+            (
                 Group::Other,
                 &[
                     (Action::Help, &["g ?", "f1"]),

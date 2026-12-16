@@ -24,6 +24,12 @@ impl App {
         if self.dialog_in_front().is_some() {
             return Some(self.handle_dialog(input));
         }
+        if self.history_window.is_some() {
+            return Some(self.handle_history(input));
+        }
+        if self.command_in_front().is_some() {
+            return Some(self.handle_command_line(input));
+        }
         if self.viewer_over() {
             return Some(self.handle_viewer(input));
         }
@@ -38,9 +44,6 @@ impl App {
         }
         if self.workspaces_window.is_some() {
             return Some(self.handle_workspaces(input));
-        }
-        if self.history_window.is_some() {
-            return Some(self.handle_history(input));
         }
         if let Some(effects) = self.handle_results(input) {
             return Some(effects);
@@ -128,9 +131,6 @@ impl App {
         }
         if let Some(effects) = self.handle_over(input) {
             return effects;
-        }
-        if self.command_line.is_some() {
-            return self.handle_command_line(input);
         }
         if self.panel(self.active).renaming() {
             return self.handle_rename(input);

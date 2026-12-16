@@ -114,6 +114,7 @@
 - [x] Typing in a panel no longer starts quick search; `ui.type_to_search` is gone
 - [x] Shell command line ([ADR 0019](adr/0019-shell-command-line.md)): `!` (and `:!`) runs a command in a local panel's directory; several lines (Ctrl+j, `\` Enter)
 - [x] Shell command line on hosts, over the master connection, with a terminal
+- [x] `!` and `:` in every viewer open the active panel's command line and return to the same place in the viewer ([ADR 0180](adr/0180-the-command-line-opens-in-the-viewer.md)).
 - [x] Shell command line: Shift+Enter (kitty keyboard protocol), bracketed paste
 - [x] `g <` shows the output of commands in place of the panels; each command shows after its prompt, its output ends on a line of its own, and a failure leaves `[exit N]`; `shell.pause`. `! $SHELL` gives an interactive shell, so there is no console of its own
 - [x] Command history per host: Up/Down (Ctrl+p/Ctrl+n) for the panel's host, a window (`q :`) for one host or all; `shell.history_size`, `history.toml` in the state directory

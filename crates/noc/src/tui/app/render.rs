@@ -11,6 +11,7 @@ use ratatui::buffer::{Buffer, Cell};
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
+use ratatui::widgets::Clear;
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::i18n::fl;
@@ -123,7 +124,7 @@ impl App {
             .filter(|completing| completing.waits())
             .filter(|completing| match completing.target {
                 Completes::Field => self.dialog_in_front().is_some(),
-                Completes::CommandLine => self.typing_command(),
+                Completes::CommandLine => self.command_in_front().is_some(),
             })
             .map(|completing| &completing.wait);
         if let Some(viewing) = &self.viewing {
@@ -216,7 +217,13 @@ impl App {
         };
         let roots = [Side::Left, Side::Right].map(|side| self.root_at(self.panel(side).location()));
         if let Some(viewing) = &mut self.viewing {
-            viewing.render(frame, panels, (&self.theme, self.decor), &spin);
+            // Shrinking the page can hide its longest line and reset the horizontal scroll.
+            let mut area = panels;
+            area.height += command_line.height.saturating_sub(1);
+            viewing.render(frame, area, (&self.theme, self.decor), &spin);
+            if command_line.height > 1 {
+                frame.render_widget(Clear, command_line);
+            }
         } else {
             let sides = [
                 (Side::Left, &mut self.left, left_bar, left),
@@ -341,9 +348,8 @@ impl App {
     }
 
     /// The windows centered over `panels`, those in front last: the workspaces, the
-    /// Configuration dialog, the help, the jobs, the checksums, and the dialogs, those for one
-    /// panel too; they grow and shrink on `stage`. A viewer for a question about a taken name
-    /// has only the dialogs over it.
+    /// Configuration dialog, the help, the jobs, the checksums, the command history, and the
+    /// dialogs, those for one panel too; they grow and shrink on `stage`.
     fn render_windows(
         &mut self,
         frame: &mut Frame<'_>,
@@ -361,12 +367,6 @@ impl App {
             let last = self.workspace.as_deref();
             stage.show(frame, middle(zoom::Window::Workspaces), |frame| {
                 window.render(frame, panels, theme, last);
-            });
-        }
-        if let Some(window) = &mut self.history_window {
-            let formats = noc_locale::current();
-            stage.show(frame, middle(zoom::Window::History), |frame| {
-                window.render(frame, panels, theme, (&self.tz, &formats));
             });
         }
         if let Some(window) = &mut self.find
@@ -405,8 +405,8 @@ impl App {
         self.render_dialogs(frame, panels, spin, stage);
     }
 
-    /// The dialog in front, over the one it is about if it is an error about it, and the list of
-    /// completions of its field.
+    /// The command history and the dialog in front, over the one it is about if it is an error
+    /// about it, and the list of completions of its field.
     fn render_dialogs(
         &mut self,
         frame: &mut Frame<'_>,
@@ -414,13 +414,15 @@ impl App {
         spin: &Spin,
         stage: &mut Stage,
     ) {
-        // The log covers it.
-        if self.dialog_in_front().is_none() {
-            return;
-        }
         let middle = |window| (window, Grows::FromMiddle);
         let theme = &self.theme;
-        if let Some(open) = self.dialogs.front() {
+        if let Some(window) = &mut self.history_window {
+            let formats = noc_locale::current();
+            stage.show(frame, middle(zoom::Window::History), |frame| {
+                window.render(frame, panels, theme, (&self.tz, &formats));
+            });
+        }
+        if let Some(open) = self.dialog_in_front() {
             if matches!(open.purpose, Purpose::InfoOver)
                 && let Some(under) = self.dialogs.get(1)
             {
@@ -456,10 +458,7 @@ impl App {
         prompt: &str,
         spin: &Spin,
     ) {
-        if !self.typing_command() {
-            return;
-        }
-        let Some(command_line) = &self.command_line else {
+        let Some(command_line) = self.command_in_front() else {
             return;
         };
         let Some(completing) = self
@@ -587,26 +586,15 @@ impl App {
     /// after `prompt`, while it has the keys; else the line of the mode and of the command
     /// typed.
     fn line_height(&self, prompt: &str, screen: Rect) -> u16 {
-        match &self.command_line {
-            Some(line) if self.typing_command() => line.height(prompt, screen.width, screen.height),
-            _ => 1,
-        }
-    }
-
-    /// Whether the command line is open and has the keys, and so takes the line of the mode.
-    fn typing_command(&self) -> bool {
-        self.command_line.is_some()
-            && matches!(
-                self.context(),
-                Context::CommandLine | Context::CommandCompletion
-            )
+        self.command_in_front()
+            .map_or(1, |line| line.height(prompt, screen.width, screen.height))
     }
 
     /// The command line in `area`, after `prompt`, or quick search, while it has the keys, as
     /// vim's command line and search; else the mode and what the pending command has typed, on
     /// the line it takes.
     fn render_command_line(&mut self, frame: &mut Frame<'_>, area: Rect, prompt: &[Span<'static>]) {
-        let typing = self.typing_command();
+        let typing = self.command_in_front().is_some();
         let searching = self.context() == Context::QuickSearch;
         match &mut self.command_line {
             Some(line) if typing => {

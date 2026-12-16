@@ -395,9 +395,9 @@ impl App {
         Vec::new()
     }
 
-    /// Shows `message` in an error dialog, after the dialogs open before it.
+    /// Shows `message` after any visible dialog, ahead of those covered by the log.
     pub(super) fn show_error(&mut self, message: &str) {
-        self.dialogs.push_back(Open {
+        self.queue_over_log(Open {
             dialog: Dialog::error(message),
             purpose: Purpose::Info,
         });
@@ -437,13 +437,18 @@ impl App {
             Way::Change(_) => Button::Change,
         };
         let above = self.viewer_over()
-            && matches!(way, Way::Again(Again::Read { .. } | Again::Diff { .. }));
+            && matches!(
+                way,
+                Way::Again(
+                    Again::Read { .. } | Again::Diff { .. } | Again::RunIn { .. } | Again::Run(_)
+                )
+            );
         let open = Open {
             dialog: Dialog::failure(problem, vec![first, Button::Cancel], 0),
             purpose: Purpose::Problem { way },
         };
         if above {
-            self.dialogs.push_front(open);
+            self.queue_over_log(open);
         } else {
             self.dialogs.push_back(open);
         }

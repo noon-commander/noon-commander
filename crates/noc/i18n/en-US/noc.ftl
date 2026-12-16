@@ -1064,7 +1064,7 @@ help-find-open = Search the files below for text, in a dialog
 help-find-names = Find the files and directories below by name, in the same dialog
 help-match-next = The next name that matches the last quick search, the way it went
 help-match-prev = The previous name that matches the last quick search, the other way
-help-shell = Open the command line for a shell command, run in this directory
+help-shell = Run a shell command in the active panel's directory
 help-command = Open the command line for a command of Noon Commander; :!command runs a shell command
 help-view = View the file under the cursor; on a directory, open it
 help-edit = Edit the file under the cursor in the editor
@@ -1246,8 +1246,10 @@ help-tip-workspaces = Workspaces
 help-tip-workspaces-what = A workspace holds the tabs of both panels: where each is, its sort order, and the row under its cursor.
 help-tip-workspaces-list = t w and F9 → Window → Workspace list… list them; restoring one replaces every tab.
 help-tip-command = Command line
-help-tip-command-open = ! opens the command line, and : too, for commands of Noon Commander, of which :!command is the only one so far.
-help-tip-command-run = A command runs with the terminal, in the panel's directory, then a key brings the panels back; cd and export last only as long as the command. Ctrl+z stops it and asks whether it goes on.
+help-tip-command-open = In panels and viewers, ! opens a shell prompt. : accepts only :!command.
+help-tip-command-run =
+    Commands run in the active panel's directory. A key brings back the panels or the viewer.
+    cd and export last for one command. Ctrl+z offers to resume it.
 help-tip-command-shell = The shell of Configuration → Command line → Shell runs it, $SHELL -i -c at first: interactive, it has the aliases and functions of its rc files. F4 on a host gives the host its own; ! $SHELL starts a shell of its own in the shell.
 help-tip-pulldown = Pull-down menu
 help-tip-pulldown-letters = Alt and the highlighted letter of a menu open it, and Alt and that of a command run it.

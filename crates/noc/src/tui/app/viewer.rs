@@ -22,8 +22,9 @@ use crate::tui::reading::Reading;
 use crate::tui::spinner::Wait;
 
 use super::{
-    Again, App, Effect, Message, Neighbours, Open, PollRequest, PreviousFile, ReadRequest, Results,
-    Source, Step, Viewing, Way, file_name, sums_file, sums_name, viewer_command,
+    Again, App, Completes, CoveredInput, Effect, Message, Neighbours, Open, PollRequest,
+    PreviousFile, ReadRequest, Results, Source, Step, Viewing, Way, file_name, sums_file,
+    sums_name, viewer_command,
 };
 
 /// A file of no more bytes is read whole once its first part shows, and the end of a file no
@@ -114,12 +115,18 @@ impl App {
         };
         old.cancel.cancel();
         old.viewer.cancel_reload();
+        // A command may have opened while the listing for ] f was on its way.
+        let input = self.cover_input();
         let effects = self.view_file(location, dir, line, neighbours);
+        if let Some(input) = input {
+            self.restore_input(*input);
+        }
         if let Some(viewing) = &mut self.viewing {
             if viewing.viewer.wraps() != old.viewer.wraps() {
                 viewing.viewer.handle(ViewerCommand::ToggleWrap);
             }
             viewing.under = old.under;
+            viewing.covered = old.covered;
             viewing.log = old.log;
             // Several quick steps keep only the last file that actually opened.
             viewing.previous = old.previous;
@@ -188,9 +195,12 @@ impl App {
         let sizes = self.viewer_sizes(Some(&location));
         let mut viewer = Viewer::new(place_text(&location, &self.home), sizes);
         viewer.handle(ViewerCommand::Scroll(Motion::End));
-        let replaced = self
-            .viewing
-            .take_if(|viewing| viewing.log.is_some() && viewing.failed.is_none());
+        let replaced = self.viewing.take_if(|viewing| {
+            viewing.log.is_some()
+                && viewing.failed.is_none()
+                && self.command_line.is_none()
+                && self.completion.is_none()
+        });
         if let Some(old) = &replaced {
             old.cancel.cancel();
         }
@@ -200,6 +210,7 @@ impl App {
             viewing.log = Some(covered);
             if let Some(old) = replaced {
                 viewing.under = old.under;
+                viewing.covered = old.covered;
             }
         }
         // The windows it covers go at once, rather than shrink over it.
@@ -215,16 +226,25 @@ impl App {
         })
     }
 
-    /// The dialog in front, unless the log covers it: the log stands in front of the dialogs
-    /// that were open when it opened.
-    pub(super) fn dialog_in_front(&self) -> Option<&Open> {
-        let open = self.dialogs.front()?;
-        let covered = self
-            .viewing
+    /// The log covers the dialogs that were open when it opened.
+    fn log_covers(&self, open: &Open) -> bool {
+        self.viewing
             .as_ref()
             .and_then(|viewing| viewing.log.as_ref())
-            .is_some_and(|under| under.contains(&open.dialog.id()));
-        (!covered).then_some(open)
+            .is_some_and(|under| under.contains(&open.dialog.id()))
+    }
+
+    pub(super) fn dialog_in_front(&self) -> Option<&Open> {
+        self.dialogs.front().filter(|open| !self.log_covers(open))
+    }
+
+    /// A command started in the log can need several prompts. Keep them in order above it.
+    pub(super) fn queue_over_log(&mut self, open: Open) {
+        let at = self
+            .dialogs
+            .iter()
+            .position(|queued| self.log_covers(queued));
+        self.dialogs.insert(at.unwrap_or(self.dialogs.len()), open);
     }
 
     /// Views the checksums of the window `results` as the lines of a file of them, under the
@@ -292,7 +312,25 @@ impl App {
             stepping: None,
             polling: false,
             under,
+            covered: self.cover_input(),
         });
+    }
+
+    /// Ctrl+\ can open a viewer over a command line, its history, or a path completion.
+    fn cover_input(&mut self) -> Option<Box<CoveredInput>> {
+        (self.command_line.is_some() || self.completion.is_some()).then(|| {
+            Box::new(CoveredInput {
+                line: self.command_line.take(),
+                history: self.history_window.take(),
+                completion: self.completion.take(),
+            })
+        })
+    }
+
+    fn restore_input(&mut self, input: CoveredInput) {
+        self.command_line = input.line;
+        self.history_window = input.history;
+        self.completion = input.completion;
     }
 
     /// Readies `viewing`, which another viewer covers now, to wait under it: what it reads or
@@ -484,6 +522,11 @@ impl App {
             Action::Help if self.viewer_over() => {}
             Action::Help => {
                 self.help = Some(self.help_screen());
+            }
+            Action::Shell | Action::Command => {
+                if !self.ask_connect(self.active, action) {
+                    self.open_command_line(action);
+                }
             }
             Action::Quit | Action::Cancel => return self.close_viewer(),
             Action::Edit => return self.edit_viewed(),
@@ -761,6 +804,7 @@ impl App {
             };
             above.under.take().map(|mut viewing| {
                 above.under = viewing.under.take();
+                above.covered = viewing.covered.take();
                 *viewing
             })
         };
@@ -791,6 +835,17 @@ impl App {
             self.dialogs.push_front(*question);
         }
         if visible {
+            self.restore_input(viewing.covered.map_or_default(|input| *input));
+            if let Some(window) = &mut self.history_window {
+                window.set_history(&self.history);
+            }
+            // A reply to a covered list may have arrived while another line had the keys.
+            if let Some(list) = self.completion.as_ref().filter(|list| list.waits()) {
+                effects.extend(match list.target {
+                    Completes::CommandLine => self.complete_command(list.pick, None),
+                    Completes::Field => self.complete(list.pick, None),
+                });
+            }
             effects.extend(self.read_more());
         }
         effects

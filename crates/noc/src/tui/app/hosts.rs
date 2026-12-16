@@ -634,7 +634,7 @@ impl App {
         let buttons = vec![Button::Connect, Button::Local, Button::Cancel];
         let dialog = Dialog::question(&fl!("reconnect-title"), &message, buttons, 0, Tone::Error);
         let panel = self.shown(side);
-        self.dialogs.push_back(Open {
+        self.queue_over_log(Open {
             dialog,
             purpose: Purpose::NotConnected { panel },
         });
@@ -800,7 +800,7 @@ impl App {
         let buttons = vec![Button::Retry, Button::Cancel];
         let problem = Problem::new(head, why);
         let dialog = Dialog::failure_titled(&fl!("reconnect-title"), &problem, buttons, 0);
-        self.dialogs.push_back(Open {
+        self.queue_over_log(Open {
             dialog,
             purpose: Purpose::Reconnect {
                 host: host.to_owned(),
@@ -829,7 +829,7 @@ impl App {
             connection,
             seconds,
         };
-        self.dialogs.push_back(Open {
+        self.queue_over_log(Open {
             dialog,
             purpose: Purpose::Silent(silence),
         });
@@ -967,7 +967,7 @@ impl App {
         // ssh takes a password, a code, or a server's question declined for an empty answer,
         // which fails and is asked again; a host key or a confirmation declined ends there.
         let stops = matches!(ask.kind, PromptKind::Secret | PromptKind::Question);
-        self.dialogs.push_back(Open {
+        self.queue_over_log(Open {
             dialog,
             purpose: Purpose::Ssh {
                 id: ask.id,
@@ -982,7 +982,7 @@ impl App {
     /// something done outside, such as a touch of a security key, which the dialog cannot do.
     pub(crate) fn notice(&mut self, id: u64, context: &str, message: &str) {
         let dialog = Dialog::notice(context, message);
-        self.dialogs.push_back(Open {
+        self.queue_over_log(Open {
             dialog,
             purpose: Purpose::Ssh {
                 id,

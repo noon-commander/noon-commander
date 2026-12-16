@@ -29,6 +29,14 @@ impl App {
             } else {
                 open.dialog.context()
             }
+        } else if self.history_window.is_some() {
+            Context::CommandHistory
+        } else if self.command_in_front().is_some() {
+            if self.lists(Completes::CommandLine) {
+                Context::CommandCompletion
+            } else {
+                Context::CommandLine
+            }
         } else if self.viewer_over() {
             if self.viewing.as_ref().is_some_and(Viewing::window_shown) {
                 Context::Dialog
@@ -43,8 +51,6 @@ impl App {
             Context::Jump
         } else if self.workspaces_window.is_some() {
             Context::Workspaces
-        } else if self.history_window.is_some() {
-            Context::CommandHistory
         } else if let Some(results) = self.results.front() {
             results.window.context()
         } else if self.in_front().is_some() || self.jobs_list.is_some() {
@@ -61,12 +67,6 @@ impl App {
             Context::Viewer
         } else if let Some(window) = &self.find {
             window.context()
-        } else if self.command_line.is_some() {
-            if self.lists(Completes::CommandLine) {
-                Context::CommandCompletion
-            } else {
-                Context::CommandLine
-            }
         } else if self.panel(self.active).renaming() {
             Context::Rename
         } else if self.panel(self.active).searching() {
@@ -74,6 +74,12 @@ impl App {
         } else {
             Context::Panel
         }
+    }
+
+    pub(super) fn command_in_front(&self) -> Option<&CommandLine> {
+        self.command_line
+            .as_ref()
+            .filter(|_| self.front() == Front::CommandLine)
     }
 
     /// Whether the list of completions for `target` shows, or waits for its names: its keys are
@@ -95,6 +101,10 @@ impl App {
             } else {
                 open.dialog.mode()
             }
+        } else if let Some(window) = &self.history_window {
+            window.mode()
+        } else if let Some(line) = self.command_in_front() {
+            line.mode()
         } else if self.viewer_over() {
             Mode::Normal
         } else if let Some(menu) = &self.menu {
@@ -104,8 +114,6 @@ impl App {
         } else if let Some(jump) = &self.jump {
             jump.mode()
         } else if let Some(window) = &self.workspaces_window {
-            window.mode()
-        } else if let Some(window) = &self.history_window {
             window.mode()
         } else if let Some(results) = self.results.front() {
             results.window.mode()
@@ -119,8 +127,6 @@ impl App {
             Mode::Normal
         } else if let Some(window) = &self.find {
             window.mode()
-        } else if let Some(line) = &self.command_line {
-            line.mode()
         } else {
             let panel = self.panel(self.active);
             if let Some(field) = panel.rename_field_ref() {
@@ -202,14 +208,14 @@ impl App {
         if let Some(open) = self.dialog_in_front() {
             return open.dialog.pending();
         }
+        if let Some(line) = self.command_in_front() {
+            return line.pending();
+        }
         if let Some(configuration) = &self.configuration {
             return configuration.pending();
         }
         if self.front() == Front::Find {
             return self.find.as_ref().and_then(FindWindow::pending);
-        }
-        if let Some(line) = &self.command_line {
-            return line.pending();
         }
         self.panel(self.active)
             .rename_field_ref()
@@ -290,8 +296,7 @@ impl App {
     fn typing_secret(&self) -> bool {
         self.key_hints.is_none()
             && self
-                .dialogs
-                .front()
+                .dialog_in_front()
                 .is_some_and(|open| open.dialog.secret_focused())
     }
 

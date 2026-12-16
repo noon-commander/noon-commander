@@ -53,12 +53,15 @@ impl App {
         effects
     }
 
-    /// What is in front, in the order [`handle_over`](Self::handle_over) gives keys.
+    /// What takes the keys and the mouse. The command line replaces the mode line of the panels
+    /// or the viewer, but a window over either of them takes the keys first.
     pub(super) fn front(&self) -> Front {
-        if self.key_hints.is_some() {
+        let front = if self.key_hints.is_some() {
             Front::KeyHints
         } else if let Some(open) = self.dialog_in_front() {
             Front::Dialog(open.dialog.id())
+        } else if self.history_window.is_some() {
+            Front::History
         } else if self.viewer_over() {
             if self.viewing.as_ref().is_some_and(Viewing::window_shown) {
                 Front::Reading
@@ -73,8 +76,6 @@ impl App {
             Front::Jump
         } else if self.workspaces_window.is_some() {
             Front::Workspaces
-        } else if self.history_window.is_some() {
-            Front::History
         } else if !self.results.is_empty() {
             Front::Results(self.results.len())
         } else if self.in_front().is_some() {
@@ -95,6 +96,10 @@ impl App {
             Front::Find
         } else {
             Front::Panels
+        };
+        match front {
+            Front::Panels | Front::Viewer if self.command_line.is_some() => Front::CommandLine,
+            _ => front,
         }
     }
 
@@ -119,12 +124,10 @@ impl App {
         match self.front() {
             Front::Dialog(_) => return self.pointer_dialog(pointer),
             Front::PullDown => return self.pointer_pulldown(pointer),
+            Front::CommandLine => return self.pointer_command_line(pointer),
             Front::Viewer => return self.wheel_viewer(press),
             Front::Panels => {}
             _ => return self.pointer_window(pointer),
-        }
-        if self.command_line.is_some() {
-            return self.pointer_command_line(pointer);
         }
         if self.panel(self.active).renaming() {
             return Vec::new();
@@ -294,7 +297,11 @@ impl App {
                 return self.configuration_event(event);
             }
             Front::Help => self.help.as_mut().and_then(|help| help.pointer(pointer)),
-            Front::Dialog(_) | Front::PullDown | Front::Viewer | Front::Panels => None,
+            Front::Dialog(_)
+            | Front::PullDown
+            | Front::Viewer
+            | Front::CommandLine
+            | Front::Panels => None,
         };
         action.map_or_else(Vec::new, |action| self.handle(Resolved::Action(action)))
     }
@@ -412,7 +419,7 @@ impl App {
                     .and_then(|viewing| viewing.viewer.bar());
                 vec![one(Scrolled::Viewer, bar)]
             }
-            Front::Panels if self.command_line.is_some() => {
+            Front::CommandLine => {
                 let line = self.command_line.as_ref().and_then(CommandLine::bar);
                 vec![
                     choices(Completes::CommandLine),

@@ -1313,6 +1313,15 @@ struct Viewing {
     polling: bool,
     /// The viewer it opened over, which is on screen again once it closes (`App::cover`).
     under: Option<Box<Viewing>>,
+    /// Input it covered, so that a command typed in the viewer has a line of its own.
+    covered: Option<Box<CoveredInput>>,
+}
+
+#[derive(Debug, Default)]
+struct CoveredInput {
+    line: Option<CommandLine>,
+    history: Option<HistoryWindow>,
+    completion: Option<Completing>,
 }
 
 #[derive(Debug)]
@@ -1540,7 +1549,7 @@ pub(crate) struct App {
     command_line: Option<CommandLine>,
     /// The commands of the command line, oldest first, as `history.toml` held them last.
     history: Vec<HistoryEntry>,
-    /// The window of the command history, over the panels and under the dialogs.
+    /// The window of the command history, over the panels or the viewer and under the dialogs.
     history_window: Option<HistoryWindow>,
     /// The dialog of the search of a whole tree, over the panels and under the other dialogs.
     find: Option<FindWindow>,
@@ -1703,6 +1712,7 @@ enum Front {
     /// The window of the part the viewer reads.
     Reading,
     Viewer,
+    CommandLine,
     Panels,
 }
 

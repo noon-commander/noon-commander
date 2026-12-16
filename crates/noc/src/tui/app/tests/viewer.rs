@@ -640,6 +640,157 @@ fn viewing(names: &[&str], text: impl Into<Vec<u8>>) -> App {
     app
 }
 
+#[test]
+fn cancelling_and_running_a_command_keep_the_file_and_its_position() {
+    let mut app = viewing(&["notes"], forty_lines());
+    keys(&mut app, &["j", "j", "f2"]);
+    let before = screen_of(&mut app, 12);
+    keys(&mut app, &[":", "q"]);
+    assert_eq!(app.place(), (Mode::Insert, Context::CommandLine));
+    assert_eq!(mode_line(&mut app, 160), ":q");
+    keys(&mut app, &["esc"]);
+    assert!(app.take_run().is_none());
+    assert_eq!(screen_of(&mut app, 12), before);
+
+    keys(&mut app, &["!", "p", "w", "d"]);
+    assert_eq!(mode_line(&mut app, 160), "/srv $ pwd");
+    keys(&mut app, &["enter"]);
+    assert_matches!(
+        app.take_run(),
+        Some(Run { place: Place::Local(dir), command, .. })
+            if dir == Path::new("/srv") && command == "pwd"
+    );
+    app.ran(Ok(()));
+    assert_eq!(app.place(), (Mode::Normal, Context::Viewer));
+    assert_eq!(screen_of(&mut app, 12), before);
+}
+
+#[test]
+fn a_second_command_row_covers_the_longest_line_without_losing_the_column() {
+    let text = format!(
+        "{}{}right edge\nmore\n",
+        "short\n".repeat(8),
+        "x".repeat(200)
+    );
+    let mut app = viewing(&["notes"], text);
+    keys(&mut app, &["f2", "z", "e"]);
+    let before = screen_of(&mut app, 12);
+    assert!(before.contains("right edge"), "{before}");
+    keys(&mut app, &["!", "l", "s", "ctrl-j"]);
+    let typing = screen_of(&mut app, 12);
+    assert!(
+        typing.contains("/srv $ ls") && !typing.contains("right edge"),
+        "{typing}"
+    );
+    keys(&mut app, &["esc"]);
+    assert_eq!(screen_of(&mut app, 12), before);
+}
+
+#[test]
+fn colon_bang_in_the_local_log_uses_the_active_panels_host_and_history() {
+    let (mut app, _) = on_a_host();
+    view_log_over(&mut app);
+    keys(&mut app, &[":", "!", "p", "w", "d", "enter"]);
+    assert_matches!(
+        app.take_run(),
+        Some(Run { place: Place::Remote { dir, .. }, command, prompt, .. })
+            if dir.as_bytes() == b"/home/deploy" && command == "pwd"
+                && prompt == "web:/home/deploy $ "
+    );
+    app.ran(Ok(()));
+    keys(&mut app, &["!", "ctrl-f", "q", ":"]);
+    assert_eq!(app.context(), Context::CommandHistory);
+    let text = screen_of(&mut app, 20);
+    assert!(
+        text.contains("Command history") && text.contains("pwd"),
+        "{text}"
+    );
+    keys(&mut app, &["enter"]);
+    assert_eq!(mode_line(&mut app, 160), "web:/home/deploy $ pwd");
+    assert!(app.take_run().is_none());
+    keys(&mut app, &["ctrl-c"]);
+    assert!(screen_of(&mut app, 12).contains("the last line"));
+}
+
+#[test]
+fn a_command_in_the_log_leaves_the_viewers_draft_and_completions_alone() {
+    let mut app = viewing(&["notes"], forty_lines());
+    keys(&mut app, &["!"]);
+    app.paste("cat ");
+    let (generation, dir, ..) = names_request(&keys(&mut app, &["tab"]));
+    assert_eq!(dir, local("/srv"));
+    let entries = names_of(&[("alpha", false), ("beta", false)]);
+    app.names(generation, Ok(entries), &[]);
+    let (x, y) = find(&mut app, "beta");
+    press(&mut app, Press::Click, x, y);
+    assert_eq!(mode_line(&mut app, 160), "/srv $ cat beta");
+
+    view_log_over(&mut app);
+    keys(&mut app, &[":", "!", "l", "s"]);
+    assert_eq!(mode_line(&mut app, 160), ":!ls");
+    keys(&mut app, &["esc", "q"]);
+    assert_eq!(app.context(), Context::CommandCompletion);
+    assert_eq!(mode_line(&mut app, 160), "/srv $ cat beta");
+    keys(&mut app, &["esc"]);
+    assert_eq!(mode_line(&mut app, 160), "/srv $ cat");
+    keys(&mut app, &["esc"]);
+    assert_eq!(app.context(), Context::Viewer);
+}
+
+#[test]
+fn the_log_returns_to_a_completion_even_if_its_reply_came_while_covered() {
+    let mut app = viewing(&["notes"], forty_lines());
+    let (first, ..) = names_request(&keys(&mut app, &["!", "c", "a", "t", "space", "tab"]));
+    view_log_over(&mut app);
+    app.names(first, Ok(names_of(&[("old", false)])), &[]);
+    let (next, ..) = names_request(&keys(&mut app, &["q"]));
+    app.names(next, Ok(names_of(&[("notes", false)])), &[]);
+    assert_eq!(mode_line(&mut app, 160), "/srv $ cat notes");
+}
+
+#[test]
+fn errors_of_commands_in_the_log_show_above_the_dialog_it_covers() {
+    let (mut app, connection) = on_a_host();
+    keys(&mut app, &["f7", "n"]);
+    view_log_over(&mut app);
+    keys(&mut app, &[":", "q", "enter"]);
+    assert!(screen_of(&mut app, 16).contains("Unknown command: q"));
+    keys(&mut app, &["enter"]);
+    assert_eq!(mode_line(&mut app, 160), ":q");
+    keys(&mut app, &["esc"]);
+
+    app.closed("web", connection, None);
+    keys(&mut app, &["!"]);
+    assert!(screen_of(&mut app, 16).contains("Not connected to web"));
+    keys(&mut app, &["esc", "q"]);
+    assert_eq!(app.place(), (Mode::Insert, Context::PathInput));
+    assert_eq!(field(&app), "n|");
+    assert!(app.take_run().is_none());
+}
+
+#[test]
+fn connecting_from_the_log_shows_ssh_prompts_in_order_above_a_covered_question() {
+    let (mut app, _) = on_a_host();
+    app.disconnect("web");
+    keys(&mut app, &["!"]);
+    assert!(screen_of(&mut app, 16).contains("Not connected to web"));
+    view_log_over(&mut app);
+    let effects = keys(&mut app, &["!", "enter"]);
+    assert_matches!(one(effects), Effect::Connect { host, .. } if host == "web");
+
+    let (prompt, answer) = ask(1, PromptKind::Secret, "Password: ");
+    app.ask(prompt);
+    app.notice(2, "web", "Touch your key");
+    assert!(screen_of(&mut app, 16).contains("Password:"));
+    keys(&mut app, &["enter"]);
+    assert_eq!(answer.try_recv(), Ok(Some(String::new())));
+    assert!(screen_of(&mut app, 16).contains("Touch your key"));
+    app.prompt_closed(2);
+    assert_eq!(app.context(), Context::Viewer);
+    keys(&mut app, &["q"]);
+    assert!(screen_of(&mut app, 16).contains("Not connected to web"));
+}
+
 /// The file the only effect of `effects` reads for the viewer, and from where.
 fn read_of(effects: Vec<Effect>) -> (Location, u64) {
     let Effect::Read(ReadRequest { location, want, .. }) = one(effects) else {

@@ -1697,7 +1697,7 @@ async fn f_d_runs_diff_and_removes_the_copies_it_compared_once_it_ends_or_stops(
             left: Location::Local(copies.join("a")),
             right: Location::Local(root.join("b")),
             host: None,
-            layout: Theme::terminal().diff_layout(79, false, true),
+            layout: Theme::terminal().diff_layout(false),
             copies: vec![copies.clone()],
             names: Some(CopyNames {
                 printed: ["diff-1-2-web/".into(), PathBuf::new()],
@@ -1715,7 +1715,10 @@ async fn f_d_runs_diff_and_removes_the_copies_it_compared_once_it_ends_or_stops(
     .await;
     assert_eq!(id, 7);
     let compared = result.unwrap();
-    let text = String::from_utf8(compared.output).unwrap();
+    let noc_diff::Output::Unified(text) = compared.output else {
+        panic!("expected unified output");
+    };
+    let text = String::from_utf8(text).unwrap();
     assert!(
         text.contains("\x1b[38;5;1m-one") && text.contains("+two"),
         "{text}"
@@ -1732,11 +1735,11 @@ async fn f_d_runs_diff_and_removes_the_copies_it_compared_once_it_ends_or_stops(
     );
     assert!(!copies.exists(), "the copies go");
 
-    // Side by side, from what diff printed, as wide as asked.
+    // Side by side, from what diff printed, even after the copies are gone.
     tasks.run(vec![Effect::ShowDiff {
         id: 8,
         unified: unified.clone(),
-        layout: Theme::terminal().diff_layout(30, true, true),
+        layout: Theme::terminal().diff_layout(true),
         cancel: CancellationToken::new(),
     }]);
     let (id, result) = next(&mut reports, |done| match done {
@@ -1745,13 +1748,21 @@ async fn f_d_runs_diff_and_removes_the_copies_it_compared_once_it_ends_or_stops(
     })
     .await;
     let shown = result.unwrap();
-    let text = String::from_utf8(shown.output).unwrap();
-    assert!(
-        text.contains("web:a") && !text.contains("diff-1-2-web"),
-        "{text}"
-    );
-    assert!(text.contains("\x1b[38;5;1mone\x1b[39m"), "{text}");
-    assert_eq!((id, shown.unified, shown.width), (8, unified, 30));
+    let noc_diff::Output::Split(document) = shown.output else {
+        panic!("expected columns");
+    };
+    let rows = document.as_slice();
+    assert!(matches!(
+        &rows[0],
+        noc_viewer::Row::Pair { cells: [Some(old), _], .. } if old.text() == "--- web:a"
+    ));
+    assert!(matches!(
+        rows.last(),
+        Some(noc_viewer::Row::Pair { cells: [Some(old), Some(new)], .. })
+            if old.text() == "one" && new.text() == "two"
+                && old.runs() == [(0, Theme::terminal().diff.removed)]
+    ));
+    assert_eq!((id, shown.unified), (8, unified));
     assert!(
         matches!(shown.starts[..], [.., one, two] if one == two),
         "-one beside +two: {:?}",
@@ -1791,7 +1802,7 @@ async fn diff_names_the_two_hosts_in_a_tree_and_in_an_error() {
                 printed: ["diff-1-2-web/".into(), "diff-1-3-db/".into()],
                 shown: ["web:".into(), "db:".into()],
             }),
-            Theme::terminal().diff_layout(80, false, true),
+            Theme::terminal().diff_layout(false),
             &cancel,
         )
     };
@@ -1842,7 +1853,7 @@ async fn slow_tools_hold_back_diff_until_it_stops() {
         left: on_host("a"),
         right: on_host("b"),
         host: Some(host),
-        layout: Theme::terminal().diff_layout(79, false, true),
+        layout: Theme::terminal().diff_layout(false),
         copies: vec![copies.clone()],
         names: None,
         cancel: cancel.clone(),
@@ -1911,7 +1922,7 @@ async fn f_d_on_a_host_runs_diff_there_or_says_that_it_has_none() {
             left: on_host("a"),
             right: on_host("b"),
             host: Some(host),
-            layout: Theme::terminal().diff_layout(79, false, true),
+            layout: Theme::terminal().diff_layout(false),
             copies: Vec::new(),
             names: None,
             cancel: CancellationToken::new(),
@@ -1925,7 +1936,10 @@ async fn f_d_on_a_host_runs_diff_there_or_says_that_it_has_none() {
     })
     .await;
     assert_eq!(id, 7);
-    let text = String::from_utf8(result.unwrap().output).unwrap();
+    let noc_diff::Output::Unified(text) = result.unwrap().output else {
+        panic!("expected unified output");
+    };
+    let text = String::from_utf8(text).unwrap();
     assert!(text.contains("-one") && text.contains("+two"), "{text}");
     // In the directory of both, which the output names them from.
     let args = ["-r", "-u", "--", "a", "b"].map(OsString::from).to_vec();

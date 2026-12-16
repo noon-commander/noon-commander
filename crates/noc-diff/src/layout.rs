@@ -1,12 +1,13 @@
-//! Lay out a unified diff in the colors of the caller, as SGR sequences the viewer reads.
+//! A unified diff in the colors of the caller, as painted text or linked rows.
 
 use std::cmp::Reverse;
 use std::fmt::Write as _;
 use std::ops::Range;
+use std::sync::Arc;
 
 use jiff::tz::TimeZone;
 use noc_locale::Formats;
-use noc_viewer::{Paired, Part, Want, part_of_painted};
+use noc_viewer::{Part, Rows, Want, part_of_painted};
 use ratatui::backend::IntoCrossterm as _;
 use ratatui::style::Style;
 use tokio_util::sync::CancellationToken;
@@ -39,39 +40,48 @@ pub struct DiffColors {
 /// How to show a comparison, both the first time and when laid out again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layout {
-    /// Cells available for text, without the viewer's scroll bar.
-    pub width: u16,
     pub split: bool,
-    /// Break long lines in their columns; otherwise the viewer scrolls both together.
-    pub wrap: bool,
     pub colors: DiffColors,
-    /// The one-cell divider between columns, and the optional mark before file times.
-    pub column: char,
+    /// The optional mark before file times.
     pub clock: Option<char>,
+}
+
+/// Width-independent input for the viewer.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Output {
+    Unified(Vec<u8>),
+    Split(Arc<Rows>),
+}
+
+impl Output {
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Self::Unified(text) => text.is_empty(),
+            Self::Split(rows) => rows.as_slice().is_empty(),
+        }
+    }
 }
 
 /// A comparison ready for the viewer. Keep the originals for a change of layout, even after
 /// the files compared are gone.
 #[derive(Debug, PartialEq, Eq)]
 pub struct DiffShown {
-    /// The painted text, empty where nothing differs.
-    pub output: Vec<u8>,
+    pub output: Output,
     /// What `diff` printed with the original names in place of those of copies.
     pub unified: Vec<u8>,
     /// The row on which each line of the unified diff starts.
     pub starts: Vec<usize>,
-    pub width: u16,
-    pub wrap: bool,
-    /// Scrollable ranges of unwrapped pairs, by byte offset in `output`.
-    pub pairs: Vec<(usize, Paired)>,
     /// The last line of stderr when only part of the comparison succeeded.
     pub trouble: Option<String>,
 }
 
 impl DiffShown {
-    /// The part of the painted text the viewer asks for.
+    /// The part of the comparison the viewer asks for.
     pub fn part(&self, want: Want) -> Part {
-        part_of_painted(&self.output, want).with_columns(&self.output, &self.pairs)
+        match &self.output {
+            Output::Unified(bytes) => part_of_painted(bytes, want),
+            Output::Split(rows) => rows.part(want),
+        }
     }
 
     /// Of the lines starting at or before `row`, the one that starts last; the first of them
@@ -102,37 +112,35 @@ impl Layout {
             None => unified,
         };
         let (lines, largest) = read(&unified);
-        let mut sheet = Sheet {
-            text: String::with_capacity(unified.len() * 2),
-            rows: 0,
-            starts: (0..lines.len()).collect(),
-            pairs: Vec::new(),
-        };
-        if self.split {
+        let (output, starts) = if self.split {
+            let mut sheet = Sheet {
+                rows: Rows::default(),
+                starts: vec![0; lines.len()],
+            };
             let numbers = noc_text::width(&formats.integer(largest));
             columns::beside(&lines, self, numbers, (formats, tz), &mut sheet, cancel)?;
+            (Output::Split(Arc::new(sheet.rows)), sheet.starts)
         } else {
-            below(&lines, &self.colors, &mut sheet.text, cancel)?;
-        }
+            let mut text = String::with_capacity(unified.len() * 2);
+            below(&lines, &self.colors, &mut text, cancel)?;
+            (
+                Output::Unified(text.into_bytes()),
+                (0..lines.len()).collect(),
+            )
+        };
         Some(DiffShown {
-            output: sheet.text.into_bytes(),
+            output,
             unified,
-            starts: sheet.starts,
-            width: self.width,
-            wrap: self.wrap,
-            pairs: sheet.pairs,
+            starts,
             trouble: None,
         })
     }
 }
 
-/// The text laid out so far, how many rows it has, and the row where each line of what `diff`
-/// printed shows first.
+/// The logical rows so far and the row where each line of what `diff` printed shows first.
 struct Sheet {
-    text: String,
-    rows: usize,
+    rows: Rows,
     starts: Vec<usize>,
-    pairs: Vec<(usize, Paired)>,
 }
 
 /// What a run of text is, which gives its color.
@@ -189,25 +197,20 @@ impl Kind {
     }
 }
 
-/// Adds `text` to `out` in the first of `styles`, but the bytes of `words` in it, which start
-/// `start` bytes into the line, in the second.
+/// Paint a whole line in the first style, except for the changed words, in the second.
 fn paint_words(
-    out: &mut String,
     [style, word_style]: [Style; 2],
     text: &str,
-    (start, words): (usize, &[Range<usize>]),
+    words: &[Range<usize>],
+    mut push: impl FnMut(&str, Style),
 ) {
     let mut at = 0;
     for word in words {
-        let from = word.start.saturating_sub(start).min(text.len());
-        let to = word.end.saturating_sub(start).min(text.len());
-        if from < to {
-            paint(out, style, &text[at..from]);
-            paint(out, word_style, &text[from..to]);
-            at = to;
-        }
+        push(&text[at..word.start], style);
+        push(&text[word.clone()], word_style);
+        at = word.end;
     }
-    paint(out, style, &text[at..]);
+    push(&text[at..], style);
 }
 
 /// Adds `text` to `out` in `style`, as SGR sequences, which end with it.
@@ -234,7 +237,8 @@ fn below(
         if cancel.is_cancelled() {
             return None;
         }
-        paint_words(out, line.kind.paint().with_words(colors), text, (0, words));
+        let styles = line.kind.paint().with_words(colors);
+        paint_words(styles, text, words, |s, style| paint(out, style, s));
         out.push('\n');
     }
     Some(())

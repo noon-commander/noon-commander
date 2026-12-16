@@ -1534,8 +1534,6 @@ pub(crate) struct App {
     diffing: Option<Diffing>,
     /// The hosts that `f d` copies from without asking, until Noon Commander quits.
     diff_copies: HashSet<String>,
-    /// How many columns the screen has, as the terminal said last (`App::resized`).
-    columns: u16,
     /// What the event loop is to hand the terminal to next.
     handover: Option<Handover>,
     /// The command line of `!` and `:`, above the F-key bar.
@@ -1711,7 +1709,6 @@ enum Front {
 impl App {
     /// Both panels on the local directory `start`, and the listings to request for them. The
     /// location menu opens `home`, which `~` in dialogs stands for too.
-    #[expect(clippy::too_many_lines, reason = "a line for each field of the app")]
     pub(crate) fn new(start: &Path, home: &Path, config: &Config) -> (Self, Vec<Effect>) {
         let (ui, transfer) = (&config.ui, &config.transfer);
         let (left, left_request) = start_panel(start, home, ui);
@@ -1761,7 +1758,6 @@ impl App {
             sniffing: None,
             diffing: None,
             diff_copies: HashSet::new(),
-            columns: 80,
             handover: None,
             command_line: None,
             history: Vec::new(),
@@ -2173,6 +2169,7 @@ fn viewer_styles(theme: &Theme, notice_rows: u16) -> ViewerStyles {
         text: theme.panel,
         bar: theme.glyphs.scroll_bar,
         line: glyphs::LINE,
+        divider: glyphs::COLUMN,
         mark: theme.truncated,
         marks: theme.glyphs.marks,
         hidden: theme.glyphs.hidden,

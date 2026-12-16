@@ -2,7 +2,7 @@
 source: crates/noc/src/tui/app/tests/diffing.rs
 expression: terminal.backend()
 ---
-"   /srv/a ↔ /srv/b                            1/8 (END) "
+"   /srv/a ↔ /srv/b                            1/7 (END) "
 "--- /srv/a                 │ +++ /srv/b                 "
 "    2026-12-14 06:18:43    │     2026-12-15 06:21:43    "
 "@@ -98,3 +98,4 @@                                       "
@@ -13,4 +13,4 @@ expression: terminal.backend()
 "                           │     its column             "
 "──────────────────────── (EOF) ─────────────────────────"
 "NORMAL · Viewer                                         "
-"1Help 2Un»p3Quit 4    5     6     7    8Split9    10Quit"
+"1Help 2Un»p3Quit 4    5     6     7    8Un»it9    10Quit"

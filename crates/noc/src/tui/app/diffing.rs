@@ -129,11 +129,6 @@ impl Viewing {
         )
     }
 
-    /// Whether what `diff` printed shows as it was while the job `id` lays it out again.
-    fn fits_diff(&self, id: u64) -> bool {
-        matches!(&self.source, Source::Diff { id: job, view, .. } if *job == id && view.fitting())
-    }
-
     /// Whether Ctrl+w v and F8 show the differences the other way.
     pub(super) fn splits(&self) -> bool {
         matches!(&self.source, Source::Diff { view, .. } if view.can_split())
@@ -302,10 +297,8 @@ impl App {
         [left, right]: [Location; 2],
         host: Option<HostHandle>,
     ) -> Vec<Effect> {
-        // F2 may have changed while the copies were being made, even before the log opened.
         let Some(Viewing {
             source: Source::Diff { view, .. },
-            viewer,
             ..
         }) = std::iter::successors(self.viewing.as_ref(), |v| v.under.as_deref())
             .find(|v| v.waits_for_diff(diffing.id))
@@ -317,59 +310,18 @@ impl App {
             left,
             right,
             host,
-            layout: self
-                .theme
-                .diff_layout(self.diff_width(), view.split(), viewer.wraps()),
+            layout: self.theme.diff_layout(view.split()),
             copies: diffing.copies(),
             names: diffing.copy_names(),
             cancel: diffing.cancel.clone(),
         })]
     }
 
-    /// How wide the lines of `f d` are laid out: the whole screen, but the scroll bar of the
-    /// viewer.
-    fn diff_width(&self) -> u16 {
-        self.columns.saturating_sub(1).max(1)
-    }
-
-    /// Takes the width of the screen, `columns`, as the terminal says it is, changed or not.
-    pub(crate) fn resized(&mut self, columns: u16) -> Vec<Effect> {
-        self.columns = columns;
-        self.fit_diff()
-    }
-
-    /// Fit the columns to the screen and the viewer's wrapping choice. The old layout stays
-    /// visible until its replacement arrives.
-    pub(super) fn fit_diff(&mut self) -> Vec<Effect> {
-        let width = self.diff_width();
-        let Some(Viewing {
-            source: Source::Diff { id, view, .. },
-            viewer,
-            ..
-        }) = &mut self.viewing
-        else {
-            return Vec::new();
-        };
-        let Some(unified) = view.fit(width, viewer.wraps()) else {
-            return Vec::new();
-        };
-        self.last_job += 1;
-        *id = self.last_job;
-        vec![Effect::ShowDiff {
-            id: *id,
-            unified,
-            layout: self.theme.diff_layout(width, view.split(), viewer.wraps()),
-            cancel: view.token().clone(),
-        }]
-    }
-
     /// Ctrl+w v or F8 in the viewer of `f d`: what `diff` printed shows again, side by side, or
-    /// one below the other, the same line of `diff` on top once laid out, as long lines were; a
-    /// layout for another width stops. While the viewer waits, or where nothing differs,
-    /// nothing happens.
+    /// one below the other, the same line of `diff` on top. While the viewer waits, or where
+    /// nothing differs, nothing happens.
     pub(super) fn switch_split(&mut self) -> Vec<Effect> {
         let sizes = self.viewer_sizes(None);
-        let width = self.diff_width();
         let Some(Viewing {
             source: Source::Diff { id, view, .. },
             viewer,
@@ -388,7 +340,7 @@ impl App {
         vec![Effect::ShowDiff {
             id: *id,
             unified,
-            layout: self.theme.diff_layout(width, view.split(), viewer.wraps()),
+            layout: self.theme.diff_layout(view.split()),
             cancel: view.token().clone(),
         }]
     }
@@ -397,7 +349,7 @@ impl App {
     /// viewer, which shows them as it did, up to the line on top, once `diff` ends; what is on a
     /// host is copied again without a question, as Copy was pressed for it or none was needed.
     /// While the viewer waits, nothing happens; where the comparison fails, the viewer shows
-    /// what it showed before. A layout for another width stops.
+    /// what it showed before.
     pub(super) fn compare_again(&mut self) -> Vec<Effect> {
         let Some(viewing) = &mut self.viewing else {
             return Vec::new();
@@ -585,8 +537,7 @@ impl App {
 
     /// Takes what `diff` printed for the comparison `id`, laid out, or why it could not compare.
     /// The viewer waits under the log too, and stays until an error is dismissed; where nothing
-    /// differs, it says so. Laid out again for the width of the screen, it takes the place of
-    /// what shows, or, where that failed, what shows stays.
+    /// differs, it says so.
     pub(crate) fn diffed(&mut self, id: u64, result: Result<DiffShown, Reason>) -> Vec<Effect> {
         if let Some(diffing) = self.diffing.as_ref().filter(|diffing| diffing.id == id) {
             if !diffing.on_host {
@@ -594,9 +545,7 @@ impl App {
             }
             self.diffing = None;
         }
-        let Some((viewing, visible)) =
-            self.find_viewer(|v| v.waits_for_diff(id) || v.fits_diff(id))
-        else {
+        let Some((viewing, visible)) = self.find_viewer(|v| v.waits_for_diff(id)) else {
             return Vec::new();
         };
         let Source::Diff { view, callout, .. } = &mut viewing.source else {
@@ -619,8 +568,6 @@ impl App {
                     Vec::new()
                 }
             }
-            // Keep the old layout. Do not retry until the screen changes.
-            Err(_) if view.fitting() => Vec::new(),
             Err(reason) => {
                 let problem =
                     Problem::new(fl!("diff-error"), reason.sanitized()).at(viewing.name());
@@ -657,8 +604,6 @@ impl App {
         }
         self.pending
             .retain(|again| !matches!(again, Again::Diff { id: waiting, .. } if *waiting == id));
-        let mut effects = self.give_up_diff(id);
-        effects.extend(self.fit_diff());
-        effects
+        self.give_up_diff(id)
     }
 }

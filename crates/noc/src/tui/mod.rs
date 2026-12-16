@@ -889,13 +889,9 @@ struct Asked {
 
 /// Does what the app asks of the tasks between events: the work directory of the process, which
 /// follows the active panel, the directories to watch and those to read again as they changed,
-/// the places used last, to save, `ssh -G` for the host under the cursor of the location menu,
-/// however the cursor got there, and what the width of the screen takes, which the terminal is
-/// asked for each time, as ratatui asks it before each frame, so that a resize while another
-/// program had the terminal counts too.
+/// the places used last, to save, and `ssh -G` for the host under the cursor of the location
+/// menu, however the cursor got there.
 fn take_requests(app: &mut App, tasks: &mut Tasks) {
-    let columns = crossterm::terminal::size().map_or(80, |(columns, _)| columns);
-    tasks.run(app.resized(columns));
     if let Some(dir) = app.take_work_dir() {
         tasks.change_work_dir(dir);
     }

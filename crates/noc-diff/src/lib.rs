@@ -9,7 +9,7 @@ mod layout;
 mod unified;
 mod words;
 
-pub use layout::{DiffColors, DiffShown, Layout};
+pub use layout::{DiffColors, DiffShown, Layout, Output};
 pub use unified::CopyNames;
 
 /// What is replacing the first layout or one already on screen.
@@ -17,8 +17,6 @@ pub use unified::CopyNames;
 enum Change {
     /// The other way, with the line of `diff` that was on top when the switch was requested.
     Switch(Option<usize>),
-    /// New column dimensions or wrapping, while the old layout can still scroll.
-    Fit(u16, bool),
     /// A fresh comparison. Keep the old one until the new one succeeds.
     Reload,
 }
@@ -62,33 +60,8 @@ impl DiffView {
         self.shown().is_some_and(|shown| !shown.output.is_empty())
     }
 
-    pub fn fitting(&self) -> bool {
-        matches!(self.change, Some(Change::Fit(..)))
-    }
-
     pub fn reloading(&self) -> bool {
         matches!(self.change, Some(Change::Reload))
-    }
-
-    /// Lay out the columns again for a new width or wrapping choice. Stop a layout no longer
-    /// wanted even if the columns are back to the way they are on display.
-    pub fn fit(&mut self, width: u16, wrap: bool) -> Option<Vec<u8>> {
-        if !self.split
-            || !self.can_split()
-            || matches!(self.change, Some(Change::Fit(w, r)) if (w, r) == (width, wrap))
-        {
-            return None;
-        }
-        self.stop_fitting();
-        let shown = self.shown.as_ref()?;
-        if (shown.width, shown.wrap) == (width, wrap) {
-            return None;
-        }
-        self.change = Some(Change::Fit(width, wrap));
-        self.cancel = CancellationToken::new();
-        // shortcut: each layout copies what diff printed; share it if large comparisons make
-        // resizing slow.
-        Some(shown.unified.clone())
     }
 
     /// Switch between unified and side by side, returning the original text to lay out again.
@@ -97,7 +70,6 @@ impl DiffView {
         if !self.can_split() {
             return None;
         }
-        self.stop_fitting();
         let shown = self.shown.take()?;
         self.change = Some(Change::Switch(viewer.line().and_then(|n| shown.line_at(n))));
         self.cancel = CancellationToken::new();
@@ -115,7 +87,6 @@ impl DiffView {
         if viewer.loading() || self.shown().is_none() {
             return false;
         }
-        self.stop_fitting();
         self.change = Some(Change::Reload);
         self.cancel = CancellationToken::new();
         viewer.reload();
@@ -133,26 +104,11 @@ impl DiffView {
         true
     }
 
-    fn stop_fitting(&mut self) {
-        if self.fitting() {
-            self.cancel.cancel();
-            self.change = None;
-        }
-    }
-
-    /// Accept the current request's result. A resize keeps the position at the time the new
-    /// layout arrives, since the user could scroll while it was being prepared.
+    /// Accept the current request's result, restoring the logical row after a switch.
     pub fn take(&mut self, viewer: &mut Viewer, shown: DiffShown) {
-        let top = match self.change.take() {
-            Some(Change::Fit(..)) => {
-                let line = viewer.line().and_then(|n| self.shown.as_ref()?.line_at(n));
-                viewer.reload();
-                Some(line.unwrap_or_default())
-            }
-            Some(Change::Switch(line)) => line,
-            Some(Change::Reload) | None => None,
-        };
-        if let Some(&row) = top.and_then(|line| shown.starts.get(line)) {
+        if let Some(Change::Switch(Some(line))) = self.change.take()
+            && let Some(&row) = shown.starts.get(line)
+        {
             viewer.handle(Command::Top(row));
         }
         self.shown = Some(shown);

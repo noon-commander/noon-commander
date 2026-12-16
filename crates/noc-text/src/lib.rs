@@ -222,14 +222,19 @@ pub fn fit_cut(text: &str, width: usize, align: Align, cut: Cut) -> Fitted {
 /// `after` that fits in a row where there is one, as a path breaks after a `/`, otherwise
 /// anywhere. A character wider than a row gets one of its own.
 pub fn chop(text: &str, width: usize, after: Option<char>) -> Vec<String> {
+    chopped(text, width, after).map(str::to_owned).collect()
+}
+
+/// The slices of [`chop`], for callers that keep the original text and need only the breaks.
+pub fn chopped(text: &str, width: usize, after: Option<char>) -> impl Iterator<Item = &str> {
     let width = width.max(1);
-    let mut rows = Vec::new();
-    let mut rest = text;
+    let mut next = Some(text);
     // A line of a minified file may be megabytes. Look only as far as the next break.
-    while !rest.is_empty() {
+    std::iter::from_fn(move || {
+        let rest = next.take()?;
         let (head, _) = prefix(rest, width);
         if head.len() == rest.len() {
-            break;
+            return Some(rest);
         }
         let mut end = head.len().max(first_len(rest));
         if let Some(after) = after
@@ -239,13 +244,9 @@ pub fn chop(text: &str, width: usize, after: Option<char>) -> Vec<String> {
         {
             end = at + g.len();
         }
-        rows.push(rest[..end].to_owned());
-        rest = &rest[end..];
-    }
-    if !rest.is_empty() || rows.is_empty() {
-        rows.push(rest.to_owned());
-    }
-    rows
+        next = (end < rest.len()).then_some(&rest[end..]);
+        Some(&rest[..end])
+    })
 }
 
 /// A line of exactly `width` cells drawn with `line`, a character of one cell, with `text` in

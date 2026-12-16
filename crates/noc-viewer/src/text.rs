@@ -99,6 +99,22 @@ pub(crate) fn row_starts(line: &str, first: usize, rest: usize) -> Vec<usize> {
         .collect()
 }
 
+/// Byte offsets in a column, breaking after a space where possible. Continuations have the
+/// whole width of the text since the label stays in its own gutter.
+pub(crate) fn column_starts(text: &str, room: usize) -> Vec<usize> {
+    if room == 0 {
+        return vec![0];
+    }
+    let mut start = 0;
+    noc_text::chopped(text, room, Some(' '))
+        .map(|part| {
+            let at = start;
+            start += part.len();
+            at
+        })
+        .collect()
+}
+
 /// Keep the scroll bar's count and the rows drawn on the same grapheme boundaries.
 fn breaks(line: &str, first: usize, rest: usize) -> impl Iterator<Item = usize> {
     let (mut start, mut used, mut room) = (0, 0, first.max(1));

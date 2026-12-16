@@ -1,6 +1,6 @@
 use std::assert_matches;
 
-use noc_diff::DiffShown;
+use noc_diff::{DiffShown, Output};
 
 use super::*;
 use crate::tui::window::Tone;
@@ -41,24 +41,14 @@ fn dialog_tone(app: &App) -> Option<Tone> {
     app.dialog_in_front().map(|open| open.dialog.tone())
 }
 
-/// What `diff` printed, `output`, as it shows, as wide as the screen of an app that has not been
-/// told its size, and nothing on stderr.
+/// A prepainted comparison with nothing on stderr.
 fn printed(output: &[u8]) -> DiffShown {
     DiffShown {
-        output: output.to_vec(),
+        output: Output::Unified(output.to_vec()),
         unified: output.to_vec(),
         starts: Vec::new(),
-        width: 79,
-        wrap: true,
-        pairs: Vec::new(),
         trouble: None,
     }
-}
-
-/// `unified`, what `diff` printed, as `f d` lays it out in lines `width` cells wide, side by
-/// side where `split`, in ISO formats, UTC, and the colors and the icons of the theme of `app`.
-fn laid(app: &App, unified: &[u8], width: u16, split: bool) -> DiffShown {
-    laid_with(app.theme.diff_layout(width, split, true), unified)
 }
 
 fn laid_with(layout: Layout, unified: &[u8]) -> DiffShown {
@@ -223,8 +213,7 @@ fn ctrl_w_v_lays_out_what_diff_printed_in_the_colors_of_the_theme_now() {
         &effects[..],
         [Effect::ShowDiff { unified, layout, .. }]
             if unified == b"-a\n" && layout.split && layout.colors == app.theme.diff
-                && layout.clock == app.config.ui.icons.then_some(glyphs::CLOCK)
-                && layout.column == glyphs::COLUMN,
+                && layout.clock == app.config.ui.icons.then_some(glyphs::CLOCK),
         "in the colors and the icons of the theme now"
     );
     assert_ne!(request.layout.colors, app.theme.diff);
@@ -393,13 +382,13 @@ fn a_partial_comparison_keeps_its_warning_above_the_text_when_scrolled_or_split(
 #[test]
 fn what_diff_printed_fits_the_viewer_side_by_side() {
     let mut app = on_two_files();
+    app.config.diff.split = true;
     let request = diff_request(keys(&mut app, &["f", "d"]));
     let unified = b"diff -r -u /srv/a /srv/b\n\
         --- /srv/a\t2026-12-14 09:18:43.018000000 +0300\n\
         +++ /srv/b\t2026-12-15 09:21:43.524000000 +0300\n@@ -98,3 +98,4 @@\n \
         one\n-two\n+2\n three\n+a line too long for its column\n";
-    app.resized(56);
-    app.diffed(request.id, Ok(laid(&app, unified, 55, true)));
+    app.diffed(request.id, Ok(laid_with(request.layout, unified)));
     let mut terminal = Terminal::new(TestBackend::new(56, 12)).unwrap();
     terminal
         .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
@@ -411,11 +400,10 @@ fn what_diff_printed_fits_the_viewer_side_by_side() {
 fn f2_cuts_both_columns_and_scrolls_their_text_together() {
     let mut app = on_two_files();
     app.config.diff.split = true;
-    app.resized(26);
     let request = diff_request(keys(&mut app, &["f", "d"]));
     let unified = b"@@ -1,2 +1,3 @@\n-abcdefghij old\n+abcdefghij new\n x\n+abcdefghij alone\n";
     app.diffed(request.id, Ok(laid_with(request.layout, unified)));
-    let mut terminal = Terminal::new(TestBackend::new(26, 12)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(25, 12)).unwrap();
     let mut draw = |app: &mut App| {
         terminal
             .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
@@ -424,8 +412,7 @@ fn f2_cuts_both_columns_and_scrolls_their_text_together() {
     };
     let wrapped = draw(&mut app);
     assert!(wrapped.contains("1 abcdefghi │ 1 abcdefghi"), "{wrapped}");
-    let effects = keys(&mut app, &["f2"]);
-    finish_layout(&mut app, effects);
+    assert!(keys(&mut app, &["f2"]).is_empty());
     let cut = draw(&mut app);
     assert!(cut.contains("1 abcdefgh» │ 1 abcdefgh»"), "{cut}");
     assert!(cut.lines().nth(3).unwrap().contains("2 x         │ 2 x"));
@@ -444,64 +431,81 @@ fn f2_cuts_both_columns_and_scrolls_their_text_together() {
     assert!(end.contains("            │ 3 «ij alone"), "{end}");
     keys(&mut app, &["z", "s"]);
     assert_eq!(draw(&mut app), cut);
-    let effects = keys(&mut app, &["f2"]);
-    finish_layout(&mut app, effects);
+    assert!(keys(&mut app, &["f2"]).is_empty());
     assert_eq!(draw(&mut app), wrapped);
 }
 
 #[test]
-fn a_wide_grapheme_in_a_cut_line_does_not_move_the_other_column() {
+fn a_wide_grapheme_does_not_move_the_other_column_wrapped_or_cut() {
     let mut app = on_two_files();
     app.config.diff.split = true;
-    app.resized(26);
     let request = diff_request(keys(&mut app, &["f", "d"]));
     let unified = "@@ -1 +1 @@\n-❤️abcdefghi\n+abcdefghijk\n";
     app.diffed(
         request.id,
         Ok(laid_with(request.layout, unified.as_bytes())),
     );
-    let effects = keys(&mut app, &["f2"]);
-    finish_layout(&mut app, effects);
-    let mut terminal = Terminal::new(TestBackend::new(26, 8)).unwrap();
+    for wrapped in [true, false] {
+        let mut terminal = Terminal::new(TestBackend::new(26, 8)).unwrap();
+        terminal
+            .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
+            .unwrap();
+        let cells = terminal.backend().buffer();
+        assert_eq!(cells[(12, 2)].symbol(), "│", "{:?}", terminal.backend());
+        assert_eq!(cells[(16, 2)].symbol(), "a");
+        if wrapped {
+            assert_eq!(cells[(12, 3)].symbol(), "│");
+            assert!(keys(&mut app, &["f2"]).is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_changed_word_keeps_its_colors_across_a_column_break() {
+    let mut app = on_two_files();
+    app.config.diff.split = true;
+    app.config.ui.theme = "catppuccin-mocha".to_owned();
+    app.set_color_depth(ColorDepth::TrueColor);
+    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let unified = b"@@ -1 +1 @@\n-same same same bbbbbbbbbbbb\n+same same same cccccccccccc\n";
+    app.diffed(request.id, Ok(laid_with(request.layout, unified)));
+    let mut terminal = Terminal::new(TestBackend::new(25, 12)).unwrap();
     terminal
         .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
         .unwrap();
     let cells = terminal.backend().buffer();
-    assert_eq!(cells[(12, 2)].symbol(), "│", "{:?}", terminal.backend());
-    assert_eq!(cells[(16, 2)].symbol(), "a");
+    let colors = app.theme.diff;
+    for (x, letter, style) in [(2, "b", colors.removed_word), (16, "c", colors.added_word)] {
+        for y in [5, 6] {
+            assert_eq!(cells[(x, y)].symbol(), letter, "{:?}", terminal.backend());
+            assert_eq!(cells[(x, y)].bg, style.bg.unwrap());
+        }
+        assert_eq!(cells[(x, 4)].bg, app.theme.panel.bg.unwrap());
+    }
 }
 
 #[test]
-fn only_the_latest_width_and_wrapping_apply_and_f8_and_r_keep_them() {
+fn f2_needs_no_task_and_f8_and_r_keep_the_wrapping_and_position() {
     let mut app = on_two_files();
     app.config.diff.split = true;
     let request = diff_request(keys(&mut app, &["f", "d"]));
     let unified = thirty_changed();
     app.diffed(request.id, Ok(laid_with(request.layout, &unified)));
-    let (old, _, cancel) = laid_again(keys(&mut app, &["f2"]));
     assert!(keys(&mut app, &["f2"]).is_empty());
-    assert!(cancel.is_cancelled());
-    assert!(app.diffed(old, Ok(printed(b"late\n"))).is_empty());
-    let (_, _, cancel) = laid_again(app.resized(18));
-    let effects = keys(&mut app, &["f2"]);
-    assert!(cancel.is_cancelled());
     keys(&mut app, &["j"; 10]);
-    finish_layout(&mut app, effects);
-    let [top, next] = on_top(&mut app);
+    let [top, next] = on_top(&mut app, 18);
     assert!(top.starts_with("10 old» │ 10 new»"), "{top}");
     assert!(next.starts_with("11 old» │ 11 new»"), "{next}");
     for _ in 0..2 {
         let effects = keys(&mut app, &["f8"]);
         finish_layout(&mut app, effects);
     }
-    assert_eq!(on_top(&mut app)[0], top);
+    assert_eq!(on_top(&mut app, 18)[0], top);
     let again = diff_request(keys(&mut app, &["shift-r"]));
-    assert!(again.layout.split && !again.layout.wrap);
+    assert!(again.layout.split && !app.viewing.as_ref().unwrap().viewer.wraps());
     app.diffed(again.id, Ok(laid_with(again.layout, &unified)));
-    assert_eq!(on_top(&mut app)[0], top);
-    let effects = app.resized(80);
-    finish_layout(&mut app, effects);
-    assert!(on_top(&mut app)[0].starts_with("10 old 10"));
+    assert_eq!(on_top(&mut app, 18)[0], top);
+    assert!(on_top(&mut app, 80)[0].starts_with("10 old 10"));
 }
 
 #[test]
@@ -512,7 +516,7 @@ fn what_diff_printed_shows_in_the_colors_of_the_theme() {
     let request = diff_request(keys(&mut app, &["f", "d"]));
     let unified = b"@@ -1 +1 @@\n-let x = 1;\n+let y = 1;\n";
     assert_eq!(request.layout.colors, app.theme.diff);
-    app.diffed(request.id, Ok(laid(&app, unified, 39, false)));
+    app.diffed(request.id, Ok(laid_with(request.layout, unified)));
     let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
     terminal
         .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
@@ -586,25 +590,13 @@ fn thirty_changed() -> Vec<u8> {
     unified
 }
 
-/// The only effect, which must lay out what `diff` printed again side by side: its job, how
-/// wide, and what stops it.
-fn laid_again(effects: Vec<Effect>) -> (u64, u16, CancellationToken) {
-    match one(effects) {
-        Effect::ShowDiff {
-            id,
-            layout: Layout {
-                split: true, width, ..
-            },
-            cancel,
-            ..
-        } => (id, width, cancel),
-        other => panic!("expected the diff laid out side by side again, got {other:?}"),
-    }
-}
-
 /// The first two rows of the text of the viewer, without the quotes of the screen.
-fn on_top(app: &mut App) -> [String; 2] {
-    let screen = screen_of(app, 12);
+fn on_top(app: &mut App, width: u16) -> [String; 2] {
+    let mut terminal = Terminal::new(TestBackend::new(width, 12)).unwrap();
+    terminal
+        .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
+        .unwrap();
+    let screen = terminal.backend().to_string();
     let row = |index| {
         screen
             .lines()
@@ -617,120 +609,62 @@ fn on_top(app: &mut App) -> [String; 2] {
 }
 
 #[test]
-fn a_new_width_lays_out_what_shows_side_by_side_again_the_same_line_of_diff_on_top() {
+fn the_viewer_fits_both_columns_to_each_frame_keeping_the_pair_on_top() {
     let mut app = on_two_files();
     app.config.diff.split = true;
     let request = diff_request(keys(&mut app, &["f", "d"]));
-    assert_eq!(request.layout.width, 79, "the screen but the scroll bar");
     let unified = thirty_changed();
     assert!(
-        app.diffed(request.id, Ok(laid(&app, &unified, 79, true)))
+        app.diffed(request.id, Ok(laid_with(request.layout, &unified)))
             .is_empty()
     );
     keys(&mut app, &["j"; 10]);
-    let before = on_top(&mut app);
+    let before = on_top(&mut app, 80);
     assert!(before[0].starts_with("10 old 10"), "{before:?}");
-
-    let (first, width, cancel) = laid_again(app.resized(18));
-    assert_eq!(width, 17);
-    assert!(app.resized(18).is_empty(), "laid out for it already");
-    assert!(!app.viewing.as_ref().unwrap().viewer.loading(), "no dots");
-    assert_eq!(on_top(&mut app), before, "as it was meanwhile");
-    let (second, width, wider) = laid_again(app.resized(30));
-    assert_eq!(width, 29);
-    assert!(cancel.is_cancelled(), "no longer wanted");
-    assert!(
-        app.diffed(first, Ok(laid(&app, &unified, 17, true)))
-            .is_empty()
-    );
-    assert_eq!(on_top(&mut app), before, "too late");
-    let (third, _, _) = laid_again(app.resized(18));
-    assert!(wider.is_cancelled());
-    app.diffed(second, Ok(laid(&app, &unified, 29, true)));
-    assert_eq!(on_top(&mut app), before, "too late");
-
-    assert!(
-        app.diffed(third, Ok(laid(&app, &unified, 17, true)))
-            .is_empty()
-    );
-    let narrow = on_top(&mut app);
+    let narrow = on_top(&mut app, 18);
     assert!(
         narrow[0].starts_with("10 old  │ 10 new") && narrow[1].starts_with("   10   │    10"),
         "{narrow:?}"
     );
-    let (back, ..) = laid_again(app.resized(80));
-    let (_, _, cancel) = laid_again(app.resized(70));
-    assert!(app.resized(18).is_empty(), "as it is laid out");
-    assert!(cancel.is_cancelled());
-    assert!(
-        app.diffed(back, Ok(laid(&app, &unified, 79, true)))
-            .is_empty()
-    );
-    assert_eq!(on_top(&mut app), narrow, "stopped");
+    assert!(keys(&mut app, &["j"]).is_empty());
+    assert!(on_top(&mut app, 18)[0].starts_with("   10   │    10"));
+    assert_eq!(on_top(&mut app, 80), before);
+    assert!(app.read_more().is_empty());
+    assert!(!request.cancel.is_cancelled());
 }
 
 #[test]
-fn one_below_the_other_a_new_width_lays_out_nothing_and_esc_or_r_stop_a_layout() {
+fn a_failed_r_restores_the_columns_at_the_current_width() {
     let mut app = on_two_files();
-    let request = diff_request(keys(&mut app, &["f", "d"]));
-    let unified = thirty_changed();
-    app.diffed(request.id, Ok(laid(&app, &unified, 79, false)));
-    assert!(
-        app.resized(40).is_empty(),
-        "the viewer wraps or cuts the lines"
-    );
-    let (id, width, _) = laid_again(keys(&mut app, &["f8"]));
-    assert_eq!(width, 39);
-    assert!(app.resized(60).is_empty(), "it waits");
-    let (_, width, cancel) = laid_again(app.diffed(id, Ok(laid(&app, &unified, 39, true))));
-    assert_eq!(width, 59, "come for another width");
-    keys(&mut app, &["esc"]);
-    assert!(cancel.is_cancelled());
-
     app.config.diff.split = true;
     let request = diff_request(keys(&mut app, &["f", "d"]));
-    app.diffed(request.id, Ok(laid(&app, &unified, 59, true)));
-    let (_, _, cancel) = laid_again(app.resized(50));
+    app.diffed(request.id, Ok(laid_with(request.layout, &thirty_changed())));
+    keys(&mut app, &["j"; 10]);
+    assert_eq!(on_top(&mut app, 60)[0].find('│'), Some(29));
     let again = diff_request(keys(&mut app, &["shift-r"]));
-    assert!(cancel.is_cancelled());
-    assert_eq!(again.layout.width, 49);
-    app.resized(40);
     app.diffed(again.id, Err("diff is not installed".to_owned().into()));
-    let (_, width, _) = laid_again(app.handle(action(Action::Cancel)));
-    assert_eq!(width, 39, "what showed before, for the screen now");
+    assert!(app.handle(action(Action::Cancel)).is_empty());
+    let [top, _] = on_top(&mut app, 40);
+    assert!(
+        top.starts_with("10 old 10") && top.find('│') == Some(19),
+        "{top}"
+    );
 }
 
 #[test]
-fn under_the_log_it_fits_once_back_and_a_layout_that_failed_waits_for_another_width() {
+fn a_comparison_covered_by_the_log_fits_when_uncovered() {
     let mut app = on_two_files();
     app.about.files = Some(files());
     app.config.diff.split = true;
     let request = diff_request(keys(&mut app, &["f", "d"]));
-    let unified = thirty_changed();
-    app.diffed(request.id, Ok(laid(&app, &unified, 79, true)));
-    app.handle(action(Action::ViewLog));
-    assert!(app.resized(40).is_empty(), "under the log");
-    let (id, width, _) = laid_again(app.handle(action(Action::Cancel)));
-    assert_eq!(width, 39, "once on screen again");
     app.handle(action(Action::ViewLog));
     assert!(
-        app.diffed(id, Ok(laid(&app, &unified, 39, true)))
+        app.diffed(request.id, Ok(laid_with(request.layout, &thirty_changed())))
             .is_empty()
     );
     assert!(app.handle(action(Action::Cancel)).is_empty());
-    let [_, pair] = on_top(&mut app);
-    assert_eq!(pair.find('│'), Some(19), "laid out under the log: {pair}");
-
-    let (id, ..) = laid_again(app.resized(50));
-    assert!(
-        app.diffed(id, Err("it panicked".to_owned().into()))
-            .is_empty()
-    );
-    assert!(app.dialog_in_front().is_none(), "nothing to say");
-    assert!(app.resized(50).is_empty(), "not again for the same width");
-    assert_eq!(on_top(&mut app)[1], pair, "as it was");
-    let (_, width, _) = laid_again(app.resized(60));
-    assert_eq!(width, 59);
+    let [_, pair] = on_top(&mut app, 40);
+    assert_eq!(pair.find('│'), Some(19), "{pair}");
 }
 
 #[test]
@@ -738,17 +672,17 @@ fn ctrl_w_v_shows_the_same_line_of_diff_on_top_both_ways() {
     let mut app = on_two_files();
     let request = diff_request(keys(&mut app, &["f", "d"]));
     let unified = thirty_changed();
-    app.diffed(request.id, Ok(laid(&app, &unified, 79, false)));
+    app.diffed(request.id, Ok(laid_with(request.layout, &unified)));
     keys(&mut app, &["j"; 40]);
-    let [shown, _] = on_top(&mut app);
+    let [shown, _] = on_top(&mut app, 80);
     assert!(shown.starts_with("+new 10"), "{shown}");
-    let (id, ..) = laid_again(keys(&mut app, &["ctrl-w", "v"]));
-    app.diffed(id, Ok(laid(&app, &unified, 79, true)));
-    let [beside, _] = on_top(&mut app);
+    let effects = keys(&mut app, &["ctrl-w", "v"]);
+    finish_layout(&mut app, effects);
+    let [beside, _] = on_top(&mut app, 80);
     assert!(beside.starts_with("10 old 10"), "beside -old 10: {beside}");
-    let (id, ..) = shown_again(keys(&mut app, &["f8"]));
-    app.diffed(id, Ok(laid(&app, &unified, 79, false)));
-    let [below, _] = on_top(&mut app);
+    let effects = keys(&mut app, &["f8"]);
+    finish_layout(&mut app, effects);
+    let [below, _] = on_top(&mut app, 80);
     assert!(below.starts_with("-old 10"), "the left one: {below}");
 }
 

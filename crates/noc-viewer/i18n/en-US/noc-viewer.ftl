@@ -8,7 +8,7 @@ viewer-mark-end = (END)
 # In place of the percentage, while the viewer follows the end of the file as it grows, as
 # tail -f and less's F do.
 viewer-mark-follow = (FOLLOW)
-# In the middle of the dimmed line across the screen after the last line of the text.
+# Centered between two short, dimmed lines after the last line of text.
 viewer-mark-eof = (EOF)
 # The same, where the file goes on past the parts read: scrolling on reads the next one.
 viewer-mark-more = (MORE)

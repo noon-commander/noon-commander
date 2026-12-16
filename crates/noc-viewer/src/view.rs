@@ -97,7 +97,7 @@ pub struct Styles {
     pub text: Style,
     /// The scroll bar.
     pub bar: BarGlyphs,
-    /// The line across the screen after the end of the text, a character of one cell.
+    /// The one-cell character for the short lines on either side of the end marker.
     pub line: &'static str,
     /// The background of the end line and the space below it, the divider between linked columns
     /// and the padding beside their labels.
@@ -1213,11 +1213,15 @@ impl Viewer {
         let mut position = self.top;
         for y in start..area.height {
             if position.0 >= self.len() {
-                let end = noc_text::rule(&self.end_text(), self.width, styles.line);
+                let label = self.end_text();
+                let label_width = width(&label).min(self.width);
+                // Give up the two strokes and one space on each side before cutting the label.
+                let margin = ((self.width - label_width) / 2).min(3);
+                let end = noc_text::rule(&label, label_width + 2 * margin, styles.line);
                 let dim = styles.text.add_modifier(Modifier::DIM);
                 let mark = styles.text.patch(styles.mark);
                 let line = fitted_line(end, (dim, mark), styles.marks);
-                frame.render_widget(line, text_row(y));
+                frame.render_widget(line.centered(), text_row(y));
                 // Apply the background last so the end line's text style cannot cover it.
                 let tail = Rect::new(area.x, area.y + y, text_width, area.height - y);
                 frame.buffer_mut().set_style(tail, styles.divider);
@@ -1870,7 +1874,7 @@ mod tests {
     fn the_end_background_starts_after_the_last_blank_line_and_stops_before_the_bar() {
         let mut terminal = Terminal::new(TestBackend::new(20, 6)).unwrap();
         let band = STYLES.divider.bg.unwrap();
-        for (end, marker) in [(true, "(EOF)"), (false, "(MORE)")] {
+        for (end, marker) in [(true, " ── (EOF) ── "), (false, " ── (MORE) ── ")] {
             let mut viewer = Viewer::new("f".to_owned(), SIZES);
             viewer.take(part(0, b"text\n\n", end));
             terminal
@@ -1884,6 +1888,21 @@ mod tests {
                     assert_eq!(cells[(x, y)].bg == band, in_band, "{marker} at {x},{y}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_short_lines_shrink_together_before_the_end_marker_is_cut() {
+        let mut viewer = Viewer::new("f".to_owned(), SIZES);
+        viewer.show(b"x\n");
+        for (width, expected) in [
+            (11, "── (EOF) ──"),
+            (10, "─ (EOF) ─ "),
+            (8, " (EOF)  "),
+            (5, "(EOF)"),
+        ] {
+            let screen = draw(&mut viewer, width, 3);
+            assert_eq!(screen.lines().nth(2).unwrap().trim_matches('"'), expected);
         }
     }
 

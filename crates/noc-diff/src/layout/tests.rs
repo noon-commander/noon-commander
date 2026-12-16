@@ -79,7 +79,7 @@ Only in a: g
 ";
 
 #[test]
-fn one_below_the_other_the_times_stay_on_the_paths_and_only_metadata_gets_a_band() {
+fn one_below_the_other_only_file_headers_and_hunk_ranges_get_a_band() {
     assert_eq!(
         below(TWO_FILES),
         "\
@@ -91,12 +91,12 @@ fn one_below_the_other_the_times_stay_on_the_paths_and_only_metadata_gets_a_band
 <fg2m+2</>
  three
 <fg2m+four</>
-<band><1mOnly in a: g</>
+<1mOnly in a: g</>
 "
     );
     assert_eq!(
         below("diff -r -u a/x b/x\nOnly in a: y\n"),
-        "<band><1mdiff -r -u a/x b/x</>\n<band><1mOnly in a: y</>\n",
+        "<1mdiff -r -u a/x b/x</>\n<1mOnly in a: y</>\n",
         "only before ---"
     );
 }
@@ -121,9 +121,9 @@ fn unified_times_line_up_one_cell_after_the_wider_path_of_each_pair() {
 }
 
 #[test]
-fn messages_are_bold_in_the_text_color_on_the_band_in_any_language() {
+fn messages_are_bold_in_the_file_text_colors_in_any_language() {
     let said = "Binary files a/x and b/x differ\nТолько в a: g\n";
-    let expected = "<band><1mBinary files a/x and b/x differ</>\n<band><1mТолько в a: g</>\n";
+    let expected = "<1mBinary files a/x and b/x differ</>\n<1mТолько в a: g</>\n";
     assert_eq!(below(said), expected);
     let rows = split(said);
     assert_eq!(rows.as_slice().len(), 2);
@@ -358,7 +358,7 @@ fn changed_words_pair_past_no_newline_in_both_layouts() {
     assert_eq!(
         below(unified),
         "<band><fg6m@@ -1 +1,2 @@</>\n<fg1m-x </><fg1m<7ma</>\n\
-         <band><2m\\ No newline at end of file</>\n<fg2m+x </><fg2m<7mb</>\n<fg2m+z</>\n"
+         <2m\\ No newline at end of file</>\n<fg2m+x </><fg2m<7mb</>\n<fg2m+z</>\n"
     );
     let document = split(unified);
     let [old, new] = pair(&document.as_slice()[1]);

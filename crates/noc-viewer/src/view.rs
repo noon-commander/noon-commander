@@ -1404,7 +1404,9 @@ impl Viewer {
             let margin = u16::try_from(self.group_margin()).unwrap_or_default();
             areas[0].x += margin;
             areas[0].width -= margin;
-            frame.buffer_mut()[(area.x, area.y)]
+            let buffer = frame.buffer_mut();
+            buffer.set_style(Rect::new(area.x, area.y, margin, 1), styles.divider);
+            buffer[(area.x, area.y)]
                 .set_char(styles.vertical)
                 .set_style(styles.guide);
         }

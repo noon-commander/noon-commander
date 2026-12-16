@@ -24,7 +24,7 @@ const HEADER_PREFIX: usize = 4;
 /// Styles over the viewer's text. Plain lines inherit the viewer's own colors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiffColors {
-    /// Behind metadata, the line numbers and the divider between columns.
+    /// Behind file headers, hunk ranges, line numbers and the divider between columns.
     pub band: Style,
     /// The paths of the two files.
     pub header: Style,
@@ -159,7 +159,7 @@ enum Paint {
 
 impl Paint {
     fn on_band(self) -> bool {
-        matches!(self, Self::Header | Self::Hunk | Self::Message | Self::Note)
+        matches!(self, Self::Header | Self::Hunk)
     }
 
     fn style(self, colors: &DiffColors) -> Style {

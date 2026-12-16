@@ -617,9 +617,10 @@ fn each_time_fits_after_its_own_path_or_hides_until_the_column_is_wide_enough() 
 }
 
 #[test]
-fn metadata_fills_the_row_but_header_lookalikes_in_a_hunk_are_file_text() {
+fn headers_fill_the_row_but_messages_notes_and_header_lookalikes_use_the_file_background() {
     let unified = b"--- a\t2026-12-14 09:18:43\n+++ b\n@@ -8,2 +8,3 @@\n \
-        same\n--- removed\n\\ No newline\n+++ added\n+extra\nOnly in b: notes\n";
+        same\n--- removed\n\\ No newline\n+++ added\n+extra\n\
+        Only in b: release notes with a name long enough to wrap onto another row\n";
     for split in [false, true] {
         let mut app = on_two_files();
         app.config.diff.split = split;
@@ -634,13 +635,19 @@ fn metadata_fills_the_row_but_header_lookalikes_in_a_hunk_are_file_text() {
         let buffer = terminal.backend().buffer();
         let band = app.theme.diff.band.bg.unwrap();
         let panel = app.theme.panel.bg.unwrap();
-        let first = if split { 3 } else { 4 };
-        let (x, y) = if split { (4, 8) } else { (0, 9) };
-        let message = &buffer[(x, y)];
+        let (file_rows, message_rows, text_x) = if split {
+            (3..6, 8..10, 4)
+        } else {
+            (4..9, 9..11, 0)
+        };
+        let message = &buffer[(text_x, message_rows.start)];
         assert_eq!(message.symbol(), "O");
         assert_eq!(message.fg, app.theme.panel.fg.unwrap());
         assert!(message.modifier.contains(ratatui::style::Modifier::BOLD));
-        assert_eq!(buffer[(x, first + 2)].fg, app.theme.diff.detail.fg.unwrap());
+        assert_eq!(
+            buffer[(text_x, file_rows.start + 2)].fg,
+            app.theme.diff.detail.fg.unwrap()
+        );
         if split {
             for x in [0, 31] {
                 for (y, symbol) in [(2, "┌"), (3, "│"), (4, "│"), (5, "│"), (6, "└")] {
@@ -649,35 +656,37 @@ fn metadata_fills_the_row_but_header_lookalikes_in_a_hunk_are_file_text() {
                     assert_eq!(cell.fg, app.theme.diff.hunk.fg.unwrap());
                 }
             }
-            for (y, symbol) in [(7, "┌"), (8, "│"), (9, "└")] {
+            for (y, symbol) in [(7, "┌"), (8, "│"), (9, "│"), (10, "└")] {
                 assert_eq!(buffer[(0, y)].symbol(), symbol);
                 assert_eq!(buffer[(0, y)].fg, app.theme.diff.hunk.fg.unwrap());
             }
         }
         for x in 0..61 {
-            for y in (1..first).chain(if split { 6..10 } else { 9..10 }) {
-                assert_eq!(buffer[(x, y)].bg, band, "{x},{y} split={split}");
-            }
             // Both fields include the guide and a space after the number, even for short numbers.
             let body = if split && matches!(x, 0..=3 | 30..=34) {
                 band
             } else {
                 panel
             };
-            for y in [first, first + 1] {
-                assert_eq!(buffer[(x, y)].bg, body, "{x},{y} split={split}");
+            for y in 1..=10 {
+                let background = if file_rows.contains(&y) {
+                    body
+                } else if message_rows.contains(&y) && x >= text_x {
+                    panel
+                } else {
+                    band
+                };
+                assert_eq!(buffer[(x, y)].bg, background, "{x},{y} split={split}");
             }
-            let note = if split && x > 34 { panel } else { band };
-            assert_eq!(buffer[(x, first + 2)].bg, note, "note at {x} split={split}");
         }
     }
 }
 
 #[test]
-fn opposite_a_wrapped_newline_note_only_the_number_field_has_the_band() {
+fn a_wrapped_newline_note_uses_the_file_background_on_either_side() {
     let left_note = b"@@ -1 +1 @@\n-old\n\\ No newline at end of file\n+new\n";
     let right_note = b"@@ -1 +1 @@\n-old\n+new\n\\ No newline at end of file\n";
-    for (unified, blank) in [(left_note, 24..41), (right_note, 3..20)] {
+    for (unified, note_x) in [(left_note, 3), (right_note, 24)] {
         let mut app = on_two_files();
         app.config.diff.split = true;
         let request = diff_request(keys(&mut app, &["f", "d"]));
@@ -689,6 +698,7 @@ fn opposite_a_wrapped_newline_note_only_the_number_field_has_the_band() {
         let cells = terminal.backend().buffer();
         let band = app.theme.diff.band.bg.unwrap();
         let panel = app.theme.panel.bg.unwrap();
+        assert_eq!(cells[(note_x, 3)].symbol(), "\\");
         for x in [0, 21] {
             for y in [2, 3, 4] {
                 assert_eq!(cells[(x, y)].symbol(), "│");
@@ -696,9 +706,13 @@ fn opposite_a_wrapped_newline_note_only_the_number_field_has_the_band() {
             assert_eq!(cells[(x, 5)].symbol(), "└");
         }
         for x in 0..41 {
-            let background = if blank.contains(&x) { panel } else { band };
+            let background = if matches!(x, 0..=2 | 20..=23) {
+                band
+            } else {
+                panel
+            };
             for y in [3, 4] {
-                assert_eq!(cells[(x, y)].bg, background, "{x},{y} blank={blank:?}");
+                assert_eq!(cells[(x, y)].bg, background, "{x},{y} note_x={note_x}");
             }
         }
     }

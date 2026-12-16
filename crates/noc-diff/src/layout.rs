@@ -19,14 +19,20 @@ mod columns;
 #[cfg(test)]
 mod tests;
 
+/// `--- ` or `+++ ` on a file header, never on a line of file text.
+const HEADER_PREFIX: usize = 4;
+
 /// Styles over the viewer's text. Plain lines inherit the viewer's own colors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiffColors {
-    /// `---` and `+++`, which name the two files, and what `diff` says of files, such as
-    /// `Only in a: x`.
+    /// Behind metadata, the line numbers and the divider between columns.
+    pub band: Style,
+    /// The paths of the two files.
     pub header: Style,
-    /// `@@`, where a hunk starts in each.
+    /// The hunk ranges, together in `@@` or each over its column.
     pub hunk: Style,
+    /// `---` and `+++`, file times and messages such as `Only in a: x`.
+    pub detail: Style,
     /// The numbers of the lines in both side by side: quieter than the text.
     pub number: Style,
     /// The lines taken out, and those put in, with their numbers side by side.
@@ -42,8 +48,6 @@ pub struct DiffColors {
 pub struct Layout {
     pub split: bool,
     pub colors: DiffColors,
-    /// The optional mark before file times.
-    pub clock: Option<char>,
 }
 
 /// Width-independent input for the viewer.
@@ -149,17 +153,18 @@ enum Paint {
     Plain,
     Header,
     Hunk,
+    Note,
     Removed,
     Added,
     RemovedWord,
     AddedWord,
-    Number,
-    /// As quiet as the numbers, but the parts that differ.
-    RemovedTime,
-    AddedTime,
 }
 
 impl Paint {
+    fn on_band(self) -> bool {
+        matches!(self, Self::Header | Self::Hunk | Self::Note)
+    }
+
     fn style(self, colors: &DiffColors) -> Style {
         match self {
             Self::Plain => Style::new(),
@@ -169,15 +174,15 @@ impl Paint {
             Self::Added => colors.added,
             Self::RemovedWord => colors.removed_word,
             Self::AddedWord => colors.added_word,
-            Self::Number | Self::RemovedTime | Self::AddedTime => colors.number,
+            Self::Note => colors.detail,
         }
     }
 
     /// How it looks in `colors`, and how the words that changed in text that looks as this do.
     fn with_words(self, colors: &DiffColors) -> [Style; 2] {
         let word = match self {
-            Self::Removed | Self::RemovedTime => Self::RemovedWord,
-            Self::Added | Self::AddedTime => Self::AddedWord,
+            Self::Removed => Self::RemovedWord,
+            Self::Added => Self::AddedWord,
             other => other,
         };
         [self.style(colors), word.style(colors)]
@@ -188,11 +193,12 @@ impl Kind {
     fn paint(self) -> Paint {
         match self {
             // Not by its words, which `diff` may print in the language of its locale.
-            Self::Header | Self::Other => Paint::Header,
+            Self::Header => Paint::Header,
+            Self::Other | Self::NoNewline => Paint::Note,
             Self::Hunk => Paint::Hunk,
             Self::Removed(_) => Paint::Removed,
             Self::Added(_) => Paint::Added,
-            Self::Context(..) | Self::NoNewline => Paint::Plain,
+            Self::Context(..) => Paint::Plain,
         }
     }
 }
@@ -237,14 +243,46 @@ fn below(
         if cancel.is_cancelled() {
             return None;
         }
-        let styles = line.kind.paint().with_words(colors);
-        paint_words(styles, text, words, |s, style| paint(out, style, s));
+        let tone = line.kind.paint();
+        if tone.on_band() {
+            // Erase to the end of the line in the band's color before painting the text.
+            paint(out, colors.band, "\x1b[K");
+        }
+        if tone == Paint::Header {
+            let (sign, path) = text.split_at(HEADER_PREFIX);
+            paint(out, colors.detail, sign);
+            paint(out, colors.header, path);
+            if let Some(time) = line.inline_time(text) {
+                paint(out, colors.detail, &time);
+            }
+        } else {
+            paint_words(tone.with_words(colors), text, words, |s, style| {
+                paint(out, style, s);
+            });
+        }
         out.push('\n');
     }
     Some(())
 }
 
-/// Make the text safe before coloring it. In columns, omit the mark before expanding tabs.
+impl Line<'_> {
+    fn header_tab(self) -> Option<usize> {
+        // GNU's `diff` quotes a path with a tab in it, so the last tab starts the time.
+        // shortcut: check the time's shape if a diff prints undated paths with unquoted tabs.
+        if self.kind != Kind::Header {
+            return None;
+        }
+        self.raw.iter().rposition(|&byte| byte == b'\t')
+    }
+
+    fn inline_time(self, path: &str) -> Option<String> {
+        let tab = self.header_tab()?;
+        let mut column = noc_text::width(path);
+        Some(noc_text::file_text(&self.raw[tab..], &mut column))
+    }
+}
+
+/// Make the text safe before coloring it. File times have their own style in both layouts.
 fn shown(lines: &[Line<'_>], split: bool, cancel: &CancellationToken) -> Option<Vec<String>> {
     lines
         .iter()
@@ -253,6 +291,14 @@ fn shown(lines: &[Line<'_>], split: bool, cancel: &CancellationToken) -> Option<
                 return None;
             }
             let raw = match line.kind {
+                Kind::Header => {
+                    let header = &line.raw[..line.header_tab().unwrap_or(line.raw.len())];
+                    if split {
+                        &header[HEADER_PREFIX..]
+                    } else {
+                        header
+                    }
+                }
                 Kind::Context(..) | Kind::Removed(_) | Kind::Added(_) if split => {
                     line.raw.get(1..).unwrap_or_default()
                 }

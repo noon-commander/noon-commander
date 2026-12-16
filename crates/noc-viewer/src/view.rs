@@ -99,8 +99,8 @@ pub struct Styles {
     pub bar: BarGlyphs,
     /// The line across the screen after the end of the text, a character of one cell.
     pub line: &'static str,
-    /// The one-cell divider between linked columns.
-    pub divider: char,
+    /// The divider between linked columns and the padding beside their labels.
+    pub divider: Style,
     /// The style of the marks of text that goes on past the screen.
     pub mark: Style,
     /// In place of what cannot be shown as it is: invalid UTF-8, and characters a terminal
@@ -168,6 +168,7 @@ enum State {
 struct Stretch<'a> {
     text: &'a str,
     paint: Option<&'a Paint>,
+    suffix: Option<&'a Line<'static>>,
     room: usize,
 }
 
@@ -176,6 +177,7 @@ impl<'a> Stretch<'a> {
         Self {
             text: &cell.text,
             paint: Some(&cell.paint),
+            suffix: cell.suffix.as_deref(),
             room,
         }
     }
@@ -919,6 +921,7 @@ impl Viewer {
                 State::Text { lines, paint } => Stretch {
                     text: &lines[index],
                     paint: paint.get(index),
+                    suffix: None,
                     room: self.width,
                 },
                 _ => Stretch::default(),
@@ -1237,15 +1240,18 @@ impl Viewer {
         let starts = self.row_starts(index);
         let columns = if self.wrap { None } else { self.columns(index) };
         let mut areas = [area, Rect::default()];
+        let mut fills = areas;
         let pair = self.row(index);
         if let Some(Row::Pair { cells, gutter }) = pair {
             let (rooms, gutter) = geometry(self.width, *gutter);
             let gutter = u16::try_from(gutter).unwrap_or_default();
             let widths = rooms.map(|room| u16::try_from(room).unwrap_or_default());
             let divider = area.x + area.width.saturating_sub(1) / 2;
-            let dim = styles.text.add_modifier(Modifier::DIM);
-            let line = Span::styled(styles.divider.to_string(), dim);
-            frame.render_widget(line, Rect::new(divider, area.y, 1, 1));
+            frame
+                .buffer_mut()
+                .set_style(Rect::new(divider, area.y, 1, 1), styles.divider);
+            fills[0].width = divider - area.x;
+            fills[1] = Rect::new(divider + 1, area.y, area.right() - divider - 1, 1);
             let origins = [area.x + gutter, area.right() - widths[1]];
             for side in 0..2 {
                 let x = origins[side];
@@ -1253,13 +1259,24 @@ impl Viewer {
                 if row == 0
                     && gutter > 0
                     && let Some(cell) = &cells[side]
+                    && !cell.label.content.is_empty()
                 {
+                    // The right label joins the divider even when it has leading padding.
+                    let start = if side == 0 { x - 1 } else { divider + 1 };
+                    frame
+                        .buffer_mut()
+                        .set_style(Rect::new(start, area.y, x - start, 1), styles.divider);
                     let label = Line::from(cell.label.clone()).right_aligned();
                     frame.render_widget(label, Rect::new(x - gutter, area.y, gutter - 1, 1));
                 }
             }
         }
         for (side, stretch) in self.stretches(index).into_iter().enumerate() {
+            if let Some(paint) = stretch.paint
+                && paint.fill != Style::new()
+            {
+                frame.buffer_mut().set_style(fills[side], paint.fill);
+            }
             if stretch.room == 0 {
                 continue;
             }
@@ -1277,7 +1294,15 @@ impl Viewer {
                 let marks = columns.as_ref().map(|c| &c[side]);
                 self.push_cut(&mut spans, stretch, marks, styles);
             }
-            frame.render_widget(Line::from(spans), areas[side]);
+            let area = areas[side];
+            frame.render_widget(Line::from(spans), area);
+            if row == 0
+                && let Some(suffix) = stretch.suffix
+                && let Ok(len) = u16::try_from(suffix.width())
+                && width(stretch.text) + usize::from(len) < stretch.room
+            {
+                frame.render_widget(suffix, Rect::new(area.right() - len, area.y, len, 1));
+            }
         }
     }
 
@@ -1518,7 +1543,7 @@ mod tests {
             thumb: "█",
         },
         line: "─",
-        divider: '│',
+        divider: Style::new().bg(ratatui::style::Color::Blue),
         mark: Style::new(),
         marks: Marks {
             before: "«",
@@ -2983,13 +3008,13 @@ mod tests {
         read_rows(&mut viewer, &Arc::new(rows));
         let screen = draw(&mut viewer, 22, 4);
         assert!(screen.contains("1/2"), "{screen}");
-        assert!(screen.contains("1 cat     │ 2 black"), "{screen}");
-        assert!(screen.contains("          │   cat"), "{screen}");
+        assert!(screen.contains("1 cat       2 black"), "{screen}");
+        assert!(screen.contains("              cat"), "{screen}");
         assert!(viewer.bar().is_some());
         viewer.handle(Command::Scroll(Motion::Down));
         assert_eq!(viewer.top, (0, 1));
         let screen = draw(&mut viewer, 22, 4);
-        assert!(screen.contains("  long    │"), "{screen}");
+        assert!(screen.contains("  long"), "{screen}");
         assert_eq!(viewer.line(), Some(0));
         assert!(draw(&mut viewer, 48, 4).contains("1/2 (END)"));
         assert_eq!(viewer.top, (0, 0));
@@ -3083,7 +3108,8 @@ mod tests {
         assert_eq!(buffer[(4, 1)].fg, Color::Red);
         assert_eq!(buffer[(15, 1)].fg, Color::Green);
         let screen = terminal.backend().to_string();
-        assert!(screen.contains("1 « 12345 │ 2 «bcdefg"), "{screen}");
+        assert!(screen.contains("1 « 12345   2 «bcdefg"), "{screen}");
+        assert_eq!(buffer[(10, 1)].bg, Color::Blue);
         assert_eq!(viewer.line(), Some(1024));
         viewer.handle(Command::Scroll(Motion::PageUp));
         read_rows(&mut viewer, &rows);

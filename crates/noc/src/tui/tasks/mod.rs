@@ -613,7 +613,7 @@ impl Tasks {
                     host,
                     cancel,
                 } => self.resolve_link(id, location, host, cancel),
-                Effect::Diff(request) => self.diff(request),
+                Effect::Diff(request) => self.diff(*request),
                 Effect::ShowDiff {
                     id,
                     unified,

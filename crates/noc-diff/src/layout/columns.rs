@@ -6,23 +6,20 @@ use jiff::fmt::strtime::BrokenDownTime;
 use jiff::tz::TimeZone;
 use noc_locale::Formats;
 use noc_viewer::{Cell as ViewerCell, Row};
-use ratatui::text::Span;
+use ratatui::style::Modifier;
+use ratatui::text::{Line as StyledLine, Span};
 use tokio_util::sync::CancellationToken;
 
 use super::{Kind, Layout, Line, Paint, Sheet, paint_words, shown};
+use crate::unified::hunk_parts;
 use crate::words::{changed_words, runs};
 
-/// The cells of `--- ` and `+++ ` in front of the paths of the files, which their times stand
-/// under side by side.
-const HEADER_MARK: usize = 4;
-
-/// A line on one side: which of `diff` it is, its number, if it has one, or a mark in its place,
-/// as the clock of a time, its text, the bytes of the words that changed in it, and how it looks.
+/// A line on one side: which of `diff` it is, its number if it has one, its text, the bytes of
+/// the words that changed in it, and how it looks.
 #[derive(Debug, Clone, Copy)]
 struct Cell<'a> {
     line: usize,
     number: Option<u64>,
-    mark: Option<char>,
     text: &'a str,
     words: &'a [Range<usize>],
     paint: Paint,
@@ -40,8 +37,8 @@ struct Columns<'a> {
 
 /// Adds `lines` to `out` side by side: the lines that were taken out on the left beside those
 /// put in on the right, as many rows as the longer side has, the lines in both on both, each
-/// in its column; what is not of a hunk across the whole row, but `---` beside `+++`,
-/// their times below them. Nothing more once `cancel` stops it.
+/// in its column. Paths, times and hunk ranges stand over their own columns. Messages span
+/// both. Nothing more once `cancel` stops it.
 pub(super) fn beside(
     lines: &[Line<'_>],
     layout: &Layout,
@@ -62,7 +59,6 @@ pub(super) fn beside(
     let cell = |index: usize, number, paint| Cell {
         line: index,
         number,
-        mark: None,
         text: &texts[index],
         words: &words[index],
         paint,
@@ -83,7 +79,7 @@ pub(super) fn beside(
             }
             Kind::Added(number) => change[1].push(cell(index, Some(number), Paint::Added)),
             Kind::NoNewline => {
-                let note = cell(index, None, Paint::Plain);
+                let note = cell(index, None, Paint::Note);
                 match before {
                     Kind::Removed(_) => change[0].push(note),
                     Kind::Added(_) => change[1].push(note),
@@ -102,14 +98,39 @@ pub(super) fn beside(
                     }) =>
             {
                 flush(&mut change, &columns, out)?;
-                headers(index, [line.raw, lines[index + 1].raw], &columns, out);
+                out.starts[index..=index + 1].fill(out.rows.as_slice().len());
+                out.rows.push(headers(
+                    [*line, lines[index + 1]],
+                    [&texts[index], &texts[index + 1]],
+                    &columns,
+                ));
                 index += 1;
             }
-            Kind::Header | Kind::Hunk | Kind::Other => {
+            Kind::Hunk => {
                 flush(&mut change, &columns, out)?;
                 out.starts[index] = out.rows.as_slice().len();
-                let mut full = ViewerCell::default();
-                full.push(&texts[index], line.kind.paint().style(&layout.colors));
+                let (ranges, suffix) = hunk_parts(line.raw)?;
+                let [left, mut right] = ranges.map(|range| {
+                    let mut cell = ViewerCell::default();
+                    cell.fill(layout.colors.band);
+                    cell.push(range, layout.colors.hunk);
+                    cell
+                });
+                if !suffix.is_empty() {
+                    right.push(&noc_text::file_text(suffix, &mut 0), layout.colors.detail);
+                }
+                out.rows.push(Row::Pair {
+                    cells: [Some(left), Some(right)],
+                    gutter: 0,
+                });
+            }
+            Kind::Header | Kind::Other => {
+                flush(&mut change, &columns, out)?;
+                out.starts[index] = out.rows.as_slice().len();
+                let mut full = painted(&cell(index, None, line.kind.paint()), &columns);
+                if let Some(time) = line.inline_time(&texts[index]) {
+                    full.push(&time, layout.colors.detail);
+                }
                 out.rows.push(Row::Full(full));
             }
         }
@@ -134,55 +155,35 @@ fn flush(change: &mut [Vec<Cell<'_>>; 2], columns: &Columns<'_>, out: &mut Sheet
     Some(())
 }
 
-/// Adds `---` and `+++`, the lines `raw` of what `diff` printed from `line` on, beside each other
-/// to `out`: their paths, and on the rows below, under the paths, the times `diff` printed after
-/// them, if any, with icons a clock under the last `-` of `---`, each part that differs from the
-/// one in its place on the other side apart.
-fn headers(line: usize, raw: [&[u8]; 2], columns: &Columns<'_>, out: &mut Sheet) {
-    // GNU's `diff` quotes a path with a tab in it, so the last tab starts the time.
-    // shortcut: a path with a tab that `diff` prints neither quoted nor dated shows past its last
-    // tab as a time; check the shape of the time if such a `diff` turns up.
-    let parts = raw.map(|raw| match raw.iter().rposition(|&byte| byte == b'\t') {
-        Some(tab) => (&raw[..tab], Some(&raw[tab + 1..])),
-        None => (raw, None),
-    });
-    let paths = parts.map(|(path, _)| noc_text::file_text(path, &mut 0));
-    let [old, new] = [0, 1].map(|side| Cell {
-        line: line + side,
-        number: None,
-        mark: None,
-        text: &paths[side],
-        words: &[],
-        paint: Paint::Header,
-    });
-    let across = Columns {
-        gutter: 0,
-        ..*columns
-    };
-    row([Some(&old), Some(&new)], &across, out);
-    let times = parts.map(|(_, time)| {
-        let printed = noc_text::file_text(time?, &mut 0);
+/// The viewer decides whether the time fits beside the path when it knows the column width.
+fn headers(headers: [Line<'_>; 2], paths: [&str; 2], columns: &Columns<'_>) -> Row {
+    let times = headers.map(|header| {
+        let printed = noc_text::file_text(&header.raw[header.header_tab()? + 1..], &mut 0);
         Some(time_text(&printed, (columns.formats, columns.tz)))
     });
     let words = match &times {
         [Some(old), Some(new)] => parts_changed(old, new),
         _ => Default::default(),
     };
-    let [old, new] = [(0, Paint::RemovedTime), (1, Paint::AddedTime)].map(|(side, paint)| {
-        times[side].as_deref().map(|text| Cell {
-            line: line + side,
-            number: None,
-            mark: columns.layout.clock,
-            text,
-            words: &words[side],
-            paint,
-        })
+    let colors = &columns.layout.colors;
+    let changed = [colors.removed_word, colors.added_word];
+    let cells = [0, 1].map(|side| {
+        let mut cell = ViewerCell::default();
+        cell.fill(colors.band);
+        cell.push(paths[side], colors.header);
+        if let Some(time) = &times[side] {
+            let styles = [colors.detail, changed[side]];
+            let mut suffix = StyledLine::default();
+            paint_words(styles, time, &words[side], |text, style| {
+                if !text.is_empty() {
+                    suffix.push_span(Span::styled(text.to_owned(), style));
+                }
+            });
+            cell.suffix = Some(Box::new(suffix));
+        }
+        Some(cell)
     });
-    let under = Columns {
-        gutter: HEADER_MARK,
-        ..*columns
-    };
-    put([old.as_ref(), new.as_ref()], &under, out);
+    Row::Pair { cells, gutter: 0 }
 }
 
 /// `printed`, the time `diff` printed after the path of a file, in `formats` to the second: in
@@ -237,14 +238,6 @@ fn row(cells: [Option<&Cell<'_>>; 2], columns: &Columns<'_>, out: &mut Sheet) {
     for cell in cells.into_iter().flatten() {
         out.starts[cell.line] = out.rows.as_slice().len();
     }
-    put(cells, columns, out);
-}
-
-/// Times share the paths' positions in the unified text, so they add no entry to `starts`.
-fn put(cells: [Option<&Cell<'_>>; 2], columns: &Columns<'_>, out: &mut Sheet) {
-    if cells.iter().all(Option::is_none) {
-        return;
-    }
     let cells = cells.map(|cell| cell.map(|cell| painted(cell, columns)));
     out.rows.push(Row::Pair {
         cells,
@@ -254,18 +247,24 @@ fn put(cells: [Option<&Cell<'_>>; 2], columns: &Columns<'_>, out: &mut Sheet) {
 
 fn painted(cell: &Cell<'_>, columns: &Columns<'_>) -> ViewerCell {
     let mut content = ViewerCell::default();
-    let number = cell
-        .number
-        .map(|number| columns.formats.integer(number))
-        .or_else(|| cell.mark.map(String::from));
-    if let Some(number) = number {
-        let label = match cell.paint {
-            Paint::Removed | Paint::Added => cell.paint,
-            _ => Paint::Number,
-        };
-        content.label = Span::styled(number, label.style(&columns.layout.colors));
+    let layout = columns.layout;
+    let styles = cell.paint.with_words(&layout.colors);
+    if cell.paint.on_band() {
+        content.fill(layout.colors.band);
     }
-    let styles = cell.paint.with_words(&columns.layout.colors);
+    if let Some(number) = cell.number {
+        let mut ink = if cell.paint == Paint::Plain {
+            layout.colors.number
+        } else {
+            styles[0]
+        };
+        let band = layout.colors.band;
+        // In reverse video the background color is the ink of the digits.
+        if band.add_modifier.contains(Modifier::REVERSED) {
+            std::mem::swap(&mut ink.fg, &mut ink.bg);
+        }
+        content.label = Span::styled(columns.formats.integer(number), band.patch(ink));
+    }
     paint_words(styles, cell.text, cell.words, |text, style| {
         content.push(text, style);
     });

@@ -7,11 +7,12 @@ fn layout(split: bool) -> Layout {
     let plain = Style::new();
     Layout {
         split,
-        clock: None,
         colors: DiffColors {
+            band: plain.reversed(),
             header: plain.bold(),
             hunk: plain.fg(Color::Cyan),
-            number: plain.dim(),
+            detail: plain.dim(),
+            number: plain.fg(Color::Gray),
             removed: plain.fg(Color::Red),
             added: plain.fg(Color::Green),
             removed_word: plain.fg(Color::Red).reversed(),
@@ -39,6 +40,7 @@ fn below(unified: &str) -> String {
     };
     String::from_utf8(bytes)
         .unwrap()
+        .replace("\x1b[7m\x1b[K\x1b[0m", "<band>")
         .replace("\x1b[0m", "</>")
         .replace("\x1b[39m", "</>")
         .replace("\x1b[38;5;", "<fg")
@@ -77,32 +79,32 @@ Only in a: g
 ";
 
 #[test]
-fn one_below_the_other_it_is_as_diff_printed_it_in_its_colors_but_its_command_lines() {
+fn one_below_the_other_the_times_stay_on_the_paths_and_only_metadata_gets_a_band() {
     assert_eq!(
         below(TWO_FILES),
         "\
-<1m--- a/f 2026-12-14 09:18:43.018000000 +0300</>
-<1m+++ b/f 2026-12-15 09:21:43.524000000 +0300</>
-<fg6m@@ -1,3 +1,4 @@</>
+<band><2m--- </><1ma/f</><2m 2026-12-14 09:18:43.018000000 +0300</>
+<band><2m+++ </><1mb/f</><2m 2026-12-15 09:21:43.524000000 +0300</>
+<band><fg6m@@ -1,3 +1,4 @@</>
  one
 <fg1m-two</>
 <fg2m+2</>
  three
 <fg2m+four</>
-<1mOnly in a: g</>
+<band><2mOnly in a: g</>
 "
     );
     assert_eq!(
         below("diff -r -u a/x b/x\nOnly in a: y\n"),
-        "<1mdiff -r -u a/x b/x</>\n<1mOnly in a: y</>\n",
+        "<band><2mdiff -r -u a/x b/x</>\n<band><2mOnly in a: y</>\n",
         "only before ---"
     );
 }
 
 #[test]
-fn what_diff_says_of_files_spans_both_columns_in_the_color_of_headers_in_any_language() {
+fn what_diff_says_of_files_spans_both_columns_as_a_note_in_any_language() {
     let said = "Binary files a/x and b/x differ\nТолько в a: g\n";
-    let expected = "<1mBinary files a/x and b/x differ</>\n<1mТолько в a: g</>\n";
+    let expected = "<band><2mBinary files a/x and b/x differ</>\n<band><2mТолько в a: g</>\n";
     assert_eq!(below(said), expected);
     let rows = split(said);
     assert_eq!(rows.as_slice().len(), 2);
@@ -111,7 +113,7 @@ fn what_diff_says_of_files_spans_both_columns_in_the_color_of_headers_in_any_lan
             panic!("expected a full row")
         };
         assert_eq!(cell.text(), line);
-        assert_eq!(cell.runs(), [(0, layout(true).colors.header)]);
+        assert_eq!(cell.runs(), [(0, layout(true).colors.detail)]);
     }
 }
 
@@ -119,98 +121,113 @@ fn what_diff_says_of_files_spans_both_columns_in_the_color_of_headers_in_any_lan
 fn side_by_side_what_was_taken_out_is_beside_what_was_put_in_with_numbers() {
     let document = split(TWO_FILES);
     let rows = document.as_slice();
-    assert_eq!(rows.len(), 8);
-    assert!(matches!(&rows[2], Row::Full(hunk) if hunk.text() == "@@ -1,3 +1,4 @@"));
-    let [old, new] = pair(&rows[4]);
+    assert_eq!(rows.len(), 7);
+    assert_eq!(pair(&rows[1]).map(Cell::text), ["-1,3", "+1,4"]);
+    let [old, new] = pair(&rows[3]);
     assert_eq!([old.text(), new.text()], ["two", "2"]);
     assert_eq!(
         [old.label.content.as_ref(), new.label.content.as_ref()],
         ["2", "2"]
     );
     let colors = layout(true).colors;
-    for (cell, style) in [(old, colors.removed), (new, colors.added)] {
-        assert_eq!(cell.label.style, style);
+    let changes = [
+        (old, colors.removed, Color::Red),
+        (new, colors.added, Color::Green),
+    ];
+    for (cell, style, ink) in changes {
+        assert_eq!(cell.label.style, colors.band.bg(ink));
         assert_eq!(cell.runs(), [(0, style)]);
     }
-    let same = pair(&rows[5]);
+    let same = pair(&rows[4]);
     assert_eq!(same.map(Cell::text), ["three", "three"]);
-    assert!(same.iter().all(|cell| cell.label.style == colors.number));
+    for cell in same {
+        assert_eq!(cell.label.style, colors.band.bg(Color::Gray));
+    }
     assert!(matches!(
-        &rows[6],
+        &rows[5],
         Row::Pair { cells: [None, Some(cell)], .. }
             if cell.text() == "four" && cell.label.content == "4"
     ));
 }
 
 #[test]
-fn times_stand_under_the_paths_to_the_second_and_differ_by_their_parts() {
+fn each_range_keeps_its_count_as_printed_and_the_heading_follows_once() {
+    let document = split("@@ -0,0 +1 @@ fn example() \x1b[2J\n+first\n@@ -9 +10,0 @@\n-last\n");
+    let rows = document.as_slice();
+    assert_eq!(rows.len(), 4);
+    let [old, new] = pair(&rows[0]);
+    assert_eq!(old.text(), "-0,0");
+    assert_eq!(new.text(), "+1 fn example() \u{fffd}[2J");
+    let colors = layout(true).colors;
+    assert_eq!(new.runs(), [(0, colors.hunk), (2, colors.detail)]);
+    assert_eq!(pair(&rows[2]).map(Cell::text), ["-9", "+10,0"]);
+}
+
+#[test]
+fn times_share_the_paths_row_to_the_second_and_differ_by_their_parts() {
+    fn times(row: &Row) -> [&ratatui::text::Line<'static>; 2] {
+        pair(row).map(|cell| cell.suffix.as_deref().unwrap())
+    }
+
     let headers = |old: &str, new: &str| split(&format!("--- a\t{old}\n+++ b\t{new}\n"));
     let document = headers(
         "2026-12-14 09:18:43.018000000 +0300",
         "2026-12-14 06:18:43.900000000 +0000",
     );
     let rows = document.as_slice();
-    assert_eq!(pair(&rows[0]).map(Cell::text), ["--- a", "+++ b"]);
-    let times = pair(&rows[1]);
-    assert_eq!(times.map(Cell::text), ["2026-12-14 06:18:43"; 2], "GNU's");
+    assert_eq!(pair(&rows[0]).map(Cell::text), ["a", "b"]);
+    assert!(matches!(rows, [Row::Pair { gutter: 0, .. }]));
     let colors = layout(true).colors;
-    for time in times {
-        assert_eq!(time.runs(), [(0, colors.number)]);
+    for time in times(&rows[0]) {
+        assert_eq!(time.to_string(), "2026-12-14 06:18:43", "GNU's");
+        assert!(time.spans.iter().all(|span| span.style == colors.detail));
     }
     let document = headers("2026-12-14 09:18:43", "2026-12-15 14:02:07");
-    let times = pair(&document.as_slice()[1]);
+    let stamps = times(&document.as_slice()[0]);
     assert_eq!(
-        times.map(Cell::text),
+        stamps.map(ToString::to_string),
         ["2026-12-14 09:18:43", "2026-12-15 14:02:07"],
         "Apple's, as printed"
     );
-    for (cell, changed) in times
+    for (time, changed) in stamps
         .into_iter()
         .zip([colors.removed_word, colors.added_word])
     {
-        let quiet = colors.number;
+        let quiet = colors.detail;
         assert_eq!(
-            cell.runs(),
+            time.spans.iter().map(|span| span.style).collect::<Vec<_>>(),
             [
-                (0, quiet),
-                (8, changed),
-                (10, quiet),
-                (11, changed),
-                (13, quiet),
-                (14, changed),
-                (16, quiet),
-                (17, changed)
+                quiet, changed, quiet, changed, quiet, changed, quiet, changed
             ]
         );
+        assert_eq!(time.spans[0].content, "2026-12-");
     }
     let document = headers("Mon Dec 14 09:18:43 2026", "Tue Dec 15 09:18:43 2026");
     assert_eq!(
-        pair(&document.as_slice()[1]).map(Cell::text),
+        times(&document.as_slice()[0]).map(ToString::to_string),
         ["Mon Dec 14 09:18:43 2026", "Tue Dec 15 09:18:43 2026"]
     );
+    let document = split("--- a\n+++ b\n");
+    assert_eq!(document.as_slice().len(), 1, "BusyBox's, no times");
+    for cell in pair(&document.as_slice()[0]) {
+        assert!(cell.suffix.is_none());
+    }
     assert_eq!(
-        split("--- a\n+++ b\n").as_slice().len(),
-        1,
-        "BusyBox's, no times"
+        below("--- a\n+++ b\n"),
+        "<band><2m--- </><1ma</>\n<band><2m+++ </><1mb</>\n"
     );
-    assert_eq!(below("--- a\n+++ b\n"), "<1m--- a</>\n<1m+++ b</>\n");
 }
 
 #[test]
-fn the_clock_is_a_fixed_label_under_the_last_dash() {
-    let clock = Layout {
-        clock: Some('@'),
-        ..layout(true)
-    };
-    let Output::Split(document) = laid_with(TWO_FILES, clock).output else {
-        panic!("expected columns");
-    };
-    let times = &document.as_slice()[1];
-    assert!(matches!(times, Row::Pair { gutter: 4, .. }));
-    for cell in pair(times) {
-        assert_eq!(cell.label.content, "@");
-        assert_eq!(cell.label.style, clock.colors.number);
-    }
+fn a_time_on_only_one_side_stays_with_its_path() {
+    let document = split("--- a\n+++ b\t2026-12-14 09:18:43\n");
+    let [left, right] = pair(&document.as_slice()[0]);
+    assert!(left.suffix.is_none());
+    assert_eq!(
+        right.suffix.as_ref().unwrap().to_string(),
+        "2026-12-14 09:18:43"
+    );
+    assert!(right.label.content.is_empty());
 }
 
 #[test]
@@ -218,13 +235,14 @@ fn each_line_of_diff_starts_on_a_logical_row_that_tells_where_it_is_the_other_wa
     let below = laid_with(TWO_FILES, layout(false));
     assert_eq!(below.starts, (0..9).collect::<Vec<_>>());
     let beside = laid_with(TWO_FILES, layout(true));
-    assert_eq!(beside.starts, [0, 0, 2, 3, 4, 4, 5, 6, 7]);
-    assert_eq!(beside.line_at(1), Some(0), "the times under the paths");
-    assert_eq!(beside.line_at(4), Some(4), "-two, not +2 beside it");
-    assert_eq!(beside.line_at(6), Some(7));
+    assert_eq!(beside.starts, [0, 0, 1, 2, 3, 3, 4, 5, 6]);
+    assert_eq!(beside.line_at(0), Some(0), "the paths with their times");
+    assert_eq!(beside.line_at(1), Some(2), "the hunk right after the paths");
+    assert_eq!(beside.line_at(3), Some(4), "-two, not +2 beside it");
+    assert_eq!(beside.line_at(5), Some(7));
     assert_eq!(
         beside.starts[below.line_at(5).unwrap()],
-        4,
+        3,
         "+2 beside -two"
     );
     let wrapped = "@@ -1,2 +1,2 @@\n-同 同 同 旧旧旧旧旧\n+同 同 同 新新新新新\n x\n";
@@ -260,7 +278,7 @@ fn a_carriage_return_stays_only_where_it_may_be_what_changed() {
     assert_eq!(raws, [&b"@@ -1,2 +1,2 @@"[..], b" a", b"-b\r", b"+b"]);
     assert_eq!(
         below("@@ -1 +1 @@\n-b\r\n+b\n"),
-        "<fg6m@@ -1 +1 @@</>\n<fg1m-b</><fg1m<7m\u{fffd}</>\n<fg2m+b</>\n"
+        "<band><fg6m@@ -1 +1 @@</>\n<fg1m-b</><fg1m<7m\u{fffd}</>\n<fg2m+b</>\n"
     );
 }
 
@@ -269,8 +287,8 @@ fn changed_words_pair_past_no_newline_in_both_layouts() {
     let unified = "@@ -1 +1,2 @@\n-x a\n\\ No newline at end of file\n+x b\n+z\n";
     assert_eq!(
         below(unified),
-        "<fg6m@@ -1 +1,2 @@</>\n<fg1m-x </><fg1m<7ma</>\n\\ No newline at end of file\n\
-         <fg2m+x </><fg2m<7mb</>\n<fg2m+z</>\n"
+        "<band><fg6m@@ -1 +1,2 @@</>\n<fg1m-x </><fg1m<7ma</>\n\
+         <band><2m\\ No newline at end of file</>\n<fg2m+x </><fg2m<7mb</>\n<fg2m+z</>\n"
     );
     let document = split(unified);
     let [old, new] = pair(&document.as_slice()[1]);
@@ -280,7 +298,7 @@ fn changed_words_pair_past_no_newline_in_both_layouts() {
     let unified = "@@ -1 +1 @@\n-same same same bbbbbbbbbbbb\n+same same same cccccccccccc\n";
     assert_eq!(
         below(unified),
-        "<fg6m@@ -1 +1 @@</>\n<fg1m-same same same </><fg1m<7mbbbbbbbbbbbb</>\n\
+        "<band><fg6m@@ -1 +1 @@</>\n<fg1m-same same same </><fg1m<7mbbbbbbbbbbbb</>\n\
          <fg2m+same same same </><fg2m<7mcccccccccccc</>\n"
     );
     let document = split(unified);

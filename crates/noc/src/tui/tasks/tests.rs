@@ -1692,7 +1692,7 @@ async fn f_d_runs_diff_and_removes_the_copies_it_compared_once_it_ends_or_stops(
     let request = |cancel: CancellationToken| {
         std::fs::create_dir(&copies).unwrap();
         std::fs::write(copies.join("a"), "one\n").unwrap();
-        Effect::Diff(DiffRequest {
+        Effect::Diff(Box::new(DiffRequest {
             id: 7,
             left: Location::Local(copies.join("a")),
             right: Location::Local(root.join("b")),
@@ -1704,7 +1704,7 @@ async fn f_d_runs_diff_and_removes_the_copies_it_compared_once_it_ends_or_stops(
                 shown: ["web:".into(), String::new()],
             }),
             cancel,
-        })
+        }))
     };
     std::fs::write(root.join("b"), "two\n").unwrap();
     tasks.run(vec![request(CancellationToken::new())]);
@@ -1754,7 +1754,8 @@ async fn f_d_runs_diff_and_removes_the_copies_it_compared_once_it_ends_or_stops(
     let rows = document.as_slice();
     assert!(matches!(
         &rows[0],
-        noc_viewer::Row::Pair { cells: [Some(old), _], .. } if old.text() == "--- web:a"
+        noc_viewer::Row::Pair { cells: [Some(old), _], .. }
+            if old.text() == "web:a" && old.suffix.is_some()
     ));
     assert!(matches!(
         rows.last(),
@@ -1848,7 +1849,7 @@ async fn slow_tools_hold_back_diff_until_it_stops() {
     };
     let (host, asked) = host_running(None);
     let cancel = CancellationToken::new();
-    tasks.run(vec![Effect::Diff(DiffRequest {
+    tasks.run(vec![Effect::Diff(Box::new(DiffRequest {
         id: 7,
         left: on_host("a"),
         right: on_host("b"),
@@ -1857,7 +1858,7 @@ async fn slow_tools_hold_back_diff_until_it_stops() {
         copies: vec![copies.clone()],
         names: None,
         cancel: cancel.clone(),
-    })]);
+    }))]);
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(copies.exists());
 
@@ -1917,7 +1918,7 @@ async fn f_d_on_a_host_runs_diff_there_or_says_that_it_has_none() {
         path: RemotePath::new(root.join(name).into_os_string().into_vec()),
     };
     let request = |id, host| {
-        Effect::Diff(DiffRequest {
+        Effect::Diff(Box::new(DiffRequest {
             id,
             left: on_host("a"),
             right: on_host("b"),
@@ -1926,7 +1927,7 @@ async fn f_d_on_a_host_runs_diff_there_or_says_that_it_has_none() {
             copies: Vec::new(),
             names: None,
             cancel: CancellationToken::new(),
-        })
+        }))
     };
     let (host, asked) = host_running(None);
     tasks.run(vec![request(7, host)]);

@@ -6,7 +6,7 @@ use noc_vfs::{DirEntry, FileKind};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::BorderType;
 
-use super::glyphs::{self, Glyphs, Lines};
+use super::glyphs::{Glyphs, Lines};
 use super::panel::HostStatus;
 use super::window::Callout;
 
@@ -261,7 +261,6 @@ impl Theme {
         Layout {
             split,
             colors: self.diff,
-            clock: self.glyphs.icons.then_some(glyphs::CLOCK),
         }
     }
 
@@ -443,8 +442,10 @@ impl Theme {
             // The light colors, which read on blue, as the names do; the words black on them,
             // as the rows of files that came or went.
             diff: DiffColors {
+                band: Style::new().bg(Color::Black),
                 header: fg(Color::White).bold(),
                 hunk: fg(Color::LightCyan),
+                detail: fg(Color::Cyan),
                 number: fg(Color::Cyan),
                 removed: fg(Color::LightRed),
                 added: fg(Color::LightGreen),
@@ -574,8 +575,10 @@ impl Theme {
             // The terminal's own red and green, as `diff --color` paints, where weight alone
             // would not tell what went from what came.
             diff: DiffColors {
+                band: reversed,
                 header: plain.bold(),
-                hunk: plain.fg(Color::Cyan),
+                hunk: plain,
+                detail: plain,
                 number: plain.dim(),
                 removed: plain.fg(Color::Red),
                 added: plain.fg(Color::Green),
@@ -710,8 +713,10 @@ impl Theme {
             tab_active_idle: on(p.subtext0, p.base),
             tab_number: fg(p.blue),
             diff: DiffColors {
+                band: over(p.overlay0, p.base, TINT),
                 header: fg(p.lavender).bold(),
                 hunk: fg(p.blue),
+                detail: fg(p.subtext0),
                 number: fg(p.overlay1),
                 removed: fg(p.red),
                 added: fg(p.diff_added),
@@ -852,8 +857,10 @@ impl Theme {
             tab_active_idle: on(p.muted, p.panel),
             tab_number: fg(p.accent),
             diff: DiffColors {
+                band: over(p.line, p.panel, TINT),
                 header: fg(p.accent).bold(),
                 hunk: fg(p.teal),
+                detail: fg(p.muted),
                 number: fg(p.faint),
                 removed: fg(p.red),
                 added: fg(p.green),
@@ -2351,8 +2358,12 @@ mod tests {
                     on_panel(diff.added),
                     "{name} {depth:?}"
                 );
-                for style in [diff.header, diff.hunk, diff.number] {
-                    assert_ne!(on_panel(style), theme.panel, "{name} {depth:?}");
+                let band = on_panel(diff.band);
+                assert_ne!(band, theme.panel, "{name} {depth:?}");
+                assert_ne!(band, on_panel(theme.cursor_inactive), "{name} {depth:?}");
+                assert_ne!(on_panel(diff.number), theme.panel, "{name} {depth:?}");
+                for style in [diff.header, diff.hunk, diff.detail] {
+                    assert_ne!(band.patch(style), theme.panel, "{name} {depth:?}");
                 }
                 let lines = [
                     [diff.removed, diff.removed_word],
@@ -2379,7 +2390,14 @@ mod tests {
                     }
                 }
                 // Styles that ratatui would turn off in SGR sequences that the viewer does not read.
-                let styles = [diff.header, diff.hunk, diff.number, diff.removed];
+                let styles = [
+                    diff.band,
+                    diff.header,
+                    diff.hunk,
+                    diff.detail,
+                    diff.number,
+                    diff.removed,
+                ];
                 let styles =
                     styles
                         .into_iter()

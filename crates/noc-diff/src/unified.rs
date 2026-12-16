@@ -96,17 +96,24 @@ struct Hunk {
     new_left: u64,
 }
 
+/// Keep the signs and omitted counts as printed. A function name after `@@` need not be UTF-8.
+pub(crate) fn hunk_parts(line: &[u8]) -> Option<([&str; 2], &[u8])> {
+    let rest = line.strip_prefix(b"@@ ")?;
+    let end = rest.windows(3).position(|bytes| bytes == b" @@")?;
+    let (old, new) = std::str::from_utf8(&rest[..end]).ok()?.split_once(' ')?;
+    Some(([old, new], &rest[end + 3..]))
+}
+
 /// The hunk that `line` starts where it is `@@ -a,b +c,d @@`: `b` lines from line `a` of the old
 /// file, and `d` from line `c` of the new; a count left out is 1.
 fn hunk_start(line: &[u8]) -> Option<Hunk> {
-    let rest = line.strip_prefix(b"@@ -")?;
-    let end = rest.windows(3).position(|bytes| bytes == b" @@")?;
-    let (old, new) = std::str::from_utf8(&rest[..end]).ok()?.split_once(" +")?;
+    let ([old, new], _) = hunk_parts(line)?;
     let range = |text: &str| -> Option<(u64, u64)> {
         let (start, count) = text.split_once(',').unwrap_or((text, "1"));
         Some((start.parse().ok()?, count.parse().ok()?))
     };
-    let ((old, old_left), (new, new_left)) = (range(old)?, range(new)?);
+    let (old, old_left) = range(old.strip_prefix('-')?)?;
+    let (new, new_left) = range(new.strip_prefix('+')?)?;
     Some(Hunk {
         old,
         new,

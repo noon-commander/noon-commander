@@ -305,7 +305,7 @@ impl App {
         else {
             return Vec::new();
         };
-        vec![Effect::Diff(DiffRequest {
+        vec![Effect::Diff(Box::new(DiffRequest {
             id: diffing.id,
             left,
             right,
@@ -314,7 +314,7 @@ impl App {
             copies: diffing.copies(),
             names: diffing.copy_names(),
             cancel: diffing.cancel.clone(),
-        })]
+        }))]
     }
 
     /// Ctrl+w v or F8 in the viewer of `f d`: what `diff` printed shows again, side by side, or

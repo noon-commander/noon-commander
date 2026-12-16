@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use ratatui::style::Style;
-use ratatui::text::Span;
+use ratatui::text::{Line, Span};
 
 use crate::paint::Paint;
 use crate::read::{Part, Stamp, Want};
@@ -14,11 +14,18 @@ use crate::read::{Part, Stamp, Want};
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Cell {
     pub label: Span<'static>,
+    /// At the right edge only when the whole text, a space and this line fit together.
+    pub suffix: Option<Box<Line<'static>>>,
     pub(crate) text: String,
     pub(crate) paint: Paint,
 }
 
 impl Cell {
+    /// Fill the column behind this cell, including its label and all its screen rows.
+    pub fn fill(&mut self, style: Style) {
+        self.paint.fill = style;
+    }
+
     /// Append terminal-safe text, with tabs already expanded, in `style`.
     pub fn push(&mut self, text: &str, style: Style) {
         if text.is_empty() {
@@ -71,7 +78,15 @@ pub struct Rows {
 
 impl Rows {
     pub fn push(&mut self, row: Row) {
-        let bytes = |cell: &Cell| cell.text.len() + cell.label.content.len();
+        let bytes = |cell: &Cell| {
+            let suffix = cell
+                .suffix
+                .iter()
+                .flat_map(|line| &line.spans)
+                .map(|span| span.content.len())
+                .sum::<usize>();
+            cell.text.len() + cell.label.content.len() + suffix
+        };
         let len = match &row {
             Row::Full(cell) => bytes(cell),
             Row::Pair { cells, .. } => cells.iter().flatten().map(bytes).sum(),

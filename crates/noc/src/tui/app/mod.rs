@@ -180,7 +180,7 @@ pub(crate) enum Effect {
         cancel: CancellationToken,
     },
     /// Run `diff` for the request, and pass what it printed, laid out, to [`App::diffed`].
-    Diff(DiffRequest),
+    Diff(Box<DiffRequest>),
     /// Lay out what `diff` printed for the comparison `id` again and pass it to [`App::diffed`],
     /// unless `cancel` stops it.
     ShowDiff {
@@ -2169,7 +2169,7 @@ fn viewer_styles(theme: &Theme, notice_rows: u16) -> ViewerStyles {
         text: theme.panel,
         bar: theme.glyphs.scroll_bar,
         line: glyphs::LINE,
-        divider: glyphs::COLUMN,
+        divider: theme.diff.band,
         mark: theme.truncated,
         marks: theme.glyphs.marks,
         hidden: theme.glyphs.hidden,

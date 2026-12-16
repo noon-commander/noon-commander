@@ -1,5 +1,6 @@
 //! The colors a program's output asks a terminal for: the SGR sequences of each line as the
-//! styles of its runs of text. Other sequences go; the text is made safe as any other.
+//! styles of its runs of text, and a leading erase to fill the row before writing. Other
+//! sequences go; the text is made safe as any other.
 
 use ratatui::style::{Color, Modifier, Style};
 
@@ -8,6 +9,8 @@ use crate::text::{in_parallel, pieces, threads_for};
 /// How a line looks.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Paint {
+    /// Behind the whole line, including the space after its text and any continuation rows.
+    pub(crate) fill: Style,
     /// Where each style starts, in bytes of the line, and the style, in order; the text before
     /// the first is plain.
     pub(crate) runs: Vec<(usize, Style)>,
@@ -65,6 +68,8 @@ fn painted_line(bytes: &[u8]) -> (String, Paint) {
                 let (params, end) = (&csi[..length], csi.get(length));
                 if end == Some(&b'm') {
                     sgr(params, &mut style);
+                } else if end == Some(&b'K') && params.is_empty() && text.is_empty() {
+                    paint.fill = style;
                 }
                 // A sequence cut short by the end of the line goes with it.
                 csi.get(length + 1..).unwrap_or_default()

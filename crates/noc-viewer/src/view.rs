@@ -100,7 +100,7 @@ pub struct Styles {
     /// The one-cell character for the short lines on either side of the end marker.
     pub line: &'static str,
     /// The background of the end line and the space below it, the divider between linked columns
-    /// and the padding beside their labels.
+    /// and their fixed label fields, even when empty.
     pub divider: Style,
     /// The style of the marks of text that goes on past the screen.
     pub mark: Style,
@@ -1266,15 +1266,17 @@ impl Viewer {
             for side in 0..2 {
                 let x = origins[side];
                 areas[side] = Rect::new(x, area.y, widths[side], 1);
+                if gutter == 0 {
+                    continue;
+                }
+                let start = fills[side].x;
+                frame
+                    .buffer_mut()
+                    .set_style(Rect::new(start, area.y, x - start, 1), styles.divider);
                 if row == 0
-                    && gutter > 0
                     && let Some(cell) = &cells[side]
                     && !cell.label.content.is_empty()
                 {
-                    let start = fills[side].x;
-                    frame
-                        .buffer_mut()
-                        .set_style(Rect::new(start, area.y, x - start, 1), styles.divider);
                     let label = Line::from(cell.label.clone()).right_aligned();
                     frame.render_widget(label, Rect::new(x - gutter, area.y, gutter - 1, 1));
                 }

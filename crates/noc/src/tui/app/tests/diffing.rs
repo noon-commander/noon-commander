@@ -572,6 +572,31 @@ fn metadata_fills_the_row_but_header_lookalikes_in_a_hunk_are_file_text() {
 }
 
 #[test]
+fn opposite_a_wrapped_newline_note_only_the_number_field_has_the_band() {
+    let left_note = b"@@ -1 +1 @@\n-old\n\\ No newline at end of file\n+new\n";
+    let right_note = b"@@ -1 +1 @@\n-old\n+new\n\\ No newline at end of file\n";
+    for (unified, blank) in [(left_note, 24..41), (right_note, 3..20)] {
+        let mut app = on_two_files();
+        app.config.diff.split = true;
+        let request = diff_request(keys(&mut app, &["f", "d"]));
+        app.diffed(request.id, Ok(laid_with(request.layout, unified)));
+        let mut terminal = Terminal::new(TestBackend::new(41, 8)).unwrap();
+        terminal
+            .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
+            .unwrap();
+        let cells = terminal.backend().buffer();
+        let band = app.theme.diff.band.bg.unwrap();
+        let panel = app.theme.panel.bg.unwrap();
+        for x in 0..41 {
+            let background = if blank.contains(&x) { panel } else { band };
+            for y in [3, 4] {
+                assert_eq!(cells[(x, y)].bg, background, "{x},{y} blank={blank:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn the_end_line_and_the_space_below_it_use_the_metadata_background_in_every_theme() {
     use ratatui::style::Modifier;
 
@@ -693,22 +718,19 @@ fn a_wide_grapheme_does_not_move_the_other_column_wrapped_or_cut() {
         let band = app.theme.diff.band.bg.unwrap();
         let panel = app.theme.panel.bg.unwrap();
         assert_eq!(cells[(12, 2)].symbol(), " ", "{:?}", terminal.backend());
-        for x in 12..=15 {
-            assert_eq!(cells[(x, 2)].bg, band);
-        }
         assert_eq!(cells[(16, 2)].symbol(), "a");
         let unpaired = if wrapped { 4 } else { 3 };
-        for x in 0..=2 {
-            assert_eq!(cells[(x, unpaired)].bg, band);
-        }
-        for x in 13..=15 {
-            assert_eq!(cells[(x, unpaired)].bg, panel);
-        }
-        if wrapped {
-            assert_eq!(cells[(12, 3)].bg, band);
-            for x in [0, 1, 2, 13, 14, 15] {
-                assert_eq!(cells[(x, 3)].bg, panel);
+        for y in 2..=unpaired {
+            for x in [0, 1, 2, 12, 13, 14, 15] {
+                assert_eq!(cells[(x, y)].bg, band, "{x},{y} wrapped={wrapped}");
             }
+        }
+        assert_eq!(cells[(16, unpaired)].bg, panel);
+        if wrapped {
+            assert_eq!(cells[(1, 3)].symbol(), " ");
+            assert_eq!(cells[(14, 3)].symbol(), " ");
+            assert_eq!(cells[(3, 3)].symbol(), "h");
+            assert_eq!(cells[(16, 3)].symbol(), "k");
             assert!(keys(&mut app, &["f2"]).is_empty());
         }
     }

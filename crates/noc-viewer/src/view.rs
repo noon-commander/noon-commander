@@ -99,7 +99,8 @@ pub struct Styles {
     pub bar: BarGlyphs,
     /// The line across the screen after the end of the text, a character of one cell.
     pub line: &'static str,
-    /// The divider between linked columns and the padding beside their labels.
+    /// The background of the end line and the space below it, the divider between linked columns
+    /// and the padding beside their labels.
     pub divider: Style,
     /// The style of the marks of text that goes on past the screen.
     pub mark: Style,
@@ -1217,6 +1218,9 @@ impl Viewer {
                 let mark = styles.text.patch(styles.mark);
                 let line = fitted_line(end, (dim, mark), styles.marks);
                 frame.render_widget(line, text_row(y));
+                // Apply the background last so the end line's text style cannot cover it.
+                let tail = Rect::new(area.x, area.y + y, text_width, area.height - y);
+                frame.buffer_mut().set_style(tail, styles.divider);
                 break;
             }
             self.draw_row(frame, text_row(y), position, styles);
@@ -1860,6 +1864,27 @@ mod tests {
         assert!(!screen[(19, end_row)].modifier.contains(Modifier::DIM));
         assert_eq!(screen[(19, end_row - 1)].symbol(), "█");
         assert!(screen[(8, end_row)].modifier.contains(Modifier::DIM));
+    }
+
+    #[test]
+    fn the_end_background_starts_after_the_last_blank_line_and_stops_before_the_bar() {
+        let mut terminal = Terminal::new(TestBackend::new(20, 6)).unwrap();
+        let band = STYLES.divider.bg.unwrap();
+        for (end, marker) in [(true, "(EOF)"), (false, "(MORE)")] {
+            let mut viewer = Viewer::new("f".to_owned(), SIZES);
+            viewer.take(part(0, b"text\n\n", end));
+            terminal
+                .draw(|frame| viewer.render(frame, frame.area(), &STYLES, '*', &bytes, &pair))
+                .unwrap();
+            assert!(terminal.backend().to_string().contains(marker));
+            let cells = terminal.backend().buffer();
+            for y in 1..6 {
+                for x in 0..20 {
+                    let in_band = y >= 3 && (end || x < 19);
+                    assert_eq!(cells[(x, y)].bg == band, in_band, "{marker} at {x},{y}");
+                }
+            }
+        }
     }
 
     #[test]

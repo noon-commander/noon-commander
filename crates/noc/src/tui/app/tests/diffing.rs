@@ -464,6 +464,43 @@ fn metadata_fills_the_row_but_header_lookalikes_in_a_hunk_are_file_text() {
 }
 
 #[test]
+fn the_end_line_and_the_space_below_it_use_the_metadata_background_in_every_theme() {
+    use ratatui::style::Modifier;
+
+    let unified = b"@@ -1 +1 @@\n-old\n+new\n";
+    for &name in Theme::NAMES {
+        for split in [false, true] {
+            let mut app = on_two_files();
+            app.config.diff.split = split;
+            app.config.ui.theme = name.to_owned();
+            app.set_color_depth(ColorDepth::TrueColor);
+            let request = diff_request(keys(&mut app, &["f", "d"]));
+            app.diffed(request.id, Ok(laid_with(request.layout, unified)));
+            let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
+            terminal
+                .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
+                .unwrap();
+            let background = |x: u16, y: u16| {
+                let cell = &terminal.backend().buffer()[(x, y)];
+                (cell.bg, cell.modifier.contains(Modifier::REVERSED))
+            };
+            let style = app.theme.diff.band;
+            let band = (
+                style.bg.unwrap_or_default(),
+                style.add_modifier.contains(Modifier::REVERSED),
+            );
+            let eof = if split { 3 } else { 4 };
+            assert_ne!(background(6, eof - 1), band, "{name} split={split}");
+            for y in eof..6 {
+                for x in 0..40 {
+                    assert_eq!(background(x, y), band, "{name} split={split} at {x},{y}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_wrapped_path_keeps_the_band_up_to_the_scroll_bar_on_both_sides() {
     use ratatui::style::Modifier;
 

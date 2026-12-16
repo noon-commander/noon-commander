@@ -30,6 +30,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- The viewer no longer flashes blank when switching diff columns with F8 or Ctrl+w v, reloading, following changes, stepping between files or reopening the log. The previous text and its title stay together until the new view is ready.
+- Restoring a workspace keeps the last rows visible until the new listing or its skeleton appears. Ctrl+l and returning from the editor, a shell command or `g <` no longer draw an empty frame before redrawing the screen.
 - A command of the command line or the editor of F4 that stops itself as it starts shows `[stopped]` rather than being continued unseen ([ADR 0169](docs/adr/0169-a-job-takes-the-terminal-before-its-program-runs.md)).
 - `f /` and `f f` on a host that serves SFTP alone, as with `ForceCommand internal-sftp` or `nologin`, say that the host runs no programs rather than showing that they found nothing ([ADR 0178](docs/adr/0178-a-program-on-a-host-shows-that-it-runs.md)).
 - F2 in the viewer reads `Unwrap` on the F-key bar while long lines wrap, as they do from the start, and `Wrap` only while they are cut.

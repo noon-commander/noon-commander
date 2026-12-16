@@ -54,6 +54,22 @@ impl Viewing {
         self.interrupt(last_job);
         self.wait = Wait::default();
     }
+
+    /// A step to another file or reopening the log replaces only the top viewer. Keep the
+    /// location and cursor of the text still on screen, even across several quick steps.
+    fn replace_file(&mut self, old: Self, found: Option<FindCursor>) {
+        old.cancel.cancel();
+        self.under = old.under;
+        self.covered = old.covered;
+        self.log = old.log;
+        if let Source::File(location) = old.source
+            && self.viewer.keep_visible(old.viewer)
+        {
+            self.previous = old
+                .previous
+                .or_else(|| Some(Box::new(PreviousFile { location, found })));
+        }
+    }
 }
 
 impl App {
@@ -110,11 +126,9 @@ impl App {
         neighbours: Neighbours,
         found: Option<FindCursor>,
     ) -> Vec<Effect> {
-        let Some(mut old) = self.viewing.take() else {
+        let Some(old) = self.viewing.take() else {
             return self.view_file(location, dir, line, neighbours);
         };
-        old.cancel.cancel();
-        old.viewer.cancel_reload();
         // A command may have opened while the listing for ] f was on its way.
         let input = self.cover_input();
         let effects = self.view_file(location, dir, line, neighbours);
@@ -125,20 +139,7 @@ impl App {
             if viewing.viewer.wraps() != old.viewer.wraps() {
                 viewing.viewer.handle(ViewerCommand::ToggleWrap);
             }
-            viewing.under = old.under;
-            viewing.covered = old.covered;
-            viewing.log = old.log;
-            // Several quick steps keep only the last file that actually opened.
-            viewing.previous = old.previous;
-            if !old.viewer.loading()
-                && let Source::File(location) = old.source
-            {
-                viewing.previous = Some(Box::new(PreviousFile {
-                    location,
-                    viewer: old.viewer,
-                    found,
-                }));
-            }
+            viewing.replace_file(old, found);
         }
         effects
     }
@@ -201,17 +202,13 @@ impl App {
                 && self.command_line.is_none()
                 && self.completion.is_none()
         });
-        if let Some(old) = &replaced {
-            old.cancel.cancel();
-        }
         self.open_viewer(viewer, Source::File(location), Neighbours::Dir);
         let covered = self.dialogs.iter().map(|open| open.dialog.id()).collect();
         if let Some(viewing) = &mut self.viewing {
-            viewing.log = Some(covered);
             if let Some(old) = replaced {
-                viewing.under = old.under;
-                viewing.covered = old.covered;
+                viewing.replace_file(old, None);
             }
+            viewing.log = Some(covered);
         }
         // The windows it covers go at once, rather than shrink over it.
         self.frames.stage.settle();
@@ -409,6 +406,7 @@ impl App {
                     viewing.finished = reading.finish(now);
                 }
                 if viewing.viewer.take(part) == Taken::Changed {
+                    viewing.wait = Wait::default();
                     let path = viewing.name();
                     self.message = Some(Message::Warning(fl!("viewer-changed", path = path)));
                 }
@@ -446,7 +444,7 @@ impl App {
         let Some((viewing, visible)) = self.find_viewer(waits) else {
             return Vec::new();
         };
-        if !retry && viewing.previous.is_none() {
+        if !retry {
             viewing.viewer.cancel_reload();
             if viewing.viewer.loading() {
                 return self.close_matching_viewer(waits);
@@ -459,7 +457,6 @@ impl App {
         } else if let Some(previous) = viewing.previous.take() {
             let name = file_name(&previous.location);
             viewing.source = Source::File(previous.location);
-            viewing.viewer = previous.viewer;
             match viewing.neighbours {
                 Neighbours::Panel(panel) => {
                     if let (Some(panel), Some(name)) = (self.panel_of_mut(panel), name) {
@@ -573,6 +570,7 @@ impl App {
     fn open_viewed(&mut self) -> Vec<Effect> {
         let Some(Viewing {
             source: Source::File(location),
+            previous: None,
             ..
         }) = &self.viewing
         else {
@@ -648,6 +646,9 @@ impl App {
             Ok(stamp) => {
                 if viewing.viewer.check(stamp) == Checked::Changed {
                     self.message = Some(Message::Warning(fl!("viewer-changed", path = path)));
+                }
+                if viewing.viewer.loading() {
+                    viewing.wait = Wait::default();
                 }
             }
             Err(reason) => {

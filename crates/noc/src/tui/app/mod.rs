@@ -1291,7 +1291,7 @@ struct Viewing {
     reading: Option<Reading>,
     /// The failed read awaiting Retry or Connect. Covering the viewer changes `id`, not this.
     failed: Option<u64>,
-    /// Only until the first part of a neighbouring file arrives.
+    /// Until the replacement file can show the requested position.
     previous: Option<Box<PreviousFile>>,
     /// The window of the part read last, full for a moment.
     finished: Option<Reading>,
@@ -1327,7 +1327,6 @@ struct CoveredInput {
 #[derive(Debug)]
 struct PreviousFile {
     location: Location,
-    viewer: Viewer,
     found: Option<FindCursor>,
 }
 
@@ -1369,6 +1368,9 @@ impl Viewing {
         let Source::File(location) = &self.source else {
             return None;
         };
+        if self.viewer.loading() {
+            return None;
+        }
         let sniffed = Sniffed {
             binary: self.viewer.binary()?,
             size: self.viewer.size(),
@@ -1393,13 +1395,13 @@ impl Viewing {
     ) {
         let loading = self.viewer.loading();
         let (name, callout) = match &self.source {
-            Source::File(location) => (file_name(location).unwrap_or_default(), None),
+            Source::File(location) => {
+                let shown = self.previous.as_ref().map_or(location, |old| &old.location);
+                (file_name(shown).unwrap_or_default(), None)
+            }
             Source::Text { name, .. } => (name.clone().into_bytes(), None),
             // The icon of a patch, which its extension tells.
-            Source::Diff { view, callout, .. } => (
-                b".diff".to_vec(),
-                callout.as_ref().filter(|_| !view.reloading()),
-            ),
+            Source::Diff { callout, .. } => (b".diff".to_vec(), callout.as_ref()),
         };
         let icon = spin
             .wait_dots(&self.wait)

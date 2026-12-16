@@ -187,6 +187,52 @@ fn restoring_replaces_every_tab_and_hidden_ones_list_when_they_show() {
 }
 
 #[test]
+fn restored_tabs_keep_the_last_rows_until_the_listing_or_its_skeleton_arrives() {
+    let mut app = with_files(&["listed界", "liste紅ﾞ"]);
+    app.config.ui.tab_bar = TabBar::Line;
+    let mut workspace = noon();
+    workspace.left[1].place = noc_config::Place::Local("/next".to_owned());
+    holds(&mut app, &[workspace]);
+    let start = Instant::now();
+    app.open_workspaces();
+    screen_at(&mut app, 20, start);
+    let listings = app.handle(action(Action::Confirm));
+    let waiting = screen_at(&mut app, 20, start);
+    assert!(waiting.contains("/next"), "{waiting}");
+    assert_eq!(waiting.matches("listed界").count(), 2, "{waiting}");
+    assert_eq!(waiting.matches("liste紅ﾞ").count(), 2, "{waiting}");
+    // Both the two-cell and the three-cell grapheme would straddle the frame.
+    let mut narrow = Terminal::new(TestBackend::new(20, 18)).unwrap();
+    narrow
+        .draw(|frame| app.render(frame, start, &TimeZone::UTC))
+        .unwrap();
+    let resized = narrow.backend().to_string();
+    assert_eq!(resized.matches("listed").count(), 2, "{resized}");
+    assert_eq!(resized.matches("liste ").count(), 2, "{resized}");
+    assert!(!resized.contains(['界', '紅']), "{resized}");
+    assert!(app.panel(Side::Right).under_cursor().is_none());
+    assert!(app.handle(action(Action::Delete)).is_empty());
+    assert!(app.dialog_in_front().is_none());
+    let later = start + spinner::DELAY;
+    let skeleton = screen_at(&mut app, 20, later);
+    assert!(
+        !skeleton.contains("liste") && skeleton.contains("-----"),
+        "{skeleton}"
+    );
+    answer(&mut app, listings, &Listing::Dir(vec![file("fresh", 1)]));
+    let ready = screen_at(&mut app, 20, later);
+    assert_eq!(ready.matches("fresh").count(), 3, "{ready}");
+
+    app.active = Side::Left;
+    let deferred = app.handle(action(Action::PrevTab));
+    let waiting = screen_at(&mut app, 20, later);
+    assert_eq!(waiting.matches("fresh").count(), 3, "{waiting}");
+    answer(&mut app, deferred, &Listing::Dir(vec![dir("notes")]));
+    let ready = screen_at(&mut app, 20, later);
+    assert!(ready.contains("/notes"), "{ready}");
+}
+
+#[test]
 fn a_workspace_gone_meanwhile_says_so() {
     let mut app = loaded();
     assert!(app.restore_workspace("noon").is_empty());

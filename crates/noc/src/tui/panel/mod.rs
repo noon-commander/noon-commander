@@ -822,6 +822,16 @@ impl Panel {
         self.pending.as_ref().is_some_and(|pending| !pending.quiet)
     }
 
+    /// A restored tab has no rows of its own to show before its skeleton appears.
+    pub(crate) fn needs_previous_rows(&self, spin: &Spin) -> bool {
+        self.listings == 0 && self.waits_for_listing() && spin.wait_dots(&self.wait).is_none()
+    }
+
+    /// The rows between the column headings and the status line, at the last render.
+    pub(crate) fn list_area(&self) -> Rect {
+        self.list
+    }
+
     /// Takes a change of `dir`, if the panel shows it or goes to it: a listing on its way may
     /// have read it before, so [`refresh`](Self::refresh) reads it again once it is shown.
     pub(crate) fn mark_changed(&mut self, dir: &Location) {

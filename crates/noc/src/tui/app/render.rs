@@ -7,7 +7,7 @@ use std::time::Instant;
 use jiff::tz::TimeZone;
 use noc_config::{MenuBar, TabBar};
 use ratatui::Frame;
-use ratatui::buffer::{Buffer, Cell};
+use ratatui::buffer::{Buffer, Cell, CellWidth as _};
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -848,7 +848,15 @@ impl Frames {
             return kept.put_back(frame.buffer_mut());
         }
         let spots = render_side(frame, tabs, (line, area), focused, view, home);
-        *kept = Some(Kept::new(frame.buffer_mut(), whole, spots.clone()));
+        let panel = &tabs.active().panel;
+        let rows = panel.list_area();
+        if panel.needs_previous_rows(&view.spin)
+            && let Some(previous) = kept.as_ref()
+        {
+            previous.put_rows(frame.buffer_mut(), rows);
+            return spots;
+        }
+        *kept = Some(Kept::new(frame.buffer_mut(), whole, rows, spots.clone()));
         spots
     }
 }
@@ -858,6 +866,7 @@ impl Frames {
 struct Kept {
     /// Where it drew: its panel, and its line of tabs if it has one.
     area: Rect,
+    rows: Rect,
     /// The cells of `area`, row by row.
     cells: Vec<Cell>,
     /// Where each tab shown is, by its index.
@@ -866,7 +875,7 @@ struct Kept {
 
 impl Kept {
     /// What `buffer` holds in `area`, with the tabs at `spots`.
-    fn new(buffer: &Buffer, area: Rect, spots: Vec<(usize, Rect)>) -> Self {
+    fn new(buffer: &Buffer, area: Rect, rows: Rect, spots: Vec<(usize, Rect)>) -> Self {
         let area = area.intersection(buffer.area);
         let cells = area
             .rows()
@@ -876,7 +885,38 @@ impl Kept {
             })
             .cloned()
             .collect();
-        Self { area, cells, spots }
+        Self {
+            area,
+            rows,
+            cells,
+            spots,
+        }
+    }
+
+    /// Keep only the rows, never the old tabs or their mouse targets. A tab bar may have
+    /// appeared or gone, moving the first row.
+    fn put_rows(&self, buffer: &mut Buffer, rows: Rect) {
+        if rows.is_empty() || self.rows.is_empty() {
+            return;
+        }
+        let width = usize::from(rows.width.min(self.rows.width));
+        for (old, new) in self.rows.rows().zip(rows.rows()) {
+            let from = usize::from(old.y - self.area.y) * usize::from(self.area.width)
+                + usize::from(old.x - self.area.x);
+            let to = buffer.index_of(new.x, new.y);
+            let cells = &self.cells[from..from + width];
+            // A grapheme can span more than two cells, with blanks after its first cell.
+            let len = if rows.width < self.rows.width {
+                cells
+                    .iter()
+                    .enumerate()
+                    .position(|(x, cell)| x + usize::from(cell.cell_width()) > width)
+                    .unwrap_or(width)
+            } else {
+                width
+            };
+            buffer.content[to..to + len].clone_from_slice(&cells[..len]);
+        }
     }
 
     /// Puts the cells back in `buffer`; where the tabs are.

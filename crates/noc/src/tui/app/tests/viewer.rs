@@ -834,6 +834,11 @@ fn e_and_f4_in_the_viewer_edit_its_file_at_the_line_on_top_which_it_reads_again(
         })
         .collect();
     assert_eq!(reads, [0], "{effects:?}");
+    let waiting = screen_at(&mut app, 12, Instant::now());
+    assert!(
+        waiting.lines().nth(1).unwrap().contains("line 3 "),
+        "{waiting}"
+    );
     let text: String = forty_lines().replace("line", "row");
     let id = app.viewing.as_ref().unwrap().id;
     app.read(id, Ok(whole(text)));
@@ -1033,6 +1038,16 @@ fn cancelling_a_failed_reload_or_step_keeps_the_file_position_wrap_and_panel_cur
         let Some(Effect::Read(request)) = effects.last() else {
             panic!("expected a read, got {effects:?}");
         };
+        let waiting = screen_at(&mut app, 12, Instant::now());
+        assert!(
+            waiting.lines().next().unwrap().contains("/srv/a1"),
+            "{waiting}"
+        );
+        assert!(
+            waiting.lines().nth(1).unwrap().contains("line 3 "),
+            "{waiting}"
+        );
+        assert!(!app.supports(Action::Edit));
         app.read(request.id, Err("gone".to_owned().into()));
         assert_eq!(app.context(), Context::Dialog);
         assert!(app.viewing.is_some());
@@ -1044,6 +1059,52 @@ fn cancelling_a_failed_reload_or_step_keeps_the_file_position_wrap_and_panel_cur
         assert!(!viewed.viewer.wraps());
         assert_eq!(cursor_name(&app, Side::Left), "a1");
     }
+}
+
+#[test]
+fn a_step_replaces_the_title_and_the_text_together_only_for_the_last_answer() {
+    let mut app = viewing(&["a1", "b2", "c3"], "first file");
+    let Effect::Read(second) = one(keys(&mut app, &["]", "f"])) else {
+        panic!("expected the second file");
+    };
+    let Effect::Read(third) = one(keys(&mut app, &["]", "f"])) else {
+        panic!("expected the third file");
+    };
+    assert!(second.cancel.is_cancelled());
+    app.read(second.id, Ok(whole("second file")));
+    let waiting = screen_at(&mut app, 12, Instant::now());
+    assert!(
+        waiting.contains("/srv/a1") && waiting.contains("first file"),
+        "{waiting}"
+    );
+    assert!(keys(&mut app, &["g", "x"]).is_empty());
+    app.read(third.id, Ok(whole("third file")));
+    let after = screen_of(&mut app, 12);
+    assert!(
+        after.contains("/srv/c3") && after.contains("third file"),
+        "{after}"
+    );
+    assert!(!after.contains("first file"));
+}
+
+#[test]
+fn a_reload_keeps_its_text_past_the_first_part_on_the_way_to_the_top_line() {
+    let mut app = viewing(&["a1"], forty_lines());
+    keys(&mut app, &["j"; 20]);
+    let before = screen_of(&mut app, 12);
+    let Effect::Read(first) = one(keys(&mut app, &["shift-r"])) else {
+        panic!("expected a reload");
+    };
+    let Effect::Read(next) = one(app.read(first.id, Ok(part_of_big(first.want, b"start\n"))))
+    else {
+        panic!("expected the part with the requested line");
+    };
+    let waiting = screen_at(&mut app, 12, Instant::now());
+    assert_eq!(waiting.lines().nth(1), before.lines().nth(1));
+    let rest = forty_lines().replace("line", "new");
+    app.read(next.id, Ok(part_of_big(next.want, rest.as_bytes())));
+    let after = screen_of(&mut app, 12);
+    assert!(after.lines().nth(1).unwrap().contains("new 20 "), "{after}");
 }
 
 #[test]
@@ -1207,6 +1268,8 @@ fn f_follows_the_end_of_the_file_as_it_grows_until_it_scrolls_up() {
 fn cancelling_a_failed_read_while_following_keeps_the_text_and_stops_polling() {
     for (text, size, offset) in [("old\n", 8, 4), ("old", 8, 0), ("old\n", 1, 0)] {
         let mut app = viewing(&["a1"], text);
+        let start = Instant::now();
+        screen_at(&mut app, 12, start);
         let Effect::Poll(poll) = one(keys(&mut app, &["shift-f"])) else {
             panic!("expected a look at the file");
         };
@@ -1218,6 +1281,11 @@ fn cancelling_a_failed_read_while_following_keeps_the_text_and_stops_polling() {
             panic!("expected a read");
         };
         assert_eq!(read.want.offset, offset);
+        let waiting = screen_at(&mut app, 12, start + Duration::from_secs(1));
+        assert!(
+            waiting.starts_with("\"   /srv/a1 ") && waiting.contains("old"),
+            "{waiting}"
+        );
         app.read(read.id, Err("permission denied".to_owned().into()));
         assert!(app.handle(action(Action::Cancel)).is_empty(), "no poll");
         assert!(!app.viewing.as_ref().unwrap().viewer.following());
@@ -1248,6 +1316,7 @@ fn a_file_that_changed_between_parts_is_read_again() {
     assert_eq!(reload.want.offset, 0);
     let text = screen_of(&mut app, 16);
     assert!(text.contains("/srv/big changed"), "{text}");
+    assert!(text.contains("two"), "{text}");
     app.read(reload.id, Err("gone".to_owned().into()));
     assert!(app.handle(action(Action::Cancel)).is_empty());
     assert!(screen_of(&mut app, 16).contains("two"));
@@ -1271,7 +1340,12 @@ fn a_viewer_opened_over_another_gives_it_back_as_it_was() {
     view_log_over(&mut app);
     assert!(screen_of(&mut app, 12).contains("the last line"));
     // Ctrl+\ in the log views it anew in its place.
-    view_log_over(&mut app);
+    let Effect::Read(request) = one(app.handle(action(Action::ViewLog))) else {
+        panic!("expected to read the log again");
+    };
+    assert!(screen_at(&mut app, 12, Instant::now()).contains("the last line"));
+    app.read(request.id, Ok(whole("the new end\n")));
+    assert!(screen_of(&mut app, 12).contains("the new end"));
     assert!(keys(&mut app, &["q"]).is_empty(), "all of it is held");
     let text = screen_of(&mut app, 12);
     assert!(

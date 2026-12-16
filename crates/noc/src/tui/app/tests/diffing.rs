@@ -260,7 +260,9 @@ fn split_from_raw_always_opens_two_columns() {
     let request = diff_request(keys(&mut app, &["f", "d"]));
     app.diffed(request.id, Ok(laid_with(request.layout, &thirty_changed())));
     assert!(keys(&mut app, &["f6"]).is_empty());
+    let before = on_top(&mut app, 80);
     let effects = keys(&mut app, &["f8"]);
+    assert_eq!(on_top(&mut app, 80), before);
     finish_layout(&mut app, effects);
     let split = screen_of(&mut app, 12);
     assert!(
@@ -327,7 +329,7 @@ fn r_compares_the_same_two_again_as_they_show_up_to_the_line_on_top() {
     assert!(keys(&mut app, &["shift-r"]).is_empty(), "it waits");
     app.diffed(request.id, Ok(printed(b"")));
     let first = diff_request(keys(&mut app, &["shift-r"]));
-    assert!(!screen_of(&mut app, 12).contains("No differences."));
+    assert!(screen_of(&mut app, 12).contains("No differences."));
     let lines: Vec<u8> = (1..=40)
         .flat_map(|n| format!("-{n}\n").into_bytes())
         .collect();
@@ -336,6 +338,7 @@ fn r_compares_the_same_two_again_as_they_show_up_to_the_line_on_top() {
         ..printed(lines)
     };
     app.diffed(first.id, Ok(shown(&lines)));
+    assert!(!screen_of(&mut app, 12).contains("No differences."));
     let (id, unified, ..) = shown_again(keys(&mut app, &["f8"]));
     app.diffed(id, Ok(shown(&unified)));
     keys(&mut app, &["j", "j", "j"]);
@@ -364,6 +367,11 @@ fn r_that_fails_shows_what_the_viewer_showed_before() {
     };
     app.diffed(request.id, Ok(partly));
     let again = diff_request(keys(&mut app, &["shift-r"]));
+    let waiting = screen_of(&mut app, 12);
+    assert!(
+        waiting.contains("Not all compared") && waiting.contains("-a"),
+        "{waiting}"
+    );
     app.diffed(again.id, Err("diff is not installed".to_owned().into()));
     app.handle(action(Action::Cancel));
     assert_eq!(app.context(), Context::Viewer);
@@ -1049,13 +1057,19 @@ fn ctrl_w_v_shows_the_same_line_of_diff_on_top_both_ways() {
     let unified = thirty_changed();
     app.diffed(request.id, Ok(laid_with(request.layout, &unified)));
     keys(&mut app, &["j"; 40]);
-    let [shown, _] = on_top(&mut app, 80);
-    assert!(shown.starts_with("+new 10"), "{shown}");
+    let shown = on_top(&mut app, 80);
+    assert!(shown[0].starts_with("+new 10"), "{shown:?}");
     let effects = keys(&mut app, &["ctrl-w", "v"]);
+    assert_eq!(on_top(&mut app, 80), shown);
     finish_layout(&mut app, effects);
-    let [beside, _] = on_top(&mut app, 80);
-    assert!(beside.starts_with("│10 old 10"), "beside -old 10: {beside}");
+    let beside = on_top(&mut app, 80);
+    assert!(beside[0].starts_with("│10 old 10"), "{beside:?}");
     let effects = keys(&mut app, &["f8"]);
+    assert_eq!(on_top(&mut app, 80), beside);
+    assert!(on_top(&mut app, 40)[0].starts_with("│10 old 10          │10 new"));
+    assert!(screen_of(&mut app, 12).contains("│10 old 10"));
+    assert!(app.scroll_bars().is_empty(), "the old bar takes no input");
+    assert!(keys(&mut app, &["f8", "j", "shift-r"]).is_empty());
     finish_layout(&mut app, effects);
     let [below, _] = on_top(&mut app, 80);
     assert!(below.starts_with("-old 10"), "the left one: {below}");

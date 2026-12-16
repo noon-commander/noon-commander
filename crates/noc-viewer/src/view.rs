@@ -157,8 +157,7 @@ pub enum Checked {
 
 #[derive(Debug)]
 enum State {
-    /// A reload keeps the text it replaces until the first part arrives.
-    Loading(Option<Box<Viewer>>),
+    Loading,
     Rows(Window),
     Text {
         /// The lines of the held parts: terminal-safe, tabs expanded.
@@ -224,6 +223,8 @@ pub struct Viewer {
     title: String,
     sizes: Sizes,
     state: State,
+    /// Keep the last readable view through the reads on the way to the requested position.
+    previous: Option<Box<Self>>,
     parts: Parts,
     /// The file as it was when its first part was read.
     stamp: Option<Stamp>,
@@ -264,7 +265,8 @@ impl Viewer {
         Self {
             title,
             sizes,
-            state: State::Loading(None),
+            state: State::Loading,
+            previous: None,
             parts: Parts::default(),
             stamp: None,
             binary: None,
@@ -299,7 +301,7 @@ impl Viewer {
     pub fn want(&self) -> Option<Want> {
         let length = self.sizes.part.max(1);
         let most = length.max(AT_ONCE);
-        if self.loading() {
+        if matches!(self.state, State::Loading) {
             return Some(Want {
                 offset: 0,
                 length,
@@ -456,6 +458,10 @@ impl Viewer {
             self.place(index, part);
         }
         self.settle();
+        // A short final part still needs the one before it. Read-ahead can run behind the view.
+        if self.previous.is_some() && self.want().is_none_or(|want| want.ahead) {
+            self.previous = None;
+        }
         Taken::Read
     }
 
@@ -485,7 +491,7 @@ impl Viewer {
             if next && part.end && part.offset == self.parts.last_end() {
                 self.parts.ends();
             }
-            if self.loading() {
+            if matches!(self.state, State::Loading) {
                 // Stopped before a line came.
                 self.state = State::Text {
                     lines: Vec::new(),
@@ -507,7 +513,7 @@ impl Viewer {
             return;
         };
         // The parts on the way to a line are only counted.
-        if self.loading() || jump || self.serves(index) {
+        if matches!(self.state, State::Loading) || jump || self.serves(index) {
             self.place(index, part);
         }
     }
@@ -525,10 +531,23 @@ impl Viewer {
         }
     }
 
+    /// Show `old` until this view is ready. Several quick switches keep just one readable view.
+    /// Returns whether there was one to keep.
+    pub fn keep_visible(&mut self, old: Self) -> bool {
+        self.page = old.page;
+        self.width = old.width;
+        self.previous = if old.loading() {
+            old.previous
+        } else {
+            Some(Box::new(old))
+        };
+        self.previous.is_some()
+    }
+
     /// Reads the file again from its start, up to the line on top, as when it changed; to its
     /// end while it follows the file.
     pub fn reload(&mut self) {
-        if self.loading() {
+        if matches!(self.state, State::Loading) {
             return;
         }
         let next = Self {
@@ -536,20 +555,16 @@ impl Viewer {
             following: self.following,
             column: self.column,
             wrap: self.wrap,
-            page: self.page,
-            width: self.width,
             ..Self::new(self.title.clone(), self.sizes)
         };
         let previous = std::mem::replace(self, next);
-        self.state = State::Loading(Some(Box::new(previous)));
+        self.keep_visible(previous);
     }
 
     /// Restores the last readable text if a reload has not yet replaced it. The read or poll
     /// that prompted the reload must not immediately trigger another one.
     pub fn cancel_reload(&mut self) {
-        if let State::Loading(previous) = &mut self.state
-            && let Some(previous) = previous.take()
-        {
+        if let Some(previous) = self.previous.take() {
             *self = *previous;
             self.follow(false);
             self.stop();
@@ -571,7 +586,7 @@ impl Viewer {
     /// the lines on screen have no numbers, after a jump.
     pub fn line(&self) -> Option<usize> {
         let first = match &self.state {
-            State::Loading(_) => return None,
+            State::Loading => return None,
             State::Rows(window) => window.range.start,
             State::Text { .. } => self.parts.first_line()?,
         };
@@ -799,7 +814,7 @@ impl Viewer {
             let bottom = self.bottom().0;
             let change = if self.top.0 >= front && self.pull != Some(Pull::Back) {
                 match &mut self.state {
-                    State::Loading(_) => return,
+                    State::Loading => return,
                     State::Rows(window) => window.range.start += front,
                     State::Text { lines, paint } => {
                         lines.drain(..front);
@@ -812,7 +827,7 @@ impl Viewer {
             } else if bottom + back < self.len() && self.pull != Some(Pull::Forward) {
                 let keep = self.len() - back;
                 match &mut self.state {
-                    State::Loading(_) => return,
+                    State::Loading => return,
                     State::Rows(window) => window.range.end -= back,
                     State::Text { lines, paint } => {
                         lines.truncate(keep);
@@ -832,13 +847,17 @@ impl Viewer {
     fn go_to(&mut self, goal: Goal) {
         self.pull = None;
         self.goal = Some(goal);
-        if !self.loading() {
+        if !matches!(self.state, State::Loading) {
             self.reach();
         }
     }
 
     /// Scrolls, or switches wrapping. A move away from the end stops following the file.
     pub fn handle(&mut self, command: Command) {
+        // The scroll bar and rows still on screen belong to a different document.
+        if self.previous.is_some() && !matches!(command, Command::Top(_) | Command::ToggleWrap) {
+            return;
+        }
         self.stopped = None;
         let leaves = match command {
             Command::Scroll(motion) => {
@@ -888,7 +907,7 @@ impl Viewer {
         match &self.state {
             State::Text { lines, .. } => lines.len(),
             State::Rows(window) => window.range.len(),
-            State::Loading(_) => 0,
+            State::Loading => 0,
         }
     }
 
@@ -1200,9 +1219,9 @@ impl Viewer {
         };
     }
 
-    /// Whether it waits for the file.
+    /// Whether it still waits for the first view of the file or its replacement.
     pub fn loading(&self) -> bool {
-        matches!(self.state, State::Loading(_))
+        matches!(self.state, State::Loading) || self.previous.is_some()
     }
 
     /// A message in place of empty output needs neither a position nor an end marker.
@@ -1211,8 +1230,8 @@ impl Viewer {
     }
 
     /// Draws the viewer over `area`: a title line, `icon` in front of the path, then the text.
-    /// While it waits for the file, the text is empty; the app turns the frames of its dots
-    /// as `icon`. `size` writes a number of bytes short, with its unit, in the formats of the
+    /// While it waits, it draws the last readable view, if any, with the app's dots as `icon`.
+    /// `size` writes a number of bytes short, with its unit, in the formats of the
     /// region: where the screen is in a file after a jump, whose lines have no numbers. `pair`
     /// writes a part of a whole, as the app writes every one, such as `120/4,512`.
     pub fn render(
@@ -1239,6 +1258,10 @@ impl Viewer {
             && (!self.parts.whole() || self.after((0, 0), self.page - 1) < self.last_row());
         if bar {
             self.width -= 1;
+        }
+        if let Some(previous) = &mut self.previous {
+            previous.render(frame, area, styles, icon, size, pair);
+            return;
         }
         // A change of width can remove a wrap or a corner. Keep a continuation on text.
         if let Some(old) = old_text {
@@ -2598,6 +2621,23 @@ mod tests {
         let end = draw(&mut viewer, 20, 13);
         assert!(end.contains("l014") && !end.contains("l013"), "{end}");
         assert!(end.contains("14/24 (END)") && end.contains("EOF"), "{end}");
+
+        // Reopening the log as the screen grows must also fill it before switching.
+        draw(&mut viewer, 20, 6);
+        let mut next = Viewer::new("log".to_owned(), SMALL);
+        next.handle(Command::Scroll(Motion::End));
+        next.keep_visible(viewer);
+        draw(&mut next, 20, 13);
+        next.take(reply(&next));
+        next.take(reply(&next));
+        let waiting = draw(&mut next, 20, 13);
+        assert_eq!(waiting, end);
+        feed(&mut next, &text);
+        let reopened = draw(&mut next, 20, 13);
+        assert!(
+            reopened.contains("log") && reopened.contains("l014"),
+            "{reopened}"
+        );
     }
 
     #[test]

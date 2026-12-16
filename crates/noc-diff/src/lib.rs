@@ -91,11 +91,11 @@ impl DiffView {
             viewer.line().and_then(|row| shown.line_at(row))
         };
         self.change = Some(Change::Switch(line));
-        let wraps = viewer.wraps();
-        *viewer = Viewer::new(viewer.title().to_owned(), sizes);
-        if viewer.wraps() != wraps {
-            viewer.handle(Command::ToggleWrap);
+        let mut next = Viewer::new(viewer.title().to_owned(), sizes);
+        if next.wraps() != viewer.wraps() {
+            next.handle(Command::ToggleWrap);
         }
+        let previous = std::mem::replace(viewer, next);
         // Split from raw always opens two columns, even when they are already laid out.
         if matches!(toggle, Toggle::Raw) || self.raw && self.split {
             self.raw = !self.raw;
@@ -105,6 +105,7 @@ impl DiffView {
         self.raw = false;
         self.split = !self.split;
         self.cancel = CancellationToken::new();
+        viewer.keep_visible(previous);
         Some(shown.unified)
     }
 

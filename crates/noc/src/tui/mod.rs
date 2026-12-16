@@ -72,8 +72,8 @@ use noc_locale::Formats;
 use noc_tools::ToolError;
 use noc_viewer::Stamp;
 use ratatui::Terminal;
-use ratatui::backend::{Backend as _, ClearType, CrosstermBackend};
-use ratatui::widgets::Clear;
+use ratatui::backend::{Backend, CrosstermBackend};
+use ratatui::buffer::{Cell, CellDiffOption};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::mpsc;
 
@@ -473,21 +473,21 @@ pub(crate) async fn run(
                 Err(error) => break Err(error.into()),
             }
             keys = KeyState::default();
+            idle = false;
             news = true;
             continue;
-        }
-        if let Err(error) = take_terminal_requests(&mut terminal, &mut app, &mut asked) {
-            break Err(error.into());
         }
         let now = Instant::now();
         app.set_hints(&keys);
         if !std::mem::take(&mut idle) {
             app.frame_for_time(!std::mem::take(&mut news));
-            if let Err(error) = draw_whole(&mut terminal, &mut app, (now, &tz)) {
+            if let Err(error) = draw_whole(&mut terminal, &mut app, &mut asked, (now, &tz)) {
                 break Err(error.into());
             }
             drawn = now;
             pace.drew();
+        } else if let Err(error) = take_terminal_requests(&mut terminal, &mut app, &mut asked) {
+            break Err(error.into());
         }
         let timer = key_timer(&app, &keys);
         let frame_due = app.frame_due();
@@ -688,14 +688,7 @@ async fn hand_over(
     // waits, and a new stream takes that lock, so the old one goes first; the new one reads
     // nothing until it is polled.
     drop(events);
-    asked.mouse = false;
-    // Leaving the modes gives the cursor its own shape back.
-    asked.bar = None;
-    let suspended = asked
-        .title
-        .show(None)
-        .and_then(|()| suspend(terminal, asked.modes))
-        .map_err(|error| error.to_string());
+    let suspended = suspend(terminal, asked).map_err(|error| error.to_string());
     let (keymap, context) = (app.keymap().clone(), tasks.context());
     let mut held = Vec::new();
     let mut take = |result: Done| match result {
@@ -759,7 +752,7 @@ async fn hand_over(
     if told.has_come() {
         return None;
     }
-    let after = resume(terminal, asked.modes).and_then(|()| signal(SignalKind::interrupt()));
+    let after = signal(SignalKind::interrupt());
     if after.is_ok() {
         tasks.run(effects);
         for result in held {
@@ -789,21 +782,28 @@ async fn meanwhile<T, R>(
 
 /// Hands the terminal over to another program as the shell has it: with the cursor and the
 /// mouse, on the main screen, and out of raw mode.
-fn suspend(terminal: &mut Tty, modes: Modes) -> io::Result<()> {
-    modes.leave()?;
-    capture_mouse(false)?;
-    terminal.show_cursor()?;
-    crossterm::execute!(io::stdout(), crossterm::terminal::LeaveAlternateScreen)?;
+fn suspend(terminal: &mut Tty, asked: &mut Asked) -> io::Result<()> {
+    if !asked.suspended {
+        asked.title.show(None)?;
+        asked.modes.leave()?;
+        asked.bar = None;
+        capture_mouse(false)?;
+        asked.mouse = false;
+        terminal.show_cursor()?;
+        crossterm::execute!(io::stdout(), crossterm::terminal::LeaveAlternateScreen)?;
+        asked.suspended = true;
+    }
+    // A program can follow g < or a shell pause directly. Both read the key in raw mode.
     crossterm::terminal::disable_raw_mode()
 }
 
-/// Takes the terminal back after a program had it: raw mode, the alternate screen, and a
-/// full redraw; the next draw hides the cursor.
+/// Entering the alternate screen can clear it. Do this inside the first frame back.
 fn resume(terminal: &mut Tty, modes: Modes) -> io::Result<()> {
     crossterm::terminal::enable_raw_mode()?;
     crossterm::execute!(io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
     modes.enter()?;
-    repaint(terminal)
+    repaint(terminal);
+    Ok(())
 }
 
 /// What the TUI asks of the terminal while it has it: bracketed paste, so that pasted text
@@ -879,6 +879,8 @@ impl Modes {
 #[derive(Debug, Default)]
 struct Asked {
     modes: Modes,
+    /// Still on the main screen after handing the terminal to a program.
+    suspended: bool,
     /// The mouse is captured.
     mouse: bool,
     title: Title,
@@ -912,8 +914,11 @@ fn take_requests(app: &mut App, tasks: &mut Tasks) {
 /// says, and the shape of the cursor, a bar in Insert mode and a block in the others, as vim
 /// has it in terminals that can.
 fn take_terminal_requests(terminal: &mut Tty, app: &mut App, asked: &mut Asked) -> io::Result<()> {
+    if std::mem::take(&mut asked.suspended) {
+        resume(terminal, asked.modes)?;
+    }
     if app.take_redraw() {
-        repaint(terminal)?;
+        repaint(terminal);
     }
     if let Some(text) = app.take_clipboard() {
         copy_to_clipboard(terminal, &text)?;
@@ -1028,21 +1033,24 @@ fn capture_mouse(on: bool) -> io::Result<()> {
 fn draw_whole(
     terminal: &mut Tty,
     app: &mut App,
+    asked: &mut Asked,
     (now, tz): (Instant, &TimeZone),
 ) -> io::Result<()> {
     crossterm::queue!(terminal.backend_mut(), BeginSynchronizedUpdate)?;
-    let drawn = terminal.draw(|frame| app.render(frame, now, tz)).map(drop);
+    let drawn = take_terminal_requests(terminal, app, asked)
+        .and_then(|()| terminal.draw(|frame| app.render(frame, now, tz)).map(drop));
     let parked = drawn.and_then(|()| terminal.backend_mut().park(app.park()));
     crossterm::execute!(terminal.backend_mut(), EndSynchronizedUpdate)?;
     parked
 }
 
-/// Makes the next draw write every cell. Unlike `Terminal::clear`, this does not ask the
-/// terminal for the cursor position, which fails where no answer comes.
-fn repaint(terminal: &mut Tty) -> io::Result<()> {
-    terminal.backend_mut().clear_region(ClearType::All)?;
-    terminal.draw(|frame| frame.render_widget(Clear, frame.area()))?;
-    Ok(())
+/// Invalidate the previous buffer, even its blank cells. Swapping sends nothing to the terminal
+/// and, unlike `Terminal::clear`, needs no answer about the cursor position.
+fn repaint(terminal: &mut Terminal<impl Backend>) {
+    let mut invalid = Cell::EMPTY;
+    invalid.set_diff_option(CellDiffOption::AlwaysUpdate);
+    terminal.current_buffer_mut().content.fill(invalid);
+    terminal.swap_buffers();
 }
 
 /// Asks the terminal to put `text` on the system clipboard with OSC 52 (ADR 0008). Nothing
@@ -1156,7 +1164,25 @@ impl Drop for Restore {
 mod tests {
     use std::assert_matches;
 
+    use ratatui::backend::TestBackend;
+
     use super::*;
+
+    #[test]
+    fn a_repaint_restores_even_blank_cells_without_drawing_an_empty_frame() {
+        let mut terminal = Terminal::new(TestBackend::new(4, 1)).unwrap();
+        let draw = |frame: &mut ratatui::Frame<'_>| frame.render_widget("abc", frame.area());
+        terminal.draw(draw).unwrap();
+        let stray = Cell::new("x");
+        terminal
+            .backend_mut()
+            .draw([(0, 0, &stray), (3, 0, &stray)].into_iter())
+            .unwrap();
+        repaint(&mut terminal);
+        terminal.backend().assert_buffer_lines(["xbcx"]);
+        terminal.draw(draw).unwrap();
+        terminal.backend().assert_buffer_lines(["abc "]);
+    }
 
     fn written(title: &mut Title, text: Option<&str>) -> String {
         let mut out = Vec::new();

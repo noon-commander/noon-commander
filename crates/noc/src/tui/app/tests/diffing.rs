@@ -166,6 +166,8 @@ fn f8_switches_as_ctrl_w_v_and_the_bar_shows_it_only_where_it_can() {
     let mut app = on_two_files();
     let request = diff_request(keys(&mut app, &["f", "d"]));
     assert_eq!(f8(&app), None, "it waits");
+    assert_eq!(app.fkey_actions()[5], None);
+    assert!(keys(&mut app, &["f6"]).is_empty());
     let below = DiffShown {
         unified: b"-a\n+b\n".to_vec(),
         ..printed(b"below\n")
@@ -187,10 +189,112 @@ fn f8_switches_as_ctrl_w_v_and_the_bar_shows_it_only_where_it_can() {
     let request = diff_request(keys(&mut app, &["f", "d"]));
     app.diffed(request.id, Ok(printed(b"")));
     assert_eq!(f8(&app), None);
+    assert_eq!(app.fkey_actions()[5], None);
     app.handle(action(Action::Cancel));
     keys(&mut app, &["f3"]);
     assert_eq!(app.context(), Context::Viewer);
     assert_eq!(f8(&app), None);
+    assert_eq!(app.fkey_actions()[5], None);
+    assert!(keys(&mut app, &["g", "shift-s"]).is_empty());
+}
+
+#[test]
+fn f6_shows_the_plain_output_with_original_names_and_g_s_brings_the_formatting_back() {
+    let mut app = on_two_files();
+    app.config.ui.theme = "noon-dark".to_owned();
+    app.set_color_depth(ColorDepth::TrueColor);
+    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let names = CopyNames {
+        printed: [PathBuf::new(), "diff-1-2-web/".into()],
+        shown: [String::new(), "web:".to_owned()],
+    };
+    let printed = b"diff -r -u a diff-1-2-web/b\n--- a\t2026-12-14 09:18:43.018000000 +0300\n\
+        +++ diff-1-2-web/b\t2026-12-15 09:21:43.524000000 +0300\n@@ -1 +1 @@\n-old\n+new\x1b[31m\n";
+    let shown = request
+        .layout
+        .lay_out(
+            printed.to_vec(),
+            Some(&names),
+            &noc_locale::Formats::iso(),
+            &TimeZone::UTC,
+            &request.cancel,
+        )
+        .unwrap();
+    app.diffed(request.id, Ok(shown));
+    let before = screen_of(&mut app, 12);
+    assert!(
+        before.contains("6Raw") && !before.contains("diff -r"),
+        "{before}"
+    );
+    assert!(keys(&mut app, &["f6"]).is_empty());
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+    terminal
+        .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
+        .unwrap();
+    let raw = terminal.backend().to_string();
+    assert!(raw.contains("diff -r -u a web:b"), "{raw}");
+    assert!(
+        raw.contains("--- a   2026-12-14 09:18:43.018000000 +0300"),
+        "{raw}"
+    );
+    assert!(
+        raw.contains("+++ web:b") && !raw.contains("diff-1-2-web"),
+        "{raw}"
+    );
+    assert!(
+        raw.contains("+new·[31m") && raw.contains("6Parsed"),
+        "{raw}"
+    );
+    let panel = app.theme.panel;
+    for y in 1..=6 {
+        let cell = &terminal.backend().buffer()[(0, y)];
+        assert_eq!((cell.fg, cell.bg), (panel.fg.unwrap(), panel.bg.unwrap()));
+    }
+    assert!(keys(&mut app, &["g", "shift-s"]).is_empty());
+    assert_eq!(screen_of(&mut app, 12), before);
+}
+
+#[test]
+fn split_from_raw_always_opens_two_columns() {
+    let mut app = on_two_files();
+    let request = diff_request(keys(&mut app, &["f", "d"]));
+    app.diffed(request.id, Ok(laid_with(request.layout, &thirty_changed())));
+    assert!(keys(&mut app, &["f6"]).is_empty());
+    let effects = keys(&mut app, &["f8"]);
+    finish_layout(&mut app, effects);
+    let split = screen_of(&mut app, 12);
+    assert!(
+        split.contains("8Unsplit") && split.contains("6Raw"),
+        "{split}"
+    );
+    assert!(keys(&mut app, &["g", "shift-s"]).is_empty());
+    let raw = screen_of(&mut app, 12);
+    assert!(raw.contains("8Split") && raw.contains("6Parsed"), "{raw}");
+    assert!(keys(&mut app, &["ctrl-w", "v"]).is_empty());
+    assert_eq!(screen_of(&mut app, 12), split);
+}
+
+#[test]
+fn reload_in_raw_keeps_the_line_and_wrapping_and_f6_returns_to_the_pair() {
+    let mut app = on_two_files();
+    app.config.diff.split = true;
+    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let mut printed = b"diff -r -u a b\n--- a\n+++ b\n".to_vec();
+    printed.extend(thirty_changed());
+    app.diffed(request.id, Ok(laid_with(request.layout, &printed)));
+    keys(&mut app, &["f2", "f6"]);
+    keys(&mut app, &["j"; 43]);
+    let raw = on_top(&mut app, 80);
+    assert!(raw[0].starts_with("+new 10"), "{raw:?}");
+    let again = diff_request(keys(&mut app, &["shift-r"]));
+    assert_eq!(app.fkey_actions()[5], None);
+    app.diffed(again.id, Ok(laid_with(again.layout, &printed)));
+    assert_eq!(on_top(&mut app, 80), raw);
+    assert!(keys(&mut app, &["f6"]).is_empty());
+    assert!(on_top(&mut app, 80)[0].starts_with(" 10 old 10"));
+    assert!(!app.viewing.as_ref().unwrap().viewer.wraps());
+    assert!(keys(&mut app, &["f6"]).is_empty());
+    assert!(on_top(&mut app, 80)[0].starts_with("-old 10"));
 }
 
 #[test]
@@ -374,6 +478,10 @@ fn a_partial_comparison_keeps_its_warning_above_the_text_when_scrolled_or_split(
     let text = screen(&mut app);
     assert!(text.lines().nth(1).unwrap().contains(warning), "{text}");
     assert!(text.lines().nth(2).unwrap().contains("beside"), "{text}");
+    assert!(keys(&mut app, &["f6"]).is_empty());
+    let raw = screen(&mut app);
+    assert!(raw.lines().nth(1).unwrap().contains(warning), "{raw}");
+    assert!(raw.lines().nth(2).unwrap().contains("-a"), "{raw}");
 }
 
 #[test]

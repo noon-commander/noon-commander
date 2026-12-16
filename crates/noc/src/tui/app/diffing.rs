@@ -1,12 +1,12 @@
 //! `f d`: what differs between the files, or the directories, under the cursors of both
-//! panels, as diff tells it, in the viewer; one below the other or side by side, which Ctrl+w v
-//! and F8 switch, as wide as the screen. `diff` runs on the host where both are on one that has
-//! it; else what is on a host is copied here first, once asked.
+//! panels, in the viewer. Ctrl+w v and F8 switch between one column and two, g S and F6 between
+//! the formatted view and what `diff` printed. `diff` runs on the host where both are on one
+//! that has it; else what is on a host is copied here first, once asked.
 
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
-use noc_diff::{CopyNames, DiffShown, DiffView};
+use noc_diff::{CopyNames, DiffShown, DiffView, Toggle};
 use noc_ops::CopyOptions;
 use noc_tools::diff::from_shared;
 use noc_vfs::{DirEntry, FileKind, Location};
@@ -128,19 +128,17 @@ impl Viewing {
             Source::Diff { id: job, view, .. } if *job == id && view.shown().is_none()
         )
     }
-
-    /// Whether Ctrl+w v and F8 show the differences the other way.
-    pub(super) fn splits(&self) -> bool {
-        matches!(&self.source, Source::Diff { view, .. } if view.can_split())
-    }
-
-    /// Whether what `f d` compared shows side by side.
-    pub(super) fn side_by_side(&self) -> bool {
-        matches!(&self.source, Source::Diff { view, .. } if view.split() && view.can_split())
-    }
 }
 
 impl App {
+    /// F6 and F8 apply only once there are differences to show.
+    pub(super) fn switchable_diff(&self) -> Option<&DiffView> {
+        match &self.viewing.as_ref()?.source {
+            Source::Diff { view, .. } if view.can_switch() => Some(view),
+            _ => None,
+        }
+    }
+
     /// What `f d` compares: the entry under the cursor of the active panel, then the one of the
     /// other panel, `..` standing for the directory shown; or what a dialog says where they are
     /// not two files, or two directories.
@@ -317,10 +315,9 @@ impl App {
         }))]
     }
 
-    /// Ctrl+w v or F8 in the viewer of `f d`: what `diff` printed shows again, side by side, or
-    /// one below the other, the same line of `diff` on top. While the viewer waits, or where
-    /// nothing differs, nothing happens.
-    pub(super) fn switch_split(&mut self) -> Vec<Effect> {
+    /// A switch to raw or back can read the kept text at once. Only a change of columns
+    /// needs another layout.
+    pub(super) fn switch_diff(&mut self, toggle: Toggle) -> Vec<Effect> {
         let sizes = self.viewer_sizes(None);
         let Some(Viewing {
             source: Source::Diff { id, view, .. },
@@ -331,8 +328,8 @@ impl App {
         else {
             return Vec::new();
         };
-        let Some(unified) = view.switch_split(viewer, sizes) else {
-            return Vec::new();
+        let Some(unified) = view.switch(toggle, viewer, sizes) else {
+            return self.read_more();
         };
         self.last_job += 1;
         *id = self.last_job;

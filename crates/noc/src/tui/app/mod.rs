@@ -2393,6 +2393,8 @@ fn fkey_label(action: Action, on: bool) -> Option<String> {
         Action::Edit => Some(fl!("fkey-edit")),
         Action::ToggleWrap if on => Some(fl!("fkey-unwrap")),
         Action::ToggleWrap => Some(fl!("fkey-wrap")),
+        Action::ToggleRaw if on => Some(fl!("fkey-parsed")),
+        Action::ToggleRaw => Some(fl!("fkey-raw")),
         Action::ToggleSplit if on => Some(fl!("fkey-unsplit")),
         Action::ToggleSplit => Some(fl!("fkey-split")),
         Action::Copy => Some(fl!("fkey-copy")),

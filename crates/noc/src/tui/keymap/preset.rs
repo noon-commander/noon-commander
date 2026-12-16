@@ -668,7 +668,7 @@ pub(super) const PRESET: Preset = &[
     // F4 edit the file, g x opens it, and R reads it again, as in the panels; ] f and [ f go to
     // the next file and the one before, as vim-unimpaired's; F follows the end, as less's. Ctrl+w
     // v shows what f d compared side by side, as vim's splits a window in two columns, and so
-    // does F8, which shows the same text another way in mc's viewer and Far's.
+    // does F8. g S (source) and F6 show the raw output, as F8 does in mc's viewer.
     (
         Mode::Normal,
         Context::Viewer,
@@ -703,6 +703,7 @@ pub(super) const PRESET: Preset = &[
                     (Action::ScrollStart, &["z s"]),
                     (Action::ScrollEnd, &["z e"]),
                     (Action::ToggleWrap, &["f2"]),
+                    (Action::ToggleRaw, &["g shift-s", "f6"]),
                     (Action::ToggleSplit, &["ctrl-w v", "f8"]),
                 ],
             ),

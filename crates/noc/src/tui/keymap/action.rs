@@ -334,6 +334,8 @@ pub(crate) enum Action {
     View,
     /// Wraps long lines in the viewer, or cuts them.
     ToggleWrap,
+    /// Shows the raw output of `f d` or returns to the previous formatted view.
+    ToggleRaw,
     /// Shows what `f d` compared side by side in the viewer, or one below the other.
     ToggleSplit,
     /// Views the next file in the viewer: of the panel it was viewed from, of the files the
@@ -714,6 +716,7 @@ impl Action {
             Self::ToggleHidden
                 | Self::ShowFull
                 | Self::ToggleWrap
+                | Self::ToggleRaw
                 | Self::ToggleSplit
                 | Self::Follow
         )
@@ -767,6 +770,7 @@ impl Action {
         Self::InvertMarks,
         Self::View,
         Self::ToggleWrap,
+        Self::ToggleRaw,
         Self::ToggleSplit,
         Self::NextFile,
         Self::PrevFile,

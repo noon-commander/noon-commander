@@ -257,13 +257,13 @@ fn a_time_on_only_one_side_stays_with_its_path() {
 #[test]
 fn each_line_of_diff_starts_on_a_logical_row_that_tells_where_it_is_the_other_way() {
     let below = laid_with(TWO_FILES, layout(false));
-    assert_eq!(below.starts, (0..9).collect::<Vec<_>>());
+    assert_eq!(below.starts, [0, 0, 1, 2, 3, 4, 5, 6, 7, 8]);
     let beside = laid_with(TWO_FILES, layout(true));
-    assert_eq!(beside.starts, [0, 0, 1, 2, 3, 3, 4, 5, 6]);
-    assert_eq!(beside.line_at(0), Some(0), "the paths with their times");
-    assert_eq!(beside.line_at(1), Some(2), "the hunk right after the paths");
-    assert_eq!(beside.line_at(3), Some(4), "-two, not +2 beside it");
-    assert_eq!(beside.line_at(5), Some(7));
+    assert_eq!(beside.starts, [0, 0, 0, 1, 2, 3, 3, 4, 5, 6]);
+    assert_eq!(beside.line_at(0), Some(0), "the command before the paths");
+    assert_eq!(beside.line_at(1), Some(3), "the hunk right after the paths");
+    assert_eq!(beside.line_at(3), Some(5), "-two, not +2 beside it");
+    assert_eq!(beside.line_at(5), Some(8));
     assert_eq!(
         beside.starts[below.line_at(5).unwrap()],
         3,
@@ -274,6 +274,17 @@ fn each_line_of_diff_starts_on_a_logical_row_that_tells_where_it_is_the_other_wa
     let empty = laid_with("", layout(true));
     assert!(empty.output.is_empty() && empty.starts.is_empty());
     assert_eq!(empty.line_at(0), None);
+}
+
+#[test]
+fn each_hidden_command_maps_to_its_own_headers_in_both_layouts() {
+    let printed = format!("{TWO_FILES}{TWO_FILES}");
+    for (split, header) in [(false, 9), (true, 7)] {
+        let shown = laid_with(&printed, layout(split));
+        assert_eq!(shown.line_at(header), Some(10));
+        assert_eq!(&shown.starts[10..12], &[header, header]);
+        assert_eq!(shown.line_at(header + 3), Some(if split { 15 } else { 14 }));
+    }
 }
 
 #[test]

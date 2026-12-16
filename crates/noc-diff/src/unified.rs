@@ -173,13 +173,15 @@ fn classified(unified: &[u8]) -> impl Iterator<Item = (Kind, &[u8])> {
     })
 }
 
-/// The lines of `unified`, each with what it is, and the largest number of a line in a hunk.
+/// The lines of `unified`, the largest number in a hunk, and the index of each printed line
+/// in the parsed text. A hidden command shares the index of the header that follows it.
 /// A carriage return at the end of a line goes, as the viewer drops it, but from a line taken
 /// out or put in, where it may be what changed. The command line `diff -r` repeats before the
 /// `---` of each pair goes, as `---` and `+++` name the pair too.
-pub(crate) fn read(unified: &[u8]) -> (Vec<Line<'_>>, u64) {
+pub(crate) fn read(unified: &[u8]) -> (Vec<Line<'_>>, u64, Vec<usize>) {
     let mut lines: Vec<Line<'_>> = Vec::new();
     let mut largest = 0;
+    let mut starts = Vec::new();
     for (kind, line) in classified(unified) {
         let raw = line.strip_suffix(b"\n").unwrap_or(line);
         largest = match kind {
@@ -199,9 +201,10 @@ pub(crate) fn read(unified: &[u8]) -> (Vec<Line<'_>>, u64) {
         {
             lines.pop();
         }
+        starts.push(lines.len());
         lines.push(Line { raw, kind });
     }
-    (lines, largest)
+    (lines, largest, starts)
 }
 
 #[cfg(test)]
@@ -247,7 +250,7 @@ mod tests {
     fn a_hunk_ends_where_its_counts_say_so_that_a_line_like_a_header_stays_in_it() {
         let unified = "\
 --- a\n+++ b\n@@ -1,2 +1 @@\n---x\n-\\y\n\\ No newline at end of file\n+++z\n";
-        let (lines, largest) = read(unified.as_bytes());
+        let (lines, largest, _) = read(unified.as_bytes());
         let kinds: Vec<_> = lines.iter().map(|line| line.kind).collect();
         assert_eq!(
             kinds,
@@ -270,7 +273,7 @@ mod tests {
             Kind::Context(1, 1)
         );
         assert_eq!(read(b"@@ -x +1 @@\n-a\n").0[0].kind, Kind::Other);
-        let (huge, largest) = read(b"@@ -18446744073709551615,2 +1,0 @@\n-x\n-y\n");
+        let (huge, largest, _) = read(b"@@ -18446744073709551615,2 +1,0 @@\n-x\n-y\n");
         assert_eq!((huge[2].kind, largest), (Kind::Removed(u64::MAX), u64::MAX));
     }
 }

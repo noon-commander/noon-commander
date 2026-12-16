@@ -16,7 +16,7 @@ use crate::tui::tab_menu::TabMenu;
 use crate::tui::workspaces::WorkspacesWindow;
 use crossterm::event::{KeyCode, KeyEvent};
 
-use super::{App, Completes, Effect, Front, MAX_REPEAT, Viewing, Whole};
+use super::{App, Completes, DiffView, Effect, Front, MAX_REPEAT, Viewing, Whole};
 
 impl App {
     /// Where keys go now.
@@ -528,7 +528,7 @@ impl App {
             | Action::View
             | Action::Edit => true,
             Action::ToggleWrap => self.viewing.is_some(),
-            Action::ToggleSplit => self.viewing.as_ref().is_some_and(Viewing::splits),
+            Action::ToggleRaw | Action::ToggleSplit => self.switchable_diff().is_some(),
             Action::EditHost => self.chosen_host().is_some(),
             _ => false,
         }
@@ -542,7 +542,10 @@ impl App {
             Action::ToggleHidden => self.config.ui.show_hidden,
             Action::ShowFull => self.whole == Whole::Shown,
             Action::ToggleWrap => viewing.is_some_and(|viewing| viewing.viewer.wraps()),
-            Action::ToggleSplit => viewing.is_some_and(Viewing::side_by_side),
+            Action::ToggleRaw => self.switchable_diff().is_some_and(DiffView::raw),
+            Action::ToggleSplit => self
+                .switchable_diff()
+                .is_some_and(|v| v.split() && !v.raw()),
             Action::Follow => viewing.is_some_and(|viewing| viewing.viewer.following()),
             _ => false,
         }

@@ -13,4 +13,4 @@ expression: terminal.backend()
 "                      ── (EOF) ──                       "
 "                                                        "
 "NORMAL · Viewer                                         "
-"1Help 2Un»p3Quit 4    5     6     7    8Un»it9    10Quit"
+"1Help 2Un»p3Quit 4    5     6Raw  7    8Un»it9    10Quit"

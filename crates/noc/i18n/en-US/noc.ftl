@@ -14,7 +14,11 @@ fkey-edit = Edit
 fkey-wrap = Wrap
 # Cuts the long lines in the viewer, which it wraps.
 fkey-unwrap = Unwrap
-# Shows what f d compared side by side in the viewer, which shows it one below the other.
+# Shows the plain text printed by diff.
+fkey-raw = Raw
+# Returns from raw text to the previous formatted view.
+fkey-parsed = Parsed
+# Shows what f d compared side by side, including from raw text.
 fkey-split = Split
 # Shows what f d compared one below the other again in the viewer, which shows it side by side.
 fkey-unsplit = Unsplit
@@ -990,6 +994,7 @@ help-viewer-scroll-half-right = Half the screen right, when lines are cut
 help-viewer-scroll-start = The start of the lines, when they are cut
 help-viewer-scroll-end = The end of the longest line on screen, when lines are cut
 help-viewer-wrap = Wrap long lines, or cut them
+help-viewer-raw = Show the raw output of f d, or return to the previous formatted view
 help-viewer-split = What f d compared, side by side, or one below the other
 help-viewer-edit = Edit the file in the editor at the line on top, then view it again
 help-viewer-system-open = Open the file with the programs of the desktop; local files only

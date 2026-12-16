@@ -12,6 +12,13 @@ mod words;
 pub use layout::{DiffColors, DiffShown, Layout, Output};
 pub use unified::CopyNames;
 
+/// Which view to turn on or off.
+#[derive(Debug, Clone, Copy)]
+pub enum Toggle {
+    Raw,
+    Split,
+}
+
 /// What is replacing the first layout or one already on screen.
 #[derive(Debug)]
 enum Change {
@@ -26,6 +33,7 @@ enum Change {
 #[derive(Debug)]
 pub struct DiffView {
     split: bool,
+    raw: bool,
     shown: Option<DiffShown>,
     change: Option<Change>,
     cancel: CancellationToken,
@@ -36,6 +44,7 @@ impl DiffView {
     pub fn new(split: bool) -> Self {
         Self {
             split,
+            raw: false,
             shown: None,
             change: None,
             cancel: CancellationToken::new(),
@@ -52,11 +61,16 @@ impl DiffView {
         self.shown.as_ref().filter(|_| !self.reloading())
     }
 
+    /// The formatted layout, kept while the viewer shows the raw text.
     pub fn split(&self) -> bool {
         self.split
     }
 
-    pub fn can_split(&self) -> bool {
+    pub fn raw(&self) -> bool {
+        self.raw
+    }
+
+    pub fn can_switch(&self) -> bool {
         self.shown().is_some_and(|shown| !shown.output.is_empty())
     }
 
@@ -64,21 +78,33 @@ impl DiffView {
         matches!(self.change, Some(Change::Reload))
     }
 
-    /// Switch between unified and side by side, returning the original text to lay out again.
-    /// Keep the viewer's wrapping choice, but reset its column for the new layout.
-    pub fn switch_split(&mut self, viewer: &mut Viewer, sizes: Sizes) -> Option<Vec<u8>> {
-        if !self.can_split() {
+    /// Switch views, returning the original text only when it needs a new layout. Keep the
+    /// viewer's wrapping choice, but reset its column for the new view.
+    pub fn switch(&mut self, toggle: Toggle, viewer: &mut Viewer, sizes: Sizes) -> Option<Vec<u8>> {
+        if !self.can_switch() {
             return None;
         }
         let shown = self.shown.take()?;
-        self.change = Some(Change::Switch(viewer.line().and_then(|n| shown.line_at(n))));
-        self.cancel = CancellationToken::new();
-        self.split = !self.split;
+        let line = if self.raw {
+            viewer.line()
+        } else {
+            viewer.line().and_then(|row| shown.line_at(row))
+        };
+        self.change = Some(Change::Switch(line));
         let wraps = viewer.wraps();
         *viewer = Viewer::new(viewer.title().to_owned(), sizes);
         if viewer.wraps() != wraps {
             viewer.handle(Command::ToggleWrap);
         }
+        // Split from raw always opens two columns, even when they are already laid out.
+        if matches!(toggle, Toggle::Raw) || self.raw && self.split {
+            self.raw = !self.raw;
+            self.take(viewer, shown);
+            return None;
+        }
+        self.raw = false;
+        self.split = !self.split;
+        self.cancel = CancellationToken::new();
         Some(shown.unified)
     }
 
@@ -106,10 +132,15 @@ impl DiffView {
 
     /// Accept the current request's result, restoring the logical row after a switch.
     pub fn take(&mut self, viewer: &mut Viewer, shown: DiffShown) {
-        if let Some(Change::Switch(Some(line))) = self.change.take()
-            && let Some(&row) = shown.starts.get(line)
-        {
-            viewer.handle(Command::Top(row));
+        if let Some(Change::Switch(Some(line))) = self.change.take() {
+            let row = if self.raw {
+                Some(line)
+            } else {
+                shown.starts.get(line).copied()
+            };
+            if let Some(row) = row {
+                viewer.handle(Command::Top(row));
+            }
         }
         self.shown = Some(shown);
     }

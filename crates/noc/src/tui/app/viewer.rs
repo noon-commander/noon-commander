@@ -2,6 +2,7 @@
 
 use std::time::Instant;
 
+use noc_diff::Toggle;
 use noc_scroll::Motion;
 use noc_vfs::{DirEntry, Location};
 use noc_viewer::{
@@ -322,7 +323,7 @@ impl App {
                 let Some(shown) = view.shown() else {
                     return Vec::new();
                 };
-                take_parts(&mut viewing.viewer, |want| shown.part(want));
+                take_parts(&mut viewing.viewer, |want| shown.part(want, view.raw()));
                 return Vec::new();
             }
         };
@@ -492,7 +493,8 @@ impl App {
                 return self.view_neighbour(action == Action::NextFile);
             }
             Action::Follow => return self.follow_viewed(),
-            Action::ToggleSplit => return self.switch_split(),
+            Action::ToggleRaw => return self.switch_diff(Toggle::Raw),
+            Action::ToggleSplit => return self.switch_diff(Toggle::Split),
             action => {
                 if let Some(viewing) = &mut self.viewing
                     && let Some(command) = viewer_command(action)

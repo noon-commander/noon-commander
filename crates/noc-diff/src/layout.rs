@@ -1,13 +1,12 @@
-//! A unified diff in the colors of the caller, as painted text or linked rows.
+//! A unified diff as plain text, painted text or linked rows.
 
-use std::cmp::Reverse;
 use std::fmt::Write as _;
 use std::ops::Range;
 use std::sync::Arc;
 
 use jiff::tz::TimeZone;
 use noc_locale::Formats;
-use noc_viewer::{Part, Rows, Want, part_of_painted};
+use noc_viewer::{Part, Rows, Want, part_of, part_of_painted};
 use ratatui::backend::IntoCrossterm as _;
 use ratatui::style::Style;
 use tokio_util::sync::CancellationToken;
@@ -73,30 +72,27 @@ pub struct DiffShown {
     pub output: Output,
     /// What `diff` printed with the original names in place of those of copies.
     pub unified: Vec<u8>,
-    /// The row on which each line of the unified diff starts.
+    /// The logical row for each line of `unified`, including hidden command lines.
     pub starts: Vec<usize>,
     /// The last line of stderr when only part of the comparison succeeded.
     pub trouble: Option<String>,
 }
 
 impl DiffShown {
-    /// The part of the comparison the viewer asks for.
-    pub fn part(&self, want: Want) -> Part {
+    /// The part of the comparison the viewer asks for, as printed where `raw`.
+    pub fn part(&self, want: Want, raw: bool) -> Part {
+        if raw {
+            return part_of(&self.unified, want);
+        }
         match &self.output {
             Output::Unified(bytes) => part_of_painted(bytes, want),
             Output::Split(rows) => rows.part(want),
         }
     }
 
-    /// Of the lines starting at or before `row`, the one that starts last; the first of them
-    /// where several start on one row, as a line taken out beside the one put in.
+    /// The first printed line on `row`: the command before the headers or the left of a pair.
     pub(crate) fn line_at(&self, row: usize) -> Option<usize> {
-        self.starts
-            .iter()
-            .enumerate()
-            .filter(|&(_, &start)| start <= row)
-            .max_by_key(|&(line, &start)| (start, Reverse(line)))
-            .map(|(line, _)| line)
+        self.starts.iter().position(|&start| start == row)
     }
 }
 
@@ -115,22 +111,22 @@ impl Layout {
             Some(names) => names.original(&unified, cancel)?,
             None => unified,
         };
-        let (lines, largest) = read(&unified);
-        let (output, starts) = if self.split {
+        let (lines, largest, mut starts) = read(&unified);
+        let output = if self.split {
             let mut sheet = Sheet {
                 rows: Rows::default(),
                 starts: vec![0; lines.len()],
             };
             let numbers = noc_text::width(&formats.integer(largest));
             columns::beside(&lines, self, numbers, (formats, tz), &mut sheet, cancel)?;
-            (Output::Split(Arc::new(sheet.rows)), sheet.starts)
+            for row in &mut starts {
+                *row = sheet.starts[*row];
+            }
+            Output::Split(Arc::new(sheet.rows))
         } else {
             let mut text = String::with_capacity(unified.len() * 2);
             below(&lines, &self.colors, &mut text, cancel)?;
-            (
-                Output::Unified(text.into_bytes()),
-                (0..lines.len()).collect(),
-            )
+            Output::Unified(text.into_bytes())
         };
         Some(DiffShown {
             output,

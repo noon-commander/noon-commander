@@ -25,7 +25,7 @@ A two-panel terminal file manager for macOS and Linux, written in Rust, where SF
 - **Viewer and editor.** F3 reads large files in parts, on hosts too, and `F` follows a growing file; F4 opens your editor (`edit.editor`, else `$VISUAL` or `$EDITOR`), on a local copy for a remote file.
 - **Shell command line.** `!` runs a command in the panel's directory, on a host too, with the aliases of your shell; `g <` shows the output.
 - **Checksums.** `f #`: SHA-256, SHA-512, SHA-1, MD5, and BLAKE3 of files and trees, compared with an expected value or the file in the other panel.
-- **Diff.** `f d` shows what differs between the files or the directories under both cursors, as `diff` tells it, one below the other or side by side, in color; on hosts too.
+- **Diff.** `f d` compares the files or directories under both cursors, on hosts too. F8 switches between one and two columns in color. F6 or `g S` shows the raw output of `diff` and takes you back.
 - **Looks.** Themes `mc-classic`, `terminal`, `noon-dark`, `noon-light`, `catppuccin-mocha`, and `catppuccin-latte`; Nerd Font icons; the mouse.
 
 ## Philosophy

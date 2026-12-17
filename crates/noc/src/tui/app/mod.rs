@@ -2182,7 +2182,7 @@ fn viewer_styles(theme: &Theme, notice_rows: u16) -> ViewerStyles {
         bar: theme.glyphs.scroll_bar,
         line: glyphs::LINE,
         divider: theme.diff.band,
-        corners: (glyphs::FIRST_BRANCH, glyphs::LAST_BRANCH),
+        branch: glyphs::BRANCH,
         vertical: glyphs::COLUMN,
         heavy_vertical: glyphs::HEAVY_COLUMN,
         guide: theme.diff.hunk,

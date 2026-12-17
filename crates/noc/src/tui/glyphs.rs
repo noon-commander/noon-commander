@@ -423,8 +423,7 @@ pub(crate) const COLUMN_FOOT: char = '┴';
 pub(crate) const COLUMN_HEAD: char = '┬';
 /// Centered like [`COLUMN`] so the guide stays continuous through a change in a diff.
 pub(crate) const HEAVY_COLUMN: char = '┃';
-/// The ends of a group in linked columns, and the branches under Keys in the help sidebar.
-pub(crate) const FIRST_BRANCH: &str = "┌─";
+/// Headings in linked columns and the branches under Keys in the help sidebar.
 pub(crate) const BRANCH: &str = "├─";
 pub(crate) const LAST_BRANCH: &str = "└─";
 /// In front of a heading, as many as it is deep, as Markdown writes titles: `# Navigation` in the

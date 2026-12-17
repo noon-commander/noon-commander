@@ -152,7 +152,6 @@ enum Paint {
     Plain,
     Header,
     Hunk,
-    Message,
     Note,
     Removed,
     Added,
@@ -164,7 +163,7 @@ impl Paint {
             Self::Header | Self::Hunk => Some(colors.band),
             Self::Removed => Some(colors.removed),
             Self::Added => Some(colors.added),
-            Self::Plain | Self::Message | Self::Note => None,
+            Self::Plain | Self::Note => None,
         }
     }
 
@@ -173,7 +172,6 @@ impl Paint {
         let plain = Style::new();
         match self {
             Self::Plain => [plain; 2],
-            Self::Message => [plain.bold(); 2],
             Self::Header => [colors.header; 2],
             Self::Hunk => [colors.hunk; 2],
             Self::Note => [colors.detail; 2],
@@ -187,13 +185,11 @@ impl Kind {
     fn paint(self) -> Paint {
         match self {
             Self::Header => Paint::Header,
-            // Not by its words, which `diff` may print in the language of its locale.
-            Self::Other => Paint::Message,
             Self::NoNewline => Paint::Note,
             Self::Hunk => Paint::Hunk,
             Self::Removed(_) => Paint::Removed,
             Self::Added(_) => Paint::Added,
-            Self::Context(..) => Paint::Plain,
+            Self::Context(..) | Self::Other => Paint::Plain,
         }
     }
 }
@@ -224,6 +220,29 @@ fn paint(out: &mut String, style: Style, text: &str) {
     let _ = write!(out, "{}", style.into_crossterm().apply(text));
 }
 
+/// Both layouts keep a pair of headers and all its hunks together. Consecutive messages
+/// outside the hunks form a group of their own.
+fn divider_before(lines: &[Line<'_>], index: usize) -> bool {
+    if index == 0 {
+        return false;
+    }
+    let kind = lines[index].kind;
+    if kind == Kind::Header {
+        return !header_pair(lines, index - 1);
+    }
+    (kind == Kind::Other) != (lines[index - 1].kind == Kind::Other)
+}
+
+fn header_pair(lines: &[Line<'_>], index: usize) -> bool {
+    let [left, right, ..] = &lines[index..] else {
+        return false;
+    };
+    left.kind == Kind::Header
+        && left.raw.starts_with(b"--- ")
+        && right.kind == Kind::Header
+        && right.raw.starts_with(b"+++ ")
+}
+
 /// Adds `lines` to `out` one below the other, in `colors`, and the words that changed; or
 /// nothing more once `cancel` stops it.
 fn below(
@@ -240,7 +259,7 @@ fn below(
         }
         let text = &texts[index];
         let tone = line.kind.paint();
-        if tone == Paint::Message && index > 0 && lines[index - 1].kind.in_hunk() {
+        if divider_before(lines, index) {
             // Insert a screen row, not a line that would shift the positions across views.
             out.push_str("\x1b[L");
         }
@@ -268,20 +287,14 @@ fn below(
 
 /// Both times start one cell past the wider header of this `---` / `+++` pair.
 fn time_gap(lines: &[Line<'_>], texts: &[String], index: usize) -> usize {
-    let (other, prefix) = if texts[index].starts_with("--- ") {
-        (index + 1, "+++ ")
+    let other = if header_pair(lines, index) {
+        index + 1
+    } else if index > 0 && header_pair(lines, index - 1) {
+        index - 1
     } else {
-        (index.saturating_sub(1), "--- ")
+        return 1;
     };
-    if lines
-        .get(other)
-        .is_some_and(|line| line.kind == Kind::Header)
-        && texts[other].starts_with(prefix)
-    {
-        noc_text::width(&texts[other]).saturating_sub(noc_text::width(&texts[index])) + 1
-    } else {
-        1
-    }
+    noc_text::width(&texts[other]).saturating_sub(noc_text::width(&texts[index])) + 1
 }
 
 impl Line<'_> {

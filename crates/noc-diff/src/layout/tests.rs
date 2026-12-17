@@ -97,18 +97,19 @@ one
 <bg2m<fill>2
 three
 <bg2m<fill>four
-<divider><1mOnly in a: g</>
+<divider>Only in a: g
 "
     );
+    let messages = "diff -r -u a/x b/x\nOnly in a: y\n";
     assert_eq!(
-        below("diff -r -u a/x b/x\nOnly in a: y\n"),
-        "<1mdiff -r -u a/x b/x</>\n<1mOnly in a: y</>\n",
-        "only before ---"
+        below(messages),
+        messages,
+        "hide the command only before ---"
     );
 }
 
 #[test]
-fn a_divider_follows_the_last_file_line_or_its_note_once_per_message_group() {
+fn dividers_separate_message_groups_from_file_text_and_its_notes() {
     let unified = "\
 @@ -1,2 +1 @@
 -old
@@ -126,12 +127,12 @@ Binary files a/z and b/z differ
 <band><fg6m@@ -1,2 +1 @@</>
 <bg1m<fill>old
 Only in a: file text
-<divider><1mOnly in a: x</>
-<1mOnly in b: y</>
-<band><fg6m@@ -1 +0,0 @@</>
+<divider>Only in a: x
+Only in b: y
+<divider><band><fg6m@@ -1 +0,0 @@</>
 <bg1m<fill>last
 <2m\\ No newline at end of file</>
-<divider><1mBinary files a/z and b/z differ</>
+<divider>Binary files a/z and b/z differ
 "
     );
 }
@@ -168,50 +169,42 @@ fn unified_times_line_up_one_cell_after_the_wider_path_of_each_pair() {
         "\
 <band><2m--- </><1mold</>      <2m2026-12-14 09:18:43</>
 <band><2m+++ </><1mnew/long</> <2m2026-12-15 09:21:43</>
-<band><2m--- </><1ma/文</> <2m2026-12-16 10:00:00</>
+<divider><band><2m--- </><1ma/文</> <2m2026-12-16 10:00:00</>
 <band><2m+++ </><1mb/x</>  <2m2026-12-17 11:00:00</>
 "
     );
 }
 
 #[test]
-fn messages_are_bold_in_the_file_text_colors_in_any_language() {
+fn messages_use_plain_file_text_in_any_language() {
     let said = "Binary files a/x and b/x differ\nТолько в a: g\n";
-    let expected = "<1mBinary files a/x and b/x differ</>\n<1mТолько в a: g</>\n";
-    assert_eq!(below(said), expected);
+    assert_eq!(below(said), said);
     let rows = split(said);
     assert_eq!(rows.as_slice().len(), 2);
     for (row, line) in rows.as_slice().iter().zip(said.lines()) {
-        let Row::Grouped {
-            cell,
-            opening: false,
-            closing: false,
-        } = row
-        else {
-            panic!("expected a message without dividers")
+        let Row::Full { cell, closing } = row else {
+            panic!("expected a full-width message")
         };
+        assert!(!closing, "no rule in a messages-only comparison");
         assert_eq!(cell.text(), line);
-        assert_eq!(cell.runs(), [(0, Style::new().bold())]);
+        assert_eq!(cell.runs(), []);
     }
 }
 
 #[test]
 fn a_lone_header_separates_message_groups_without_joining_either() {
-    let rows = split("Only in a: x\n--- a/path\nOnly in b: y\n");
+    let unified = "Only in a: x\n--- a/path\nOnly in b: y\n";
+    assert_eq!(
+        below(unified),
+        "Only in a: x\n<divider><band><2m--- </><1ma/path</>\n<divider>Only in b: y\n"
+    );
+    let rows = split(unified);
     assert!(matches!(
         rows.as_slice(),
         [
-            Row::Grouped {
-                opening: false,
-                closing: true,
-                ..
-            },
-            Row::Full(_),
-            Row::Grouped {
-                opening: true,
-                closing: false,
-                ..
-            },
+            Row::Full { closing: true, .. },
+            Row::Full { closing: true, .. },
+            Row::Full { closing: false, .. },
         ]
     ));
 }
@@ -249,15 +242,17 @@ fn side_by_side_what_was_taken_out_is_beside_what_was_put_in_with_numbers() {
 
 #[test]
 fn each_range_keeps_its_count_as_printed_and_the_heading_follows_once() {
-    let document = split("@@ -0,0 +1 @@ fn example() \x1b[2J\n+first\n@@ -9 +10,0 @@\n-last\n");
+    let unified = "@@ -0,0 +1 @@ fn example() \x1b[2J\n+first\n@@ -9 +10,0 @@\n-last\n";
+    assert!(!below(unified).contains("<divider>"), "one file, two hunks");
+    let document = split(unified);
     let rows = document.as_slice();
     assert!(matches!(
         rows,
         [
             Row::Pair { heading: true, .. },
-            Row::Pair { closing: true, .. },
+            Row::Pair { closing: false, .. },
             Row::Pair { heading: true, .. },
-            Row::Pair { closing: true, .. },
+            Row::Pair { closing: false, .. },
         ]
     ));
     let [old, new] = pair(&rows[0]);

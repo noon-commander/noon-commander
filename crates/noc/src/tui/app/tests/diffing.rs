@@ -269,6 +269,7 @@ fn split_from_raw_always_opens_two_columns() {
     assert_eq!(on_top(&mut app, 80), before);
     finish_layout(&mut app, effects);
     let split = screen_of(&mut app, 12);
+    assert!(split.lines().nth(1).unwrap().starts_with("\"├─"), "{split}");
     assert!(
         split.contains("8Unsplit") && split.contains("6Raw"),
         "{split}"
@@ -505,9 +506,10 @@ fn what_diff_printed_fits_the_viewer_side_by_side() {
         diff -r -u /srv/a /srv/b\n\
         --- /srv/a\t2026-12-14 09:18:43.018000000 +0300\n\
         +++ /srv/b\t2026-12-15 09:21:43.524000000 +0300\n@@ -98,3 +98,4 @@\n \
-        one\n-two\n+2\n three\n+a line too long for its column\nOnly in /srv/b: config.toml\n";
+        one\n-two\n+2\n three\n+a line too long for its column\n\
+        @@ -108 +109 @@\n-old\n+new\nOnly in /srv/b: config.toml\n";
     app.diffed(request.id, Ok(laid_with(request.layout, unified)));
-    let mut terminal = Terminal::new(TestBackend::new(56, 17)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(58, 18)).unwrap();
     terminal
         .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
         .unwrap();
@@ -545,8 +547,8 @@ fn leading_messages_wrap_across_both_columns_and_scroll_together() {
 
     keys(&mut app, &["j", "j"]);
     let [closing, next] = on_top(&mut app, 80);
-    assert!(closing.starts_with(&" ".repeat(79)), "{closing}");
-    assert!(next.starts_with("┌─  -1,30"), "{next}");
+    assert!(closing.starts_with(&"─".repeat(79)), "{closing}");
+    assert!(next.starts_with("├─  -1,30"), "{next}");
     keys(&mut app, &["f6"]);
     assert!(on_top(&mut app, 80)[0].starts_with("Only in b: x"));
     keys(&mut app, &["f6"]);
@@ -566,7 +568,7 @@ fn a_unified_divider_keeps_the_first_message_in_place_across_views() {
 
     keys(&mut app, &["j"; 4]);
     let [divider, first] = on_top(&mut app, 80);
-    assert!(divider.starts_with(&" ".repeat(79)), "{divider}");
+    assert!(divider.starts_with(&"─".repeat(79)), "{divider}");
     assert!(first.starts_with("Only in a: x"), "{first}");
     assert!(screen_of(&mut app, 12).contains("5/67"));
 
@@ -587,15 +589,16 @@ fn a_unified_divider_keeps_the_first_message_in_place_across_views() {
 }
 
 #[test]
-fn closing_corners_follow_the_last_wrap_and_hide_with_the_numbers() {
+fn one_rule_separates_adjacent_files_after_the_last_wrap_even_without_line_numbers() {
     let mut app = on_two_files();
     app.config.diff.split = true;
     let request = diff_request(keys(&mut app, &["f", "d"]));
-    let mut unified = b"@@ -9 +9 @@\n-abcdefgh\n+ijklmnop\n".to_vec();
+    let mut unified = b"@@ -9 +9 @@\n-abcdefgh\n+ijklmnop\n--- c\n+++ d\n".to_vec();
     unified.extend(thirty_changed());
     app.diffed(request.id, Ok(laid_with(request.layout, &unified)));
 
-    on_top(&mut app, 18);
+    let [range, _] = on_top(&mut app, 18);
+    assert!(range.starts_with("├─  -9   ├─  +9"), "{range}");
     keys(&mut app, &["j", "j"]);
     let [continuation, last] = on_top(&mut app, 18);
     assert!(
@@ -604,21 +607,24 @@ fn closing_corners_follow_the_last_wrap_and_hide_with_the_numbers() {
     );
     assert!(last.starts_with("┃   »h   ┃   »p"), "{last}");
     keys(&mut app, &["j"]);
-    let [_, corners] = on_top(&mut app, 18);
-    assert!(corners.starts_with("└─       └─"), "{corners}");
+    let [_, bottom] = on_top(&mut app, 18);
+    let rule = "─".repeat(17);
+    assert!(bottom.starts_with(&rule), "{bottom}");
     assert!(on_top(&mut app, 80)[0].starts_with("┃ 9 abcdefgh"));
     keys(&mut app, &["j"]);
     let [top, next] = on_top(&mut app, 18);
-    assert!(top.starts_with("└─       └─"), "{top}");
-    assert!(next.starts_with("┌─  -1,3"), "{next}");
+    assert!(top.starts_with(&rule), "{top}");
+    assert!(next.starts_with("│c       │ d"), "{next}");
 
     keys(&mut app, &["f6"]);
     assert!(on_top(&mut app, 80)[0].starts_with("-abcdefgh"));
     keys(&mut app, &["f6", "f2", "j"]);
-    assert!(on_top(&mut app, 18)[0].starts_with("└─       └─"));
-    let [text, range] = on_top(&mut app, 10);
-    assert!(text.starts_with("ab»   ij»"), "{text}");
-    assert!(range.starts_with("-1»   +1»"), "{range}");
+    assert!(on_top(&mut app, 18)[0].starts_with(&rule));
+    let [rule, paths] = on_top(&mut app, 10);
+    assert!(rule.starts_with(&"─".repeat(9)), "{rule}");
+    assert!(paths.starts_with("│c   │ d"), "{paths}");
+    keys(&mut app, &["k"]);
+    assert!(on_top(&mut app, 10)[0].starts_with("┃ab» ┃ij»"));
 }
 
 #[test]
@@ -636,19 +642,19 @@ fn each_time_fits_after_its_own_path_or_hides_until_the_column_is_wide_enough() 
     );
     for _ in 0..2 {
         // The left path takes four cells. Each time needs nineteen and a space.
-        let [wide, range] = on_top(&mut app, 51);
-        assert!(wide.starts_with("a/文 2026-12-14 09:18:43"), "{wide}");
-        assert!(wide.contains("b    2026-12-14 09:21:43"), "{wide}");
-        assert!(range.starts_with("┌─  -1"), "{range}");
-        let [narrow, range] = on_top(&mut app, 49);
+        let [wide, range] = on_top(&mut app, 53);
+        assert!(wide.starts_with("│a/文 2026-12-14 09:18:43"), "{wide}");
+        assert!(wide.contains(" │ b    2026-12-14 09:21:43"), "{wide}");
+        assert!(range.starts_with("├─  -1"), "{range}");
+        let [narrow, range] = on_top(&mut app, 51);
         assert!(
-            narrow.starts_with("a/文 ") && !narrow.contains("09:18:43"),
+            narrow.starts_with("│a/文 ") && !narrow.contains("09:18:43"),
             "{narrow}"
         );
-        assert!(narrow.contains("b   2026-12-14 09:21:43"), "{narrow}");
-        assert!(range.starts_with("┌─  -1"), "{range}");
+        assert!(narrow.contains(" │ b   2026-12-14 09:21:43"), "{narrow}");
+        assert!(range.starts_with("├─  -1"), "{range}");
         assert!(!on_top(&mut app, 43)[0].contains("2026"));
-        assert_eq!(on_top(&mut app, 51)[0], wide);
+        assert_eq!(on_top(&mut app, 53)[0], wide);
         assert!(keys(&mut app, &["f2"]).is_empty());
     }
 }
@@ -677,14 +683,15 @@ fn headers_and_changes_fill_their_own_areas_but_messages_and_notes_use_the_panel
         let added = diff.added.bg.unwrap();
         let panel = app.theme.panel.bg.unwrap();
         let (file_rows, message_rows, note_x) = if split {
-            (3..6, 8..10, 4)
+            (3..6, 7..9, 4)
         } else {
             (4..9, 10..12, 0)
         };
         let message = &buffer[(0, message_rows.start)];
         assert_eq!(message.symbol(), "O");
         assert_eq!(message.fg, app.theme.panel.fg.unwrap());
-        assert!(message.modifier.contains(ratatui::style::Modifier::BOLD));
+        assert!(!message.modifier.contains(ratatui::style::Modifier::BOLD));
+        assert_eq!(buffer[(1, message_rows.start + 1)].style(), message.style());
         assert_eq!(
             buffer[(note_x, file_rows.start + 2)].fg,
             app.theme.diff.detail.fg.unwrap()
@@ -692,7 +699,7 @@ fn headers_and_changes_fill_their_own_areas_but_messages_and_notes_use_the_panel
         if split {
             let hunk = diff.hunk.fg.unwrap();
             for x in [0, 31] {
-                for (y, symbol) in [(2, "┌"), (3, "│"), (6, "└")] {
+                for (y, symbol) in [(1, "│"), (2, "├"), (3, "│")] {
                     let cell = &buffer[(x, y)];
                     assert_eq!(cell.symbol(), symbol, "{x},{y}");
                     assert_eq!(cell.fg, hunk);
@@ -710,10 +717,8 @@ fn headers_and_changes_fill_their_own_areas_but_messages_and_notes_use_the_panel
         }
         assert_eq!(buffer[(0, message_rows.start + 1)].symbol(), "»");
         for x in 0..61 {
-            assert_eq!(buffer[(x, message_rows.start - 1)].symbol(), " ");
-            if split {
-                assert_eq!(buffer[(x, message_rows.end)].symbol(), " ");
-            }
+            assert_eq!(buffer[(x, message_rows.start - 1)].symbol(), "─");
+            assert_eq!(buffer[(x, message_rows.end)].symbol(), "─");
             let gutter = split && matches!(x, 0..=3 | 30..=34);
             for y in 1..=11 {
                 let background = match (split, y, x) {
@@ -782,7 +787,6 @@ fn a_wrapped_newline_note_uses_the_file_background_on_either_side() {
             for y in [3, 4] {
                 assert_eq!(cells[(x, y)].symbol(), "│");
             }
-            assert_eq!(cells[(x, 5)].symbol(), "└");
         }
         for x in 0..41 {
             let background = if matches!(x, 0..=2 | 20..=23) {
@@ -801,7 +805,7 @@ fn a_wrapped_newline_note_uses_the_file_background_on_either_side() {
 fn the_end_line_and_the_space_below_it_use_the_metadata_background_in_every_theme() {
     use ratatui::style::Modifier;
 
-    let unified = b"@@ -1 +1 @@\n-old\n+new\n";
+    let unified = b"Only in a: file\n@@ -1 +1 @@\n-old\n+new\n";
     for &name in Theme::NAMES {
         for split in [false, true] {
             let mut app = on_two_files();
@@ -810,12 +814,20 @@ fn the_end_line_and_the_space_below_it_use_the_metadata_background_in_every_them
             app.set_color_depth(ColorDepth::TrueColor);
             let request = diff_request(keys(&mut app, &["f", "d"]));
             app.diffed(request.id, Ok(laid_with(request.layout, unified)));
-            let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
+            let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
             terminal
                 .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
                 .unwrap();
+            let cells = terminal.backend().buffer();
+            let last_text = if split { 4 } else { 5 };
+            let stroke = &cells[(15, last_text + 1)];
+            assert_eq!(stroke.symbol(), "─", "beside (EOF)");
+            assert!(stroke.modifier.contains(Modifier::DIM));
+            for x in 0..40 {
+                assert_eq!(cells[(x, 2)], *stroke, "{name} split={split} at {x},2");
+            }
             let background = |x: u16, y: u16| {
-                let cell = &terminal.backend().buffer()[(x, y)];
+                let cell = &cells[(x, y)];
                 (cell.bg, cell.modifier.contains(Modifier::REVERSED))
             };
             let style = app.theme.diff.band;
@@ -823,9 +835,8 @@ fn the_end_line_and_the_space_below_it_use_the_metadata_background_in_every_them
                 style.bg.unwrap_or_default(),
                 style.add_modifier.contains(Modifier::REVERSED),
             );
-            let last_text = if split { 2 } else { 3 };
             assert_ne!(background(6, last_text), band, "{name} split={split}");
-            for y in last_text + 1..6 {
+            for y in last_text + 1..8 {
                 for x in 0..40 {
                     assert_eq!(background(x, y), band, "{name} split={split} at {x},{y}");
                 }
@@ -851,7 +862,12 @@ fn a_wrapped_path_keeps_the_band_up_to_the_scroll_bar_on_both_sides() {
             .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
             .unwrap();
         let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(0, 2)].symbol(), "»", "split={split}");
+        assert_eq!(buffer[(u16::from(split), 2)].symbol(), "»", "split={split}");
+        if split {
+            for x in [0, 12] {
+                assert_eq!(buffer[(x, 2)].symbol(), "│");
+            }
+        }
         for x in 0..24 {
             assert_eq!(
                 buffer[(x, 2)].modifier.contains(Modifier::REVERSED),
@@ -897,7 +913,7 @@ fn f2_cuts_both_columns_and_scrolls_their_text_together() {
     let end = draw(&mut app);
     assert!(end.contains("┃1 «ij old   ┃1 «ij new"), "{end}");
     assert!(end.contains("│            ┃3 «ij alone"), "{end}");
-    assert!(end.contains("└─           └─"), "{end}");
+    assert!(end.lines().nth(5).unwrap().contains("(EOF)"), "{end}");
     keys(&mut app, &["z", "s"]);
     assert_eq!(draw(&mut app), cut);
     assert!(keys(&mut app, &["f2"]).is_empty());
@@ -1044,7 +1060,7 @@ fn f2_needs_no_task_and_f8_and_r_keep_the_wrapping_and_position() {
     assert!(again.layout.split && !app.viewing.as_ref().unwrap().viewer.wraps());
     app.diffed(again.id, Ok(laid_with(again.layout, &unified)));
     assert_eq!(on_top(&mut app, 18)[0], top);
-    assert!(on_top(&mut app, 10)[0].starts_with("ol»   ne»"));
+    assert!(on_top(&mut app, 10)[0].starts_with("┃ol» ┃ne»"));
     assert!(on_top(&mut app, 80)[0].starts_with("┃10 old 10"));
 }
 

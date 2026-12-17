@@ -80,7 +80,7 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
-    pub(crate) fn in_hunk(self) -> bool {
+    fn in_hunk(self) -> bool {
         matches!(
             self,
             Self::Context(..) | Self::Removed(_) | Self::Added(_) | Self::NoNewline

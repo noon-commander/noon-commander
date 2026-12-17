@@ -9,7 +9,7 @@ use crate::text::{in_parallel, pieces, threads_for};
 /// How a line looks.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Paint {
-    /// A blank screen row above the text, in the viewer's divider style.
+    /// A horizontal rule on a screen row above the text.
     pub(crate) divider: bool,
     /// Behind the whole line, including the space after its text and any continuation rows.
     pub(crate) fill: Style,

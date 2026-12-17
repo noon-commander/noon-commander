@@ -10,7 +10,7 @@ use ratatui::style::Modifier;
 use ratatui::text::{Line as StyledLine, Span};
 use tokio_util::sync::CancellationToken;
 
-use super::{Kind, Layout, Line, Paint, Sheet, paint_words, shown};
+use super::{Kind, Layout, Line, Paint, Sheet, divider_before, header_pair, paint_words, shown};
 use crate::unified::hunk_parts;
 use crate::words::{changed_words, runs};
 
@@ -64,17 +64,18 @@ pub(super) fn beside(
         paint: lines[index].kind.paint(),
     };
     let mut change: [Vec<Cell<'_>>; 2] = Default::default();
-    // A group at the start needs no divider above it, as one at the end needs none below.
     let mut before = Kind::Other;
     let mut index = 0;
     while let Some(line) = lines.get(index) {
         if cancel.is_cancelled() {
             return None;
         }
-        let continues = before == Kind::Other && line.kind == Kind::Other;
-        if !continues && matches!(line.kind, Kind::Header | Kind::Hunk | Kind::Other) {
+        let new_group = divider_before(lines, index);
+        if new_group || line.kind == Kind::Hunk {
             flush(&mut change, &columns, out)?;
-            out.rows.close_group();
+        }
+        if new_group {
+            out.rows.rule();
         }
         match line.kind {
             Kind::Removed(number) => {
@@ -97,12 +98,7 @@ pub(super) fn beside(
                 let [old, new] = [old, new].map(|number| cell(index, Some(number)));
                 row([Some(&old), Some(&new)], &columns, out);
             }
-            Kind::Header
-                if line.raw.starts_with(b"---")
-                    && lines.get(index + 1).is_some_and(|next| {
-                        next.kind == Kind::Header && next.raw.starts_with(b"+++")
-                    }) =>
-            {
+            Kind::Header if header_pair(lines, index) => {
                 out.starts[index..=index + 1].fill(out.rows.as_slice().len());
                 out.rows.push(headers(
                     [*line, lines[index + 1]],
@@ -115,21 +111,16 @@ pub(super) fn beside(
                 out.starts[index] = out.rows.as_slice().len();
                 out.rows.push(heading(line.raw, &columns)?);
             }
-            Kind::Other => {
-                out.starts[index] = out.rows.as_slice().len();
-                out.rows.push(Row::Grouped {
-                    cell: painted(&cell(index, None), &columns),
-                    opening: !continues,
-                    closing: false,
-                });
-            }
-            Kind::Header => {
+            Kind::Other | Kind::Header => {
                 out.starts[index] = out.rows.as_slice().len();
                 let mut full = painted(&cell(index, None), &columns);
                 if let Some(time) = line.inline_time(&texts[index]) {
                     full.push(&time, layout.colors.detail);
                 }
-                out.rows.push(Row::Full(full));
+                out.rows.push(Row::Full {
+                    cell: full,
+                    closing: false,
+                });
             }
         }
         if line.kind != Kind::NoNewline {
@@ -137,11 +128,7 @@ pub(super) fn beside(
         }
         index += 1;
     }
-    flush(&mut change, &columns, out)?;
-    if before != Kind::Other {
-        out.rows.close_group();
-    }
-    Some(())
+    flush(&mut change, &columns, out)
 }
 
 fn heading(raw: &[u8], columns: &Columns<'_>) -> Option<Row> {

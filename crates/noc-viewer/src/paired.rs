@@ -53,39 +53,42 @@ impl Cell {
 /// A logical row. A missing side leaves its text blank but keeps the gutter.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Row {
-    Full(Cell),
-    /// Full width, with optional blank dividers above and below the group.
-    Grouped {
+    Full {
         cell: Cell,
-        opening: bool,
         closing: bool,
     },
     Pair {
         cells: [Option<Cell>; 2],
-        /// Width of each fixed label column, including the space after the label. A nonzero
-        /// gutter has a vertical guide in its leading margin.
+        /// Width of each fixed label column, including the space after the label. With no
+        /// label column, leave a space on each side of the divider instead.
         gutter: usize,
-        /// Start the line beside the labels with a corner instead of a label.
+        /// Branch from the vertical guide instead of showing a label.
         heading: bool,
-        /// Close the group on a screen row below both cells, after any wrapping.
+        /// Draw a rule below both cells, after any wrapping.
         closing: bool,
     },
 }
 
-/// Drop the margins beside the divider on a very narrow screen, and both gutters when the
-/// narrower side has no room left for text.
+/// A guide and at least one cell of text on each side of the divider.
+const MIN_GUIDES: usize = 5;
+
+/// The room for text on each side and the fixed prefix, including the guide. Drop the labels
+/// before the guides, so a group stays connected even where its numbers do not fit.
 pub(crate) fn geometry(width: usize, gutter: usize, heading: bool) -> ([usize; 2], usize) {
-    let room = width.saturating_sub(if width >= 5 { 3 } else { 1 });
+    let room = width.saturating_sub(1);
     let left = room / 2;
-    let gutter = if gutter == 0 || gutter >= left {
+    let prefix = if width < MIN_GUIDES {
         0
+    } else if gutter == 0 || gutter >= left - 1 {
+        1
     } else if heading {
-        // A corner and two spaces, counting the leading margin as the first cell.
-        3.min(left - 1)
+        // A branch and two spaces.
+        4.min(left - 1)
     } else {
-        gutter
+        gutter + 1
     };
-    ([left - gutter, room - left - gutter], gutter)
+    let fixed = prefix + usize::from(gutter == 0 && left > 2);
+    ([left - fixed, room - left - fixed], prefix)
 }
 
 /// Styled rows prepared off the drawing thread, shared with the viewer's window.
@@ -108,7 +111,7 @@ impl Rows {
             cell.text.len() + cell.label.content.len() + suffix
         };
         let len = match &row {
-            Row::Full(cell) | Row::Grouped { cell, .. } => bytes(cell),
+            Row::Full { cell, .. } => bytes(cell),
             Row::Pair { cells, .. } => cells.iter().flatten().map(bytes).sum(),
         };
         let end = self.offset(self.rows.len()) + u64::try_from(len).unwrap_or(u64::MAX) + 1;
@@ -120,17 +123,9 @@ impl Rows {
         &self.rows
     }
 
-    /// End a group without adding a logical row or changing its byte offsets.
-    pub fn close_group(&mut self) {
-        if let Some(
-            Row::Pair {
-                gutter: 1..,
-                closing,
-                ..
-            }
-            | Row::Grouped { closing, .. },
-        ) = self.rows.last_mut()
-        {
+    /// Separate the next group from the previous one, if any, without adding a logical row.
+    pub fn rule(&mut self) {
+        if let Some(Row::Pair { closing, .. } | Row::Full { closing, .. }) = self.rows.last_mut() {
             *closing = true;
         }
     }

@@ -28,15 +28,6 @@ A two-panel terminal file manager for macOS and Linux, written in Rust, where SF
 - **Diff.** `f d` compares the files or directories under both cursors, on hosts too. F8 switches between one and two columns in color. F6 or `g S` shows the raw output of `diff` and takes you back.
 - **Looks.** Themes `mc-classic`, `terminal`, `noon-dark`, `noon-light`, `catppuccin-mocha`, and `catppuccin-latte`; Nerd Font icons; the mouse.
 
-## Philosophy
-
-- Local and remote files are equally first-class. SFTP comes first; more backends may follow.
-- The system OpenSSH client is the single source of truth for connections and authentication. Noon Commander links no SSH library and stores no passwords.
-- Port, agent, X11, and tunnel forwarding are always off, whatever the ssh config says ([ADR 0062](docs/adr/0062-forwarding-is-never-allowed.md)); SFTP channels get the safety options of the stock `sftp(1)`.
-- The UI never waits on the network: every remote operation is asynchronous, cancellable, and shows progress.
-
-Non-goals: forwarding of any kind, a built-in SSH implementation, a password manager, editing `~/.ssh/config` or `known_hosts`.
-
 ## Requirements
 
 - macOS, or Linux on x86-64 or 64-bit ARM.

@@ -1,6 +1,6 @@
 //! The colors a program's output asks a terminal for: the SGR sequences of each line as the
-//! styles of its runs of text, and a leading erase to fill the row before writing. Other
-//! sequences go; the text is made safe as any other.
+//! styles of its runs of text, a leading erase to fill the row and a leading insert line for a
+//! divider above it. Other sequences go; the text is made safe as any other.
 
 use ratatui::style::{Color, Modifier, Style};
 
@@ -9,6 +9,8 @@ use crate::text::{in_parallel, pieces, threads_for};
 /// How a line looks.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Paint {
+    /// A blank screen row above the text, in the viewer's divider style.
+    pub(crate) divider: bool,
     /// Behind the whole line, including the space after its text and any continuation rows.
     pub(crate) fill: Style,
     /// Where each style starts, in bytes of the line, and the style, in order; the text before
@@ -66,10 +68,12 @@ fn painted_line(bytes: &[u8]) -> (String, Paint) {
                     .position(|byte| !(0x20..=0x3f).contains(byte))
                     .unwrap_or(csi.len());
                 let (params, end) = (&csi[..length], csi.get(length));
-                if end == Some(&b'm') {
-                    sgr(params, &mut style);
-                } else if end == Some(&b'K') && params.is_empty() && text.is_empty() {
-                    paint.fill = style;
+                let leading = params.is_empty() && text.is_empty();
+                match end {
+                    Some(b'm') => sgr(params, &mut style),
+                    Some(b'K') if leading => paint.fill = style,
+                    Some(b'L') if leading => paint.divider = true,
+                    _ => {}
                 }
                 // A sequence cut short by the end of the line goes with it.
                 csi.get(length + 1..).unwrap_or_default()

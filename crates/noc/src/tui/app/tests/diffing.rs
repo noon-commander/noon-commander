@@ -557,6 +557,34 @@ fn messages_wrap_inside_one_bracket_and_share_the_horizontal_scroll() {
 }
 
 #[test]
+fn a_unified_divider_keeps_the_first_message_in_place_across_views() {
+    let mut app = on_two_files();
+    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let mut unified = b"@@ -1,2 +1,2 @@\n-old\n+new\n same\nOnly in a: x\nOnly in b: y\n".to_vec();
+    unified.extend(thirty_changed());
+    app.diffed(request.id, Ok(laid_with(request.layout, &unified)));
+
+    keys(&mut app, &["j"; 4]);
+    let [divider, first] = on_top(&mut app, 80);
+    assert!(divider.starts_with(&" ".repeat(79)), "{divider}");
+    assert!(first.starts_with("Only in a: x"), "{first}");
+    assert!(screen_of(&mut app, 12).contains("5/67"));
+
+    keys(&mut app, &["f6"]);
+    assert!(on_top(&mut app, 80)[0].starts_with("Only in a: x"));
+    keys(&mut app, &["f6"]);
+    let messages = on_top(&mut app, 80);
+    assert!(messages[0].starts_with("Only in a: x"));
+    assert!(messages[1].starts_with("Only in b: y"));
+    let effects = keys(&mut app, &["f8"]);
+    finish_layout(&mut app, effects);
+    assert!(on_top(&mut app, 80)[1].starts_with("│   Only in a: x"));
+    let effects = keys(&mut app, &["f8"]);
+    finish_layout(&mut app, effects);
+    assert_eq!(on_top(&mut app, 80), messages);
+}
+
+#[test]
 fn closing_corners_follow_the_last_wrap_and_hide_with_the_numbers() {
     let mut app = on_two_files();
     app.config.diff.split = true;
@@ -648,7 +676,7 @@ fn headers_and_changes_fill_their_own_areas_but_messages_and_notes_use_the_panel
         let (file_rows, message_rows, text_x) = if split {
             (3..6, 8..10, 4)
         } else {
-            (4..9, 9..11, 0)
+            (4..9, 10..12, 0)
         };
         let message = &buffer[(text_x, message_rows.start)];
         assert_eq!(message.symbol(), "O");
@@ -682,8 +710,11 @@ fn headers_and_changes_fill_their_own_areas_but_messages_and_notes_use_the_panel
             }
         }
         for x in 0..61 {
+            if !split {
+                assert_eq!(buffer[(x, 9)].symbol(), " ", "empty divider at {x}");
+            }
             let gutter = split && matches!(x, 0..=3 | 30..=34);
-            for y in 1..=10 {
+            for y in 1..=11 {
                 let background = match (split, y, x) {
                     // Inside the hunk, --- and +++ are changes, not headers.
                     (true, 4, 4..=29) | (false, 5, _) => removed,

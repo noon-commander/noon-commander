@@ -35,7 +35,7 @@ fn laid_with(unified: &str, layout: Layout) -> DiffShown {
         .unwrap()
 }
 
-/// Show the SGR colors as `<fgNm>` or `<bgNm>`, the erase to the end of a line as `<fill>`.
+/// Show the SGR colors as `<fgNm>` or `<bgNm>`, an erase as `<fill>`, an insert as `<divider>`.
 fn below(unified: &str) -> String {
     let Output::Unified(bytes) = laid_with(unified, layout(false)).output else {
         panic!("expected unified output");
@@ -44,6 +44,7 @@ fn below(unified: &str) -> String {
         .unwrap()
         .replace("\x1b[7m\x1b[K\x1b[0m", "<band>")
         .replace("\x1b[K\x1b[49m", "<fill>")
+        .replace("\x1b[L", "<divider>")
         .replace("\x1b[0m", "</>")
         .replace("\x1b[39m", "</>")
         .replace("\x1b[49m", "</>")
@@ -84,7 +85,7 @@ Only in a: g
 ";
 
 #[test]
-fn one_below_the_other_only_file_headers_and_hunk_ranges_get_a_band() {
+fn unified_divides_messages_from_the_hunk_without_giving_them_the_headers_band() {
     assert_eq!(
         below(TWO_FILES),
         "\
@@ -96,13 +97,42 @@ one
 <bg2m<fill>2
 three
 <bg2m<fill>four
-<1mOnly in a: g</>
+<divider><1mOnly in a: g</>
 "
     );
     assert_eq!(
         below("diff -r -u a/x b/x\nOnly in a: y\n"),
         "<1mdiff -r -u a/x b/x</>\n<1mOnly in a: y</>\n",
         "only before ---"
+    );
+}
+
+#[test]
+fn a_divider_follows_the_last_file_line_or_its_note_once_per_message_group() {
+    let unified = "\
+@@ -1,2 +1 @@
+-old
+ Only in a: file text
+Only in a: x
+Only in b: y
+@@ -1 +0,0 @@
+-last
+\\ No newline at end of file
+Binary files a/z and b/z differ
+";
+    assert_eq!(
+        below(unified),
+        "\
+<band><fg6m@@ -1,2 +1 @@</>
+<bg1m<fill>old
+Only in a: file text
+<divider><1mOnly in a: x</>
+<1mOnly in b: y</>
+<band><fg6m@@ -1 +0,0 @@</>
+<bg1m<fill>last
+<2m\\ No newline at end of file</>
+<divider><1mBinary files a/z and b/z differ</>
+"
     );
 }
 

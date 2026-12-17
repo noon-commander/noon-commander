@@ -240,6 +240,10 @@ fn below(
         }
         let text = &texts[index];
         let tone = line.kind.paint();
+        if tone == Paint::Message && index > 0 && lines[index - 1].kind.in_hunk() {
+            // Insert a screen row, not a line that would shift the positions across views.
+            out.push_str("\x1b[L");
+        }
         if let Some(fill) = tone.fill(colors) {
             paint(out, fill, "\x1b[K");
         }

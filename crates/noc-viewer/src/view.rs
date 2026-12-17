@@ -99,8 +99,8 @@ pub struct Styles {
     pub bar: BarGlyphs,
     /// The one-cell character for the short lines on either side of the end marker.
     pub line: &'static str,
-    /// The background of the end line and the space below it, the divider between linked columns
-    /// and their fixed label fields, even when empty.
+    /// The background of the end line and the space below it, dividers above painted lines,
+    /// the divider between linked columns and their fixed label fields, even when empty.
     pub divider: Style,
     /// Two-cell opening and closing corners and the line beside the labels between them.
     pub corners: (&'static str, &'static str),
@@ -248,7 +248,7 @@ pub struct Viewer {
     width: usize,
     /// The scroll bar of the last render, if the text did not fit.
     bar: Option<Bar>,
-    /// The rows of the whole text wrapped, and the width they were counted in.
+    /// The rows of the whole text and the width they were counted in (zero with wrapping off).
     measured: Option<(usize, usize)>,
     /// Where the rows of the long lines wrapped lately start, by line, and the width they were
     /// wrapped in, the last first: moving a row on in a line of megabytes must not wrap it all
@@ -782,7 +782,9 @@ impl Viewer {
         let Some(line) = line else {
             return;
         };
-        self.top = (line, 0).min(self.last_top());
+        // A jump to a line puts its text on top, past any divider above it.
+        let row = usize::from(matches!(goal, Goal::Line(_)) && self.divider_before(line));
+        self.top = (line, row).min(self.last_top());
         self.goal = None;
         match goal {
             Goal::Start => self.column = 0,
@@ -919,7 +921,7 @@ impl Viewer {
         }
     }
 
-    /// A corner at either edge of the screen can leave its text just outside the view.
+    /// A corner or divider at either edge can leave its text just outside the view.
     fn visible_unwrapped(&self) -> Range<usize> {
         let (first, top) = self.top;
         let (last, bottom) = self.bottom();
@@ -1023,11 +1025,17 @@ impl Viewer {
         self.column = self.column.saturating_add(count).min(self.last_column());
     }
 
-    /// Screen rows occupied by text within a logical row, excluding both corners.
+    fn divider_before(&self, index: usize) -> bool {
+        matches!(&self.state, State::Text { paint, .. }
+            if paint.get(index).is_some_and(|line| line.divider))
+    }
+
+    /// Screen rows occupied by text within a logical row, excluding corners and dividers.
     fn text_rows(&self, index: usize) -> Range<usize> {
         let first = usize::from(
-            self.group_margin() > 0
-                && matches!(self.row(index), Some(Row::Bracketed { opening: true, .. })),
+            self.divider_before(index)
+                || self.group_margin() > 0
+                    && matches!(self.row(index), Some(Row::Bracketed { opening: true, .. })),
         );
         let count = self
             .row_starts(index)
@@ -1121,26 +1129,28 @@ impl Viewer {
         }
     }
 
-    /// Counts the rows of the whole text in the width of this render, if it wraps and they were
-    /// not counted in it yet: once for each width, not for each frame.
-    fn measure(&mut self) {
-        let width = self.width;
-        if !self.wrap || self.measured.is_some_and(|(_, counted)| counted == width) {
-            return;
-        }
-        let State::Text { lines, .. } = &self.state else {
-            return;
+    /// Count wraps and dividers once per width, not on every frame.
+    fn total_rows(&mut self) -> usize {
+        let State::Text { lines, paint } = &self.state else {
+            return self.len();
         };
-        let rows = rows_of_lines(lines, width, continued(width));
-        self.measured = Some((rows, width));
-    }
-
-    /// The rows of the whole text, as [`measure`](Self::measure) counted them.
-    fn total_rows(&self) -> usize {
-        match self.measured {
-            Some((rows, width)) if self.wrap && width == self.width => rows,
-            _ => self.len(),
+        if !self.wrap && paint.is_empty() {
+            return lines.len();
         }
+        let width = if self.wrap { self.width } else { 0 };
+        if let Some((rows, counted)) = self.measured
+            && counted == width
+        {
+            return rows;
+        }
+        let text = if self.wrap {
+            rows_of_lines(lines, width, continued(width))
+        } else {
+            lines.len()
+        };
+        let rows = text + paint.iter().filter(|line| line.divider).count();
+        self.measured = Some((rows, width));
+        rows
     }
 
     /// The top that shows the end of the text at the bottom of the screen.
@@ -1293,9 +1303,6 @@ impl Viewer {
             return;
         }
         if bar {
-            if self.bar_in_lines() {
-                self.measure();
-            }
             let column = Rect::new(area.right() - 1, text_area.y, 1, text_area.height);
             self.bar = scrollbar::render(frame, column, self.thumb(), styles.text, styles.bar);
         }
@@ -1338,7 +1345,13 @@ impl Viewer {
         let mut fills = areas;
         let pair = self.row(index);
         let divider = area.x + area.width.saturating_sub(1) / 2;
-        if matches!(
+        if self.divider_before(index) {
+            if row == 0 {
+                frame.buffer_mut().set_style(area, styles.divider);
+                return;
+            }
+            row -= 1;
+        } else if matches!(
             pair,
             Some(Row::Bracketed { .. } | Row::Pair { closing: true, .. })
         ) {
@@ -1530,7 +1543,7 @@ impl Viewer {
     /// top when the last shows at the bottom, where it holds still, the end line shown too or
     /// not. Its length is the share of the rows of the whole text that show, so that it keeps
     /// it however many lines wrapped lines leave on screen.
-    fn thumb(&self) -> (usize, usize, usize) {
+    fn thumb(&mut self) -> (usize, usize, usize) {
         if self.paired_bar() {
             let total = self.len() * ROW_UNITS;
             let last = self.pair_units(self.before(self.last_row(), self.page.saturating_sub(1)));
@@ -3287,6 +3300,27 @@ mod tests {
         assert_eq!(viewer.line(), Some(0));
         viewer.handle(Command::ScrollEnd);
         assert!(viewer.column > 0);
+    }
+
+    #[test]
+    fn a_divider_takes_a_screen_row_but_only_visible_text_scrolls_sideways() {
+        let mut viewer = Viewer::new("text".to_owned(), SIZES);
+        let text = b"short\n\x1b[L12345678901234567890\nlast\n";
+        while let Some(want) = viewer.want() {
+            viewer.take(crate::read::part_of_painted(text, want));
+        }
+        // Two screen rows, 19 cells beside the scroll bar.
+        assert!(draw(&mut viewer, 20, 3).contains("1/3"));
+        assert_eq!(viewer.total_rows(), 5);
+        viewer.handle(Command::ToggleWrap);
+        draw(&mut viewer, 20, 3);
+        assert_eq!(viewer.total_rows(), 4);
+        viewer.handle(Command::ScrollEnd);
+        assert_eq!(viewer.column, 0, "only the divider is visible below short");
+        viewer.handle(Command::Scroll(Motion::Down));
+        viewer.handle(Command::ScrollEnd);
+        assert_eq!(viewer.column, 1);
+        assert_eq!(viewer.line(), Some(1));
     }
 
     #[test]

@@ -79,6 +79,15 @@ pub(crate) enum Kind {
     NoNewline,
 }
 
+impl Kind {
+    pub(crate) fn in_hunk(self) -> bool {
+        matches!(
+            self,
+            Self::Context(..) | Self::Removed(_) | Self::Added(_) | Self::NoNewline
+        )
+    }
+}
+
 /// A line of what `diff` printed, without its line feed, and what it is.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Line<'a> {
@@ -165,10 +174,7 @@ fn classified(unified: &[u8]) -> impl Iterator<Item = (Kind, &[u8])> {
                 }
             }
         };
-        in_hunk = matches!(
-            kind,
-            Kind::Context(..) | Kind::Removed(_) | Kind::Added(_) | Kind::NoNewline
-        );
+        in_hunk = kind.in_hunk();
         (kind, line)
     })
 }

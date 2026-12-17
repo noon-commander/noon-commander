@@ -1,6 +1,6 @@
-//! A comparison in the file viewer (ADR 0175). The app runs `diff` and [`Layout::lay_out`]
-//! in the background. [`DiffView`] keeps the comparison and its position across layouts; the
-//! same [`Viewer`] as for files draws and scrolls the parts that [`DiffShown::part`] supplies.
+//! A comparison in the file viewer (ADR 0175). The app runs `diff` and [`Layout::lay_out`] or
+//! [`StreamLayout::push`] in the background. [`DiffView`] keeps the comparison and its position
+//! across layouts; the file [`Viewer`] draws and scrolls the parts from [`DiffShown::part`].
 
 use noc_viewer::{Command, Sizes, Viewer};
 use tokio_util::sync::CancellationToken;
@@ -9,7 +9,7 @@ mod layout;
 mod unified;
 mod words;
 
-pub use layout::{DiffColors, DiffShown, Layout, Output};
+pub use layout::{DiffChunk, DiffColors, DiffShown, Layout, Output, StreamLayout};
 pub use unified::CopyNames;
 
 /// Which view to turn on or off.
@@ -35,6 +35,8 @@ pub struct DiffView {
     split: bool,
     raw: bool,
     shown: Option<DiffShown>,
+    /// While a comparison grows, switching columns must leave its worker running.
+    other: Option<(Output, Vec<usize>)>,
     change: Option<Change>,
     cancel: CancellationToken,
 }
@@ -46,6 +48,7 @@ impl DiffView {
             split,
             raw: false,
             shown: None,
+            other: None,
             change: None,
             cancel: CancellationToken::new(),
         }
@@ -78,13 +81,41 @@ impl DiffView {
         matches!(self.change, Some(Change::Reload))
     }
 
+    /// Add a complete chunk in the order it was laid out. Only the first one replaces the
+    /// previous comparison on reload.
+    pub fn append(&mut self, viewer: &mut Viewer, mut chunk: DiffChunk) {
+        if chunk.unified.is_empty() {
+            return;
+        }
+        if let (Some(shown), Some((output, starts))) = (&mut self.shown, &mut self.other) {
+            shown.unified.append(&mut chunk.unified);
+            chunk.extend(viewer, &mut shown.output, &mut shown.starts);
+            chunk.extend(viewer, output, starts);
+            viewer.stream(Some(shown.size(self.raw)));
+        } else {
+            let (shown, other) = chunk.first(self.split);
+            self.other = Some(other);
+            self.take(viewer, shown);
+        }
+    }
+
+    /// Mark the available text final, including a comparison with no differences. Later changes
+    /// of columns lay out the kept original in the theme then in use.
+    pub fn finish_stream(&mut self, viewer: &mut Viewer) {
+        self.other = None;
+        viewer.stream(None);
+        if self.shown().is_none() {
+            self.take(viewer, DiffShown::empty(self.split));
+        }
+    }
+
     /// Switch views, returning the original text only when it needs a new layout. Keep the
     /// viewer's wrapping choice, but reset its column for the new view.
     pub fn switch(&mut self, toggle: Toggle, viewer: &mut Viewer, sizes: Sizes) -> Option<Vec<u8>> {
         if !self.can_switch() {
             return None;
         }
-        let shown = self.shown.take()?;
+        let mut shown = self.shown.take()?;
         let line = if self.raw {
             viewer.line()
         } else {
@@ -104,6 +135,12 @@ impl DiffView {
         }
         self.raw = false;
         self.split = !self.split;
+        if let Some((output, starts)) = &mut self.other {
+            std::mem::swap(output, &mut shown.output);
+            std::mem::swap(starts, &mut shown.starts);
+            self.take(viewer, shown);
+            return None;
+        }
         self.cancel = CancellationToken::new();
         viewer.keep_visible(previous);
         Some(shown.unified)
@@ -111,7 +148,7 @@ impl DiffView {
 
     /// Start a fresh comparison if the viewer is ready, as for a file reload.
     pub fn reload(&mut self, viewer: &mut Viewer) -> bool {
-        if viewer.loading() || self.shown().is_none() {
+        if viewer.loading() || self.other.is_some() || self.shown().is_none() {
             return false;
         }
         self.change = Some(Change::Reload);
@@ -142,6 +179,9 @@ impl DiffView {
             if let Some(row) = row {
                 viewer.handle(Command::Top(row));
             }
+        }
+        if self.other.is_some() {
+            viewer.stream(Some(shown.size(self.raw)));
         }
         self.shown = Some(shown);
     }

@@ -108,6 +108,8 @@ enum Stage {
     Waiting,
     /// Counting what to do.
     Scanning(Found),
+    /// A walk compares as it goes, without counting the whole tree first.
+    Comparing { current: String, counts: String },
     /// At `current`, which a copy puts at `target`, with `counts` behind it.
     Working {
         current: String,
@@ -996,6 +998,11 @@ enum FileGauge {
 #[derive(Debug, Clone, PartialEq)]
 enum Seen {
     Waiting,
+    Comparing {
+        activity: String,
+        counts: String,
+        second: u64,
+    },
     Scanning {
         items: u64,
         dirs: u64,
@@ -1038,6 +1045,7 @@ impl Look {
         let (phase, pace, current) = match self.stage {
             Seen::Waiting => (Phase::Waiting, None, String::new()),
             Seen::Scanning { .. } => (Phase::Counting, None, String::new()),
+            Seen::Comparing { .. } => (Phase::Comparing, None, self.from),
             Seen::Working { tenths, data, .. } => (
                 Phase::Working { tenths },
                 data.and_then(|data| data.pace),
@@ -1074,6 +1082,7 @@ pub(crate) struct RowLook {
 enum Phase {
     Waiting,
     Counting,
+    Comparing,
     Working { tenths: u32 },
 }
 
@@ -1314,19 +1323,32 @@ impl JobView {
         .collect()
     }
 
-    /// Resume while paused, else Pause; neither in front, nor while it aborts, as a pause would
-    /// do nothing then. Its window and the list of jobs show it.
+    /// Resume while paused, else Pause. A comparison sent behind the viewer could not be resumed:
+    /// the viewer has no job list.
     pub(crate) fn pause_button(&self) -> Option<Button> {
-        match self.paused {
-            _ if self.front || self.aborting => None,
-            Some(_) => Some(Button::Resume),
-            None => Some(Button::Pause),
+        if self.front || self.aborting || matches!(self.stage, Stage::Comparing { .. }) {
+            None
+        } else if self.paused.is_some() {
+            Some(Button::Resume)
+        } else {
+            Some(Button::Pause)
         }
     }
 
     /// The job waits its turn.
     pub(crate) fn wait(&mut self) {
         self.stage = Stage::Waiting;
+    }
+
+    /// The same dialog and clock serve every pair, including its downloads.
+    pub(crate) fn comparing(&mut self, activity: String, current: String, counts: String) {
+        let first = !matches!(self.stage, Stage::Comparing { .. });
+        self.doing = activity;
+        self.stage = Stage::Comparing { current, counts };
+        if first {
+            self.dialog.set_buttons(self.buttons());
+            self.go_on(Instant::now());
+        }
     }
 
     /// The job counts what to do, what it `found` so far, as it has since `now`, and its time
@@ -1456,7 +1478,7 @@ impl JobView {
     /// counts.
     fn go_on(&mut self, now: Instant) {
         match self.stage {
-            Stage::Working { .. } => self.clock.start(now),
+            Stage::Working { .. } | Stage::Comparing { .. } => self.clock.start(now),
             Stage::Scanning(_) => self.counted.start(now),
             Stage::Waiting => {}
         }
@@ -1467,7 +1489,7 @@ impl JobView {
     pub(crate) fn more(&self) -> bool {
         match &self.stage {
             Stage::Working { counts, .. } => counts.done + 1 < counts.total,
-            Stage::Waiting | Stage::Scanning(_) => true,
+            Stage::Waiting | Stage::Scanning(_) | Stage::Comparing { .. } => true,
         }
     }
 
@@ -1503,13 +1525,12 @@ impl JobView {
         clock.into_iter().chain(quiet).chain(paused).min()
     }
 
-    /// Its wait while it waits its turn or counts, whose shine crosses the gauge; a pause leaves
-    /// it still, as a stop does.
+    /// The shine crosses the gauge while the total is unknown. A pause or stop leaves it still.
     pub(crate) fn shining(&self) -> Option<&Wait> {
         (!self.aborting && self.paused.is_none() && !self.measured()).then_some(&self.wait)
     }
 
-    /// Whether how far it is is known: not while it waits its turn or counts.
+    /// Whether how far it is is known.
     fn measured(&self) -> bool {
         matches!(self.stage, Stage::Working { .. })
     }
@@ -1523,7 +1544,7 @@ impl JobView {
     /// How far the job is, from 0 to 1: by bytes if they tell its pace, else by entries.
     pub(crate) fn ratio(&self) -> f64 {
         match &self.stage {
-            Stage::Waiting | Stage::Scanning(_) => 0.0,
+            Stage::Waiting | Stage::Scanning(_) | Stage::Comparing { .. } => 0.0,
             Stage::Working { counts, .. } if self.paced(counts) => {
                 ratio(counts.bytes_done, counts.bytes_total)
             }
@@ -1536,7 +1557,7 @@ impl JobView {
     fn timing(&self, now: Instant) -> Option<Timing> {
         match &self.stage {
             Stage::Working { counts, .. } => Some(self.timing_of(counts, now)),
-            Stage::Waiting | Stage::Scanning(_) => None,
+            Stage::Waiting | Stage::Scanning(_) | Stage::Comparing { .. } => None,
         }
     }
 
@@ -1576,13 +1597,18 @@ impl JobView {
     /// What its window shows at `now`.
     pub(crate) fn look(&self, now: Instant) -> Look {
         let setbacks = match &self.stage {
-            Stage::Waiting => Setbacks::default(),
+            Stage::Waiting | Stage::Comparing { .. } => Setbacks::default(),
             Stage::Scanning(found) => found.setbacks,
             Stage::Working { counts, .. } => counts.setbacks,
         };
         let mut file_pace = None;
         let stage = match &self.stage {
             Stage::Waiting => Seen::Waiting,
+            Stage::Comparing { counts, .. } => Seen::Comparing {
+                activity: self.doing.clone(),
+                counts: counts.clone(),
+                second: whole_seconds(self.time(now)),
+            },
             &Stage::Scanning(found) => Seen::Scanning {
                 items: found.items,
                 dirs: found.dirs,
@@ -1621,6 +1647,7 @@ impl JobView {
         let paused = (self.paused).map(|since| whole_seconds(now.saturating_duration_since(since)));
         let route = self.route.as_ref();
         let (from, to) = match &self.stage {
+            Stage::Comparing { current, .. } => (current.clone(), None),
             Stage::Working {
                 current, target, ..
             } => (
@@ -1643,7 +1670,7 @@ impl JobView {
                 Some(_) => FileGauge::Empty,
                 None => FileGauge::Idle,
             },
-            Stage::Waiting | Stage::Scanning(_) => FileGauge::Idle,
+            Stage::Waiting | Stage::Scanning(_) | Stage::Comparing { .. } => FileGauge::Idle,
         });
         Look {
             aborting: self.aborting,
@@ -1750,6 +1777,7 @@ impl JobView {
             (Some(awaits), _) => (awaits_state(awaits), Shade::Warning),
             (None, Phase::Waiting) => (fl!("jobs-state-waiting"), Shade::Faint),
             (None, Phase::Counting) => (fl!("jobs-state-counting"), Shade::Plain),
+            (None, Phase::Comparing) => (fl!("diff-comparing"), Shade::Plain),
             (None, Phase::Working { tenths }) => (
                 fl!("job-percent", percent = in_percent(tenths)),
                 Shade::Plain,
@@ -1826,6 +1854,12 @@ impl JobView {
         // Nothing is known of a job that waits its turn: its counts take no row.
         let (doing, count) = match look.stage {
             Seen::Waiting => (Text::Faint(fl!("job-waiting")), NO_ROW),
+            Seen::Comparing {
+                activity, counts, ..
+            } => (
+                Text::Line(activity),
+                counts_line(vec![counts], look.setbacks, time),
+            ),
             Seen::Scanning { items, dirs, .. } => {
                 let parts = found_parts(items, dirs);
                 let count = counts_line(parts, look.setbacks, time);
@@ -1911,6 +1945,7 @@ fn gauges(look: &Look) -> ([Text; 4], String) {
         |done: u64, total: u64| fl!("pair", first = short_size(done), second = short_size(total));
     let (second, job_line, job_fill) = match &look.stage {
         Seen::Waiting => (None, None, None),
+        Seen::Comparing { second, .. } => (Some(*second), None, None),
         &Seen::Scanning { bytes, second, .. } => {
             (Some(second), Some((short_size(bytes.0), None)), None)
         }

@@ -15,6 +15,7 @@ use tokio::process::Command;
 use super::batching::Waiting;
 use super::host::{ping_due, timeouts};
 use super::*;
+use crate::tui::app::TreeRequest;
 use crate::tui::theme::Theme;
 
 const FAKE_SSH: &str = concat!(
@@ -1664,7 +1665,7 @@ async fn the_copy_of_f4_has_a_private_directory_that_goes_with_it_once_empty() {
 
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("edit-1-2-web");
-    make_private_dir(&dir).await;
+    make_private_dir(&dir).await.unwrap();
     let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o700);
     let copy = dir.join("notes");
@@ -1673,7 +1674,7 @@ async fn the_copy_of_f4_has_a_private_directory_that_goes_with_it_once_empty() {
     assert!(!dir.exists());
 
     // A backup the editor left stays, and so does the directory.
-    make_private_dir(&dir).await;
+    make_private_dir(&dir).await.unwrap();
     std::fs::write(&copy, b"a").unwrap();
     std::fs::write(dir.join("notes~"), b"a").unwrap();
     saving::remove_copy(&copy).await;
@@ -1783,53 +1784,430 @@ async fn f_d_runs_diff_and_removes_the_copies_it_compared_once_it_ends_or_stops(
 }
 
 #[tokio::test]
-async fn diff_names_the_two_hosts_in_a_tree_and_in_an_error() {
+async fn reloading_a_selected_remote_file_never_downloads_a_replacement_link_or_directory() {
+    use std::fs;
+
     let tmp = tempfile::tempdir().unwrap();
-    let [one, two] = ["diff-1-2-web", "diff-1-3-db"].map(|dir| tmp.path().join(dir).join("src"));
-    for (dir, data) in [(&one, "a"), (&two, "b")] {
-        std::fs::create_dir_all(dir).unwrap();
-        std::fs::write(dir.join("x"), data).unwrap();
-        std::fs::write(dir.join("binary"), format!("\0{data}")).unwrap();
+    let Some((_server, fs)) = local_sftp(tmp.path()).await else {
+        return;
+    };
+    let host = Relink::new(sharing(fs)).link();
+    let source = tmp.path().join("notes");
+    let copy = tmp.path().join("copy");
+    let other = tmp.path().join("other");
+    fs::write(&source, b"first").unwrap();
+    fs::write(&other, b"local only").unwrap();
+    let (done, mut reports) = mpsc::unbounded_channel();
+    for pass in 0..3 {
+        if pass > 0 {
+            fs::remove_file(&source).unwrap();
+            if pass == 1 {
+                std::os::unix::fs::symlink(&other, &source).unwrap();
+            } else {
+                fs::create_dir(&source).unwrap();
+                fs::write(source.join("inside"), b"unrequested").unwrap();
+            }
+        }
+        let files = Location::parse("web:notes");
+        let work = controls(CancellationToken::new()).for_diff(
+            7,
+            &done,
+            files,
+            host.clone(),
+            copy.clone(),
+        );
+        if pass == 0 {
+            assert_matches!(
+                work.await,
+                Done::Job {
+                    event: JobEvent::Finished { complete: true },
+                    ..
+                }
+            );
+            assert_eq!(fs::read(&copy).unwrap(), b"first");
+            fs::remove_file(&copy).unwrap();
+        } else {
+            let failure = next(&mut reports, |done| match done {
+                Done::Job {
+                    event: JobEvent::Failed { step, reply, .. },
+                    ..
+                } => {
+                    assert_eq!(step, Step::Inspect);
+                    reply
+                        .send(Resolution::once(noc_ops::Decision::Abort))
+                        .unwrap();
+                    Some(())
+                }
+                _ => None,
+            });
+            let (end, ()) = tokio::join!(work, failure);
+            assert_matches!(
+                end,
+                Done::Job {
+                    event: JobEvent::Finished { complete: false },
+                    ..
+                }
+            );
+            assert!(fs::symlink_metadata(&copy).is_err());
+        }
     }
-    std::fs::write(two.join("extra"), "").unwrap();
-    let diff = Diff::new(DIFF.into());
-    let cancel = CancellationToken::new();
-    let run = |right| {
-        compare(
-            1,
-            (&diff, Location::Local(one.clone()), Location::Local(right)),
-            None,
-            Some(CopyNames {
-                printed: ["diff-1-2-web/".into(), "diff-1-3-db/".into()],
-                shown: ["web:".into(), "db:".into()],
-            }),
-            Theme::terminal().diff_layout(false),
-            &cancel,
-        )
+}
+
+fn tree_request(roots: [Location; 2], hosts: [Option<HostLink>; 2], dir: PathBuf) -> TreeRequest {
+    TreeRequest {
+        id: 3,
+        roots,
+        hosts,
+        dir,
+        layout: Theme::terminal().diff_layout(false),
+        cancel: CancellationToken::new(),
+        pause: watch::channel(false).1,
+    }
+}
+
+fn tree_viewer() -> noc_viewer::Viewer {
+    noc_viewer::Viewer::new(
+        "test".to_owned(),
+        noc_viewer::Sizes {
+            part: 1024,
+            window: 4096,
+            ahead: 1024,
+        },
+    )
+}
+
+async fn collect_tree(
+    request: TreeRequest,
+    diff: Diff,
+    split: bool,
+) -> (noc_diff::DiffView, Result<(), Reason>, usize) {
+    let (done, mut reports) = mpsc::unbounded_channel();
+    let control = controls(request.cancel.clone());
+    let work = tokio::spawn(diffing::run(request, control, diff, done, Duration::ZERO));
+    let mut view = noc_diff::DiffView::new(split);
+    let mut viewer = tree_viewer();
+    let mut asked = 0;
+    let result = loop {
+        let event = next(&mut reports, |done| match done {
+            Done::Tree { id: 3, event } => Some(event),
+            other => panic!("unexpected report: {other:?}"),
+        })
+        .await;
+        match event {
+            TreeEvent::Progress(_) => {}
+            TreeEvent::Permission(reply) => {
+                asked += 1;
+                reply.send(()).unwrap();
+            }
+            TreeEvent::Chunk(chunk) => view.append(&mut viewer, *chunk),
+            TreeEvent::Finished(result) => break result,
+            TreeEvent::Aborted => panic!("unexpected abort"),
+        }
     };
-    let Some(Done::Diffed { result, .. }) = run(two.clone()).await else {
-        panic!("expected a comparison");
+    work.await.unwrap();
+    view.finish_stream(&mut viewer);
+    (view, result, asked)
+}
+
+#[tokio::test]
+async fn a_tree_streams_before_consent_and_cleans_the_current_pair_on_cancel() {
+    let tmp = tempfile::tempdir().unwrap();
+    for sub in ["a", "b"] {
+        let dir = tmp.path().join(sub);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("first"), sub).unwrap();
+        std::fs::write(dir.join("second"), "not downloaded yet").unwrap();
+    }
+    // Even a name sorted after both files is available before the first transfer.
+    std::fs::create_dir(tmp.path().join("a/unique")).unwrap();
+    let Some((_server, fs)) = local_sftp(tmp.path()).await else {
+        return;
     };
-    let text = String::from_utf8(result.unwrap().unified).unwrap();
+    let roots = [
+        Location::parse("web:a"),
+        Location::Local(tmp.path().join("b")),
+    ];
+    let dir = tmp.path().join("copies");
+    let request = tree_request(
+        roots,
+        [Some(Relink::new(sharing(fs)).link()), None],
+        dir.clone(),
+    );
+    let cancel = request.cancel.clone();
+    let (done, mut reports) = mpsc::unbounded_channel();
+    // Hold the first file comparison indefinitely: the second pair must still be untouched.
+    let work = tokio::spawn(diffing::run(
+        request,
+        controls(cancel.clone()),
+        Diff::new(DIFF.into()),
+        done,
+        Duration::from_secs(3600),
+    ));
+    let mut permission = None;
+    let mut early = false;
+    while permission.is_none() || !early {
+        let event = next(&mut reports, |done| match done {
+            Done::Tree { event, .. } => Some(event),
+            other => panic!("unexpected report: {other:?}"),
+        })
+        .await;
+        match event {
+            TreeEvent::Progress(_) => {}
+            TreeEvent::Chunk(_) => early = true,
+            TreeEvent::Permission(reply) => permission = Some(reply),
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+    assert!(!dir.exists());
+    permission.unwrap().send(()).unwrap();
+    let update = next(&mut reports, |done| match done {
+        Done::Tree {
+            event: TreeEvent::Progress(p),
+            ..
+        } if matches!(p.stage, TreeStage::Comparing) => Some(p),
+        _ => None,
+    })
+    .await;
+    assert_eq!(update.path, Location::parse("web:a/first"));
+    assert_eq!((update.files, update.differences), (0, 1));
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    assert_eq!(std::fs::read(dir.join("left")).unwrap(), b"a");
+    cancel.cancel();
+    answer_of(work).await;
+    assert!(!dir.exists());
+    next(&mut reports, |done| match done {
+        Done::Tree {
+            event: TreeEvent::Aborted,
+            ..
+        } => Some(()),
+        _ => None,
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_missing_local_diff_stops_before_downloading_the_next_pair() {
+    let tmp = tempfile::tempdir().unwrap();
+    let [here, there] = ["here", "there"].map(|name| tmp.path().join(name));
+    for root in [&here, &there] {
+        std::fs::create_dir(root).unwrap();
+        for name in ["first", "second"] {
+            std::fs::write(root.join(name), "test").unwrap();
+        }
+    }
+    let Some((_server, fs)) = local_sftp(tmp.path()).await else {
+        return;
+    };
+    let dir = tmp.path().join("copies");
+    let request = tree_request(
+        [Location::Local(here), Location::parse("web:there")],
+        [None, Some(Relink::new(sharing(fs)).link())],
+        dir.clone(),
+    );
+    let control = controls(request.cancel.clone());
+    let (done, mut reports) = mpsc::unbounded_channel();
+    let missing = Diff::new(tmp.path().join("missing-diff"));
+    let work = tokio::spawn(diffing::run(
+        request,
+        control,
+        missing,
+        done,
+        Duration::ZERO,
+    ));
+    let error = next(&mut reports, |done| match done {
+        Done::Tree {
+            event: TreeEvent::Permission(reply),
+            ..
+        } => {
+            // A second download would now ask how to handle a missing source.
+            std::fs::remove_file(there.join("second")).unwrap();
+            reply.send(()).unwrap();
+            None
+        }
+        Done::Tree {
+            event: TreeEvent::Finished(Err(reason)),
+            ..
+        } => Some(reason),
+        Done::Tree {
+            event: TreeEvent::Progress(_),
+            ..
+        } => None,
+        other => panic!("unexpected report: {other:?}"),
+    })
+    .await;
+    assert!(error.text.contains("missing-diff"), "{error:?}");
+    work.await.unwrap();
+    assert!(!dir.exists());
+}
+
+#[tokio::test]
+async fn diff_downloads_only_paired_files_and_shows_the_original_tree_names() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let [web, db] = ["web", "db"].map(|name| tmp.path().join(name));
+    for (root, data) in [(&web, "a"), (&db, "b")] {
+        let dir = root.join("tree");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        symlink("tree", root.join("src")).unwrap();
+        std::fs::write(dir.join("x"), format!("root {data}\n")).unwrap();
+        std::fs::write(dir.join("sub/x"), format!("sub {data}\n")).unwrap();
+        std::fs::write(dir.join("binary"), format!("\0{data}")).unwrap();
+        symlink(format!("/srv/{data}"), dir.join("link")).unwrap();
+        symlink("cycle", dir.join("cycle")).unwrap();
+        symlink("../missing", dir.join("broken")).unwrap();
+    }
+    std::fs::write(db.join("tree/extra"), "one side").unwrap();
+    std::fs::create_dir(web.join("tree/unique")).unwrap();
+    std::fs::write(web.join("tree/unique/ignored"), "one side").unwrap();
+    symlink("x", web.join("tree/type")).unwrap();
+    std::fs::write(db.join("tree/type"), "regular").unwrap();
+    let (Some((_one, a)), Some((_two, b))) = (local_sftp(&web).await, local_sftp(&db).await) else {
+        return;
+    };
+    let hosts = [a, b].map(|fs| Relink::new(sharing(fs)).link());
+    let roots = ["web:src", "db:src"].map(Location::parse);
+    let dir = tmp.path().join("diff-1-2");
+    let request = tree_request(roots, hosts.map(Some), dir.clone());
+    let (view, result, asked) = collect_tree(request, Diff::new(DIFF.into()), false).await;
+    result.unwrap();
+    assert_eq!(asked, 1);
+    assert!(!dir.exists());
+    let text = std::str::from_utf8(&view.shown().unwrap().unified).unwrap();
     for name in [
         "web:src/x",
         "db:src/x",
         "web:src/binary",
         "db:src/binary",
         "db:src: extra",
+        "web:src: unique",
+        "web:src/type and db:src/type have different types",
+        "--- web:src/link\n+++ db:src/link\n@@ -1 +1 @@ Symlink\n-/srv/a\n+/srv/b",
+        "--- web:src/sub/x",
+        "-sub a\n+sub b",
+        "-root a\n+root b",
     ] {
         assert!(text.contains(name), "{name}: {text}");
     }
-    assert!(!text.contains("diff-1-"), "{text}");
+    for hidden in ["diff-1-", "cycle", "broken", "ignored"] {
+        assert!(!text.contains(hidden), "{text}");
+    }
+}
 
-    let Some(Done::Diffed { result, .. }) = run(two.join("gone")).await else {
-        panic!("expected a failure");
+#[tokio::test]
+async fn diff_compares_link_bytes_without_any_file_program_and_renders_both_columns() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let [left, right] = ["old", "new"].map(|name| tmp.path().join(name));
+    for dir in [&left, &right] {
+        std::fs::create_dir_all(dir.join("empty")).unwrap();
+        symlink("loop", dir.join("loop")).unwrap();
+        symlink("/missing", dir.join("absolute")).unwrap();
+        symlink("..", dir.join("parent")).unwrap();
+    }
+    symlink("../new", left.join("link")).unwrap();
+    symlink(".././new", right.join("link")).unwrap();
+    symlink(
+        OsStr::from_bytes(b"old\n@@ -2 +2 @@\xff"),
+        left.join("strange"),
+    )
+    .unwrap();
+    symlink("new", right.join("strange")).unwrap();
+    symlink("old", tmp.path().join("selected")).unwrap();
+    std::fs::create_dir(left.join("only")).unwrap();
+    let roots = [tmp.path().join("selected"), right].map(Location::Local);
+    let request = tree_request(roots, [None, None], tmp.path().join("unused"));
+    let missing = Diff::new(tmp.path().join("no-such-program"));
+    let (view, result, asked) = collect_tree(request, missing, true).await;
+    result.unwrap();
+    assert_eq!(asked, 0);
+    let shown = view.shown().unwrap();
+    let text = std::str::from_utf8(&shown.unified).unwrap();
+    assert!(text.contains("--- selected/link\n+++ new/link\n"), "{text}");
+    assert!(text.contains("-../new\n+.././new\n"), "{text}");
+    assert!(text.contains("-old\\n@@ -2 +2 @@\\xff\n+new\n"), "{text}");
+    assert!(text.contains("Only in selected: only"), "{text}");
+    assert_eq!(text.matches("\n@@ ").count(), 2);
+    let noc_diff::Output::Split(doc) = &shown.output else {
+        panic!("expected columns");
     };
-    let text = result.unwrap_err().text;
+    assert!(doc.as_slice().iter().any(|row| matches!(row,
+        noc_viewer::Row::Pair { cells: [Some(old), Some(new)], .. }
+            if old.text() == "../new" && new.text() == ".././new"
+    )));
+}
+
+#[tokio::test]
+async fn paired_sockets_leave_a_warning_beside_the_other_directory_differences() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = ["one", "two"].map(|name| tmp.path().join(name));
+    let _listeners = dirs.each_ref().map(|dir| {
+        std::fs::create_dir(dir).unwrap();
+        std::os::unix::net::UnixListener::bind(dir.join("socket")).unwrap()
+    });
+    std::fs::create_dir(dirs[1].join("extra")).unwrap();
+    let roots = dirs.map(Location::Local);
+    let request = tree_request(roots, [None, None], tmp.path().join("unused"));
+    let (view, result, asked) = collect_tree(request, Diff::new("unused".into()), false).await;
+    assert_eq!(asked, 0);
+    assert_eq!(view.shown().unwrap().unified, b"Only in two: extra\n");
+    let warning = result.unwrap_err().text;
     assert!(
-        text.contains("db:src/gone") && !text.contains("diff-1-"),
-        "{text}"
+        warning.contains("one/socket") && warning.contains("two/socket"),
+        "{warning}"
     );
+}
+
+#[tokio::test]
+async fn a_tree_diff_never_reports_equality_after_a_file_changed_kind() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = ["one", "two"].map(|name| tmp.path().join(name));
+    for dir in &dirs {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::write(dir.join("file"), "same").unwrap();
+    }
+    let Some((_server, fs)) = local_sftp(tmp.path()).await else {
+        return;
+    };
+    let roots = [Location::Local(dirs[0].clone()), Location::parse("web:two")];
+    let request = tree_request(
+        roots,
+        [None, Some(Relink::new(sharing(fs)).link())],
+        tmp.path().join("copies"),
+    );
+    let (done, mut reports) = mpsc::unbounded_channel();
+    let control = controls(request.cancel.clone());
+    let work = tokio::spawn(diffing::run(
+        request,
+        control,
+        Diff::new(DIFF.into()),
+        done,
+        Duration::ZERO,
+    ));
+    let reply = next(&mut reports, |done| match done {
+        Done::Tree {
+            event: TreeEvent::Permission(reply),
+            ..
+        } => Some(reply),
+        _ => None,
+    })
+    .await;
+    let name = dirs[0].join("file");
+    std::fs::remove_file(&name).unwrap();
+    std::os::unix::fs::symlink("../two/file", name).unwrap();
+    reply.send(()).unwrap();
+    let result = next(&mut reports, |done| match done {
+        Done::Tree {
+            event: TreeEvent::Finished(result),
+            ..
+        } => Some(result),
+        _ => None,
+    })
+    .await;
+    assert!(result.unwrap_err().text.contains("one/file"));
+    work.await.unwrap();
+    assert!(!tmp.path().join("copies").exists());
 }
 
 #[cfg(debug_assertions)]
@@ -1847,7 +2225,7 @@ async fn slow_tools_hold_back_diff_until_it_stops() {
         host: "web".to_owned(),
         path: RemotePath::new(root.join(name).into_os_string().into_vec()),
     };
-    let (host, asked) = host_running(None);
+    let (host, asked) = host_running(None, None);
     let cancel = CancellationToken::new();
     tasks.run(vec![Effect::Diff(Box::new(DiffRequest {
         id: 7,
@@ -1879,17 +2257,27 @@ type Asked = Vec<(RemotePath, Vec<OsString>)>;
 /// A host that starts each program it is asked to, `diff`, in the directory it is asked to,
 /// here; or runs `script` in its place where there is one. And what it was asked, once its
 /// handle goes.
-fn host_running(script: Option<&'static str>) -> (HostHandle, tokio::task::JoinHandle<Asked>) {
+fn host_running(
+    fs: Option<Arc<SftpFs>>,
+    script: Option<&'static str>,
+) -> (HostHandle, tokio::task::JoinHandle<Asked>) {
     let (handle, mut requests) = HostHandle::channel();
     let asked = tokio::spawn(async move {
         let mut asked = Vec::new();
-        while let Some(HostRequest::Spawn {
-            dir,
-            program,
-            args,
-            reply,
-        }) = requests.recv().await
-        {
+        while let Some(request) = requests.recv().await {
+            if let HostRequest::Share(reply) = request {
+                let _ = reply.send(Arc::clone(fs.as_ref().unwrap()));
+                continue;
+            }
+            let HostRequest::Spawn {
+                dir,
+                program,
+                args,
+                reply,
+            } = request
+            else {
+                panic!("unexpected host request");
+            };
             assert_eq!(program, "diff");
             let script = script.unwrap_or(r#"exec "$0" "$@""#);
             let mut command = Command::new("/bin/sh");
@@ -1902,6 +2290,211 @@ fn host_running(script: Option<&'static str>) -> (HostHandle, tokio::task::JoinH
         asked
     });
     (handle, asked)
+}
+
+#[tokio::test]
+async fn on_one_host_only_a_paired_regular_file_starts_diff_and_can_require_a_download() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let roots = ["a", "b"].map(|name| {
+        let path = root.join(name);
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("config"), format!("{name}\n")).unwrap();
+        std::os::unix::fs::symlink(name, path.join("link")).unwrap();
+        Location::Remote {
+            host: "web".to_owned(),
+            path: RemotePath::new(path.into_os_string().into_vec()),
+        }
+    });
+    std::fs::write(root.join("a/only"), "left").unwrap();
+    for script in [None, Some("exit 127")] {
+        let Some((_server, fs)) = local_sftp(&root).await else {
+            return;
+        };
+        let (handle, asked) = host_running(Some(Arc::new(fs)), script);
+        let link = Relink::new(handle.clone()).link();
+        drop(handle);
+        let request = tree_request(
+            roots.clone(),
+            [Some(link.clone()), Some(link)],
+            root.join("copies"),
+        );
+        let (view, result, prompts) = collect_tree(request, Diff::new(DIFF.into()), false).await;
+        result.unwrap();
+        assert_eq!(prompts, usize::from(script.is_some()));
+        let text = std::str::from_utf8(&view.shown().unwrap().unified).unwrap();
+        assert!(text.contains("--- a/config\t"), "{text}");
+        assert!(text.contains("--- a/link\n+++ b/link\n"), "{text}");
+        assert!(text.contains("Only in a: only"), "{text}");
+        assert!(!root.join("copies").exists());
+        let asked = asked.await.unwrap();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].1, ["-u", "--", "a/config", "b/config"]);
+    }
+}
+
+fn disconnected_at_spawn(fs: &Arc<SftpFs>, error: SshError) -> HostHandle {
+    let (old, mut requests) = HostHandle::channel();
+    let old_files = Arc::clone(fs);
+    tokio::spawn(async move {
+        while let Some(request) = requests.recv().await {
+            match request {
+                HostRequest::Share(reply) => {
+                    let _ = reply.send(Arc::clone(&old_files));
+                }
+                HostRequest::Spawn { reply, .. } => {
+                    let _ = reply.send(Err(error));
+                    return;
+                }
+                _ => panic!("unexpected request"),
+            }
+        }
+    });
+    old
+}
+
+#[tokio::test]
+async fn a_tree_retries_the_current_pair_through_the_new_connection_without_restarting() {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let Some((_server, fs)) = local_sftp(&root).await else {
+        return;
+    };
+    let fs = Arc::new(fs);
+    let roots = ["a", "b"].map(|name| {
+        let path = root.join(name);
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("config"), name).unwrap();
+        Location::Remote {
+            host: "web".to_owned(),
+            path: RemotePath::new(path.into_os_string().into_vec()),
+        }
+    });
+    std::fs::create_dir(root.join("a/only")).unwrap();
+    let old = disconnected_at_spawn(
+        &fs,
+        SshError::Disconnected {
+            stderr: String::new(),
+        },
+    );
+    let before_marker = disconnected_at_spawn(
+        &fs,
+        SshError::Exited {
+            status: std::process::ExitStatus::from_raw(255 << 8),
+            stderr: "connection lost".into(),
+        },
+    );
+    let relink = Relink::new(old);
+    let request = tree_request(
+        roots,
+        [Some(relink.link()), Some(relink.link())],
+        root.join("unused"),
+    );
+    let (done, mut reports) = mpsc::unbounded_channel();
+    let control = controls(request.cancel.clone());
+    let work = tokio::spawn(diffing::run(
+        request,
+        control,
+        Diff::new(DIFF.into()),
+        done,
+        Duration::ZERO,
+    ));
+    let (interrupted, tried) =
+        host_running(Some(Arc::clone(&fs)), Some("echo incomplete; exit 255"));
+    let (new, asked) = host_running(Some(fs), None);
+    let mut replacements = [before_marker, interrupted, new].into_iter();
+    let mut view = noc_diff::DiffView::new(false);
+    let mut viewer = tree_viewer();
+    loop {
+        match next(&mut reports, Some).await {
+            Done::Job {
+                event: JobEvent::Failed { reply, .. },
+                ..
+            } => {
+                // A restart would now see this one too.
+                std::fs::create_dir_all(root.join("a/late")).unwrap();
+                relink.connected(replacements.next().unwrap());
+                reply
+                    .send(Resolution::once(noc_ops::Decision::Retry))
+                    .unwrap();
+            }
+            Done::Tree {
+                event: TreeEvent::Progress(_),
+                ..
+            } => {}
+            Done::Tree {
+                event: TreeEvent::Chunk(chunk),
+                ..
+            } => view.append(&mut viewer, *chunk),
+            Done::Tree {
+                event: TreeEvent::Finished(Ok(())),
+                ..
+            } => break,
+            other => panic!("unexpected result: {other:?}"),
+        }
+    }
+    work.await.unwrap();
+    let text = std::str::from_utf8(&view.shown().unwrap().unified).unwrap();
+    assert_eq!(text.matches("Only in a: only").count(), 1);
+    assert!(
+        !text.contains("late") && text.contains("--- a/config"),
+        "{text}"
+    );
+    assert!(!text.contains("incomplete"), "{text}");
+    assert_eq!(replacements.len(), 0);
+    drop(relink);
+    assert_eq!(tried.await.unwrap().len(), 1);
+    assert_eq!(asked.await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn reloading_files_on_one_host_rejects_a_directory_before_starting_diff() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let Some((_server, fs)) = local_sftp(&root).await else {
+        return;
+    };
+    let (context, _runtime) = context_under(&root);
+    let (done, mut reports) = mpsc::unbounded_channel();
+    let mut tasks = Tasks::start(context, done).await;
+    let (host, asked) = host_running(Some(Arc::new(fs)), None);
+    let at = |name| Location::Remote {
+        host: "web".to_owned(),
+        path: RemotePath::new(root.join(name).into_os_string().into_vec()),
+    };
+    std::fs::write(root.join("a"), b"a").unwrap();
+    std::os::unix::fs::symlink("a", root.join("b")).unwrap();
+    for id in [1, 2] {
+        if id == 2 {
+            std::fs::remove_file(root.join("b")).unwrap();
+            std::fs::create_dir(root.join("b")).unwrap();
+            std::os::unix::fs::symlink("../a", root.join("b/a")).unwrap();
+        }
+        tasks.run(vec![Effect::Diff(Box::new(DiffRequest {
+            id,
+            left: at("a"),
+            right: at("b"),
+            host: Some(host.clone()),
+            layout: Theme::terminal().diff_layout(false),
+            copies: Vec::new(),
+            names: None,
+            cancel: CancellationToken::new(),
+        }))]);
+        let result = next(&mut reports, |done| match done {
+            Done::Diffed { result, .. } => Some(result),
+            _ => None,
+        })
+        .await;
+        if id == 1 {
+            assert!(result.unwrap().output.is_empty());
+        } else {
+            assert_eq!(result.unwrap_err().text, fl!("error-changed"));
+        }
+    }
+    drop(host);
+    assert_eq!(asked.await.unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -1929,7 +2522,12 @@ async fn f_d_on_a_host_runs_diff_there_or_says_that_it_has_none() {
             cancel: CancellationToken::new(),
         }))
     };
-    let (host, asked) = host_running(None);
+    let Some((_server, fs)) = local_sftp(&root).await else {
+        return;
+    };
+    let fs = Arc::new(fs);
+    let run = |script| host_running(Some(Arc::clone(&fs)), script);
+    let (host, asked) = run(None);
     tasks.run(vec![request(7, host)]);
     let (id, result) = next(&mut reports, |done| match done {
         Done::Diffed { id, result } => Some((id, result)),
@@ -1943,11 +2541,11 @@ async fn f_d_on_a_host_runs_diff_there_or_says_that_it_has_none() {
     let text = String::from_utf8(text).unwrap();
     assert!(text.contains("one\n") && text.ends_with("two\n"), "{text}");
     // In the directory of both, which the output names them from.
-    let args = ["-r", "-u", "--", "a", "b"].map(OsString::from).to_vec();
+    let args = ["-u", "--", "a", "b"].map(OsString::from).to_vec();
     let dir = RemotePath::new(root.clone().into_os_string().into_vec());
     assert_eq!(asked.await.unwrap(), [(dir, args)]);
 
-    let (host, asked) = host_running(Some("echo 'sh: diff: not found' >&2; exit 127"));
+    let (host, asked) = run(Some("echo 'sh: diff: not found' >&2; exit 127"));
     tasks.run(vec![request(8, host)]);
     let id = next(&mut reports, |done| match done {
         Done::NoDiffOnHost { id } => Some(id),
@@ -1958,7 +2556,7 @@ async fn f_d_on_a_host_runs_diff_there_or_says_that_it_has_none() {
     assert_eq!(asked.await.unwrap().len(), 1);
 
     // What went wrong after some of the differences comes with them, laid out.
-    let (host, _asked) = host_running(Some("echo '-a'; echo 'denied: x' >&2; exit 2"));
+    let (host, _asked) = run(Some("echo '-a'; echo 'denied: x' >&2; exit 2"));
     tasks.run(vec![request(9, host)]);
     let (id, result) = next(&mut reports, |done| match done {
         Done::Diffed { id, result } => Some((id, result)),
@@ -1972,8 +2570,16 @@ async fn f_d_on_a_host_runs_diff_there_or_says_that_it_has_none() {
     // A host that runs no programs, as one that serves SFTP alone, has no diff either.
     let (host, mut requests) = HostHandle::channel();
     tokio::spawn(async move {
-        while let Some(HostRequest::Spawn { reply, .. }) = requests.recv().await {
-            let _ = reply.send(Err(SshError::NoPrograms));
+        while let Some(request) = requests.recv().await {
+            match request {
+                HostRequest::Share(reply) => {
+                    let _ = reply.send(Arc::clone(&fs));
+                }
+                HostRequest::Spawn { reply, .. } => {
+                    let _ = reply.send(Err(SshError::NoPrograms));
+                }
+                _ => panic!("unexpected host request"),
+            }
         }
     });
     tasks.run(vec![request(10, host)]);
@@ -2094,22 +2700,47 @@ fn reports_of_counting_wait_for_their_batch_and_only_the_last_goes() {
 /// A report of a job's progress at `path`, which goes to the same in `/to`, with `bytes` of a
 /// thousand done, as many of them of the file of a thousand at hand.
 fn progress(path: &str, bytes: u64) -> Event<PathBuf> {
+    let target = Path::new("/to").join(path.trim_start_matches('/'));
+    transfer_progress(PathBuf::from(path), Some(target), bytes, 1000)
+}
+
+fn transfer_progress<P>(current: P, target: Option<P>, bytes: u64, total: u64) -> Event<P> {
     Event::Progress(noc_ops::Progress {
-        current: PathBuf::from(path),
-        target: Some(Path::new("/to").join(path.trim_start_matches('/'))),
+        current,
+        target,
         items_done: 0,
         items_total: 1,
         dirs: Some(noc_ops::Tally::default()),
         skipped: 0,
         errors: 0,
         bytes_done: bytes,
-        bytes_total: 1000,
+        bytes_total: total,
         bytes_copied: bytes,
-        file: Some(noc_ops::Tally {
-            done: bytes,
-            total: 1000,
-        }),
+        file: Some(noc_ops::Tally { done: bytes, total }),
     })
+}
+
+#[tokio::test]
+async fn tree_downloads_only_show_a_total_when_the_host_told_the_size() {
+    let path = Location::parse("web:src/file");
+    for size in [None, Some(1000)] {
+        let mut initial = TreeProgress::new(&[path.clone(), path.clone()]);
+        initial.stage = TreeStage::Downloading {
+            done: 0,
+            total: None,
+        };
+        let (status, shown) = watch::channel(initial);
+        let (done, _reports) = mpsc::unbounded_channel();
+        let (events, incoming) = mpsc::unbounded_channel();
+        for bytes in [0, 100, 200] {
+            let report = transfer_progress(path.clone(), None, bytes, size.unwrap_or(bytes));
+            events.send(report).unwrap();
+        }
+        drop(events);
+        batching::tree_reports(incoming, 1, &done, status).await;
+        let stage = shown.borrow().stage;
+        assert_matches!(stage, TreeStage::Downloading { done: 200, total } if total == size);
+    }
 }
 
 #[tokio::test]

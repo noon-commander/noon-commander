@@ -129,9 +129,7 @@ impl App {
             .map(|completing| &completing.wait);
         if let Some(viewing) = &self.viewing {
             return viewing
-                .viewer
-                .loading()
-                .then_some(&viewing.wait)
+                .title_wait()
                 .into_iter()
                 .chain(viewing.reading.as_ref().and_then(Reading::wait))
                 .chain(self.in_front().and_then(|job| job.view.shining()))
@@ -445,6 +443,12 @@ impl App {
             {
                 let colors = Colors::of(theme, open.dialog.tone());
                 render_choices(frame, completing, (field, panels), (colors, theme), spin);
+            }
+            if let Purpose::DiffCopy { id, .. } = open.purpose
+                && self.key_hints.is_none()
+                && open.dialog.shows_default()
+            {
+                self.spots.diff_copy = Some(id);
             }
         }
     }

@@ -14,7 +14,7 @@ fkey-edit = Edit
 fkey-wrap = Wrap
 # Cuts the long lines in the viewer, which it wraps.
 fkey-unwrap = Unwrap
-# Shows the plain text printed by diff.
+# Shows the plain text of the comparison.
 fkey-raw = Raw
 # Returns from raw text to the previous formatted view.
 fkey-parsed = Parsed
@@ -1737,7 +1737,7 @@ viewer-read-at = At { $place }
 viewer-read-at-unknown = At { $offset }
 
 ## Comparing, f d (src/tui/app): what differs between the files, or the directories, under the
-## cursors of both panels, in the viewer, as diff tells it. Prefix: diff-.
+## cursors of both panels, in the viewer. Prefix: diff-.
 
 # The title of the viewer: the path under the cursor of the active panel, then of the other.
 diff-title = { $left } ↔ { $right }
@@ -1747,6 +1747,29 @@ diff-dialog = Diff
 diff-nothing = Nothing to compare under the cursors of both panels.
 # In a dialog, where the two are not both files or both directories.
 diff-kinds = Diff compares two files, or two directories.
+diff-only-in = Only in { $dir }: { $name }
+diff-types = { $left } and { $right } have different types.
+diff-special = Cannot compare special or unknown entries: { $left } and { $right }.
+diff-tree-error = { $path }: { $reason }
+diff-symlink = Symlink
+diff-ask-pairs = Download matching files as needed, one pair at a time?
+diff-abort-ask = Abort the comparison?
+diff-comparing = Comparing
+diff-scanning = Scanning
+diff-downloading = Downloading { $bytes }
+diff-formatting = Formatting differences…
+diff-skipped = Skipped { $path }
+diff-copy-error = Cannot write the temporary copy of
+diff-counts = { $dirs ->
+    [one] { $dirs } dir
+   *[other] { $dirs } dirs
+} · { $files ->
+    [one] { $files } file
+   *[other] { $files } files
+} · { $differences ->
+    [one] { $differences } difference
+   *[other] { $differences } differences
+}
 # An info callout below the viewer's title when diff found no differences.
 diff-same = No differences.
 # A warning under the viewer's title, above the differences diff could report.

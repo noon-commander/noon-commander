@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use noc_scroll::scrollbar::{self, Bar, BarGlyphs};
 use noc_scroll::{Motion, Step};
@@ -15,7 +16,7 @@ use ratatui::text::{Line, Span};
 use crate::i18n::fl;
 use crate::kept::{Change, Kept};
 use crate::paint::Paint;
-use crate::paired::{Cell, Row, Window, geometry};
+use crate::paired::{Cell, Row, Rows, Window, geometry};
 use crate::parts::{Known, Parts};
 use crate::read::{Part, Stamp, Want};
 use crate::text::{Columns, column_starts, cut, row_range, row_starts, rows_of_lines, width};
@@ -233,6 +234,8 @@ pub struct Viewer {
     binary: Option<bool>,
     /// It follows the end of the file as the file grows, as `tail -f`.
     following: bool,
+    /// There may be more after the last available part, without a read to ask for yet.
+    streaming: bool,
     goal: Option<Goal>,
     pull: Option<Pull>,
     /// What it wanted when it stopped, which [`resume`](Self::resume) wants again.
@@ -248,8 +251,8 @@ pub struct Viewer {
     width: usize,
     /// The scroll bar of the last render, if the text did not fit.
     bar: Option<Bar>,
-    /// The rows of the whole text and the width they were counted in (zero with wrapping off).
-    measured: Option<(usize, usize)>,
+    /// The rows, the width they were counted in (zero with wrapping off), and the lines counted.
+    measured: Option<(usize, usize, usize)>,
     /// Where the rows of the long lines wrapped lately start, by line, and the width they were
     /// wrapped in, the last first: moving a row on in a line of megabytes must not wrap it all
     /// again. Two widths, as a render wraps in the whole width to tell whether the text needs
@@ -272,6 +275,7 @@ impl Viewer {
             stamp: None,
             binary: None,
             following: false,
+            streaming: false,
             goal: None,
             pull: None,
             stopped: None,
@@ -604,6 +608,48 @@ impl Viewer {
         self.wrap
     }
 
+    /// More complete lines or linked rows are available, up to `size` bytes. Read on where the
+    /// screen has room, keeping its position. `None` marks the stream complete.
+    pub fn stream(&mut self, size: Option<u64>) {
+        self.streaming = size.is_some();
+        let Some(size) = size else {
+            // A shorter replacement may never reach the line requested on reload.
+            self.reach();
+            return;
+        };
+        if self.at_file_end()
+            && self.goal.is_none()
+            && self.pull.is_none()
+            && (size <= self.sizes.part || self.bottom() == self.end())
+        {
+            self.pull = Some(Pull::Forward);
+        }
+        self.parts.grew();
+        self.parts.set_size(Some(size));
+        if let Some(stamp) = &mut self.stamp {
+            stamp.size = Some(size);
+        }
+    }
+
+    /// Extend a linked document, optionally separating the groups with a rule. Release the
+    /// window's reference during the append so the earlier rows stay in place.
+    pub fn append_rows(&mut self, document: &mut Arc<Rows>, tail: Rows, divider: bool) {
+        let held = match &mut self.state {
+            State::Rows(window) if Arc::ptr_eq(&window.document, document) => {
+                window.document = Arc::default();
+                Some(window)
+            }
+            _ => None,
+        };
+        let wider = Arc::make_mut(document).append(tail, divider);
+        if let Some(window) = held {
+            window.document = Arc::clone(document);
+            if wider {
+                self.lines_changed(Change::All);
+            }
+        }
+    }
+
     /// Follows the end of the file as it grows, as `tail -f` and less's `F` do, from there; or
     /// stops. A move away from the end stops it too. The app tells it how the file is now with
     /// [`check`](Self::check).
@@ -656,7 +702,9 @@ impl Viewer {
 
     /// Forgets the rows of the whole text, and moves what is kept of each line with it.
     fn lines_changed(&mut self, change: Change) {
-        self.measured = None;
+        if !matches!(change, Change::After) {
+            self.measured = None;
+        }
         for (_, rows) in self.wrapped.get_mut() {
             rows.change(change);
         }
@@ -784,7 +832,17 @@ impl Viewer {
         };
         // A jump to a line puts its text on top, past any divider above it.
         let row = usize::from(matches!(goal, Goal::Line(_)) && self.divider_before(line));
-        self.top = (line, row).min(self.last_top());
+        if self.streaming && matches!(goal, Goal::Line(_) | Goal::Byte(_)) {
+            if line == usize::MAX {
+                // This is only the end of the available batch. A scroll can supersede the
+                // original request before its line arrives.
+                self.top = self.last_top();
+                return;
+            }
+            self.top = (line, row);
+        } else {
+            self.top = (line, row).min(self.last_top());
+        }
         self.goal = None;
         match goal {
             Goal::Start => self.column = 0,
@@ -875,8 +933,12 @@ impl Viewer {
         match command {
             Command::Scroll(motion) => self.scroll(motion),
             Command::Top(line) => self.go_to(Goal::Line(line)),
-            Command::Bar(position) if self.paired_bar() => self.drag_pairs(position),
+            Command::Bar(position) if self.paired_bar() => {
+                self.goal = None;
+                self.drag_pairs(position);
+            }
             Command::Bar(position) if self.bar_in_lines() => {
+                self.goal = None;
                 self.top = (position, 0).min(self.last_top());
             }
             Command::Bar(position) => {
@@ -1118,18 +1180,20 @@ impl Viewer {
             return lines.len();
         }
         let width = if self.wrap { self.width } else { 0 };
-        if let Some((rows, counted)) = self.measured
-            && counted == width
-        {
+        let (rows, _, first) = self
+            .measured
+            .filter(|&(_, counted, _)| counted == width)
+            .unwrap_or_default();
+        if first == lines.len() {
             return rows;
         }
         let text = if self.wrap {
-            rows_of_lines(lines, width, continued(width))
+            rows_of_lines(&lines[first..], width, continued(width))
         } else {
-            lines.len()
+            lines.len() - first
         };
-        let rows = text + paint.iter().filter(|line| line.divider).count();
-        self.measured = Some((rows, width));
+        let rows = rows + text + paint.iter().skip(first).filter(|line| line.divider).count();
+        self.measured = Some((rows, width, lines.len()));
         rows
     }
 
@@ -1264,7 +1328,7 @@ impl Viewer {
             };
         }
         // A taller or wider screen shows the text above rather than empty rows after its end.
-        if self.at_file_end() {
+        if self.at_file_end() && (!self.streaming || self.top == self.end()) {
             self.top = self.top.min(self.last_top());
         }
         // Other lines on screen, or a wider screen, may need less of the scroll. Wrapped lines
@@ -1490,7 +1554,7 @@ impl Viewer {
 
     /// The line that marks the end of the text.
     fn end_text(&self) -> String {
-        if self.at_file_end() {
+        if self.at_file_end() && !self.streaming {
             fl!("viewer-mark-eof")
         } else {
             fl!("viewer-mark-more")
@@ -1566,7 +1630,7 @@ impl Viewer {
                 let percent = (byte * 100).checked_div(self.parts.extent()).unwrap_or(100);
                 usize::try_from(percent.min(100)).unwrap_or(100)
             };
-            let at_end = bottom == self.end() && self.at_file_end();
+            let at_end = bottom == self.end() && self.at_file_end() && !self.streaming;
             let line = |first: usize| {
                 let line = first + (self.top.0 + 1).min(held);
                 noc_locale::current().integer(u64::try_from(line).unwrap_or(u64::MAX))
@@ -1594,9 +1658,11 @@ impl Viewer {
                 }
             };
             position = match (ends && at_end, self.following) {
+                // A percentage of the available rows looks like progress of the whole walk.
+                _ if self.streaming => at,
                 (true, true) => fl!("viewer-position-follow", position = at),
                 (true, false) => fl!("viewer-position-end", position = at),
-                (false, _) => fl!("viewer-position", position = at, percent = percent),
+                (false, _) => fl!("viewer-position", position = at, percent = percent.min(100)),
             };
         }
         let position = format!(" {position} ");
@@ -2411,6 +2477,104 @@ mod tests {
         panic!("it wants {:?} for ever", viewer.want());
     }
 
+    #[test]
+    fn a_streamed_reload_waits_for_the_previous_line_unless_the_reader_moves() {
+        let mut viewer = Viewer::new("text".into(), SIZES);
+        let text = short_lines(1..=140);
+        feed(&mut viewer, &text);
+        draw(&mut viewer, 40, 6);
+        for manual in [false, true] {
+            viewer.handle(Command::Top(100));
+            assert_eq!(viewer.line(), Some(100));
+            viewer.reload();
+            viewer.stream(Some(25));
+            feed(&mut viewer, &short_lines(1..=5));
+            assert!(draw(&mut viewer, 40, 6).contains("(MORE)"));
+            if manual {
+                viewer.handle(Command::Scroll(Motion::Home));
+            }
+            viewer.stream(Some(505));
+            feed(&mut viewer, &short_lines(1..=101));
+            draw(&mut viewer, 40, 6);
+            assert_eq!(viewer.line(), Some(if manual { 0 } else { 100 }));
+            viewer.stream(Some(700));
+            feed(&mut viewer, &text);
+            viewer.stream(None);
+            assert_eq!(viewer.line(), Some(if manual { 0 } else { 100 }));
+        }
+        viewer.handle(Command::Top(100));
+        viewer.reload();
+        viewer.stream(Some(25));
+        feed(&mut viewer, &short_lines(1..=5));
+        viewer.stream(None);
+        assert_eq!(viewer.goal, None);
+        assert_eq!(viewer.line(), Some(1));
+    }
+
+    #[test]
+    fn a_stream_fills_the_screen_as_it_grows_without_following_the_end() {
+        let mut viewer = Viewer::new("text".into(), SIZES);
+        viewer.stream(Some(10));
+        feed(&mut viewer, &short_lines(1..=2));
+        let screen = draw(&mut viewer, 40, 6);
+        assert!(
+            screen.contains("(MORE)") && !screen.contains("(END)") && !screen.contains('%'),
+            "{screen}"
+        );
+        assert_eq!(viewer.total_rows(), 2);
+        viewer.stream(Some(20));
+        feed(&mut viewer, &short_lines(1..=4));
+        let screen = draw(&mut viewer, 40, 6);
+        assert!(
+            screen.contains("l004") && screen.contains("(MORE)"),
+            "{screen}"
+        );
+        assert_eq!(viewer.total_rows(), 4);
+        viewer.stream(Some(100));
+        feed(&mut viewer, &short_lines(1..=20));
+        assert_eq!(viewer.line(), Some(0));
+        viewer.handle(Command::Scroll(Motion::End));
+        let screen = draw(&mut viewer, 40, 6);
+        assert!(
+            screen.contains("l020") && screen.contains("(MORE)"),
+            "{screen}"
+        );
+        viewer.stream(None);
+        let screen = draw(&mut viewer, 40, 6);
+        assert!(
+            screen.contains("(END)") && screen.contains("(EOF)"),
+            "{screen}"
+        );
+        assert_eq!(viewer.line(), Some(16));
+    }
+
+    #[test]
+    fn growth_after_a_jump_keeps_the_held_lines_and_the_new_end_is_reachable() {
+        let mut viewer = Viewer::new("text".into(), SMALL);
+        viewer.stream(Some(200));
+        feed(&mut viewer, &short_lines(1..=40));
+        draw(&mut viewer, 40, 6);
+        viewer.handle(Command::Scroll(Motion::End));
+        feed(&mut viewer, &short_lines(1..=40));
+        assert!(draw(&mut viewer, 40, 6).contains("l037"));
+        let text = short_lines(1..=80);
+        viewer.stream(Some(400));
+        feed(&mut viewer, &text);
+        let screen = draw(&mut viewer, 40, 6);
+        assert!(
+            screen.contains("l037") && screen.contains("l041"),
+            "{screen}"
+        );
+        viewer.stream(None);
+        viewer.handle(Command::Scroll(Motion::End));
+        feed(&mut viewer, &text);
+        let screen = draw(&mut viewer, 40, 6);
+        assert!(
+            screen.contains("l080") && screen.contains("(EOF)"),
+            "{screen}"
+        );
+    }
+
     /// Parts of eight lines of five bytes, three of which are more than the window.
     const SMALL: Sizes = Sizes {
         part: 40,
@@ -3205,6 +3369,37 @@ mod tests {
             viewer.take(rows.part(want));
         }
         panic!("the viewer keeps asking for parts");
+    }
+
+    #[test]
+    fn a_window_shares_the_growing_document_and_keeps_its_wrapped_position() {
+        let mut rows = Rows::default();
+        rows.push(linked("one two three four five", "xyz"));
+        let mut rows = Arc::new(rows);
+        let original = Arc::as_ptr(&rows);
+        let mut viewer = Viewer::new("columns".into(), SIZES);
+        viewer.stream(Some(rows.byte_len()));
+        read_rows(&mut viewer, &rows);
+        draw(&mut viewer, 22, 4);
+        viewer.handle(Command::Scroll(Motion::Down));
+        assert_eq!(viewer.top, (0, 1));
+        let mut tail = Rows::default();
+        tail.push(linked("cat", "dog"));
+        viewer.append_rows(&mut rows, tail, true);
+        assert_eq!(Arc::as_ptr(&rows), original);
+        viewer.stream(Some(rows.byte_len()));
+        read_rows(&mut viewer, &rows);
+        draw(&mut viewer, 22, 4);
+        assert_eq!(viewer.top, (0, 1));
+        viewer.handle(Command::ToggleWrap);
+        let screen = draw(&mut viewer, 22, 5);
+        assert!(screen.contains("cat") && screen.contains("dog"), "{screen}");
+        assert!(
+            screen.contains(&"─".repeat(22)) && screen.contains("(MORE)"),
+            "{screen}"
+        );
+        viewer.stream(None);
+        assert!(draw(&mut viewer, 22, 5).contains("(EOF)"));
     }
 
     #[test]

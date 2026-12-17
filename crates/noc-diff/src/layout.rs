@@ -7,13 +7,13 @@ use std::sync::Arc;
 use jiff::fmt::strtime::BrokenDownTime;
 use jiff::tz::TimeZone;
 use noc_locale::Formats;
-use noc_viewer::{Part, Rows, Want, part_of, part_of_painted};
+use noc_viewer::{Part, Rows, Viewer, Want, part_of, part_of_painted};
 use ratatui::backend::IntoCrossterm as _;
 use ratatui::style::Style;
 use tokio_util::sync::CancellationToken;
 
 use crate::unified::{CopyNames, Kind, Line, read};
-use crate::words::{changed_words, runs};
+use crate::words::{MOST_WORK, changed_words, runs};
 
 mod columns;
 #[cfg(test)]
@@ -83,6 +83,28 @@ pub struct DiffShown {
 }
 
 impl DiffShown {
+    pub(crate) fn empty(split: bool) -> Self {
+        Self {
+            output: if split {
+                Output::Split(Arc::default())
+            } else {
+                Output::Unified(Vec::new())
+            },
+            unified: Vec::new(),
+            starts: Vec::new(),
+            trouble: None,
+        }
+    }
+
+    pub(crate) fn size(&self, raw: bool) -> u64 {
+        let bytes = match &self.output {
+            _ if raw => &self.unified,
+            Output::Unified(bytes) => bytes,
+            Output::Split(rows) => return rows.byte_len(),
+        };
+        u64::try_from(bytes.len()).unwrap_or(u64::MAX)
+    }
+
     /// The part of the comparison the viewer asks for, as printed where `raw`.
     pub fn part(&self, want: Want, raw: bool) -> Part {
         if raw {
@@ -115,21 +137,13 @@ impl Layout {
             Some(names) => names.original(&unified, cancel)?,
             None => unified,
         };
-        let (lines, largest, mut starts) = read(&unified);
+        let (prepared, mut starts) = Prepared::new(&unified, &mut { MOST_WORK }, cancel)?;
         let output = if self.split {
-            let mut sheet = Sheet {
-                rows: Rows::default(),
-                starts: vec![0; lines.len()],
-            };
-            let numbers = noc_text::width(&formats.integer(largest));
-            columns::beside(&lines, self, numbers, (formats, tz), &mut sheet, cancel)?;
-            for row in &mut starts {
-                *row = sheet.starts[*row];
-            }
-            Output::Split(Arc::new(sheet.rows))
+            let rows = prepared.beside(self, (formats, tz), &mut starts, cancel)?;
+            Output::Split(Arc::new(rows))
         } else {
             let mut text = String::with_capacity(unified.len() * 2);
-            below(&lines, &self.colors, (formats, tz), &mut text, cancel)?;
+            below(&prepared, &self.colors, (formats, tz), &mut text, cancel)?;
             Output::Unified(text.into_bytes())
         };
         Some(DiffShown {
@@ -141,7 +155,174 @@ impl Layout {
     }
 }
 
+/// The two views of a growing comparison share the parse and the word comparisons.
+struct Prepared<'a> {
+    lines: Vec<Line<'a>>,
+    texts: Vec<String>,
+    words: Vec<Vec<Range<usize>>>,
+    largest: u64,
+}
+
+impl<'a> Prepared<'a> {
+    fn new(
+        unified: &'a [u8],
+        work: &mut usize,
+        cancel: &CancellationToken,
+    ) -> Option<(Self, Vec<usize>)> {
+        if cancel.is_cancelled() {
+            return None;
+        }
+        let (lines, largest, starts) = read(unified);
+        let texts = shown(&lines, cancel)?;
+        let words = changed_words(&lines, &texts, work, cancel)?;
+        Some((
+            Self {
+                lines,
+                texts,
+                words,
+                largest,
+            },
+            starts,
+        ))
+    }
+
+    fn beside(
+        &self,
+        layout: &Layout,
+        locale: (&Formats, &TimeZone),
+        starts: &mut [usize],
+        cancel: &CancellationToken,
+    ) -> Option<Rows> {
+        let mut sheet = Sheet {
+            rows: Rows::default(),
+            starts: vec![0; self.lines.len()],
+        };
+        let numbers = noc_text::width(&locale.0.integer(self.largest));
+        columns::beside(self, layout, numbers, locale, &mut sheet, cancel)?;
+        for row in starts {
+            *row = sheet.starts[*row];
+        }
+        Some(sheet.rows)
+    }
+}
+
+/// Lays out complete file pairs and messages in order, keeping only the state between chunks.
+#[derive(Debug)]
+pub struct StreamLayout {
+    layout: Layout,
+    work: usize,
+    last: Option<Kind>,
+    lines: usize,
+    rows: usize,
+}
+
+/// One addition to a comparison, ready to show in either layout or as printed.
+#[derive(Debug)]
+pub struct DiffChunk {
+    pub(crate) unified: Vec<u8>,
+    text: Vec<u8>,
+    starts: Vec<usize>,
+    sheet: Sheet,
+    divider: bool,
+}
+
+impl StreamLayout {
+    pub fn new(layout: Layout) -> Self {
+        Self {
+            layout,
+            work: MOST_WORK,
+            last: None,
+            lines: 0,
+            rows: 0,
+        }
+    }
+
+    /// Run off the drawing thread. The caller has restored original paths and ended each
+    /// file's output with a line feed. Nothing once `cancel` stops the work.
+    pub fn push(
+        &mut self,
+        unified: Vec<u8>,
+        formats: &Formats,
+        tz: &TimeZone,
+        cancel: &CancellationToken,
+    ) -> Option<DiffChunk> {
+        let (prepared, mut starts) = Prepared::new(&unified, &mut self.work, cancel)?;
+        let divider = self
+            .last
+            .zip(prepared.lines.first())
+            .is_some_and(|(last, first)| separates(last, first.kind));
+        let mut text = String::with_capacity(unified.len() * 2);
+        if divider {
+            text.push_str("\x1b[L");
+        }
+        let locale = (formats, tz);
+        below(&prepared, &self.layout.colors, locale, &mut text, cancel)?;
+        let mut paired = starts.clone();
+        let rows = prepared.beside(&self.layout, locale, &mut paired, cancel)?;
+        for start in &mut starts {
+            *start += self.lines;
+        }
+        for start in &mut paired {
+            *start += self.rows;
+        }
+        self.lines += prepared.lines.len();
+        self.rows += rows.as_slice().len();
+        if let Some(line) = prepared.lines.last() {
+            self.last = Some(line.kind);
+        }
+        Some(DiffChunk {
+            unified,
+            text: text.into_bytes(),
+            starts,
+            sheet: Sheet {
+                rows,
+                starts: paired,
+            },
+            divider,
+        })
+    }
+}
+
+impl DiffChunk {
+    /// Move the first chunk into place, even when a single file fills the whole comparison.
+    pub(crate) fn first(self, split: bool) -> (DiffShown, (Output, Vec<usize>)) {
+        let below = (Output::Unified(self.text), self.starts);
+        let beside = (Output::Split(Arc::new(self.sheet.rows)), self.sheet.starts);
+        let ((output, starts), other) = if split {
+            (beside, below)
+        } else {
+            (below, beside)
+        };
+        let shown = DiffShown {
+            output,
+            unified: self.unified,
+            starts,
+            trouble: None,
+        };
+        (shown, other)
+    }
+
+    pub(crate) fn extend(
+        &mut self,
+        viewer: &mut Viewer,
+        output: &mut Output,
+        starts: &mut Vec<usize>,
+    ) {
+        match output {
+            Output::Unified(text) => {
+                text.append(&mut self.text);
+                starts.append(&mut self.starts);
+            }
+            Output::Split(rows) => {
+                viewer.append_rows(rows, std::mem::take(&mut self.sheet.rows), self.divider);
+                starts.append(&mut self.sheet.starts);
+            }
+        }
+    }
+}
+
 /// The logical rows so far and the row where each line of what `diff` printed shows first.
+#[derive(Debug)]
 struct Sheet {
     rows: Rows,
     starts: Vec<usize>,
@@ -224,14 +405,13 @@ fn paint(out: &mut String, style: Style, text: &str) {
 /// Both layouts keep a pair of headers and all its hunks together. Consecutive messages
 /// outside the hunks form a group of their own.
 fn divider_before(lines: &[Line<'_>], index: usize) -> bool {
-    if index == 0 {
-        return false;
-    }
-    let kind = lines[index].kind;
-    if kind == Kind::Header {
-        return !header_pair(lines, index - 1);
-    }
-    (kind == Kind::Other) != (lines[index - 1].kind == Kind::Other)
+    index > 0
+        && separates(lines[index - 1].kind, lines[index].kind)
+        && !header_pair(lines, index - 1)
+}
+
+fn separates(previous: Kind, next: Kind) -> bool {
+    next == Kind::Header || (next == Kind::Other) != (previous == Kind::Other)
 }
 
 fn header_pair(lines: &[Line<'_>], index: usize) -> bool {
@@ -247,14 +427,18 @@ fn header_pair(lines: &[Line<'_>], index: usize) -> bool {
 /// Adds `lines` to `out` one below the other, in `colors`, and the words that changed; or
 /// nothing more once `cancel` stops it.
 fn below(
-    lines: &[Line<'_>],
+    prepared: &Prepared<'_>,
     colors: &DiffColors,
     locale: (&Formats, &TimeZone),
     out: &mut String,
     cancel: &CancellationToken,
 ) -> Option<()> {
-    let texts = shown(lines, false, cancel)?;
-    let words = changed_words(lines, &texts, cancel)?;
+    let Prepared {
+        lines,
+        texts,
+        words,
+        ..
+    } = prepared;
     let mut index = 0;
     while let Some(line) = lines.get(index) {
         if cancel.is_cancelled() {
@@ -267,7 +451,11 @@ fn below(
         if line.kind == Kind::Header {
             let end = index + if header_pair(lines, index) { 2 } else { 1 };
             let times = header_times(&lines[index..end], locale, colors);
-            let paths = &texts[index..end];
+            // The four cells of the sign change where a tab in a path stops.
+            let paths: Vec<_> = lines[index..end]
+                .iter()
+                .map(|line| noc_text::file_text(line.header(), &mut 0))
+                .collect();
             let widest = paths.iter().map(|s| noc_text::width(s)).max().unwrap_or(0);
             for (text, time) in paths.iter().zip(times) {
                 let (sign, path) = text.split_at(HEADER_PREFIX);
@@ -331,7 +519,11 @@ fn header_times(
     times
 }
 
-impl Line<'_> {
+impl<'a> Line<'a> {
+    fn header(self) -> &'a [u8] {
+        &self.raw[..self.header_tab().unwrap_or(self.raw.len())]
+    }
+
     fn header_tab(self) -> Option<usize> {
         // GNU's `diff` quotes a path with a tab in it, so the last tab starts the time.
         // shortcut: check the time's shape if a diff prints undated paths with unquoted tabs.
@@ -386,7 +578,7 @@ fn parts_changed(old: &str, new: &str) -> [Vec<Range<usize>>; 2] {
 }
 
 /// Make the text safe before coloring it. File times have their own style in both layouts.
-fn shown(lines: &[Line<'_>], split: bool, cancel: &CancellationToken) -> Option<Vec<String>> {
+fn shown(lines: &[Line<'_>], cancel: &CancellationToken) -> Option<Vec<String>> {
     lines
         .iter()
         .map(|line| {
@@ -394,14 +586,7 @@ fn shown(lines: &[Line<'_>], split: bool, cancel: &CancellationToken) -> Option<
                 return None;
             }
             let raw = match line.kind {
-                Kind::Header => {
-                    let header = &line.raw[..line.header_tab().unwrap_or(line.raw.len())];
-                    if split {
-                        &header[HEADER_PREFIX..]
-                    } else {
-                        header
-                    }
-                }
+                Kind::Header => &line.header()[HEADER_PREFIX..],
                 Kind::Context(..) | Kind::Removed(_) | Kind::Added(_) => {
                     line.raw.get(1..).unwrap_or_default()
                 }

@@ -179,6 +179,17 @@ pub(crate) enum Effect {
         host: Option<HostHandle>,
         cancel: CancellationToken,
     },
+    /// Walk and compare both directories, reporting complete differences as they arrive.
+    CompareDirs(Box<TreeRequest>),
+    /// Fetch regular files only, even when the selection has changed since the listing.
+    CopyForDiff {
+        id: u64,
+        source: Location,
+        host: HostLink,
+        copy: PathBuf,
+        cancel: CancellationToken,
+        pause: watch::Receiver<bool>,
+    },
     /// Run `diff` for the request, and pass what it printed, laid out, to [`App::diffed`].
     Diff(Box<DiffRequest>),
     /// Lay out what `diff` printed for the comparison `id` again and pass it to [`App::diffed`],
@@ -379,7 +390,19 @@ pub(crate) struct LinkRequest {
     pub(crate) pause: watch::Receiver<bool>,
 }
 
-/// The comparison `id` of `f d` of `left` and `right`, both files or both directories: here, or
+/// One comparison, including the first download question and all subsequent file pairs.
+#[derive(Debug)]
+pub(crate) struct TreeRequest {
+    pub(crate) id: u64,
+    pub(crate) roots: [Location; 2],
+    pub(crate) hosts: [Option<HostLink>; 2],
+    pub(crate) dir: PathBuf,
+    pub(crate) layout: Layout,
+    pub(crate) cancel: CancellationToken,
+    pub(crate) pause: watch::Receiver<bool>,
+}
+
+/// The comparison `id` of `f d` of the files `left` and `right`: here, or
 /// both on the host of `host`, where `diff` runs. `copies` are the directories of the copies of
 /// what is on a host among them, which go once it ends, or once `cancel` stops it. `names` gives
 /// the original paths to show in place of the paths of copies.
@@ -543,6 +566,7 @@ impl Open {
         match &self.purpose {
             Purpose::Failure { job, .. }
             | Purpose::Abort { job }
+            | Purpose::DiffCopy { id: job, .. }
             | Purpose::Conflict {
                 answer: Answer::Job { job, .. },
                 ..
@@ -1001,6 +1025,8 @@ fn choices_for(completion: &mut Option<Completing>, target: Completes) -> Option
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum JobKind {
     Delete,
+    /// One job for the whole directory comparison, cancelled when its viewer closes.
+    Compare,
     /// From the directory of its sources to its target.
     Transfer {
         kind: transfer::Kind,
@@ -1093,6 +1119,8 @@ struct DiffSide {
     shown: Location,
     /// It is a symlink on a host: a copy of it would be one, so what it leads to is copied.
     link: bool,
+    /// A directory, including a symlink to one under the cursor.
+    directory: bool,
 }
 
 /// What `f d` compares, `id`, while it gets the sides ready: where a symlink on a host leads,
@@ -1109,6 +1137,8 @@ struct Diffing {
     real: [Option<Location>; 2],
     /// The local path `diff` takes for each side: where it is, or its copy, once made.
     paths: [Option<PathBuf>; 2],
+    /// The directory walk waits at the first pair it needs to download.
+    permission: Option<oneshot::Sender<()>>,
     /// Copy was pressed in the question before what is on a host is copied here.
     copy_allowed: bool,
 }
@@ -1225,6 +1255,7 @@ impl Job {
                 }
             }
             JobKind::Checksum => JobView::new(fl!("checksum-title"), fl!("checksum-hashing")),
+            JobKind::Compare => JobView::new(fl!("diff-dialog"), fl!("diff-comparing")),
         };
         Self {
             id,
@@ -1276,6 +1307,10 @@ enum Source {
         sides: Box<[DiffSide; 2]>,
         view: DiffView,
         callout: Option<(Callout, String)>,
+        /// A walk can still send more differences after the first ones appear.
+        walking: bool,
+        /// A reload can be the first comparison with files to download.
+        copy_allowed: bool,
     },
 }
 
@@ -1355,6 +1390,11 @@ struct Step {
 }
 
 impl Viewing {
+    fn title_wait(&self) -> Option<&Wait> {
+        let walking = matches!(self.source, Source::Diff { walking: true, .. });
+        (self.viewer.loading() || walking).then_some(&self.wait)
+    }
+
     /// The path of the file, or the name of the text, as messages name it: as the title shows
     /// it.
     fn name(&self) -> String {
@@ -1393,7 +1433,6 @@ impl Viewing {
         (theme, decor): (&Theme, Decor),
         spin: &Spin,
     ) {
-        let loading = self.viewer.loading();
         let (name, callout) = match &self.source {
             Source::File(location) => {
                 let shown = self.previous.as_ref().map_or(location, |old| &old.location);
@@ -1403,13 +1442,13 @@ impl Viewing {
             // The icon of a patch, which its extension tells.
             Source::Diff { callout, .. } => (b".diff".to_vec(), callout.as_ref()),
         };
-        let icon = spin
-            .wait_dots(&self.wait)
-            .filter(|_| loading)
-            .unwrap_or_else(|| decor.file(&name));
         let notice_rows = callout.map_or(0, |(kind, text)| {
             draw_viewer_notice(frame, area, *kind, text, theme)
         });
+        let icon = self
+            .title_wait()
+            .and_then(|wait| spin.wait_dots(wait))
+            .unwrap_or_else(|| decor.file(&name));
         let styles = viewer_styles(theme, notice_rows);
         let pair = |first: &str, second: &str| fl!("pair", first = first, second = second);
         self.viewer
@@ -1662,6 +1701,8 @@ struct Spots {
     menu_bar: Vec<Rect>,
     /// The corner that says how many jobs run in the background, if it shows.
     jobs: Option<Rect>,
+    /// The comparison whose Copy button fit on the last frame, before window animations.
+    diff_copy: Option<u64>,
     /// The glyphs at the end of quick search, while it shows.
     search: Option<GlyphSpots>,
 }

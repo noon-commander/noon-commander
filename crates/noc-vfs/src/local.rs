@@ -128,7 +128,14 @@ impl Vfs for LocalFs {
 
     async fn list_dir(&self, path: &PathBuf) -> Result<Vec<DirEntry>, VfsError> {
         let path = path.clone();
-        tokio::task::spawn_blocking(move || read_dir(&path))
+        tokio::task::spawn_blocking(move || read_dir(&path, true))
+            .await
+            .map_err(VfsError::task_failed)?
+    }
+
+    async fn list_entries(&self, path: &PathBuf) -> Result<Vec<DirEntry>, VfsError> {
+        let path = path.clone();
+        tokio::task::spawn_blocking(move || read_dir(&path, false))
             .await
             .map_err(VfsError::task_failed)?
     }
@@ -500,7 +507,7 @@ fn os_path(path: &Path) -> &Path {
     }
 }
 
-fn read_dir(path: &Path) -> Result<Vec<DirEntry>, VfsError> {
+fn read_dir(path: &Path, resolve_links: bool) -> Result<Vec<DirEntry>, VfsError> {
     let error = |err| VfsError::local(err, path);
     let mut entries = Vec::new();
     for entry in fs::read_dir(os_path(path)).map_err(error)? {
@@ -512,7 +519,7 @@ fn read_dir(path: &Path) -> Result<Vec<DirEntry>, VfsError> {
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
             Err(_) => Metadata::of_kind(entry.file_type().map_or(FileKind::Unknown, kind_of)),
         };
-        let (target_kind, link_target) = if metadata.kind == FileKind::Symlink {
+        let (target_kind, link_target) = if resolve_links && metadata.kind == FileKind::Symlink {
             let path = entry.path();
             let kind = fs::metadata(&path)
                 .ok()
@@ -577,6 +584,13 @@ mod tests {
     #[tokio::test]
     async fn lists_a_directory() {
         let dir = fixture::tree();
+        let plain = LocalFs
+            .list_entries(&dir.path().to_path_buf())
+            .await
+            .unwrap();
+        let link = fixture::entry(&plain, "link-dir");
+        assert_eq!(link.metadata.kind, FileKind::Symlink);
+        assert_eq!((link.target_kind, &link.link_target), (None, &None));
         let entries = LocalFs.list_dir(&dir.path().to_path_buf()).await.unwrap();
         fixture::check_tree(&entries, dir.path());
 

@@ -1,7 +1,8 @@
-use noc_viewer::{Cell, Row};
+use noc_viewer::{Cell, Command, Row, Sizes, Taken};
 use ratatui::style::Color;
 
 use super::*;
+use crate::{DiffView, Toggle};
 
 fn layout(split: bool) -> Layout {
     let plain = Style::new();
@@ -173,6 +174,16 @@ fn unified_times_line_up_one_cell_after_the_wider_path_of_each_pair() {
 <band><2m+++ </><1mb/x</>  <2m2026-12-</><bg10m17</><2m </><bg10m11</><2m:00:00</>
 "
     );
+}
+
+#[test]
+fn a_tab_in_a_header_counts_the_sign_only_in_one_column() {
+    let file = "--- a\tb\told\n+++ c\td\tnew\n";
+    let mut stream = StreamLayout::new(layout(false));
+    let part = chunk(&mut stream, file);
+    assert!(String::from_utf8(part.text).unwrap().contains("a   b"));
+    let paths = pair(&part.sheet.rows.as_slice()[0]);
+    assert_eq!(paths.map(Cell::text), ["a       b", "c       d"]);
 }
 
 #[test]
@@ -488,4 +499,160 @@ fn columns_are_safe_and_no_newline_goes_on_its_side() {
     ));
     let document = split("@@ -1 +1 @@\n x\n\\ y\n");
     assert_eq!(pair(&document.as_slice()[2]).map(Cell::text), ["\\ y"; 2]);
+}
+
+const SIZES: Sizes = Sizes {
+    part: 128,
+    window: 4096,
+    ahead: 4096,
+};
+
+fn chunk(stream: &mut StreamLayout, printed: &str) -> DiffChunk {
+    stream
+        .push(
+            printed.as_bytes().to_vec(),
+            &Formats::iso(),
+            &TimeZone::UTC,
+            &CancellationToken::new(),
+        )
+        .unwrap()
+}
+
+fn read_more(view: &DiffView, viewer: &mut Viewer) {
+    for _ in 0..100 {
+        let Some(want) = viewer.want() else {
+            return;
+        };
+        let part = view.shown().unwrap().part(want, view.raw());
+        assert_eq!(viewer.take(part), Taken::Read);
+    }
+    panic!("the viewer keeps asking for parts");
+}
+
+#[test]
+fn streamed_groups_positions_and_numbers_match_a_single_layout() {
+    let pairs = format!("{TWO_FILES}--- a\n+++ b\n@@ -999 +1000 @@\n-old x\n+old y\n");
+    for split in [false, true] {
+        let mut view = DiffView::new(split);
+        let mut viewer = Viewer::new(String::new(), SIZES);
+        let mut stream = StreamLayout::new(layout(split));
+        let mut printed = String::new();
+        for piece in [
+            "Only in a: x\n",
+            "Only in b: y\n",
+            TWO_FILES,
+            "Binary files a/z and b/z differ\n",
+            &pairs,
+            "--- a\n+++ b\n@@ -1 +1 @@\n-a\n+z\n\\ No newline at end of file\n",
+            "Only in b: z\n",
+        ] {
+            view.append(&mut viewer, chunk(&mut stream, piece));
+            read_more(&view, &mut viewer);
+            printed.push_str(piece);
+            assert_eq!(view.shown().unwrap(), &laid_with(&printed, layout(split)));
+            assert_eq!(viewer.line(), Some(0));
+        }
+        view.finish_stream(&mut viewer);
+        read_more(&view, &mut viewer);
+        assert_eq!(view.shown().unwrap(), &laid_with(&printed, layout(split)));
+    }
+}
+
+#[test]
+fn a_live_switch_keeps_the_comparison_the_top_line_and_wrapping() {
+    let mut view = DiffView::new(false);
+    let mut viewer = Viewer::new(String::new(), SIZES);
+    let mut stream = StreamLayout::new(layout(false));
+    let token = view.token().clone();
+    view.append(&mut viewer, chunk(&mut stream, TWO_FILES));
+    read_more(&view, &mut viewer);
+    assert!(!view.reload(&mut viewer));
+    viewer.handle(Command::ToggleWrap);
+    viewer.handle(Command::Top(5));
+    let mut printed = TWO_FILES.to_owned();
+    for (toggle, raw, split, line) in [
+        (Toggle::Raw, true, false, 6),
+        (Toggle::Split, false, true, 3),
+        (Toggle::Raw, true, true, 5),
+        (Toggle::Raw, false, true, 3),
+        (Toggle::Split, false, false, 4),
+    ] {
+        assert_eq!(view.switch(toggle, &mut viewer, SIZES), None);
+        read_more(&view, &mut viewer);
+        assert_eq!((view.raw(), view.split()), (raw, split));
+        assert_eq!(viewer.line(), Some(line));
+        view.append(&mut viewer, chunk(&mut stream, TWO_FILES));
+        printed.push_str(TWO_FILES);
+        read_more(&view, &mut viewer);
+        assert_eq!(view.shown().unwrap(), &laid_with(&printed, layout(split)));
+        assert_eq!(viewer.line(), Some(line));
+        assert!(!viewer.wraps());
+    }
+    assert!(!token.is_cancelled());
+    token.cancel();
+    assert!(
+        view.token().is_cancelled(),
+        "the worker still has the same token"
+    );
+    view.finish_stream(&mut viewer);
+    assert_eq!(viewer.line(), Some(4));
+    assert_eq!(
+        view.switch(Toggle::Split, &mut viewer, SIZES),
+        Some(printed.into_bytes()),
+        "a later switch uses the current theme"
+    );
+    assert!(!view.token().is_cancelled());
+}
+
+#[test]
+fn a_reload_replaces_the_old_stream_only_when_output_arrives_or_finishes_empty() {
+    let mut view = DiffView::new(true);
+    let mut viewer = Viewer::new(String::new(), SIZES);
+    let start = || StreamLayout::new(layout(true));
+    view.append(&mut viewer, chunk(&mut start(), TWO_FILES));
+    view.finish_stream(&mut viewer);
+    read_more(&view, &mut viewer);
+    viewer.handle(Command::Top(3));
+    assert!(view.reload(&mut viewer));
+    assert!(view.shown().is_none());
+    assert!(view.cancel_reload(&mut viewer));
+    assert_eq!(view.shown().unwrap().unified, TWO_FILES.as_bytes());
+    assert_eq!(viewer.line(), Some(3));
+    assert!(view.reload(&mut viewer));
+    let next = "one\ntwo\nthree\nfour\nfive\n";
+    view.append(&mut viewer, chunk(&mut start(), next));
+    read_more(&view, &mut viewer);
+    assert!(!view.cancel_reload(&mut viewer));
+    assert_eq!(view.shown().unwrap().unified, next.as_bytes());
+    assert_eq!(viewer.line(), Some(3));
+    view.finish_stream(&mut viewer);
+    assert!(view.reload(&mut viewer));
+    view.finish_stream(&mut viewer);
+    read_more(&view, &mut viewer);
+    assert_eq!(view.shown().unwrap(), &laid_with("", layout(true)));
+    assert!(!viewer.loading() && !view.can_switch());
+    assert_eq!(viewer.size(), Some(0));
+}
+
+#[test]
+fn a_stream_compares_words_once_and_keeps_its_work_limit_across_chunks() {
+    let mut stream = StreamLayout::new(layout(true));
+    stream.work = 1;
+    let file = "--- a\n+++ b\n@@ -1 +1 @@\n-same x\n+same y\n";
+    let first = chunk(&mut stream, file);
+    assert_eq!(stream.work, 0);
+    assert_eq!(
+        Output::Unified(first.text),
+        laid_with(file, layout(false)).output
+    );
+    assert_eq!(first.sheet.rows, *split(file));
+    let next = chunk(&mut stream, file);
+    assert_eq!(pair(&next.sheet.rows.as_slice()[2])[0].runs(), []);
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    assert!(
+        stream
+            .push(file.into(), &Formats::iso(), &TimeZone::UTC, &cancel)
+            .is_none()
+    );
 }

@@ -4,12 +4,12 @@ use std::time::{Duration, Instant};
 
 use noc_ops::{Event, Progress};
 use noc_vfs::{Location, VfsError};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::tui::describe;
 use crate::tui::progress::{Counts, Found, Setbacks};
 
-use super::{Done, JobEvent, TakenName};
+use super::{Done, JobEvent, TakenName, TreeProgress, TreeStage};
 
 /// The least time between two batches of a job's reports of how far it is: a copy reports
 /// every chunk it moves, thousands a second, and the UI takes a batch as it would take one
@@ -178,17 +178,7 @@ pub(super) async fn forward<P>(
                 step,
                 error,
                 reply,
-            }) => JobEvent::Failed {
-                at,
-                path: location(path),
-                step,
-                retry: !matches!(
-                    error,
-                    VfsError::SameFile(_) | VfsError::IntoItself(_) | VfsError::Unsupported(_)
-                ),
-                reason: describe::vfs_reason(&error),
-                reply,
-            },
+            }) => failure(at, location(path), step, &error, reply),
             Some(Event::Exists {
                 source,
                 target,
@@ -216,6 +206,66 @@ pub(super) async fn forward<P>(
         };
         send(&mut waiting, at);
         let _ = done.send(Done::Job { id, event });
+    }
+}
+
+fn failure(
+    at: Instant,
+    path: Location,
+    step: noc_ops::Step,
+    error: &VfsError,
+    reply: oneshot::Sender<noc_ops::Resolution>,
+) -> JobEvent {
+    JobEvent::Failed {
+        at,
+        path,
+        step,
+        retry: !matches!(
+            error,
+            VfsError::SameFile(_) | VfsError::IntoItself(_) | VfsError::Unsupported(_)
+        ),
+        reason: describe::vfs_reason(error),
+        reply,
+    }
+}
+
+/// A tree walk has no overall total. Merge a download's bytes into its live status, dropping
+/// reports that arrive after the walk has already moved on to the next operation.
+pub(super) async fn tree_reports(
+    mut incoming: mpsc::UnboundedReceiver<Event<Location>>,
+    id: u64,
+    done: &mpsc::UnboundedSender<Done>,
+    status: watch::Sender<TreeProgress>,
+) {
+    while let Some(event) = incoming.recv().await {
+        match event {
+            Event::Progress(progress) => {
+                status.send_if_modified(|current| {
+                    if let TreeStage::Downloading { done, total } = &mut current.stage
+                        && current.path == progress.current
+                    {
+                        *done = progress.bytes_done;
+                        // With no initial size the job grows the total as bytes arrive.
+                        // Showing that as a denominator would always suggest completion.
+                        if *done == 0 || total.is_some() {
+                            *total = (progress.bytes_total != 0).then_some(progress.bytes_total);
+                        }
+                        return true;
+                    }
+                    false
+                });
+            }
+            Event::Failed {
+                path,
+                step,
+                error,
+                reply,
+            } => {
+                let event = failure(Instant::now(), path, step, &error, reply);
+                let _ = done.send(Done::Job { id, event });
+            }
+            Event::Scanning { .. } | Event::Exists { .. } | Event::Placed { .. } => {}
+        }
     }
 }
 

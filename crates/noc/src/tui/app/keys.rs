@@ -29,9 +29,15 @@ impl App {
             } else {
                 open.dialog.context()
             }
-        } else if self.history_window.is_some() {
+        } else {
+            self.context_under_dialog()
+        }
+    }
+
+    fn context_under_dialog(&self) -> Context {
+        if self.history_window.is_some() {
             Context::CommandHistory
-        } else if self.command_in_front().is_some() {
+        } else if self.command_under_dialog().is_some() {
             if self.lists(Completes::CommandLine) {
                 Context::CommandCompletion
             } else {
@@ -82,6 +88,12 @@ impl App {
             .filter(|_| self.front() == Front::CommandLine)
     }
 
+    pub(super) fn command_under_dialog(&self) -> Option<&CommandLine> {
+        self.command_line
+            .as_ref()
+            .filter(|_| self.under_dialog() == Front::CommandLine)
+    }
+
     /// Whether the list of completions for `target` shows, or waits for its names: its keys are
     /// the list's from the Tab on, before its skeleton shows.
     pub(super) fn lists(&self, target: Completes) -> bool {
@@ -101,9 +113,15 @@ impl App {
             } else {
                 open.dialog.mode()
             }
-        } else if let Some(window) = &self.history_window {
+        } else {
+            self.mode_under_dialog()
+        }
+    }
+
+    fn mode_under_dialog(&self) -> Mode {
+        if let Some(window) = &self.history_window {
             window.mode()
-        } else if let Some(line) = self.command_in_front() {
+        } else if let Some(line) = self.command_under_dialog() {
             line.mode()
         } else if self.viewer_over() {
             Mode::Normal
@@ -149,18 +167,23 @@ impl App {
     /// Where the next key goes, for the keymap: the mode, the context, and the kind of the field
     /// that has the keys if it searches (ADR 0045, ADR 0046).
     pub(crate) fn key_place(&self) -> keymap::Place {
-        let (mode, context) = self.place();
+        // Until the download question shows, Esc still means what it did in the last window.
+        let (mode, context) = if self.key_hints.is_none() && self.opening_diff_copy() {
+            (self.mode_under_dialog(), self.context_under_dialog())
+        } else {
+            self.place()
+        };
         keymap::Place {
             mode,
             context,
-            search: self.search_focused(),
+            search: self.search_focused(context),
         }
     }
 
     /// The kind of the field that has the keys, if it searches: quick search, the filter of a
     /// list while it takes text, such a field of a dialog, or the list of completions.
-    fn search_focused(&self) -> Option<search::Kind> {
-        match self.context() {
+    fn search_focused(&self, context: Context) -> Option<search::Kind> {
+        match context {
             Context::Completion | Context::CommandCompletion => Some(search::Kind::COMPLETION),
             Context::QuickSearch => self.panel(self.active).search_kind(),
             Context::KeyHints => self.key_hints.as_ref()?.search(),

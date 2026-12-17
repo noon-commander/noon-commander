@@ -130,9 +130,14 @@ impl Rejoin {
         }
     }
 
+    /// A comparison may start another command after the host reconnected.
+    pub(super) fn handle(&self) -> HostHandle {
+        self.link.0.borrow().clone()
+    }
+
     /// The session of the connection the host has now, from its task the first time.
     async fn fs(&self) -> Result<Arc<SftpFs>, VfsError> {
-        let handle = self.link.0.borrow().clone();
+        let handle = self.handle();
         {
             let joined = self
                 .joined
@@ -163,6 +168,10 @@ impl Vfs for Rejoin {
 
     async fn list_dir(&self, path: &RemotePath) -> Result<Vec<DirEntry>, VfsError> {
         self.fs().await?.list_dir(path).await
+    }
+
+    async fn list_entries(&self, path: &RemotePath) -> Result<Vec<DirEntry>, VfsError> {
+        self.fs().await?.list_entries(path).await
     }
 
     async fn metadata(&self, path: &RemotePath) -> Result<Metadata, VfsError> {

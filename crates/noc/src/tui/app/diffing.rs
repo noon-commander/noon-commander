@@ -1,13 +1,12 @@
 //! `f d`: what differs between the files, or the directories, under the cursors of both
 //! panels, in the viewer. Ctrl+w v and F8 switch between one column and two, g S and F6 between
-//! the formatted view and what `diff` printed. `diff` runs on the host where both are on one
-//! that has it; else what is on a host is copied here first, once asked.
+//! the formatted and raw views. Directory results arrive while the walk continues.
 
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use noc_diff::{CopyNames, DiffShown, DiffView, Toggle};
-use noc_ops::CopyOptions;
 use noc_tools::diff::from_shared;
 use noc_vfs::{DirEntry, FileKind, Location};
 use noc_viewer::Viewer;
@@ -18,25 +17,58 @@ use crate::tui::cells;
 use crate::tui::describe::Reason;
 use crate::tui::dialog::{Button, Dialog, Problem, Text};
 use crate::tui::label;
-use crate::tui::panel::{child, place_text};
+use crate::tui::panel::{child, place_text, short_size};
 use crate::tui::spinner::Wait;
-use crate::tui::tasks::HostHandle;
+use crate::tui::tasks::{HostHandle, JobEvent, TreeEvent, TreeProgress, TreeStage};
 use crate::tui::transfer;
 use crate::tui::window::{Callout, Tone};
 
 use super::editing::copy_path;
 use super::{
-    Again, App, CopyRequest, DiffRequest, DiffSide, Diffing, Effect, Job, JobKind, Neighbours,
-    Open, Purpose, Source, Then, Viewing, Way, file_name,
+    Again, App, DiffRequest, DiffSide, Diffing, Effect, Job, JobKind, Neighbours, Open, Purpose,
+    Source, Then, TreeRequest, Viewing, Way, file_name,
 };
+
+fn tree_status(job: &mut Job, update: &TreeProgress, home: &Path) {
+    let activity = match update.stage {
+        TreeStage::Scanning => fl!("diff-scanning"),
+        TreeStage::Comparing => fl!("diff-comparing"),
+        TreeStage::Formatting => fl!("diff-formatting"),
+        TreeStage::Downloading { done, total } => {
+            let bytes = total.map_or_else(
+                || short_size(done),
+                |size| fl!("pair", first = short_size(done), second = short_size(size)),
+            );
+            fl!("diff-downloading", bytes = bytes)
+        }
+    };
+    let path = match update.stage {
+        TreeStage::Formatting => String::new(),
+        _ => place_text(&update.path, home),
+    };
+    let counts = fl!(
+        "diff-counts",
+        dirs = update.dirs,
+        files = update.files,
+        differences = update.differences
+    );
+    job.view.comparing(activity, path, counts);
+}
 
 impl DiffSide {
     /// The entry `entry` in `dir`.
     fn new(dir: &Location, entry: &DirEntry) -> Self {
         let shown = child(dir, &entry.name);
-        let link =
-            matches!(shown, Location::Remote { .. }) && entry.metadata.kind == FileKind::Symlink;
-        Self { shown, link }
+        let directory = entry.is_dir_like();
+        // A directory walk opens its selected root on the original machine.
+        let link = !directory
+            && matches!(shown, Location::Remote { .. })
+            && entry.metadata.kind == FileKind::Symlink;
+        Self {
+            shown,
+            link,
+            directory,
+        }
     }
 }
 
@@ -60,18 +92,29 @@ impl Diffing {
             on_host,
             real,
             paths,
+            permission: None,
             copy_allowed: false,
         }
     }
 
     /// What is on a host and not copied here yet.
-    fn uncopied(&self) -> Vec<Location> {
-        self.sides
+    fn uncopied(&self) -> (Vec<Location>, Vec<String>) {
+        let paths: Vec<_> = self
+            .sides
             .iter()
             .zip(&self.paths)
             .filter(|(_, path)| path.is_none())
             .map(|(side, _)| side.shown.clone())
-            .collect()
+            .collect();
+        let mut hosts: Vec<_> = paths
+            .iter()
+            .filter_map(|location| match location {
+                Location::Remote { host, .. } => Some(host.clone()),
+                Location::Local(_) => None,
+            })
+            .collect();
+        hosts.dedup();
+        (paths, hosts)
     }
 
     /// The directories of the copies made of the sides on a host.
@@ -125,7 +168,8 @@ impl Viewing {
     fn waits_for_diff(&self, id: u64) -> bool {
         matches!(
             &self.source,
-            Source::Diff { id: job, view, .. } if *job == id && view.shown().is_none()
+            Source::Diff { id: job, view, walking, .. }
+                if *job == id && (*walking || view.shown().is_none())
         )
     }
 }
@@ -200,6 +244,8 @@ impl App {
             sides: Box::new(sides),
             view,
             callout: None,
+            walking: false,
+            copy_allowed: false,
         };
         self.open_viewer(viewer, source, Neighbours::Alone);
         self.diffing = Some(diffing);
@@ -212,6 +258,10 @@ impl App {
         let Some(diffing) = self.diffing.take_if(|diffing| diffing.id == id) else {
             return Vec::new();
         };
+        if diffing.sides[0].directory {
+            diffing.cancel.cancel();
+            return self.job_event(id, JobEvent::Finished { complete: false });
+        }
         let copying = self
             .jobs
             .iter()
@@ -226,13 +276,15 @@ impl App {
         vec![Effect::RemoveCopies(copies)]
     }
 
-    /// The next step of what `f d` gets ready: `diff` on the host of both, which goes on once
-    /// that has none; or where a symlink on a host leads, then a copy of what is on a host, then
-    /// `diff`, in the viewer.
+    /// Directories get one worker for the whole walk. Single files use the ordinary copy window.
     pub(super) fn diff_on(&mut self, id: u64) -> Vec<Effect> {
         let Some(diffing) = self.diffing.as_ref().filter(|diffing| diffing.id == id) else {
             return Vec::new();
         };
+        if diffing.sides[0].directory {
+            let roots = diffing.sides.clone().map(|side| side.shown);
+            return self.start_tree(id, roots, diffing.cancel.clone());
+        }
         if diffing.on_host {
             let paths = diffing.sides.clone().map(|side| side.shown);
             let Ok(host) = self.handle_for(&paths[0]) else {
@@ -245,15 +297,7 @@ impl App {
             return self.run_diff(diffing, paths, host);
         }
         if !diffing.copy_allowed {
-            let uncopied = diffing.uncopied();
-            let mut hosts: Vec<String> = uncopied
-                .iter()
-                .filter_map(|location| match location {
-                    Location::Remote { host, .. } => Some(host.clone()),
-                    Location::Local(_) => None,
-                })
-                .collect();
-            hosts.dedup();
+            let (uncopied, hosts) = diffing.uncopied();
             if hosts.iter().any(|host| !self.diff_copies.contains(host)) {
                 self.ask_diff_copy(id, &uncopied, hosts);
                 return Vec::new();
@@ -285,6 +329,142 @@ impl App {
         let effects = self.run_diff(diffing, paths, None);
         // The task owns the copies now, including their removal on cancellation.
         self.diffing = None;
+        effects
+    }
+
+    fn start_tree(
+        &mut self,
+        id: u64,
+        roots: [Location; 2],
+        cancel: CancellationToken,
+    ) -> Vec<Effect> {
+        let mut hosts = [None, None];
+        let mut job = Job::new(id, JobKind::Compare, Vec::new(), cancel.clone(), &self.home);
+        for (link, root) in hosts.iter_mut().zip(&roots) {
+            let Ok(handle) = self.link_for(root) else {
+                return self.diff_failed(id, root.clone(), fl!("error-connection-closed").into());
+            };
+            *link = handle;
+            if let Location::Remote { host, .. } = root
+                && !job.hosts.contains(host)
+            {
+                job.hosts.push(host.clone());
+            }
+        }
+        tree_status(&mut job, &TreeProgress::new(&roots), &self.home);
+        let Some((viewing, _)) = self.find_viewer(|v| v.waits_for_diff(id)) else {
+            return Vec::new();
+        };
+        let Source::Diff { view, walking, .. } = &mut viewing.source else {
+            return Vec::new();
+        };
+        *walking = true;
+        let split = view.split();
+        let pause = job.pause.subscribe();
+        self.jobs.push(job);
+        let dir = self
+            .runtime_dir
+            .join(format!("diff-{}-{id}", std::process::id()));
+        vec![Effect::CompareDirs(Box::new(TreeRequest {
+            id,
+            roots,
+            hosts,
+            dir,
+            layout: self.theme.diff_layout(split),
+            cancel,
+            pause,
+        }))]
+    }
+
+    /// A change of layout keeps the walk's id. Results from a closed viewer cannot reach
+    /// its successor, even if the previous worker is still removing a partial download.
+    pub(crate) fn tree_event(&mut self, id: u64, event: TreeEvent) -> Vec<Effect> {
+        let Some(tree) = self
+            .diffing
+            .as_mut()
+            .filter(|d| d.id == id && d.sides[0].directory)
+        else {
+            return Vec::new();
+        };
+        if tree.cancel.is_cancelled() {
+            return self.close_diff(id);
+        }
+        match event {
+            TreeEvent::Permission(reply) => {
+                let (roots, hosts) = tree.uncopied();
+                if tree.copy_allowed || hosts.iter().all(|h| self.diff_copies.contains(h)) {
+                    let _ = reply.send(());
+                } else {
+                    tree.permission = Some(reply);
+                    if let Some(job) = self.jobs.iter_mut().find(|job| job.id == id) {
+                        job.view.ask(Instant::now());
+                    }
+                    self.ask_diff_copy(id, &roots, hosts);
+                }
+            }
+            TreeEvent::Progress(update) => {
+                if let Some(job) = self.jobs.iter_mut().find(|job| job.id == id)
+                    && !job.background
+                {
+                    tree_status(job, &update, &self.home);
+                }
+            }
+            TreeEvent::Chunk(chunk) => {
+                if let Some((viewing, visible)) = self.find_viewer(|v| v.waits_for_diff(id))
+                    && let Source::Diff { view, callout, .. } = &mut viewing.source
+                {
+                    *callout = None;
+                    view.append(&mut viewing.viewer, *chunk);
+                    if visible {
+                        return self.read_more();
+                    }
+                }
+            }
+            TreeEvent::Aborted => return self.close_diff(id),
+            TreeEvent::Finished(result) => return self.finish_tree(id, result),
+        }
+        Vec::new()
+    }
+
+    fn finish_tree(&mut self, id: u64, result: Result<(), Reason>) -> Vec<Effect> {
+        self.diffing = None;
+        let mut effects = self.job_event(
+            id,
+            JobEvent::Finished {
+                complete: result.is_ok(),
+            },
+        );
+        let Some((viewing, visible)) = self.find_viewer(|v| v.waits_for_diff(id)) else {
+            return effects;
+        };
+        let Source::Diff {
+            view,
+            callout,
+            walking,
+            ..
+        } = &mut viewing.source
+        else {
+            return effects;
+        };
+        *walking = false;
+        match result {
+            Err(reason) if view.shown().is_none() => {
+                effects.extend(self.diffed(id, Err(reason)));
+                return effects;
+            }
+            Err(reason) => {
+                *callout = Some((
+                    Callout::Warning,
+                    fl!("diff-trouble", reason = reason.sanitized().one_line()),
+                ));
+            }
+            Ok(()) if view.shown().is_none() => *callout = Some((Callout::Info, fl!("diff-same"))),
+            Ok(()) => *callout = None,
+        }
+        view.finish_stream(&mut viewing.viewer);
+        if visible {
+            effects.extend(self.read_more());
+        }
         effects
     }
 
@@ -342,9 +522,8 @@ impl App {
         }]
     }
 
-    /// `R` in the viewer of `f d`: compares the same two again, as they are now, in the same
-    /// viewer, which shows them as it did, up to the line on top, once `diff` ends; what is on a
-    /// host is copied again without a question, as Copy was pressed for it or none was needed.
+    /// `R` compares the same two again. Only reuse permission that was actually given:
+    /// on the previous walk there may have been no files to download.
     /// While the viewer waits, nothing happens; where the comparison fails, the viewer shows
     /// what it showed before.
     pub(super) fn compare_again(&mut self) -> Vec<Effect> {
@@ -352,7 +531,12 @@ impl App {
             return Vec::new();
         };
         let Source::Diff {
-            id, sides, view, ..
+            id,
+            sides,
+            view,
+            copy_allowed,
+            walking: false,
+            ..
         } = &mut viewing.source
         else {
             return Vec::new();
@@ -363,7 +547,7 @@ impl App {
         self.last_job += 1;
         *id = self.last_job;
         let mut diffing = Diffing::new(*id, (**sides).clone(), view);
-        diffing.copy_allowed = true;
+        diffing.copy_allowed = *copy_allowed;
         viewing.wait = Wait::default();
         let id = diffing.id;
         // No other comparison gets ready: `f d` does not run while a viewer is on top.
@@ -371,8 +555,7 @@ impl App {
         self.diff_on(id)
     }
 
-    /// Copies `location`, on a host, here for the comparison `id`, under its own `name`, or
-    /// the name of its host, in a job that stays in front, as F4 copies a file.
+    /// Copy the file selected directly under its own name.
     fn copy_for_diff(&mut self, id: u64, location: Location, name: Option<Vec<u8>>) -> Vec<Effect> {
         let Location::Remote { host, .. } = &location else {
             return Vec::new();
@@ -399,22 +582,40 @@ impl App {
         job.hosts.push(host);
         let pause = job.pause.subscribe();
         self.jobs.push(job);
-        let make_dir = copy.parent().map(Path::to_path_buf);
-        vec![Effect::Copy(CopyRequest {
+        vec![Effect::CopyForDiff {
             id: job_id,
-            sources: vec![location],
-            target: Location::Local(copy),
-            hosts: (Some(handle), None),
-            options: CopyOptions {
-                preserve: true,
-                atomic: false,
-                remove_sources: false,
-                overwrite: true,
-            },
-            make_dir,
+            source: location,
+            host: handle,
+            copy,
             cancel,
             pause,
-        })]
+        }]
+    }
+
+    /// The job failed before acquiring its own directory. Do not remove someone else's.
+    pub(crate) fn copy_dir_failed(&mut self, job_id: u64, reason: Reason) -> Vec<Effect> {
+        let Some(job) = self.jobs.iter_mut().find(|job| job.id == job_id) else {
+            return Vec::new();
+        };
+        let cancelled = job.cancel.is_cancelled();
+        let then = job.then.take();
+        let mut effects = self.job_event(job_id, JobEvent::Finished { complete: false });
+        match then {
+            Some(Then::Diff { id, .. }) if cancelled => effects.extend(self.close_diff(id)),
+            Some(Then::Diff { id, .. }) => {
+                if let Some(d) = self.diffing.as_ref().filter(|d| d.id == id)
+                    && let Some(location) = d.uncopied().0.into_iter().next()
+                {
+                    effects.extend(self.diff_failed(id, location, reason));
+                }
+            }
+            Some(Then::Edit) => {
+                self.editing = None;
+                self.show_problem(&Problem::new(fl!("edit-error"), reason.sanitized()));
+            }
+            _ => {}
+        }
+        effects
     }
 
     /// Takes the end of the job that copied a side of the comparison `id` to `copy`:
@@ -478,9 +679,14 @@ impl App {
     /// Asks over the viewer of the comparison `id` before `uncopied`, on `hosts`, is copied
     /// here; Copy the default.
     fn ask_diff_copy(&mut self, id: u64, uncopied: &[Location], hosts: Vec<String>) {
+        let question = if self.diffing.as_ref().is_some_and(|d| d.sides[0].directory) {
+            fl!("diff-ask-pairs")
+        } else {
+            fl!("diff-ask-copy", count = uncopied.len())
+        };
         let mut dialog = Dialog::question(
             &fl!("diff-dialog"),
-            &fl!("diff-ask-copy", count = uncopied.len()),
+            &question,
             vec![Button::Copy, Button::Cancel],
             0,
             Tone::Plain,
@@ -503,12 +709,8 @@ impl App {
             dialog: dialog.with_separator().with_check(&remember, false),
             purpose: Purpose::DiffCopy { id, hosts },
         };
-        // In front only where the viewer covers the others: a key meant for one must not copy.
-        if self.viewer_over() {
-            self.dialogs.push_front(open);
-        } else {
-            self.dialogs.push_back(open);
-        }
+        // A key meant for an already visible question must never authorize a download.
+        self.queue_over_log(open);
     }
 
     /// Takes the answer to the question before the comparison `id` copies from `hosts`: `copy`,
@@ -523,13 +725,26 @@ impl App {
         if !copy {
             return self.close_diff(id);
         }
+        let Some(diffing) = self.diffing.as_mut().filter(|d| d.id == id) else {
+            return Vec::new();
+        };
         if remember {
             self.diff_copies.extend(hosts);
         }
-        if let Some(diffing) = self.diffing.as_mut().filter(|diffing| diffing.id == id) {
-            diffing.copy_allowed = true;
+        diffing.copy_allowed = true;
+        let permission = diffing.permission.take();
+        if let Some((viewing, _)) = self.find_viewer(|v| v.waits_for_diff(id))
+            && let Source::Diff { copy_allowed, .. } = &mut viewing.source
+        {
+            *copy_allowed = true;
         }
-        self.diff_on(id)
+        if let Some(reply) = permission {
+            self.answered(id);
+            let _ = reply.send(());
+            Vec::new()
+        } else {
+            self.diff_on(id)
+        }
     }
 
     /// Takes what `diff` printed for the comparison `id`, laid out, or why it could not compare.
@@ -593,12 +808,13 @@ impl App {
         let Some((viewing, _)) = self.find_viewer(|viewing| viewing.waits_for_diff(id)) else {
             return Vec::new();
         };
-        let Source::Diff { view, .. } = &mut viewing.source else {
+        let Source::Diff { view, walking, .. } = &mut viewing.source else {
             return Vec::new();
         };
         if !view.cancel_reload(&mut viewing.viewer) {
             return self.close_matching_viewer(|viewing| viewing.waits_for_diff(id));
         }
+        *walking = false;
         self.pending
             .retain(|again| !matches!(again, Again::Diff { id: waiting, .. } if *waiting == id));
         self.give_up_diff(id)

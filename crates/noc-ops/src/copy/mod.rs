@@ -682,6 +682,47 @@ pub async fn copy<A: Vfs, B: Vfs, L>(
     job.outcome
 }
 
+/// Copies one regular file for a comparison to a new `target` in a private directory. With
+/// `item`, `source` is the selected root and `item` is the file found below it. Without it,
+/// `source` is the selected file with any link already resolved. A taken name is a failure.
+pub async fn copy_for_diff<A: Vfs, B: Vfs, L>(
+    from: Endpoint<'_, A, L>,
+    source: A::Path,
+    item: Option<A::Path>,
+    to: Endpoint<'_, B, L>,
+    target: B::Path,
+    reporter: &mut Reporter<L>,
+) -> Outcome {
+    let options = CopyOptions {
+        preserve: true,
+        atomic: false,
+        remove_sources: false,
+        overwrite: false,
+    };
+    let mut job = Job::new(from, to, options, reporter);
+    job.items_total = 1;
+    while !job.reporter.cancelled().await {
+        let decision = match job.copy_diff_file(&source, item.as_ref(), &target).await {
+            Ok(()) => {
+                job.outcome.done = 1;
+                return job.outcome;
+            }
+            Err(Stop::Aborted) => break,
+            Err(Stop::Failed(path, step, error)) => job.reporter.ask(path, step, error).await,
+        };
+        match decision {
+            Decision::Retry => {}
+            Decision::Skip => {
+                job.outcome.skipped = 1;
+                return job.outcome;
+            }
+            Decision::Abort => break,
+        }
+    }
+    job.outcome.aborted = true;
+    job.outcome
+}
+
 /// Copies `sources` to `target` within one file system, as [`copy`] does. A copy never goes
 /// over its source: one source to its own name spelled otherwise, which a file system that
 /// ignores case or Unicode normalization takes for its name, is a failure, as is a target
@@ -1691,6 +1732,59 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         if !matches!(result, Ok(Some(_))) {
             // A link left over holds no data, and an error here would hide the first.
             let _ = to.remove_file(&temporary).await;
+        }
+        result
+    }
+
+    /// Recheck the file and every directory below the selected root on each attempt. Only the
+    /// selected root itself may be a symlink.
+    async fn copy_diff_file(
+        &mut self,
+        source: &A::Path,
+        item: Option<&A::Path>,
+        target: &B::Path,
+    ) -> Result<(), Stop<L>> {
+        let (from, to) = (self.from.vfs, self.to.vfs);
+        let (path, mut metadata) = if let Some(path) = item {
+            let metadata = from
+                .check_entry(source, path, FileKind::File)
+                .await
+                .map_err(|error| self.at_source(path, Step::Inspect, error))?;
+            (path, metadata)
+        } else {
+            let metadata = from
+                .symlink_metadata(source)
+                .await
+                .map_err(|error| self.at_source(source, Step::Inspect, error))?;
+            (source, metadata)
+        };
+        if metadata.kind != FileKind::File {
+            return Err(self.at_source(path, Step::Inspect, VfsError::Changed(path.display())));
+        }
+        // Group-only access on the host would leave our own private copy unreadable.
+        metadata.permissions = Some(0o600);
+        let item = Item {
+            source: path.clone(),
+            parent: None,
+            name: Vec::new(),
+            metadata,
+            skip: false,
+        };
+        self.bytes_done = 0;
+        self.bytes_total = file_size(&item.metadata);
+        self.progress(path, target, data(&item, 0));
+        let mut reader = from
+            .open_regular_file(path)
+            .await
+            .map_err(|error| self.at_source(path, Step::Read, error))?;
+        self.named(path, reader.metadata()).await?;
+        let writer = to
+            .create_file(target, false)
+            .await
+            .map_err(|error| self.at_target(target, Step::Create, error))?;
+        let result = self.transfer(&item, &mut reader, writer, target).await;
+        if result.is_err() {
+            let _ = to.remove_file(target).await;
         }
         result
     }

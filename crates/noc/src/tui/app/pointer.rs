@@ -56,11 +56,17 @@ impl App {
     /// What takes the keys and the mouse. The command line replaces the mode line of the panels
     /// or the viewer, but a window over either of them takes the keys first.
     pub(super) fn front(&self) -> Front {
-        let front = if self.key_hints.is_some() {
-            Front::KeyHints
-        } else if let Some(open) = self.dialog_in_front() {
-            Front::Dialog(open.dialog.id())
-        } else if self.history_window.is_some() {
+        if self.key_hints.is_some() {
+            return Front::KeyHints;
+        }
+        if let Some(open) = self.dialog_in_front() {
+            return Front::Dialog(open.dialog.id());
+        }
+        self.under_dialog()
+    }
+
+    pub(super) fn under_dialog(&self) -> Front {
+        let front = if self.history_window.is_some() {
             Front::History
         } else if self.viewer_over() {
             if self.viewing.as_ref().is_some_and(Viewing::window_shown) {
@@ -628,6 +634,9 @@ impl App {
     /// it. The wheel scrolls a message that does not fit, and moves in the open list of a combo
     /// box as Up and Down do.
     fn pointer_dialog(&mut self, pointer: Pointer) -> Vec<Effect> {
+        if self.opening_diff_copy() {
+            return Vec::new();
+        }
         if let Some(effects) = self.pointer_choices(Completes::Field, pointer) {
             return effects;
         }

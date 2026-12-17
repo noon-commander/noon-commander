@@ -1,8 +1,9 @@
 use std::assert_matches;
 
-use noc_diff::{DiffShown, Output};
+use noc_diff::{DiffShown, Output, StreamLayout};
 
 use super::*;
+use crate::tui::tasks::{TreeEvent, TreeProgress, TreeStage};
 use crate::tui::window::Tone;
 
 /// An app on `/srv`, which holds the directory `d` and the files `a` and `b`, with the cursor
@@ -24,6 +25,16 @@ fn diff_request(effects: Vec<Effect>) -> DiffRequest {
         Effect::Diff(request) => *request,
         other => panic!("expected a comparison, got {other:?}"),
     }
+}
+
+fn selected_copy(effects: Vec<Effect>) -> (u64, Location, PathBuf) {
+    let Effect::CopyForDiff {
+        id, source, copy, ..
+    } = one(effects)
+    else {
+        panic!("expected a regular file download");
+    };
+    (id, source, copy)
 }
 
 /// Copy in the question that `effects`, none, wait for, before what is on a host is copied here.
@@ -393,18 +404,18 @@ fn r_that_fails_shows_what_the_viewer_showed_before() {
 fn r_copies_what_is_on_a_host_again_without_asking() {
     let mut app = on_a_host_and_here();
     let effects = keys(&mut app, &["f", "d"]);
-    let (id, ..) = copy_job(copy_first(&mut app, &effects));
+    let (id, ..) = selected_copy(copy_first(&mut app, &effects));
     let request = diff_request(app.job_event(id, JobEvent::Finished { complete: true }));
     let names = request.names.unwrap();
     app.diffed(request.id, Ok(printed(b"-a\n")));
-    let (id, sources, ..) = copy_job(keys(&mut app, &["shift-r"]));
-    assert_eq!(sources, [remote("web", "/home/deploy/notes")]);
+    let (id, source, ..) = selected_copy(keys(&mut app, &["shift-r"]));
+    assert_eq!(source, remote("web", "/home/deploy/notes"));
     assert!(app.dialog_in_front().is_none());
     let effects = app.job_event(id, JobEvent::Finished { complete: false });
     assert_matches!(&effects[..], [Effect::RemoveCopies(_)]);
     assert_eq!(app.context(), Context::Viewer);
     assert!(screen_of(&mut app, 12).contains("-a"), "as before");
-    let (id, ..) = copy_job(keys(&mut app, &["shift-r"]));
+    let (id, ..) = selected_copy(keys(&mut app, &["shift-r"]));
     let again = diff_request(app.job_event(id, JobEvent::Finished { complete: true }));
     let fresh = again.names.unwrap();
     assert_eq!(fresh.shown, names.shown);
@@ -1311,7 +1322,7 @@ fn under_the_log_it_shows_what_came() {
 fn another_comparison_aborts_the_copy_of_the_one_before() {
     let mut app = on_a_host_and_here();
     let effects = keys(&mut app, &["f", "d"]);
-    let Effect::Copy(CopyRequest { id, cancel, .. }) = one(copy_first(&mut app, &effects)) else {
+    let Effect::CopyForDiff { id, cancel, .. } = one(copy_first(&mut app, &effects)) else {
         panic!("expected a copy job");
     };
     app.diff();
@@ -1344,15 +1355,271 @@ fn only_two_files_or_two_directories_compare_and_ctrl_x_takes_the_other_first() 
     keys(&mut app, &["g", "g", "j"]);
     app.active = Side::Left;
     assert!(app.command_status(Action::Diff).enabled);
-    let request = diff_request(on_other(&mut app, Action::Diff));
-    assert_eq!(
-        (request.left, request.right),
-        (local("/srv/d"), local("/srv/d"))
+    let Effect::CompareDirs(request) = one(on_other(&mut app, Action::Diff)) else {
+        panic!("expected a directory walk");
+    };
+    assert_eq!(request.roots, [local("/srv/d"), local("/srv/d")]);
+    keys(&mut app, &["enter", "esc"]);
+    assert!(request.cancel.is_cancelled());
+    assert!(app.jobs.is_empty());
+    assert!(
+        app.tree_event(request.id, TreeEvent::Finished(Ok(())))
+            .is_empty()
     );
+    assert_eq!(app.context(), Context::Panel);
 }
 
-/// An app whose left panel is on `web:/home/deploy`, which holds `notes` and `current`, a
-/// symlink to a directory, and whose right panel is on `/`, which holds `notes` and `app`.
+fn on_two_dirs() -> App {
+    let mut app = on_two_files();
+    keys(&mut app, &["k"]);
+    app.active = Side::Right;
+    keys(&mut app, &["g", "g", "j"]);
+    app
+}
+
+fn start_walk(app: &mut App, keys_to_press: &[&str]) -> TreeRequest {
+    let Effect::CompareDirs(request) = one(keys(app, keys_to_press)) else {
+        panic!("expected a directory comparison");
+    };
+    *request
+}
+
+fn tree_chunk(stream: &mut StreamLayout, bytes: &[u8]) -> TreeEvent {
+    let chunk = stream
+        .push(
+            bytes.to_vec(),
+            &noc_locale::Formats::iso(),
+            &TimeZone::UTC,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    TreeEvent::Chunk(Box::new(chunk))
+}
+
+#[test]
+fn directory_comparison_dialog() {
+    let mut app = on_two_dirs();
+    let start = Instant::now();
+    let request = start_walk(&mut app, &["f", "d"]);
+    assert_eq!(app.context(), Context::Dialog);
+    let first = screen_at(&mut app, 16, start);
+    assert!(
+        first.contains("Scanning") && first.contains("{ Background } [ Abort ]"),
+        "{first}"
+    );
+    keys(&mut app, &["alt-p"]);
+    assert!(!*request.pause.borrow());
+
+    let mut progress = TreeProgress::new(&request.roots);
+    progress.path = local("/srv/d/src/lib.rs");
+    progress.stage = TreeStage::Comparing;
+    progress.dirs = 2;
+    progress.files = 3;
+    progress.differences = 1;
+    app.tree_event(request.id, TreeEvent::Progress(progress));
+    let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
+    terminal
+        .draw(|frame| app.render(frame, start, &TimeZone::UTC))
+        .unwrap();
+    insta::assert_snapshot!(terminal.backend());
+}
+
+#[test]
+fn aborting_a_walk_asks_first_and_wins_over_a_queued_result() {
+    let mut app = on_two_dirs();
+    let request = start_walk(&mut app, &["f", "d"]);
+    let (x, y) = find(&mut app, "Abort");
+    press(&mut app, Press::Click, x, y);
+    let question = screen_of(&mut app, 15);
+    assert!(
+        question.contains("Abort the comparison?") && question.contains("{ No }"),
+        "{question}"
+    );
+    keys(&mut app, &["enter"]);
+    assert!(!request.cancel.is_cancelled());
+    let mut progress = TreeProgress::new(&request.roots);
+    progress.stage = TreeStage::Formatting;
+    app.tree_event(request.id, TreeEvent::Progress(progress));
+    let text = screen_of(&mut app, 15);
+    assert!(text.contains("Formatting differences"), "{text}");
+    // The update kept the focus on Abort.
+    keys(&mut app, &["enter", "left", "enter"]);
+    assert!(request.cancel.is_cancelled());
+    app.tree_event(request.id, TreeEvent::Finished(Ok(())));
+    assert_eq!(app.context(), Context::Panel);
+    assert!(app.viewing.is_none() && app.jobs.is_empty());
+}
+
+#[test]
+fn a_background_walk_spins_in_the_title_even_before_the_first_difference() {
+    for (icons, turns) in [(true, true), (false, true), (false, false)] {
+        let mut app = on_two_dirs();
+        app.config.ui.icons = icons;
+        app.config.animations.spinners = turns;
+        app.set_color_depth(ColorDepth::TrueColor);
+        let request = start_walk(&mut app, &["f", "d"]);
+        let start = Instant::now();
+        screen_at(&mut app, 12, start);
+        let (x, y) = find(&mut app, "Background");
+        press(&mut app, Press::Click, x, y);
+        assert_eq!(app.context(), Context::Viewer);
+        let glyphs = app.theme.glyphs;
+        let shown = start + spinner::DELAY;
+        assert_eq!(app.spin_due(start), Some(shown));
+        for index in 0..3 {
+            let at = shown + spinner::DOTS_FRAME * index;
+            let frame = screen_at(&mut app, 15, at);
+            let dot = if turns {
+                glyphs.dots.frames[usize::try_from(index).unwrap()]
+            } else {
+                glyphs.dots.still
+            };
+            let title = frame.lines().next().unwrap();
+            assert!(title.contains(&format!(" {dot} /srv/d")), "{frame}");
+            assert!(
+                !frame.contains("Scanning") && !frame.contains("Background"),
+                "{frame}"
+            );
+            assert_eq!(app.spin_due(at), turns.then_some(at + spinner::DOTS_FRAME));
+        }
+        if icons {
+            let mut stream = StreamLayout::new(request.layout);
+            app.tree_event(request.id, tree_chunk(&mut stream, b"Only in a: file\n"));
+            let at = shown + spinner::DOTS_FRAME * 3;
+            let frame = screen_at(&mut app, 15, at);
+            assert!(
+                frame.contains("⠸ /srv/d") && frame.contains("Only in a"),
+                "{frame}"
+            );
+        }
+        app.tree_event(request.id, TreeEvent::Finished(Ok(())));
+        let at = shown + spinner::DOTS_FRAME * 4;
+        let end = screen_at(&mut app, 15, at);
+        assert_eq!(app.spin_due(at), None);
+        if !icons {
+            assert!(end.contains("▌ i No differences."), "{end}");
+        }
+    }
+}
+
+#[test]
+fn the_walk_dialog_keeps_both_path_ends_and_never_takes_a_row_from_the_diff() {
+    let mut app = on_two_dirs();
+    let request = start_walk(&mut app, &["f", "d"]);
+    let mut progress = TreeProgress::new(&request.roots);
+    progress.path = remote("web", "/a/very/long/directory/path/and/its/name");
+    let mut stream = StreamLayout::new(request.layout);
+    app.tree_event(request.id, tree_chunk(&mut stream, b"Only in a: x\n"));
+    let draw = |app: &mut App| {
+        let mut terminal = Terminal::new(TestBackend::new(36, 18)).unwrap();
+        terminal
+            .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
+            .unwrap();
+        let text = terminal.backend().to_string();
+        assert!(
+            text.lines().nth(1).unwrap().contains("Only in a: x"),
+            "{text}"
+        );
+        text
+    };
+    app.tree_event(request.id, TreeEvent::Progress(progress.clone()));
+    let text = draw(&mut app);
+    let path = text.lines().find(|line| line.contains("web:")).unwrap();
+    assert!(path.contains('»') && path.contains("name"), "{text}");
+    keys(&mut app, &["enter"]);
+    app.tree_event(request.id, TreeEvent::Progress(progress));
+    assert!(!draw(&mut app).contains("Scanning"));
+    app.tree_event(request.id, TreeEvent::Finished(Ok(())));
+    assert!(draw(&mut app).contains("(EOF)"));
+    let again = start_walk(&mut app, &["shift-r"]);
+    assert!(draw(&mut app).contains("Scanning"));
+    keys(&mut app, &["esc", "left", "enter"]);
+    app.tree_event(again.id, TreeEvent::Aborted);
+    assert_eq!(app.context(), Context::Viewer);
+    assert!(draw(&mut app).contains("(EOF)"));
+}
+
+#[test]
+fn a_failed_tree_reload_preserves_the_last_page_under_a_wrapped_warning() {
+    let mut app = on_two_dirs();
+    let request = start_walk(&mut app, &["f", "d"]);
+    let mut stream = StreamLayout::new(request.layout);
+    app.tree_event(request.id, tree_chunk(&mut stream, &thirty_changed()));
+    let error = "very long path/".repeat(26);
+    app.tree_event(request.id, TreeEvent::Finished(Err(error.into())));
+    screen_of(&mut app, 14);
+    keys(&mut app, &["shift-g"]);
+    let before = screen_of(&mut app, 14);
+    assert!(
+        before.contains("Not all compared") && before.contains("(EOF)"),
+        "{before}"
+    );
+    let request = start_walk(&mut app, &["shift-r"]);
+    let waiting = screen_of(&mut app, 14);
+    assert!(
+        waiting.contains("Scanning") && waiting.contains("Not all compared"),
+        "{waiting}"
+    );
+    app.tree_event(
+        request.id,
+        TreeEvent::Finished(Err("gone".to_owned().into())),
+    );
+    keys(&mut app, &["esc"]);
+    assert_eq!(screen_of(&mut app, 14), before);
+}
+
+#[test]
+fn a_growing_diff_keeps_its_position_and_switches_without_interrupting_the_walk() {
+    let mut app = on_two_dirs();
+    let request = start_walk(&mut app, &["f", "d"]);
+    let id = request.id;
+    let mut stream = StreamLayout::new(request.layout);
+    let first = b"--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n";
+    app.tree_event(id, tree_chunk(&mut stream, first));
+    assert_eq!(app.context(), Context::Dialog);
+    keys(&mut app, &["enter"]);
+    assert_eq!(app.context(), Context::Viewer);
+    let text = screen_of(&mut app, 15);
+    assert!(
+        text.contains("old") && text.contains("(MORE)") && !text.contains("(EOF)"),
+        "{text}"
+    );
+    assert!(keys(&mut app, &["f2", "f6"]).is_empty());
+    assert!(screen_of(&mut app, 15).contains("+new"));
+    assert!(keys(&mut app, &["f8"]).is_empty());
+    assert!(app.switchable_diff().unwrap().split());
+    assert!(
+        screen_of(&mut app, 15)
+            .lines()
+            .any(|l| l.contains("old") && l.contains("new"))
+    );
+    assert!(keys(&mut app, &["shift-r"]).is_empty());
+    assert!(!request.cancel.is_cancelled());
+    let lines = "Only in a: extra\n".repeat(40);
+    app.tree_event(id, tree_chunk(&mut stream, lines.as_bytes()));
+    keys(&mut app, &["j", "j"]);
+    let top = app.viewing.as_ref().unwrap().viewer.line();
+    assert!(top.is_some_and(|top| top > 0));
+    app.tree_event(id, tree_chunk(&mut stream, b"Only in b: last\n"));
+    assert_eq!(app.viewing.as_ref().unwrap().viewer.line(), top);
+    assert!(keys(&mut app, &["g", "shift-s"]).is_empty());
+    keys(&mut app, &["shift-g"]);
+    let text = screen_of(&mut app, 15);
+    assert!(
+        text.contains("Only in b: last") && text.contains("(MORE)"),
+        "{text}"
+    );
+    app.tree_event(id, TreeEvent::Finished(Ok(())));
+    let text = screen_of(&mut app, 15);
+    assert!(
+        text.contains("(EOF)") && !text.contains("Comparing "),
+        "{text}"
+    );
+    assert!(app.jobs.is_empty());
+}
+
+/// An app whose left panel is on `web:/home/deploy`, which holds `notes`, and whose right
+/// panel is on `/`, which holds `notes` and `app`.
 fn on_a_host_and_here() -> App {
     let (mut app, _) = on_a_host();
     app.active = Side::Right;
@@ -1367,19 +1634,246 @@ fn on_a_host_and_here() -> App {
     app
 }
 
+fn on_remote_and_local_dirs() -> App {
+    let mut app = on_a_host_and_here();
+    let Effect::List { panel, request, .. } = one(app.handle(action(Action::Reload))) else {
+        panic!("expected a remote listing");
+    };
+    let mut link = dir("current");
+    link.metadata.kind = FileKind::Symlink;
+    link.target_kind = Some(FileKind::Dir);
+    app.listed(
+        panel,
+        request.generation,
+        Ok(Listed {
+            location: remote("web", "/home/deploy"),
+            listing: Listing::Dir(vec![link]),
+            this: None,
+            space: None,
+            owners: Names::default(),
+        }),
+    );
+    keys(&mut app, &["g", "g", "j"]);
+    app.active = Side::Right;
+    keys(&mut app, &["g", "g"]);
+    app.active = Side::Left;
+    app
+}
+
+#[test]
+fn enter_for_background_cannot_approve_a_download_before_its_question_shows() {
+    let mut app = on_remote_and_local_dirs();
+    app.config.animations.windows = true;
+    let request = start_walk(&mut app, &["f", "d"]);
+    let start = Instant::now();
+    assert!(screen_at(&mut app, 18, start).contains("Background"));
+    let (reply, mut answer) = oneshot::channel();
+    app.tree_event(request.id, TreeEvent::Permission(reply));
+    keys(&mut app, &["enter"]);
+    assert_matches!(answer.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+    let growing = screen_at(&mut app, 18, start + Duration::from_secs(1));
+    assert!(!growing.contains("Download matching"), "{growing}");
+    keys(&mut app, &["space"]);
+    assert_matches!(answer.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+    let short = screen_at(&mut app, 5, start + Duration::from_secs(2));
+    assert!(!short.contains("{ Copy }"), "{short}");
+    keys(&mut app, &["enter"]);
+    assert_matches!(answer.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+    let shown = screen_at(&mut app, 18, start + Duration::from_secs(2));
+    assert!(shown.contains("Download matching"), "{shown}");
+    keys(&mut app, &["enter"]);
+    answer.try_recv().unwrap();
+}
+
+#[test]
+fn closing_key_hints_still_cover_a_download_question() {
+    let mut app = on_remote_and_local_dirs();
+    app.config.animations.windows = true;
+    let request = start_walk(&mut app, &["f", "d"]);
+    let start = Instant::now();
+    let at = |seconds| start + Duration::from_secs(seconds);
+    screen_at(&mut app, 24, at(0));
+    keys(&mut app, &["ctrl-k"]);
+    let (reply, mut answer) = oneshot::channel();
+    app.tree_event(request.id, TreeEvent::Permission(reply));
+    screen_at(&mut app, 24, at(1));
+    screen_at(&mut app, 24, at(2));
+    assert_eq!(app.context(), Context::KeyHints);
+    keys(&mut app, &["esc", "esc"]);
+    screen_at(&mut app, 24, at(3));
+    assert!(app.frame_due().is_some());
+    keys(&mut app, &["enter"]);
+    assert_matches!(answer.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+    assert!(screen_at(&mut app, 24, at(4)).contains("Download matching"));
+    keys(&mut app, &["enter"]);
+    answer.try_recv().unwrap();
+}
+
+#[test]
+fn esc_before_the_download_question_shows_still_asks_before_aborting() {
+    let mut app = on_remote_and_local_dirs();
+    let request = start_walk(&mut app, &["f", "d"]);
+    assert!(screen_of(&mut app, 18).contains("Background"));
+    let (reply, mut answer) = oneshot::channel();
+    app.tree_event(request.id, TreeEvent::Permission(reply));
+    keys(&mut app, &["esc"]);
+    assert!(screen_of(&mut app, 18).contains("Abort the comparison?"));
+    assert!(!request.cancel.is_cancelled());
+    keys(&mut app, &["enter"]);
+    assert_matches!(answer.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+    assert!(screen_of(&mut app, 18).contains("Download matching"));
+    keys(&mut app, &["esc"]);
+    assert!(request.cancel.is_cancelled());
+    assert_eq!(app.context(), Context::Panel);
+}
+
+#[test]
+fn esc_before_the_download_question_closes_the_window_above_a_background_walk() {
+    for (key, context) in [("!", Context::CommandLine), ("f1", Context::Help)] {
+        let mut app = on_remote_and_local_dirs();
+        let first = start_walk(&mut app, &["f", "d"]);
+        app.tree_event(first.id, TreeEvent::Finished(Ok(())));
+        let request = start_walk(&mut app, &["shift-r"]);
+        keys(&mut app, &["enter", key]);
+        assert_eq!(app.context(), context);
+        screen_of(&mut app, 24);
+        let (reply, mut answer) = oneshot::channel();
+        app.tree_event(request.id, TreeEvent::Permission(reply));
+        keys(&mut app, &["esc"]);
+        assert!(app.command_line.is_none() && app.help.is_none());
+        assert!(app.viewing.is_some() && !request.cancel.is_cancelled());
+        assert_matches!(answer.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        assert!(screen_of(&mut app, 24).contains("Download matching"));
+        keys(&mut app, &["enter"]);
+        answer.try_recv().unwrap();
+        assert_eq!(app.context(), Context::Viewer);
+    }
+}
+
+#[test]
+fn esc_before_a_download_question_cancels_completion_and_keeps_the_command() {
+    let mut app = on_remote_and_local_dirs();
+    let request = start_walk(&mut app, &["f", "d"]);
+    keys(&mut app, &["enter", "!"]);
+    app.paste("cat ");
+    let (generation, ..) = names_request(&keys(&mut app, &["tab"]));
+    let entries = names_of(&[("alpha", false), ("beta", false)]);
+    app.names(generation, Ok(entries), &[]);
+    keys(&mut app, &["down"]);
+    assert_eq!(app.context(), Context::CommandCompletion);
+    let (reply, mut answer) = oneshot::channel();
+    app.tree_event(request.id, TreeEvent::Permission(reply));
+    keys(&mut app, &["esc"]);
+    assert!(app.completion.is_none());
+    assert_eq!(app.command_line.as_ref().unwrap().text(), "cat ");
+    assert_matches!(answer.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+    assert!(screen_of(&mut app, 24).contains("Download matching"));
+    keys(&mut app, &["enter"]);
+    answer.try_recv().unwrap();
+    assert_eq!(app.context(), Context::CommandLine);
+}
+
+#[test]
+fn confirming_abort_on_reload_drops_a_download_question_that_came_meanwhile() {
+    let mut app = on_remote_and_local_dirs();
+    let first = start_walk(&mut app, &["f", "d"]);
+    app.tree_event(first.id, TreeEvent::Finished(Ok(())));
+    let again = start_walk(&mut app, &["shift-r"]);
+    keys(&mut app, &["esc"]);
+    let (reply, mut answer) = oneshot::channel();
+    app.tree_event(again.id, TreeEvent::Permission(reply));
+    assert!(screen_of(&mut app, 18).contains("Abort the comparison?"));
+    keys(&mut app, &["left", "enter"]);
+    assert!(again.cancel.is_cancelled() && app.jobs.is_empty());
+    assert_matches!(answer.try_recv(), Err(oneshot::error::TryRecvError::Closed));
+    assert_eq!(app.context(), Context::Viewer);
+    assert!(screen_of(&mut app, 18).contains("No differences."));
+    let next = start_walk(&mut app, &["shift-r"]);
+    app.tree_event(again.id, TreeEvent::Aborted);
+    let (reply, _answer) = oneshot::channel();
+    app.tree_event(next.id, TreeEvent::Permission(reply));
+    assert!(screen_of(&mut app, 18).contains("Download matching"));
+}
+
+#[test]
+fn a_tree_asks_before_the_first_download_even_if_only_a_reload_needs_it() {
+    let mut app = on_remote_and_local_dirs();
+    let request = start_walk(&mut app, &["f", "d"]);
+    assert_eq!(
+        request.roots,
+        [remote("web", "/home/deploy/current"), local("/app")]
+    );
+    assert!(request.hosts[0].is_some() && request.hosts[1].is_none());
+    let mut stream = StreamLayout::new(request.layout);
+    app.tree_event(request.id, tree_chunk(&mut stream, b"Only in here: file\n"));
+    app.tree_event(request.id, TreeEvent::Finished(Ok(())));
+    let request = start_walk(&mut app, &["shift-r"]);
+    let id = request.id;
+    app.about.files = Some(files());
+    let Effect::Read(log) = one(app.handle(action(Action::ViewLog))) else {
+        panic!("expected the log to open");
+    };
+    app.read(log.id, Ok(whole("log\n")));
+    app.show_error("Already visible.");
+    let (reply, mut answer) = oneshot::channel();
+    let effects = app.tree_event(id, TreeEvent::Permission(reply));
+    assert!(!app.in_front().unwrap().view.ticking());
+    assert_matches!(
+        app.dialog_in_front().map(|open| &open.purpose),
+        Some(Purpose::Info)
+    );
+    keys(&mut app, &["enter"]);
+    assert_matches!(answer.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+    assert!(screen_of(&mut app, 18).contains("Download matching"));
+    assert!(copy_first(&mut app, &effects).is_empty());
+    answer.try_recv().unwrap();
+    assert!(app.in_front().unwrap().view.ticking());
+    app.handle(action(Action::Cancel));
+    let mut progress = TreeProgress::new(&request.roots);
+    progress.stage = TreeStage::Downloading {
+        done: 1024,
+        total: Some(2048),
+    };
+    app.tree_event(id, TreeEvent::Progress(progress));
+    let text = screen_of(&mut app, 16);
+    let bytes = fl!("pair", first = short_size(1024), second = short_size(2048));
+    assert!(
+        text.contains(&format!("Downloading {bytes}")) && text.contains("web:/home/deploy/current"),
+        "{text}"
+    );
+    assert_eq!(app.context(), Context::Dialog);
+    let mut stream = StreamLayout::new(request.layout);
+    app.tree_event(
+        id,
+        tree_chunk(&mut stream, b"--- web:x\n+++ here:x\n@@ -1 +1 @@\n-b\n+a\n"),
+    );
+    app.tree_event(id, TreeEvent::Finished(Ok(())));
+    let request = start_walk(&mut app, &["shift-r"]);
+    let (reply, mut answer) = oneshot::channel();
+    app.tree_event(request.id, TreeEvent::Permission(reply));
+    assert!(app.dialog_in_front().is_none());
+    answer.try_recv().unwrap();
+    app.tree_event(
+        request.id,
+        TreeEvent::Finished(Err("gone".to_owned().into())),
+    );
+    assert!(app.jobs.is_empty());
+    assert!(keys(&mut app, &["esc"]).is_empty(), "nothing to remove");
+    assert_eq!(app.context(), Context::Viewer);
+    assert!(screen_of(&mut app, 16).contains("web:x"));
+}
+
 #[test]
 fn what_is_on_a_host_is_copied_first_and_the_copies_go_once_it_is_compared() {
     let mut app = on_a_host_and_here();
     let effects = keys(&mut app, &["f", "d"]);
-    let (id, sources, target, ends, options) = copy_job(copy_first(&mut app, &effects));
+    let (id, source, target) = selected_copy(copy_first(&mut app, &effects));
     let title = "web:/home/deploy/notes ↔ /notes";
     let text = screen_of(&mut app, 24);
     assert!(text.contains(title) && text.contains("Counting"), "{text}");
-    assert_eq!(sources, [remote("web", "/home/deploy/notes")]);
+    assert_eq!(source, remote("web", "/home/deploy/notes"));
     let own = format!("/run/noc/diff-{}-{id}-web/notes", std::process::id());
-    assert_eq!(target, local(&own));
-    assert_eq!(ends, (true, false));
-    assert!(options.preserve && options.overwrite && !options.remove_sources);
+    assert_eq!(target, Path::new(&own));
     let request = diff_request(app.job_event(id, JobEvent::Finished { complete: true }));
     assert_eq!(
         (request.left, request.right),
@@ -1415,13 +1909,13 @@ fn a_copy_from_a_host_asks_first_and_stops_asking_for_it_until_quit_where_checke
     assert_eq!(app.context(), Context::Panel);
     // Copy alone asks again next time.
     let effects = keys(&mut app, &["f", "d"]);
-    let (id, ..) = copy_job(copy_first(&mut app, &effects));
+    let (id, ..) = selected_copy(copy_first(&mut app, &effects));
     app.job_event(id, JobEvent::Finished { complete: false });
     assert!(keys(&mut app, &["f", "d"]).is_empty(), "asks again");
     keys(&mut app, &["alt-w"]);
-    let (id, ..) = copy_job(keys(&mut app, &["enter"]));
+    let (id, ..) = selected_copy(keys(&mut app, &["enter"]));
     app.job_event(id, JobEvent::Finished { complete: false });
-    copy_job(keys(&mut app, &["f", "d"]));
+    selected_copy(keys(&mut app, &["f", "d"]));
 }
 
 /// An app whose left panel is on `web:/home/deploy` and right one on `worker:/srv`, each with
@@ -1473,16 +1967,16 @@ fn from_two_hosts_it_names_both_and_asks_until_both_are_checked() {
         "{text}"
     );
     keys(&mut app, &["alt-w"]);
-    let (first, sources, ..) = copy_job(keys(&mut app, &["enter"]));
-    assert_eq!(sources, [remote("web", "/home/deploy/notes")]);
-    let (second, sources, ..) =
-        copy_job(app.job_event(first, JobEvent::Finished { complete: true }));
-    assert_eq!(sources, [remote("worker", "/srv/notes")]);
+    let (first, source, ..) = selected_copy(keys(&mut app, &["enter"]));
+    assert_eq!(source, remote("web", "/home/deploy/notes"));
+    let (second, source, ..) =
+        selected_copy(app.job_event(first, JobEvent::Finished { complete: true }));
+    assert_eq!(source, remote("worker", "/srv/notes"));
     let request = diff_request(app.job_event(second, JobEvent::Finished { complete: true }));
     assert_eq!(request.copies.len(), 2);
     assert_eq!(request.names.unwrap().shown, ["web:", "worker:"]);
     keys(&mut app, &["esc"]);
-    let (id, ..) = copy_job(keys(&mut app, &["f", "d"]));
+    let (id, ..) = selected_copy(keys(&mut app, &["f", "d"]));
     app.job_event(id, JobEvent::Finished { complete: false });
 }
 
@@ -1500,19 +1994,65 @@ fn a_disconnected_panel_connects_in_the_viewer_and_goes_on_copying() {
     let (handle, _requests) = HostHandle::channel();
     let effects = app.connected("web", connection, handle);
     assert!(effects.iter().any(|e| matches!(e, Effect::List { .. })));
-    assert!(effects.iter().any(|e| matches!(e, Effect::Copy(_))));
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::CopyForDiff { .. }))
+    );
     assert_eq!(app.viewing.as_ref().unwrap().id, viewer);
+}
+
+#[test]
+fn abort_wins_over_a_successful_download_already_waiting_in_the_queue() {
+    let mut app = on_two_hosts();
+    let effects = keys(&mut app, &["f", "d"]);
+    let (job, _, copy) = selected_copy(copy_first(&mut app, &effects));
+    app.abort_job(job);
+    let effects = app.job_event(job, JobEvent::Finished { complete: true });
+    let dir = copy.parent().unwrap();
+    assert_matches!(&effects[..], [Effect::RemoveCopies(dirs)] if dirs == &[dir]);
+    assert!(app.jobs.is_empty());
+    assert_eq!(app.context(), Context::Panel);
+}
+
+#[test]
+fn disconnect_waits_for_the_copy_worker_before_deciding_what_to_remove() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = on_a_host_and_here();
+    app.set_runtime_dir(tmp.path().to_path_buf());
+    let effects = keys(&mut app, &["f", "d"]);
+    let (job, _, copy) = selected_copy(copy_first(&mut app, &effects));
+    std::fs::create_dir(copy.parent().unwrap()).unwrap();
+    std::fs::write(&copy, b"another run").unwrap();
+    let effects = app.end_jobs_on("web");
+    assert_eq!(effects.len(), 0, "no permission to remove the directory");
+    assert!(
+        app.jobs
+            .iter()
+            .any(|j| j.id == job && j.cancel.is_cancelled())
+    );
+    assert!(
+        app.copy_dir_failed(job, "already exists".to_owned().into())
+            .is_empty()
+    );
+    assert!(app.jobs.is_empty());
+    assert_eq!(std::fs::read(&copy).unwrap(), b"another run");
+    assert_eq!(app.context(), Context::Panel);
+
+    let effects = keys(&mut app, &["f", "d"]);
+    let (job, _, copy) = selected_copy(copy_first(&mut app, &effects));
+    assert!(app.end_jobs_on("web").is_empty());
+    let effects = app.job_event(job, JobEvent::Finished { complete: true });
+    let dir = copy.parent().unwrap();
+    assert_matches!(&effects[..], [Effect::RemoveCopies(dirs)] if dirs == &[dir]);
 }
 
 #[test]
 fn a_copy_that_did_not_finish_goes_and_nothing_is_compared() {
     let mut app = on_a_host_and_here();
     let effects = keys(&mut app, &["f", "d"]);
-    let (id, _, target, _, _) = copy_job(copy_first(&mut app, &effects));
+    let (id, _, copy) = selected_copy(copy_first(&mut app, &effects));
     let effects = app.job_event(id, JobEvent::Finished { complete: false });
-    let Location::Local(copy) = target else {
-        panic!("expected a local copy");
-    };
     assert_matches!(
         &effects[..],
         [Effect::RemoveCopies(dirs)] if dirs[..] == [copy.parent().unwrap().to_path_buf()]
@@ -1521,11 +2061,11 @@ fn a_copy_that_did_not_finish_goes_and_nothing_is_compared() {
 }
 
 #[test]
-fn a_symlink_on_a_host_is_compared_as_where_it_leads() {
+fn a_symlink_to_a_file_on_a_host_is_compared_as_where_it_leads() {
     let (mut app, _) = on_a_host();
     let mut link = file("current", 9);
     link.metadata.kind = FileKind::Symlink;
-    link.target_kind = Some(FileKind::Dir);
+    link.target_kind = Some(FileKind::File);
     let effects = app.handle(action(Action::Reload));
     let Effect::List { panel, request, .. } = one(effects) else {
         panic!("expected a listing");
@@ -1540,7 +2080,7 @@ fn a_symlink_on_a_host_is_compared_as_where_it_leads() {
     app.listed(panel, request.generation, Ok(listed));
     app.active = Side::Right;
     let effects = app.handle(action(Action::Reload));
-    answer(&mut app, effects, &Listing::Dir(vec![dir("app")]));
+    answer(&mut app, effects, &Listing::Dir(vec![file("app", 1)]));
     keys(&mut app, &["j"]);
     app.active = Side::Left;
     keys(&mut app, &["g", "g", "j"]);
@@ -1556,10 +2096,10 @@ fn a_symlink_on_a_host_is_compared_as_where_it_leads() {
         (remote("web", "/home/deploy/current"), true)
     );
     let real = remote("web", "/srv/releases/42");
-    let (job, sources, target, _, _) = copy_job(app.link_resolved(id, Ok(real.clone())));
-    assert_eq!(sources, [real]);
+    let (job, source, target) = selected_copy(app.link_resolved(id, Ok(real.clone())));
+    assert_eq!(source, real);
     let own = format!("/run/noc/diff-{}-{job}-web/current", std::process::id());
-    assert_eq!(target, local(&own), "under the name shown");
+    assert_eq!(target, Path::new(&own), "under the name shown");
     let effects = app.job_event(job, JobEvent::Finished { complete: false });
     assert_matches!(&effects[..], [Effect::RemoveCopies(_)]);
 
@@ -1663,9 +2203,9 @@ fn on_one_host_diff_runs_there_and_where_it_has_none_they_are_copied_here() {
     assert_eq!(app.viewing.as_ref().unwrap().id, viewer);
     assert!(app.no_diff_on_host(request.id).is_empty(), "once");
     let real = remote("web", "/home/deploy/old-notes");
-    let (first, ..) = copy_job(app.link_resolved(request.id, Ok(real)));
+    let (first, ..) = selected_copy(app.link_resolved(request.id, Ok(real)));
     assert_eq!(app.viewing.as_ref().unwrap().id, viewer);
-    let (second, ..) = copy_job(app.job_event(first, JobEvent::Finished { complete: true }));
+    let (second, ..) = selected_copy(app.job_event(first, JobEvent::Finished { complete: true }));
     assert_eq!(app.viewing.as_ref().unwrap().id, viewer);
     let local = diff_request(app.job_event(second, JobEvent::Finished { complete: true }));
     assert!(local.host.is_none());
@@ -1699,8 +2239,8 @@ fn copies_from_one_host_use_the_shared_directory_of_the_originals() {
     }
     let request = diff_request(keys(&mut app, &["f", "d"]));
     let effects = app.no_diff_on_host(request.id);
-    let (first, ..) = copy_job(copy_first(&mut app, &effects));
-    let (second, ..) = copy_job(app.job_event(first, JobEvent::Finished { complete: true }));
+    let (first, ..) = selected_copy(copy_first(&mut app, &effects));
+    let (second, ..) = selected_copy(app.job_event(first, JobEvent::Finished { complete: true }));
     let local = diff_request(app.job_event(second, JobEvent::Finished { complete: true }));
     let names = local.names.unwrap();
     assert_eq!(names.shown, ["v2/", "v1/"], "active panel first");
@@ -1747,8 +2287,8 @@ fn aborting_the_second_copy_removes_both_and_closes_the_waiting_viewer() {
     let Effect::ResolveLink { id, .. } = one(copy_first(&mut app, &effects)) else {
         panic!("expected the symlink first");
     };
-    let (first, ..) = copy_job(app.link_resolved(id, Ok(remote("web", "/old"))));
-    let (second, ..) = copy_job(app.job_event(first, JobEvent::Finished { complete: true }));
+    let (first, ..) = selected_copy(app.link_resolved(id, Ok(remote("web", "/old"))));
+    let (second, ..) = selected_copy(app.job_event(first, JobEvent::Finished { complete: true }));
     let effects = app.job_event(second, JobEvent::Finished { complete: false });
     let mut removed = Vec::new();
     for effect in effects {

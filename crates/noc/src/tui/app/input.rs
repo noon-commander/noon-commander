@@ -22,12 +22,27 @@ impl App {
             return Some(self.handle_key_hints(input));
         }
         if self.dialog_in_front().is_some() {
-            return Some(self.handle_dialog(input));
+            if !self.opening_diff_copy() {
+                return Some(self.handle_dialog(input));
+            }
+            // Enter for Background must not authorize a download. Esc goes to the window below.
+            if !matches!(
+                input,
+                Resolved::Action(
+                    Action::Cancel
+                        | Action::CancelCompletion
+                        | Action::Abort
+                        | Action::Quit
+                        | Action::NormalMode
+                )
+            ) {
+                return Some(Vec::new());
+            }
         }
         if self.history_window.is_some() {
             return Some(self.handle_history(input));
         }
-        if self.command_in_front().is_some() {
+        if self.command_under_dialog().is_some() {
             return Some(self.handle_command_line(input));
         }
         if self.viewer_over() {

@@ -1,5 +1,4 @@
-//! What `f d` shows what differs between two files or two directories with: `diff -r -u`, in
-//! the background, here or on a host; the caller shows what it printed.
+//! Compare a pair of files with `diff -u`, in the background, here or on a host.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
@@ -23,6 +22,8 @@ pub const NAMES: &[&str] = &[DIFF];
 /// What `diff` printed, and what it said went wrong where it went on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Compared {
+    /// SSH can exit with 255 after a partial write. Its caller must discard that pair.
+    pub status: std::process::ExitStatus,
     /// Empty where the two are the same.
     pub output: Vec<u8>,
     /// The last line of stderr after partial output, such as a file it could not read.
@@ -79,7 +80,7 @@ impl Diff {
             .await
     }
 
-    /// Compares `left` and `right`, both files or both directories, with `diff -r -u`, which
+    /// Compares the files `left` and `right` with `diff -u`, which
     /// `run` starts with the arguments it is given in the directory it is given, here or on a
     /// host, and returns what it printed, without colors: nothing where they are the same, as
     /// its status 0 says. It runs in the deepest directory that holds both, so that what it
@@ -105,9 +106,9 @@ impl Diff {
     }
 }
 
-/// The arguments of `diff` for `left` and `right`: recursive, in the unified format.
+/// Only the caller walks directories: a symlink in a tree is never a file argument.
 fn diff_args((left, right): (&OsStr, &OsStr)) -> Vec<OsString> {
-    ["-r", "-u", "--"]
+    ["-u", "--"]
         .map(OsString::from)
         .into_iter()
         .chain([left.into(), right.into()])
@@ -176,6 +177,7 @@ fn compared(program: &Path, output: Output) -> Result<Compared, ToolError> {
     if output.status.success() || !output.stdout.is_empty() {
         let trouble = (!output.stdout.is_empty() && !stderr.is_empty()).then_some(stderr);
         return Ok(Compared {
+            status: output.status,
             output: output.stdout,
             trouble,
         });
@@ -236,13 +238,13 @@ mod tests {
     }
 
     #[test]
-    fn diff_compares_trees_in_the_unified_format() {
+    fn diff_compares_only_the_given_files_in_the_unified_format() {
         let paths = (OsStr::new("/a/-x"), OsStr::new("/b/y"));
         let args: Vec<String> = diff_args(paths)
             .iter()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
-        assert_eq!(args, ["-r", "-u", "--", "/a/-x", "/b/y"]);
+        assert_eq!(args, ["-u", "--", "/a/-x", "/b/y"]);
     }
 
     #[test]
@@ -320,7 +322,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let fake = program(dir.path(), "diff", r#"printf '%s|' "$@"; exit 1"#);
         let compared = compared_by(&fake).await.unwrap();
-        assert_eq!(compared.output, b"-r|-u|--|/a|/b|");
+        assert_eq!(compared.output, b"-u|--|/a|/b|");
         // Why it could not be started is the starter's own.
         let gone = |_, _| std::future::ready(Err::<Child, _>(Started::Gone));
         let compared = Diff::new(PathBuf::from(DIFF))
@@ -344,7 +346,7 @@ printf '%s|' "$@"; exit 1"#,
             .compare((Path::new("/a"), Path::new("/b")))
             .await
             .unwrap();
-        assert_eq!(compared.output, b"-r|-u|--|/a|/b|");
+        assert_eq!(compared.output, b"-u|--|/a|/b|");
         let missing = Diff::new(dir.path().join("none"));
         assert!(missing.version().await.unwrap_err().is_not_found());
         let error = missing
@@ -357,7 +359,7 @@ printf '%s|' "$@"; exit 1"#,
     #[tokio::test]
     async fn a_failure_without_output_fails_and_one_after_it_is_trouble() {
         let dir = tempfile::tempdir().unwrap();
-        let failed = program(dir.path(), "fails", "echo \"cannot reach $4\" >&2; exit 1");
+        let failed = program(dir.path(), "fails", "echo \"cannot reach $3\" >&2; exit 1");
         match compared_by(&failed).await.unwrap_err() {
             ToolError::Failed {
                 program,

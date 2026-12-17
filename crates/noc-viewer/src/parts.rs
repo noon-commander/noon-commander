@@ -348,7 +348,11 @@ impl Parts {
 
     /// The bytes held.
     pub(crate) fn held_bytes(&self) -> u64 {
-        self.held.clone().map(|index| self[index].len).sum()
+        if self.held.is_empty() {
+            return 0;
+        }
+        // The held parts are consecutive even after a jump. A stream can have many small ones.
+        self[self.held.end - 1].end() - self[self.held.start].offset
     }
 
     /// The index of the part with line `line` of the file, among the ones read in order.

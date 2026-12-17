@@ -25,7 +25,7 @@ use super::{
 
 impl App {
     /// Gives a key to the job in front, if there is one, with its count: Abort asks before it
-    /// stops it, Background sends it behind the panels, Pause holds it, and Resume lets it go on.
+    /// stops it, Background returns to the panels or viewer, Pause holds it, and Resume continues.
     pub(super) fn handle_job(&mut self, input: Resolved) -> bool {
         let typed = Typed {
             resolved: input,
@@ -100,16 +100,21 @@ impl App {
     }
 
     /// Stops the job `id`; one that waits goes at once, as it has not started.
-    pub(super) fn abort_job(&mut self, id: u64) {
+    pub(super) fn abort_job(&mut self, id: u64) -> Vec<Effect> {
         let Some(job) = self.jobs.iter_mut().find(|job| job.id == id) else {
-            return;
+            return Vec::new();
         };
+        // A download question may have arrived behind the confirmation of Abort.
+        if job.kind == JobKind::Compare {
+            return self.close_diff(id);
+        }
         if job.queued.is_some() {
             self.end_job(id);
         } else {
             job.cancel.cancel();
             job.view.abort();
         }
+        Vec::new()
     }
 
     /// The jobs, as the list shows them.
@@ -406,8 +411,15 @@ impl App {
                     self.show_problem_way(&problem, Way::Change(typed));
                     return Vec::new();
                 }
-                let problem = Problem::new(step_text(step), reason.sanitized())
-                    .at(place_text(&path, &self.home));
+                let title = if job.kind == JobKind::Compare
+                    && matches!(step, Step::Create | Step::Write | Step::SetAttributes)
+                {
+                    fl!("diff-copy-error")
+                } else {
+                    step_text(step)
+                };
+                let problem =
+                    Problem::new(title, reason.sanitized()).at(place_text(&path, &self.home));
                 let (single, more) = (job.view.single(), job.view.more());
                 self.ask_failure(id, &problem, (retry, single, more), reply);
             }
@@ -416,28 +428,33 @@ impl App {
                     hashing.sums = Some(sums);
                 }
             }
-            JobEvent::Finished { complete } => {
-                if let Some(mut job) = self.end_job(id) {
-                    if let Some(hashing) = job.hashing.take() {
-                        self.show_sums(id, hashing);
-                    }
-                    let mut effects = job
-                        .then
-                        .map_or_else(Vec::new, |then| self.follow_up(then, complete));
-                    for (source, placed) in job.followed {
-                        effects.extend(self.take_along(&source, placed.as_ref()));
-                    }
-                    for (index, dir) in job.changes.iter().enumerate() {
-                        if !job.changes[..index].contains(dir) {
-                            effects.extend(self.reload(dir));
-                        }
-                    }
-                    effects.extend(self.start_queued());
-                    return effects;
-                }
-            }
+            JobEvent::Finished { complete } => return self.job_finished(id, complete),
         }
         Vec::new()
+    }
+
+    fn job_finished(&mut self, id: u64, complete: bool) -> Vec<Effect> {
+        let Some(job) = self.end_job(id) else {
+            return Vec::new();
+        };
+        if let Some(hashing) = job.hashing {
+            self.show_sums(id, hashing);
+        }
+        // A completed download may already be queued when Abort is confirmed.
+        let aborted = matches!(job.then, Some(Then::Diff { .. })) && job.cancel.is_cancelled();
+        let mut effects = job
+            .then
+            .map_or_else(Vec::new, |then| self.follow_up(then, complete && !aborted));
+        for (source, placed) in job.followed {
+            effects.extend(self.take_along(&source, placed.as_ref()));
+        }
+        for (index, dir) in job.changes.iter().enumerate() {
+            if !job.changes[..index].contains(dir) {
+                effects.extend(self.reload(dir));
+            }
+        }
+        effects.extend(self.start_queued());
+        effects
     }
 
     /// Takes the job `id` away, with the questions it asked.
@@ -517,6 +534,26 @@ impl App {
             .collect();
         let mut effects = Vec::new();
         for id in lost {
+            if self
+                .jobs
+                .iter()
+                .any(|j| j.id == id && j.kind == JobKind::Compare)
+            {
+                effects.extend(self.close_diff(id));
+                continue;
+            }
+            // Until the worker replies we cannot know whether it created its directory.
+            // Closing the viewer cancels the job; only its completion may remove the copy.
+            if let Some(Then::Diff { id: comparison, .. }) = self
+                .jobs
+                .iter()
+                .find(|job| job.id == id)
+                .and_then(|job| job.then.as_ref())
+            {
+                effects.extend(self.close_diff(*comparison));
+                self.abort_job(id);
+                continue;
+            }
             let Some(job) = self.end_job(id) else {
                 continue;
             };
@@ -639,6 +676,8 @@ impl App {
 fn abort_question(job: &Job) -> Dialog {
     let message = if job.queued.is_some() {
         fl!("job-abort-ask-waiting")
+    } else if job.kind == JobKind::Compare {
+        fl!("diff-abort-ask")
     } else {
         fl!("job-abort-ask")
     };

@@ -1082,6 +1082,147 @@ async fn what_a_host_took_before_it_refused_counts() {
     assert_eq!(leftovers(&remote), Vec::<PathBuf>::new());
 }
 
+fn diff_side() -> Endpoint<'static, LocalFs, String> {
+    Endpoint {
+        vfs: &LocalFs,
+        report: &report::<PathBuf>,
+    }
+}
+
+#[tokio::test]
+async fn a_comparison_reuses_the_private_path_for_one_file_at_a_time() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = sources(tmp.path());
+    let root = tmp.path().join("tree");
+    symlink(&src, &root).unwrap();
+    let path = root.join("dir/a");
+    set_modified(&path, at(1_234));
+    let target = tmp.path().join("copy");
+    let (events, mut incoming) = mpsc::unbounded_channel();
+    let job = async {
+        let mut reporter = Reporter::new(events, CancellationToken::new());
+        for (source, item, text, time) in [
+            (root, Some(path), "0123456789", at(1_234)),
+            (src.join("file"), None, "f", at(3_000)),
+        ] {
+            let outcome = copy_for_diff(
+                diff_side(),
+                source,
+                item,
+                diff_side(),
+                target.clone(),
+                &mut reporter,
+            )
+            .await;
+            assert_eq!(outcome.done, 1);
+            assert_eq!(fs::read_to_string(&target).unwrap(), text);
+            assert_eq!(mode(&target), 0o600);
+            assert_eq!(modified(&target), time);
+            fs::remove_file(&target).unwrap();
+        }
+    };
+    let reports = async {
+        while let Some(event) = incoming.recv().await {
+            let Event::Progress(progress) = event else {
+                panic!("unexpected report: {event:?}");
+            };
+            assert_eq!(progress.items_total, 1);
+            assert_eq!(progress.target, Some(report(&target)));
+        }
+    };
+    tokio::join!(job, reports);
+}
+
+#[tokio::test]
+async fn a_comparison_checks_the_file_and_each_directory_again_on_retry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = sources(tmp.path());
+    let path = root.join("dir/a");
+    let target = tmp.path().join("copy");
+    fs::rename(&path, root.join("dir/old")).unwrap();
+    symlink("old", &path).unwrap();
+    let (events, mut incoming) = mpsc::unbounded_channel();
+    let job = async {
+        let mut reporter = Reporter::new(events, CancellationToken::new());
+        copy_for_diff(
+            diff_side(),
+            root.clone(),
+            Some(path.clone()),
+            diff_side(),
+            target.clone(),
+            &mut reporter,
+        )
+        .await
+    };
+    let answers = async {
+        for decision in [Decision::Retry, Decision::Skip] {
+            let Some(Event::Failed {
+                step: Step::Inspect,
+                error: VfsError::Changed(_),
+                reply,
+                ..
+            }) = incoming.recv().await
+            else {
+                panic!("expected a changed entry");
+            };
+            if decision == Decision::Retry {
+                fs::remove_file(&path).unwrap();
+                fs::rename(root.join("dir/old"), &path).unwrap();
+                fs::rename(root.join("dir"), root.join("old")).unwrap();
+                symlink("old", root.join("dir")).unwrap();
+            }
+            reply.send(Resolution::once(decision)).unwrap();
+        }
+    };
+    let (outcome, ()) = tokio::join!(job, answers);
+    assert_eq!(outcome.skipped, 1);
+    assert!(!target.exists());
+}
+
+#[tokio::test]
+async fn a_comparison_refuses_a_changed_selection_and_a_taken_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = sources(tmp.path());
+    let target = tmp.path().join("copy");
+    let dir = tmp.path().join("dir");
+    fs::create_dir(&dir).unwrap();
+    fs::write(&target, "keep").unwrap();
+    let (events, incoming) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let script = Script {
+        failures: &[Decision::Skip; 4],
+        ..Script::default()
+    };
+    let job = async {
+        let mut reporter = Reporter::new(events, cancel.clone());
+        for (source, to) in [
+            (src.join("dir"), &target),
+            (src.join("dir/link"), &target),
+            (src.join("file"), &target),
+            (src.join("file"), &dir),
+        ] {
+            let outcome = copy_for_diff(
+                diff_side(),
+                source,
+                None,
+                diff_side(),
+                to.clone(),
+                &mut reporter,
+            )
+            .await;
+            assert_eq!(outcome.skipped, 1);
+        }
+    };
+    let ((), seen) = tokio::join!(job, listen(incoming, &cancel, script));
+    assert_eq!(
+        seen.steps,
+        [Step::Inspect, Step::Inspect, Step::Create, Step::Create]
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+    assert_eq!(names(&dir), Vec::<String>::new());
+    assert_eq!(seen.exists, Vec::new());
+}
+
 #[tokio::test]
 async fn copies_to_a_host_and_back() {
     let root = tempfile::tempdir().unwrap();

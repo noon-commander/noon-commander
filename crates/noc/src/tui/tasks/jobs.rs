@@ -31,7 +31,7 @@ pub(super) struct Controls {
 
 impl Controls {
     /// The reporter of a job that sends its events to `events`.
-    fn reporter<P>(&self, events: mpsc::UnboundedSender<Event<P>>) -> Reporter<P> {
+    pub(super) fn reporter<P>(&self, events: mpsc::UnboundedSender<Event<P>>) -> Reporter<P> {
         let reporter = Reporter::new(events, self.cancel.clone());
         #[cfg(debug_assertions)]
         let reporter = reporter.paced_by(self.slow.unwrap_or_default());
@@ -349,6 +349,41 @@ pub(super) struct CopyJob<'a> {
     pub(super) options: CopyOptions,
     pub(super) controls: Controls,
     pub(super) done: &'a mpsc::UnboundedSender<Done>,
+}
+
+impl Controls {
+    /// A file selected directly in a panel.
+    pub(super) async fn for_diff(
+        self,
+        id: u64,
+        done: &mpsc::UnboundedSender<Done>,
+        source: Location,
+        host: HostLink,
+        copy: PathBuf,
+    ) -> Done {
+        let Location::Remote { host: name, path } = source else {
+            return finished(id, None);
+        };
+        let fs = Rejoin::new(host);
+        let there = remote_location(name);
+        let from = Endpoint {
+            vfs: &fs,
+            report: &there,
+        };
+        let to = Endpoint {
+            vfs: &LocalFs,
+            report: &|path: &PathBuf| Location::Local(path.clone()),
+        };
+        let (events, incoming) = mpsc::unbounded_channel();
+        let reporter = self.reporter(events);
+        let work = async move {
+            let mut reporter = reporter;
+            noc_ops::copy_for_diff(from, path, None, to, copy, &mut reporter).await
+        };
+        let work = noc_ops::in_time(&self.cancel, work);
+        let (outcome, ()) = tokio::join!(work, forward(incoming, id, done, |path| path));
+        finished(id, outcome)
+    }
 }
 
 impl CopyJob<'_> {

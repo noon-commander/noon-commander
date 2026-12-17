@@ -687,6 +687,14 @@ impl Dialog {
         self.id
     }
 
+    /// A short screen can leave the buttons outside the frame.
+    pub(crate) fn shows_default(&self) -> bool {
+        self.spots
+            .borrow()
+            .iter()
+            .any(|(focus, area)| *focus == Focus::Button(self.default) && !area.is_empty())
+    }
+
     /// The same dialog, `width` cells wide where the screen has room.
     #[cfg(test)]
     pub(crate) fn with_width(mut self, width: u16) -> Self {

@@ -224,6 +224,19 @@ pub(super) async fn remove_copies(dirs: Vec<PathBuf>) {
     .await;
 }
 
+/// Reuse the same two names only after the previous pair is gone. An incomplete transfer
+/// may already have removed its file.
+pub(super) async fn remove_pair(dir: &Path) -> std::io::Result<()> {
+    for name in ["left", "right"] {
+        if let Err(error) = tokio::fs::remove_file(dir.join(name)).await
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
 /// Removes `dir` with all in it, the directories of it that a copy kept read-only, as their
 /// sources were, opened up first.
 fn remove_tree(dir: &Path) -> std::io::Result<()> {
@@ -249,11 +262,7 @@ fn open_up(dir: &Path) {
     }
 }
 
-/// Makes `dir`, closed to group and others, for a copy that F4 edits. A failure shows when the
-/// copy cannot be written there.
-pub(super) async fn make_private_dir(dir: &Path) {
-    let made = tokio::fs::DirBuilder::new().mode(0o700).create(dir).await;
-    if let Err(error) = made {
-        tracing::warn!(path = %dir.display(), %error, "cannot make a directory");
-    }
+/// Never put a comparison's files in a directory left over from an earlier run.
+pub(super) async fn make_private_dir(dir: &Path) -> std::io::Result<()> {
+    tokio::fs::DirBuilder::new().mode(0o700).create(dir).await
 }

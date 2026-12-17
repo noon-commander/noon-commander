@@ -10,10 +10,10 @@ use ratatui::text::{Line as StyledLine, Span};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    Kind, Layout, Line, Paint, Sheet, divider_before, header_pair, header_times, paint_words, shown,
+    Kind, Layout, Line, Paint, Prepared, Sheet, divider_before, header_pair, header_times,
+    paint_words,
 };
 use crate::unified::hunk_parts;
-use crate::words::changed_words;
 
 /// A line on one side: which of `diff` it is, its number if it has one, its text, the bytes of
 /// the words that changed in it, and how it looks.
@@ -41,7 +41,7 @@ struct Columns<'a> {
 /// in its column. Paths, times and hunk ranges stand over their own columns. Messages span
 /// both. Nothing more once `cancel` stops it.
 pub(super) fn beside(
-    lines: &[Line<'_>],
+    prepared: &Prepared<'_>,
     layout: &Layout,
     numbers: usize,
     (formats, tz): (&Formats, &TimeZone),
@@ -55,8 +55,12 @@ pub(super) fn beside(
         layout,
         cancel,
     };
-    let texts = shown(lines, true, cancel)?;
-    let words = changed_words(lines, &texts, cancel)?;
+    let Prepared {
+        lines,
+        texts,
+        words,
+        ..
+    } = prepared;
     let cell = |index: usize, number| Cell {
         line: index,
         number,

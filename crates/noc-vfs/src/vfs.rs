@@ -1,10 +1,10 @@
 use std::ffi::OsStr;
 use std::fmt;
 use std::os::unix::ffi::OsStrExt as _;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::{DirEntry, FileReader, FileWriter, Metadata, RemotePath, Space, VfsError};
+use crate::{DirEntry, FileKind, FileReader, FileWriter, Metadata, RemotePath, Space, VfsError};
 
 /// What code that works on any backend needs from its paths. Equal paths are equal byte for
 /// byte; a file system may still take two that are not for one entry.
@@ -102,6 +102,48 @@ pub trait Vfs: Send + Sync {
         &self,
         path: &Self::Path,
     ) -> impl Future<Output = Result<Vec<DirEntry>, VfsError>> + Send;
+
+    /// Like `list_dir`, without reading symlinks or looking up their targets. A tree comparison
+    /// reads the text of paired links only and must never need access to what they point to.
+    fn list_entries(
+        &self,
+        path: &Self::Path,
+    ) -> impl Future<Output = Result<Vec<DirEntry>, VfsError>> + Send {
+        std::future::ready(Err(VfsError::Unsupported(path.display())))
+    }
+
+    /// Check a path from an earlier walk and return its current metadata. Only `root` itself
+    /// may be a symlink. This cannot prevent a replacement after the check.
+    fn check_entry(
+        &self,
+        root: &Self::Path,
+        path: &Self::Path,
+        kind: FileKind,
+    ) -> impl Future<Output = Result<Metadata, VfsError>> + Send {
+        async move {
+            let relative = Path::new(OsStr::from_bytes(path.as_bytes()))
+                .strip_prefix(OsStr::from_bytes(root.as_bytes()))
+                .map_err(|_| VfsError::Changed(path.display()))?;
+            let mut at = root.clone();
+            let mut parts = relative.components().peekable();
+            while let Some(Component::Normal(name)) = parts.next() {
+                at = at.join_name(name.as_bytes());
+                let expected = if parts.peek().is_some() {
+                    FileKind::Dir
+                } else {
+                    kind
+                };
+                let metadata = self.symlink_metadata(&at).await?;
+                if metadata.kind != expected {
+                    return Err(VfsError::Changed(at.display()));
+                }
+                if parts.peek().is_none() {
+                    return Ok(metadata);
+                }
+            }
+            Err(VfsError::Changed(path.display()))
+        }
+    }
 
     /// Metadata of `path`, following symlinks.
     fn metadata(

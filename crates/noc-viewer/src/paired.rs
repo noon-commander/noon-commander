@@ -11,7 +11,7 @@ use crate::paint::Paint;
 use crate::read::{Part, Stamp, Want};
 
 /// One side of a row. Its optional label stays at the right of the gutter, before a space.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Cell {
     pub label: Span<'static>,
     /// Draw a heavy guide in the label's style, including on continuation rows.
@@ -51,7 +51,7 @@ impl Cell {
 }
 
 /// A logical row. A missing side leaves its text blank but keeps the gutter.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
     Full {
         cell: Cell,
@@ -92,11 +92,12 @@ pub(crate) fn geometry(width: usize, gutter: usize, heading: bool) -> ([usize; 2
 }
 
 /// Styled rows prepared off the drawing thread, shared with the viewer's window.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Rows {
-    rows: Vec<Row>,
+    items: Vec<Row>,
     /// Cumulative byte lengths, counting one line feed even for an empty row.
     ends: Vec<u64>,
+    gutter: usize,
 }
 
 impl Rows {
@@ -112,20 +113,61 @@ impl Rows {
         };
         let len = match &row {
             Row::Full { cell, .. } => bytes(cell),
-            Row::Pair { cells, .. } => cells.iter().flatten().map(bytes).sum(),
+            Row::Pair { cells, gutter, .. } => {
+                self.gutter = self.gutter.max(*gutter);
+                cells.iter().flatten().map(bytes).sum()
+            }
         };
-        let end = self.offset(self.rows.len()) + u64::try_from(len).unwrap_or(u64::MAX) + 1;
+        let end = self.byte_len() + u64::try_from(len).unwrap_or(u64::MAX) + 1;
         self.ends.push(end);
-        self.rows.push(row);
+        self.items.push(row);
     }
 
     pub fn as_slice(&self) -> &[Row] {
-        &self.rows
+        &self.items
+    }
+
+    /// Size in the byte offsets used by [`Self::part`].
+    pub fn byte_len(&self) -> u64 {
+        self.ends.last().copied().unwrap_or(0)
+    }
+
+    /// Return whether earlier rows need wrapping again. A new widest label is rare.
+    pub(crate) fn append(&mut self, mut tail: Self, divider: bool) -> bool {
+        if self.items.is_empty() {
+            *self = tail;
+            return false;
+        }
+        if divider {
+            self.rule();
+        }
+        let wider = tail.gutter > self.gutter;
+        if self.gutter != tail.gutter {
+            let width = self.gutter.max(tail.gutter);
+            let narrow = if wider {
+                &mut self.items
+            } else {
+                &mut tail.items
+            };
+            for row in narrow {
+                if let Row::Pair { gutter, .. } = row
+                    && *gutter > 0
+                {
+                    *gutter = width;
+                }
+            }
+            self.gutter = width;
+        }
+        let offset = self.byte_len();
+        self.ends
+            .extend(tail.ends.into_iter().map(|end| offset + end));
+        self.items.extend(tail.items);
+        wider
     }
 
     /// Separate the next group from the previous one, if any, without adding a logical row.
     pub fn rule(&mut self) {
-        if let Some(Row::Pair { closing, .. } | Row::Full { closing, .. }) = self.rows.last_mut() {
+        if let Some(Row::Pair { closing, .. } | Row::Full { closing, .. }) = self.items.last_mut() {
             *closing = true;
         }
     }
@@ -144,7 +186,7 @@ impl Rows {
         let first = self.row_at(want.offset);
         let limit = want.offset.saturating_add(want.length);
         let last = self.row_at(limit);
-        let last = last.max(first + 1).min(self.rows.len());
+        let last = last.max(first + 1).min(self.items.len());
         let offset = self.offset(first);
         Part {
             want,
@@ -158,10 +200,10 @@ impl Rows {
             }),
             binary: false,
             open: false,
-            end: last == self.rows.len(),
+            end: last == self.items.len(),
             stopped: false,
             stamp: Stamp {
-                size: Some(self.offset(self.rows.len())),
+                size: Some(self.byte_len()),
                 modified: None,
             },
         }
@@ -176,6 +218,6 @@ pub(crate) struct Window {
 
 impl Window {
     pub(crate) fn rows(&self) -> &[Row] {
-        &self.document.rows[self.range.clone()]
+        &self.document.items[self.range.clone()]
     }
 }

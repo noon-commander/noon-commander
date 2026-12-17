@@ -25,6 +25,19 @@ use super::{
 };
 
 impl App {
+    /// The walk can ask between frames. Even a drawn button can still be covered by a
+    /// shrinking window, which the stage adds at the end of the frame.
+    pub(super) fn opening_diff_copy(&self) -> bool {
+        let Some(Purpose::DiffCopy { id, .. }) = self.dialog_in_front().map(|open| &open.purpose)
+        else {
+            return false;
+        };
+        self.diffing
+            .as_ref()
+            .is_some_and(|tree| tree.id == *id && tree.permission.is_some())
+            && (self.spots.diff_copy != Some(*id) || self.frame_due().is_some())
+    }
+
     /// Gives a key to the dialog in front, and does what it was for once it closes. In a path
     /// field, Tab or Shift+Tab completes, Ctrl+d lists the matches, and the list of completions
     /// takes the keys while it shows; edits of the field filter it.
@@ -364,7 +377,7 @@ impl App {
             }
             Purpose::NotConnected { panel } => return self.not_connected_closed(panel, event),
             Purpose::Quit => self.quit = yes,
-            Purpose::Abort { job } if yes => self.abort_job(job),
+            Purpose::Abort { job } if yes => return self.abort_job(job),
             Purpose::Disconnect { host, held } => return self.disconnect_closed(&host, held, yes),
             Purpose::EditAnyway {
                 dir,

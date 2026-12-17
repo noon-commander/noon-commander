@@ -17,7 +17,7 @@ mod testing;
 mod write;
 
 pub use checksum::{Algorithm, Checksum, Files, Hasher, Sum, checksum};
-pub use copy::{CopyOptions, Endpoint, copy, copy_within, move_within};
+pub use copy::{CopyOptions, Endpoint, copy, copy_for_diff, copy_within, move_within};
 pub use delete::delete;
 pub use free_name::free_name;
 pub use job::{

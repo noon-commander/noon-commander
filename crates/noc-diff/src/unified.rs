@@ -1,12 +1,11 @@
-//! Lines and hunks of `diff -r -u`, and original names in place of temporary copies.
+//! Unified lines and hunks, and original names in place of temporary copies.
 
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
 
 use tokio_util::sync::CancellationToken;
 
-/// Directory prefixes of the two arguments of a local `diff` with copies, and what to show
-/// instead, such as `web:` for `diff-123-4-web/` or nothing for `/srv/`.
+/// The two arguments of `diff` or their directory prefixes, and what to show instead.
 #[derive(Debug)]
 pub struct CopyNames {
     pub printed: [PathBuf; 2],
@@ -14,18 +13,40 @@ pub struct CopyNames {
 }
 
 impl CopyNames {
+    /// One hunk comparing the stored paths of two symlinks. The caller escapes the four
+    /// fields to one line each and supplies the heading in the language of the viewer.
+    pub fn link_diff(
+        [left, right]: &[String; 2],
+        [old, new]: &[String; 2],
+        heading: &str,
+    ) -> Vec<u8> {
+        format!("--- {left}\n+++ {right}\n@@ -1 +1 @@ {heading}\n-{old}\n+{new}\n").into_bytes()
+    }
+
     /// Name the originals once, before the first layout. A file may itself contain a diff,
     /// including the very same paths as the headers.
-    pub(crate) fn original(&self, unified: &[u8], cancel: &CancellationToken) -> Option<Vec<u8>> {
+    pub fn original(&self, unified: &[u8], cancel: &CancellationToken) -> Option<Vec<u8>> {
         let mut out = Vec::with_capacity(unified.len());
         for (kind, line) in classified(unified) {
             if cancel.is_cancelled() {
                 return None;
             }
-            if matches!(kind, Kind::Header | Kind::Other) {
-                self.write(&mut out, line);
-            } else {
-                out.extend_from_slice(line);
+            match kind {
+                Kind::Header => {
+                    // A short file name (even "2") can also occur in the other header's date.
+                    let side = usize::from(line.starts_with(b"+++ "));
+                    let prefix = self.printed[side].as_os_str().as_bytes();
+                    let start = 4 + usize::from(line.get(4) == Some(&b'"'));
+                    if !prefix.is_empty() && line[start..].starts_with(prefix) {
+                        out.extend_from_slice(&line[..start]);
+                        out.extend_from_slice(self.shown[side].as_bytes());
+                        out.extend_from_slice(&line[start + prefix.len()..]);
+                    } else {
+                        out.extend_from_slice(line);
+                    }
+                }
+                Kind::Other => self.write(&mut out, line),
+                _ => out.extend_from_slice(line),
             }
         }
         Some(out)
@@ -44,7 +65,11 @@ impl CopyNames {
         let mut prefixes = self.printed.each_ref().map(|p| p.as_os_str().as_bytes());
         let mut start = 0;
         for at in 0..line.len() {
-            if at < start || at > 0 && !matches!(line[at - 1], b' ' | b'\t' | b'"' | b'\'') {
+            if at < start
+                || at > 0
+                    && !matches!(line[at - 1], b' ' | b'\t' | b'"' | b'\'')
+                    && !line[..at].ends_with("‘".as_bytes())
+            {
                 continue;
             }
             let Some(side) = (0..2)
@@ -216,6 +241,19 @@ pub(crate) fn read(unified: &[u8]) -> (Vec<Line<'_>>, u64, Vec<usize>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_numeric_file_name_does_not_replace_the_start_of_the_other_timestamp() {
+        let names = CopyNames {
+            printed: ["2".into(), "sub/2".into()],
+            shown: ["old/2".into(), "old/sub/2".into()],
+        };
+        let printed = b"--- 2\t2026-01-02\n+++ sub/2\t2026-01-03\n@@ -1 +1 @@\n-2\n+sub/2\n";
+        assert_eq!(
+            names.original(printed, &CancellationToken::new()).unwrap(),
+            b"--- old/2\t2026-01-02\n+++ old/sub/2\t2026-01-03\n@@ -1 +1 @@\n-2\n+sub/2\n"
+        );
+    }
 
     #[test]
     fn copies_show_their_original_names_but_the_same_paths_in_a_file_stay_as_written() {

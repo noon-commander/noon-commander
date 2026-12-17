@@ -291,7 +291,7 @@ impl<P> Reporter<P> {
 
     /// Whether the job should stop: it was cancelled, or no one listens any more. A paused job
     /// waits here first, until it goes on or stops: what it holds open stays so meanwhile.
-    pub(crate) async fn cancelled(&self) -> bool {
+    pub async fn cancelled(&self) -> bool {
         // Before the pause, so that a pause asked for meanwhile holds the next operation.
         #[cfg(debug_assertions)]
         if !self.pace.is_zero() {
@@ -346,7 +346,7 @@ impl<P> Reporter<P> {
     /// it: after [`Later::SkipAll`] every failure, after [`Later::SkipSame`] each with that
     /// code. Cancellation, and a reply that never comes, abort. A failure skipped counts among
     /// the [`errors`](Self::errors).
-    pub(crate) async fn ask(&mut self, path: P, step: Step, error: VfsError) -> Decision {
+    pub async fn ask(&mut self, path: P, step: Step, error: VfsError) -> Decision {
         let decision = self.decide(path, step, error).await;
         self.errors += u64::from(decision == Decision::Skip);
         decision

@@ -14,7 +14,7 @@ const MOST_PAIRS: usize = 1 << 14;
 
 /// Most pairs of words that all the lines of a comparison are compared by: past it, the rest
 /// show no words apart, so that a large comparison shows soon.
-const MOST_WORK: usize = 1 << 24;
+pub(crate) const MOST_WORK: usize = 1 << 24;
 
 /// The bytes of the words that changed in each line of `lines` taken out or put in, `texts` as
 /// they show, by the line in its place on the other side of its change, as side by side shows
@@ -22,14 +22,14 @@ const MOST_WORK: usize = 1 << 24;
 pub(crate) fn changed_words(
     lines: &[Line<'_>],
     texts: &[String],
+    work: &mut usize,
     cancel: &CancellationToken,
 ) -> Option<Vec<Vec<Range<usize>>>> {
     let mut words = vec![Vec::new(); lines.len()];
-    let mut work = MOST_WORK;
     let mut change: [Vec<usize>; 2] = Default::default();
     let mut pair = |change: &mut [Vec<usize>; 2]| {
         for (&old, &new) in change[0].iter().zip(&change[1]) {
-            if let Some([taken, put]) = changed(&texts[old], &texts[new], &mut work) {
+            if let Some([taken, put]) = changed(&texts[old], &texts[new], work) {
                 (words[old], words[new]) = (taken, put);
             }
         }

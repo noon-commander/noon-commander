@@ -236,6 +236,8 @@ fn take_done(app: &mut App, tasks: &mut Tasks, done: Done) -> bool {
             result,
         } => tasks.run(app.followed(panel, &link, result)),
         Done::LinkResolved { id, result } => tasks.run(app.link_resolved(id, result)),
+        Done::Tree { id, event } => tasks.run(app.tree_event(id, event)),
+        Done::CopyDirFailed { id, reason } => tasks.run(app.copy_dir_failed(id, reason)),
         Done::Diffed { id, result } => tasks.run(app.diffed(id, result)),
         Done::NoDiffOnHost { id } => tasks.run(app.no_diff_on_host(id)),
         // The listing it leads to draws.

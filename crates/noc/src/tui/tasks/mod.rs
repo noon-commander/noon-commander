@@ -22,7 +22,7 @@ use noc_ops::{Algorithm, Conflict, Outcome, Resolution, Step, Sum};
 use noc_ssh::SshError;
 use noc_ssh::askpass::AskpassServer;
 use noc_tools::ToolError;
-use noc_tools::diff::{DIFF, Diff};
+use noc_tools::diff::{Compared, DIFF, Diff};
 use noc_tools::opener::Opener;
 use noc_tools::zoxide::Scored;
 use noc_vfs::{
@@ -53,6 +53,7 @@ use crate::context::Context;
 use crate::i18n::fl;
 
 mod batching;
+mod diffing;
 mod host;
 mod jobs;
 mod saving;
@@ -63,6 +64,7 @@ mod watching;
 mod tests;
 
 use batching::forward;
+pub(crate) use diffing::{TreeEvent, TreeProgress, TreeStage};
 pub(crate) use host::{HostHandle, HostLink, HostRequest, Relink};
 use host::{HostTask, Rejoin, prepare_ssh, resolve_address, share};
 use jobs::{Controls, CopyJob, rename, retarget, run_checksum, run_delete, run_link, write_file};
@@ -229,6 +231,10 @@ pub(crate) enum Done {
         id: u64,
         result: Result<Location, Reason>,
     },
+    /// Progress, output, or completion of one directory comparison.
+    Tree { id: u64, event: TreeEvent },
+    /// The copy job owns no directory to clean up.
+    CopyDirFailed { id: u64, reason: Reason },
     /// What `diff` printed for [`Effect::Diff`] or [`Effect::ShowDiff`], laid out, or why it
     /// could not compare.
     Diffed {
@@ -613,6 +619,54 @@ impl Tasks {
                     host,
                     cancel,
                 } => self.resolve_link(id, location, host, cancel),
+                Effect::CompareDirs(request) => {
+                    let done = self.done.clone();
+                    let id = request.id;
+                    let controls = self.controls(request.cancel.clone(), request.pause.clone());
+                    let diff = self.context.diff();
+                    #[cfg(debug_assertions)]
+                    let delay = self.slow_tools.unwrap_or_default();
+                    #[cfg(not(debug_assertions))]
+                    let delay = Duration::ZERO;
+                    self.reap_jobs();
+                    self.jobs.spawn(
+                        diffing::run(*request, controls, diff, done, delay)
+                            .instrument(tracing::info_span!("job", id, kind = "diff")),
+                    );
+                }
+                Effect::CopyForDiff {
+                    id,
+                    source,
+                    host,
+                    copy,
+                    cancel,
+                    pause,
+                } => {
+                    let done = self.done.clone();
+                    let controls = self.controls(cancel, pause);
+                    self.reap_jobs();
+                    self.jobs.spawn(
+                        async move {
+                            let dir = copy
+                                .as_path()
+                                .parent()
+                                .unwrap_or_else(|| std::path::Path::new(""));
+                            let result = match make_private_dir(dir).await {
+                                Ok(()) => controls.for_diff(id, &done, source, host, copy).await,
+                                Err(error) => Done::CopyDirFailed {
+                                    id,
+                                    reason: describe::reason(&error),
+                                },
+                            };
+                            let _ = done.send(result);
+                        }
+                        .instrument(tracing::info_span!(
+                            "job",
+                            id,
+                            kind = "copy"
+                        )),
+                    );
+                }
                 Effect::Diff(request) => self.diff(*request),
                 Effect::ShowDiff {
                     id,
@@ -721,8 +775,14 @@ impl Tasks {
         let span = tracing::info_span!("job", id, kind);
         self.jobs.spawn(
             async move {
-                if let Some(dir) = make_dir {
-                    make_private_dir(&dir).await;
+                if let Some(dir) = make_dir
+                    && let Err(error) = make_private_dir(&dir).await
+                {
+                    let _ = done.send(Done::CopyDirFailed {
+                        id,
+                        reason: describe::reason(&error),
+                    });
+                    return;
                 }
                 let job = CopyJob {
                     id,
@@ -861,6 +921,14 @@ impl Tasks {
             let compare = async {
                 #[cfg(debug_assertions)]
                 held.await;
+                if let Err(reason) =
+                    diffing::check_files([&left, &right], host.as_ref(), &copies).await
+                {
+                    return Some(Done::Diffed {
+                        id,
+                        result: Err(reason),
+                    });
+                }
                 compare(id, (&diff, left, right), host, names, layout, &cancel).await
             };
             let compared = tokio::select! {
@@ -1981,10 +2049,14 @@ impl From<ToolError> for OnHost {
     }
 }
 
-/// What diff makes of `left` and `right`, as the comparison `id`, laid out as `layout` says
-/// ([`lay_out`]): here, with `diff`, or on the host of `host`, where both are; or that the host
-/// has no `diff`, as its shell says with 127, or runs no programs. Nothing once `cancel` stops
-/// the layout.
+enum CompareFailure {
+    NoDiffOnHost,
+    Disconnected(Reason),
+    CannotStart(Reason),
+    Failed(Reason),
+}
+
+/// A pair of files selected directly.
 async fn compare(
     id: u64,
     (diff, left, right): (&Diff, Location, Location),
@@ -1993,16 +2065,44 @@ async fn compare(
     layout: Layout,
     cancel: &CancellationToken,
 ) -> Option<Done> {
-    let result = match (left, right, host) {
+    let result = compare_files(diff, [&left, &right], host.as_ref(), names.as_ref()).await;
+    let result = match result {
+        Ok(printed) => lay_out(printed.output, names, layout, cancel.clone())
+            .await?
+            .map(|shown| DiffShown {
+                trouble: printed.trouble,
+                ..shown
+            }),
+        Err(CompareFailure::NoDiffOnHost) => return Some(Done::NoDiffOnHost { id }),
+        Err(
+            CompareFailure::Failed(reason)
+            | CompareFailure::Disconnected(reason)
+            | CompareFailure::CannotStart(reason),
+        ) => Err(reason),
+    };
+    Some(Done::Diffed { id, result })
+}
+
+/// Compare one regular file pair, either here or where both files are on one host.
+async fn compare_files(
+    diff: &Diff,
+    [left, right]: [&Location; 2],
+    host: Option<&HostHandle>,
+    names: Option<&CopyNames>,
+) -> Result<Compared, CompareFailure> {
+    match (left, right, host) {
         (Location::Local(left), Location::Local(right), _) => {
-            let mut result = diff.compare((&left, &right)).await;
+            let mut result = diff.compare((left, right)).await;
             let line = match &mut result {
                 Ok(printed) => printed.trouble.as_mut(),
                 Err(ToolError::Failed { stderr, .. }) => Some(stderr),
                 Err(_) => None,
             };
-            if let (Some(names), Some(line)) = (&names, line) {
+            if let (Some(names), Some(line)) = (names, line) {
                 names.diagnostic(line);
+            }
+            if let Err(error @ ToolError::Spawn { .. }) = &result {
+                return Err(CompareFailure::CannotStart(describe::diff_error(error)));
             }
             result.map_err(|error| describe::diff_error(&error))
         }
@@ -2024,14 +2124,35 @@ async fn compare(
                 OsStr::from_bytes(left.as_bytes()),
                 OsStr::from_bytes(right.as_bytes()),
             );
-            match Diff::new(DIFF.into()).compare_by(run, paths).await {
+            let result = Diff::new(DIFF.into()).compare_by(run, paths).await;
+            let status = match &result {
+                Ok(printed) => printed.status.code(),
+                Err(
+                    OnHost::Tool(ToolError::Failed { status, .. })
+                    | OnHost::Ssh(SshError::Exited { status, .. }),
+                ) => status.code(),
+                _ => None,
+            };
+            // Before the remote marker, ssh reports its own status. After it, even a
+            // partial hunk may precede the same disconnect.
+            if status == Some(255) {
+                return Err(CompareFailure::Disconnected(
+                    fl!("error-connection-closed").into(),
+                ));
+            }
+            match result {
                 Ok(compared) => Ok(compared),
                 Err(OnHost::Tool(ToolError::Failed { status, .. }))
                     if status.code() == Some(127) =>
                 {
-                    return Some(Done::NoDiffOnHost { id });
+                    return Err(CompareFailure::NoDiffOnHost);
                 }
-                Err(OnHost::Ssh(SshError::NoPrograms)) => return Some(Done::NoDiffOnHost { id }),
+                Err(OnHost::Ssh(SshError::NoPrograms)) => return Err(CompareFailure::NoDiffOnHost),
+                Err(OnHost::Ssh(error @ SshError::Disconnected { .. })) => {
+                    let reason = describe::ssh_error(&error)
+                        .unwrap_or_else(|| fl!("error-connection-closed"));
+                    return Err(CompareFailure::Disconnected(reason.into()));
+                }
                 Err(OnHost::Tool(error)) => Err(describe::diff_error(&error)),
                 Err(OnHost::Ssh(error)) => Err(describe::ssh_error(&error)
                     .unwrap_or_else(|| fl!("error-connection-closed"))
@@ -2039,17 +2160,8 @@ async fn compare(
             }
         }
         _ => Err(fl!("error-connection-closed").into()),
-    };
-    let result = match result {
-        Ok(printed) => lay_out(printed.output, names, layout, cancel.clone())
-            .await?
-            .map(|shown| DiffShown {
-                trouble: printed.trouble,
-                ..shown
-            }),
-        Err(reason) => Err(reason),
-    };
-    Some(Done::Diffed { id, result })
+    }
+    .map_err(CompareFailure::Failed)
 }
 
 /// Lay out the comparison away from the thread that draws, the times of the files in the zone

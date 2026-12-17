@@ -321,7 +321,7 @@ impl Vfs for SftpFs {
     type Writer = SftpWriter;
     type Dir = RemotePath;
 
-    async fn list_dir(&self, path: &RemotePath) -> Result<Vec<DirEntry>, VfsError> {
+    async fn list_entries(&self, path: &RemotePath) -> Result<Vec<DirEntry>, VfsError> {
         let error = |err| VfsError::remote(err, path);
         let mut fs = self.sftp.fs();
         let dir_path = wire_path(path).to_owned();
@@ -334,7 +334,6 @@ impl Vfs for SftpFs {
         let listing: Vec<_> = dir.read_dir().try_collect().await.map_err(error)?;
 
         let mut entries = Vec::with_capacity(listing.len());
-        let mut links = Vec::new();
         for entry in listing {
             let name = entry.filename().as_os_str().as_bytes();
             if !is_entry_name(name) {
@@ -346,18 +345,25 @@ impl Vfs for SftpFs {
                 }
                 continue;
             }
-            let metadata = convert(entry.metadata());
-            if metadata.kind == FileKind::Symlink {
-                links.push((entries.len(), path.join(name)));
-            }
             entries.push(DirEntry {
                 name: name.to_vec(),
-                metadata,
+                metadata: convert(entry.metadata()),
                 target_kind: None,
                 link_target: None,
             });
         }
 
+        Ok(entries)
+    }
+
+    async fn list_dir(&self, path: &RemotePath) -> Result<Vec<DirEntry>, VfsError> {
+        let mut entries = self.list_entries(path).await?;
+        let links: Vec<_> = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.metadata.kind == FileKind::Symlink)
+            .map(|(index, entry)| (index, path.join(&entry.name)))
+            .collect();
         let targets: Vec<_> = stream::iter(links)
             .map(|(index, link)| async move {
                 let (kind, target) =
@@ -848,6 +854,10 @@ mod tests {
         };
         let root = std::fs::canonicalize(dir.path()).unwrap();
 
+        let plain = server.fs.list_entries(&remote(&root)).await.unwrap();
+        let link = fixture::entry(&plain, "link-dir");
+        assert_eq!(link.metadata.kind, FileKind::Symlink);
+        assert_eq!((link.target_kind, &link.link_target), (None, &None));
         let entries = server.fs.list_dir(&remote(&root)).await.unwrap();
         fixture::check_tree(&entries, &root);
         let entries = server.fs.list_dir(&RemotePath::default()).await.unwrap();

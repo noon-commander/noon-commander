@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- Single-column diffs now show file times to the second and highlight only the parts that differ, just like side-by-side diffs. F6 shows the original timestamps.
 - In both diff layouts, removed lines now have a red background and added lines a green one. The text keeps its normal color. The background reaches the edge of the column on every wrap and on empty lines. Changed words use a stronger shade.
 - Single-column diffs now show file text without the leading `+`, `-` or space, so indentation and tabs line up as in the file. F6 shows the original markers.
 - In side-by-side diffs, the line number and the `┃` beside it are red for removals and green for additions. The guide lines up with `│` beside common lines and continues when the text wraps. All line numbers share the same background.

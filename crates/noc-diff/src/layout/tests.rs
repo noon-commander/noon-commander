@@ -89,8 +89,8 @@ fn unified_divides_messages_from_the_hunk_without_giving_them_the_headers_band()
     assert_eq!(
         below(TWO_FILES),
         "\
-<band><2m--- </><1ma/f</> <2m2026-12-14 09:18:43.018000000 +0300</>
-<band><2m+++ </><1mb/f</> <2m2026-12-15 09:21:43.524000000 +0300</>
+<band><2m--- </><1ma/f</> <2m2026-12-</><bg9m14</><2m 06:</><bg9m18</><2m:43</>
+<band><2m+++ </><1mb/f</> <2m2026-12-</><bg10m15</><2m 06:</><bg10m21</><2m:43</>
 <band><fg6m@@ -1,3 +1,4 @@</>
 one
 <bg1m<fill>two
@@ -167,10 +167,25 @@ fn unified_times_line_up_one_cell_after_the_wider_path_of_each_pair() {
     assert_eq!(
         below(unified),
         "\
-<band><2m--- </><1mold</>      <2m2026-12-14 09:18:43</>
-<band><2m+++ </><1mnew/long</> <2m2026-12-15 09:21:43</>
-<divider><band><2m--- </><1ma/文</> <2m2026-12-16 10:00:00</>
-<band><2m+++ </><1mb/x</>  <2m2026-12-17 11:00:00</>
+<band><2m--- </><1mold</>      <2m2026-12-</><bg9m14</><2m 09:</><bg9m18</><2m:43</>
+<band><2m+++ </><1mnew/long</> <2m2026-12-</><bg10m15</><2m 09:</><bg10m21</><2m:43</>
+<divider><band><2m--- </><1ma/文</> <2m2026-12-</><bg9m16</><2m </><bg9m10</><2m:00:00</>
+<band><2m+++ </><1mb/x</>  <2m2026-12-</><bg10m17</><2m </><bg10m11</><2m:00:00</>
+"
+    );
+}
+
+#[test]
+fn unified_compares_local_times_to_the_second_even_across_midnight() {
+    let unified = "\
+--- a\t2026-12-15 01:18:43.018000000 +0300
++++ b\t2026-12-14 22:18:43.999999999 +0000
+";
+    assert_eq!(
+        below(unified),
+        "\
+<band><2m--- </><1ma</> <2m2026-12-14 22:18:43</>
+<band><2m+++ </><1mb</> <2m2026-12-14 22:18:43</>
 "
     );
 }
@@ -193,19 +208,20 @@ fn messages_use_plain_file_text_in_any_language() {
 
 #[test]
 fn a_lone_header_separates_message_groups_without_joining_either() {
-    let unified = "Only in a: x\n--- a/path\nOnly in b: y\n";
+    let unified = "Only in a: x\n--- a/path\t2026-12-14 09:18:43.123456789 +0300\nOnly in b: y\n";
     assert_eq!(
         below(unified),
-        "Only in a: x\n<divider><band><2m--- </><1ma/path</>\n<divider>Only in b: y\n"
+        "Only in a: x\n<divider><band><2m--- </><1ma/path</> <2m2026-12-14 06:18:43</>\n\
+         <divider>Only in b: y\n"
     );
     let rows = split(unified);
     assert!(matches!(
         rows.as_slice(),
         [
             Row::Full { closing: true, .. },
-            Row::Full { closing: true, .. },
+            Row::Full { cell, closing: true },
             Row::Full { closing: false, .. },
-        ]
+        ] if cell.text() == "a/path  2026-12-14 06:18:43"
     ));
 }
 
@@ -264,6 +280,32 @@ fn each_range_keeps_its_count_as_printed_and_the_heading_follows_once() {
 }
 
 #[test]
+fn the_parts_of_times_are_digits_apart_from_letters_in_their_places() {
+    let changed = |old, new| {
+        parts_changed(old, new).map(|ranges| {
+            ranges
+                .iter()
+                .map(|range| (range.start, range.end))
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(
+        changed("26年12月14日", "26年12月15日"),
+        [vec![(10, 12)], vec![(10, 12)]],
+        "the day alone"
+    );
+    assert_eq!(
+        changed("9:05:07 AM", "11:05:07 PM"),
+        [vec![(0, 1), (8, 10)], vec![(0, 2), (9, 11)]]
+    );
+    assert_eq!(
+        changed("1 2", "1"),
+        [vec![(1, 2), (2, 3)], vec![]],
+        "past the other"
+    );
+}
+
+#[test]
 fn times_share_the_paths_row_to_the_second_and_differ_by_their_parts() {
     fn times(row: &Row) -> [&ratatui::text::Line<'static>; 2] {
         pair(row).map(|cell| cell.suffix.as_deref().unwrap())
@@ -302,10 +344,18 @@ fn times_share_the_paths_row_to_the_second_and_differ_by_their_parts() {
         );
         assert_eq!(time.spans[0].content, "2026-12-");
     }
-    let document = headers("Mon Dec 14 09:18:43 2026", "Tue Dec 15 09:18:43 2026");
+    let unknown = "--- a\tMon Dec 14 09:18:43 2026\n+++ b\tTue Dec 15 09:18:43 2026\n";
+    let document = split(unknown);
     assert_eq!(
         times(&document.as_slice()[0]).map(ToString::to_string),
         ["Mon Dec 14 09:18:43 2026", "Tue Dec 15 09:18:43 2026"]
+    );
+    assert_eq!(
+        below(unknown),
+        "\
+<band><2m--- </><1ma</> <bg9mMon</><2m Dec </><bg9m14</><2m 09:18:43 2026</>
+<band><2m+++ </><1mb</> <bg10mTue</><2m Dec </><bg10m15</><2m 09:18:43 2026</>
+"
     );
     let document = split("--- a\n+++ b\n");
     assert_eq!(document.as_slice().len(), 1, "BusyBox's, no times");
@@ -320,7 +370,7 @@ fn times_share_the_paths_row_to_the_second_and_differ_by_their_parts() {
 
 #[test]
 fn a_time_on_only_one_side_stays_with_its_path() {
-    let unified = "--- long\n+++ b\t2026-12-14 09:18:43\n";
+    let unified = "--- long\n+++ b\t2026-12-14 09:18:43.123456789\n";
     assert_eq!(
         below(unified),
         "<band><2m--- </><1mlong</>\n<band><2m+++ </><1mb</>    <2m2026-12-14 09:18:43</>\n"

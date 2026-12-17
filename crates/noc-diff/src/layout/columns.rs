@@ -2,7 +2,6 @@
 
 use std::ops::Range;
 
-use jiff::fmt::strtime::BrokenDownTime;
 use jiff::tz::TimeZone;
 use noc_locale::Formats;
 use noc_viewer::{Cell as ViewerCell, Row};
@@ -10,9 +9,11 @@ use ratatui::style::Modifier;
 use ratatui::text::{Line as StyledLine, Span};
 use tokio_util::sync::CancellationToken;
 
-use super::{Kind, Layout, Line, Paint, Sheet, divider_before, header_pair, paint_words, shown};
+use super::{
+    Kind, Layout, Line, Paint, Sheet, divider_before, header_pair, header_times, paint_words, shown,
+};
 use crate::unified::hunk_parts;
-use crate::words::{changed_words, runs};
+use crate::words::changed_words;
 
 /// A line on one side: which of `diff` it is, its number if it has one, its text, the bytes of
 /// the words that changed in it, and how it looks.
@@ -101,7 +102,7 @@ pub(super) fn beside(
             Kind::Header if header_pair(lines, index) => {
                 out.starts[index..=index + 1].fill(out.rows.as_slice().len());
                 out.rows.push(headers(
-                    [*line, lines[index + 1]],
+                    &lines[index..=index + 1],
                     [&texts[index], &texts[index + 1]],
                     &columns,
                 ));
@@ -114,7 +115,12 @@ pub(super) fn beside(
             Kind::Other | Kind::Header => {
                 out.starts[index] = out.rows.as_slice().len();
                 let mut full = painted(&cell(index, None), &columns);
-                if let Some(time) = line.inline_time(&texts[index]) {
+                if let Some(time) = line.time_text((formats, tz)) {
+                    let mut column = noc_text::width(&texts[index]);
+                    full.push(
+                        &noc_text::file_text(b"\t", &mut column),
+                        layout.colors.detail,
+                    );
                     full.push(&time, layout.colors.detail);
                 }
                 out.rows.push(Row::Full {
@@ -165,25 +171,16 @@ fn flush(change: &mut [Vec<Cell<'_>>; 2], columns: &Columns<'_>, out: &mut Sheet
 }
 
 /// The viewer decides whether the time fits beside the path when it knows the column width.
-fn headers(headers: [Line<'_>; 2], paths: [&str; 2], columns: &Columns<'_>) -> Row {
-    let times = headers.map(|header| {
-        let printed = noc_text::file_text(&header.raw[header.header_tab()? + 1..], &mut 0);
-        Some(time_text(&printed, (columns.formats, columns.tz)))
-    });
-    let words = match &times {
-        [Some(old), Some(new)] => parts_changed(old, new),
-        _ => Default::default(),
-    };
+fn headers(headers: &[Line<'_>], paths: [&str; 2], columns: &Columns<'_>) -> Row {
     let colors = &columns.layout.colors;
-    let changed = [colors.removed_word, colors.added_word];
+    let times = header_times(headers, (columns.formats, columns.tz), colors);
     let cells = [0, 1].map(|side| {
         let mut cell = ViewerCell::default();
         cell.fill(colors.band);
         cell.push(paths[side], colors.header);
         if let Some(time) = &times[side] {
-            let styles = [colors.detail, changed[side]];
             let mut suffix = StyledLine::default();
-            paint_words(styles, time, &words[side], |text, style| {
+            time.paint(|text, style| {
                 if !text.is_empty() {
                     suffix.push_span(Span::styled(text.to_owned(), style));
                 }
@@ -198,53 +195,6 @@ fn headers(headers: [Line<'_>; 2], paths: [&str; 2], columns: &Columns<'_>) -> R
         heading: false,
         closing: false,
     }
-}
-
-/// `printed`, the time `diff` printed after the path of a file, in `formats` to the second: in
-/// `tz` where it has an offset, as GNU's has, else as printed, as Apple's; as it is where it is
-/// no such time.
-fn time_text(printed: &str, (formats, tz): (&Formats, &TimeZone)) -> String {
-    let zoned = BrokenDownTime::parse("%Y-%m-%d %H:%M:%S%.f %z", printed)
-        .and_then(|time| time.to_timestamp())
-        .map(|stamp| stamp.to_zoned_datetime(tz.clone()).datetime());
-    let civil =
-        zoned.or_else(|_| BrokenDownTime::parse("%Y-%m-%d %H:%M:%S%.f", printed)?.to_datetime());
-    civil.map_or_else(|_| printed.to_owned(), |at| formats.date_time_seconds(at))
-}
-
-/// The bytes of the parts of `old` and `new`, two times written alike, that differ from the part
-/// in the same place in the other, as a minute from a minute: by their places, not as the words
-/// of lines are paired, which could pair the day of one with the hour of the other. Parts are
-/// runs of digits, of letters, and of blanks, and each other character alone, so that `14日`
-/// is two.
-fn parts_changed(old: &str, new: &str) -> [Vec<Range<usize>>; 2] {
-    let texts = [old, new];
-    let words = texts.map(|text| {
-        runs(text, |c| {
-            if c.is_numeric() {
-                1
-            } else if c.is_alphabetic() {
-                2
-            } else if c.is_whitespace() {
-                3
-            } else {
-                0
-            }
-        })
-    });
-    [0, 1].map(|side| {
-        let (theirs, text) = (&words[1 - side], texts[1 - side]);
-        words[side]
-            .iter()
-            .enumerate()
-            .filter(|&(at, word)| {
-                theirs
-                    .get(at)
-                    .is_none_or(|other| texts[side][word.clone()] != text[other.clone()])
-            })
-            .map(|(_, word)| word.clone())
-            .collect()
-    })
 }
 
 /// Both lines start on the same logical row, however the viewer wraps them.
@@ -286,35 +236,4 @@ fn painted(cell: &Cell<'_>, columns: &Columns<'_>) -> ViewerCell {
         content.push(text, style);
     });
     content
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_parts_of_times_are_digits_apart_from_letters_in_their_places() {
-        let changed = |old, new| {
-            parts_changed(old, new).map(|ranges| {
-                ranges
-                    .iter()
-                    .map(|range| (range.start, range.end))
-                    .collect::<Vec<_>>()
-            })
-        };
-        assert_eq!(
-            changed("26年12月14日", "26年12月15日"),
-            [vec![(10, 12)], vec![(10, 12)]],
-            "the day alone"
-        );
-        assert_eq!(
-            changed("9:05:07 AM", "11:05:07 PM"),
-            [vec![(0, 1), (8, 10)], vec![(0, 2), (9, 11)]]
-        );
-        assert_eq!(
-            changed("1 2", "1"),
-            [vec![(1, 2), (2, 3)], vec![]],
-            "past the other"
-        );
-    }
 }

@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use std::ops::Range;
 use std::sync::Arc;
 
+use jiff::fmt::strtime::BrokenDownTime;
 use jiff::tz::TimeZone;
 use noc_locale::Formats;
 use noc_viewer::{Part, Rows, Want, part_of, part_of_painted};
@@ -12,7 +13,7 @@ use ratatui::style::Style;
 use tokio_util::sync::CancellationToken;
 
 use crate::unified::{CopyNames, Kind, Line, read};
-use crate::words::changed_words;
+use crate::words::{changed_words, runs};
 
 mod columns;
 #[cfg(test)]
@@ -128,7 +129,7 @@ impl Layout {
             Output::Split(Arc::new(sheet.rows))
         } else {
             let mut text = String::with_capacity(unified.len() * 2);
-            below(&lines, &self.colors, &mut text, cancel)?;
+            below(&lines, &self.colors, (formats, tz), &mut text, cancel)?;
             Output::Unified(text.into_bytes())
         };
         Some(DiffShown {
@@ -248,53 +249,86 @@ fn header_pair(lines: &[Line<'_>], index: usize) -> bool {
 fn below(
     lines: &[Line<'_>],
     colors: &DiffColors,
+    locale: (&Formats, &TimeZone),
     out: &mut String,
     cancel: &CancellationToken,
 ) -> Option<()> {
     let texts = shown(lines, false, cancel)?;
     let words = changed_words(lines, &texts, cancel)?;
-    for (index, line) in lines.iter().enumerate() {
+    let mut index = 0;
+    while let Some(line) = lines.get(index) {
         if cancel.is_cancelled() {
             return None;
         }
-        let text = &texts[index];
-        let tone = line.kind.paint();
         if divider_before(lines, index) {
             // Insert a screen row, not a line that would shift the positions across views.
             out.push_str("\x1b[L");
         }
+        if line.kind == Kind::Header {
+            let end = index + if header_pair(lines, index) { 2 } else { 1 };
+            let times = header_times(&lines[index..end], locale, colors);
+            let paths = &texts[index..end];
+            let widest = paths.iter().map(|s| noc_text::width(s)).max().unwrap_or(0);
+            for (text, time) in paths.iter().zip(times) {
+                let (sign, path) = text.split_at(HEADER_PREFIX);
+                paint(out, colors.band, "\x1b[K");
+                paint(out, colors.detail, sign);
+                paint(out, colors.header, path);
+                if let Some(time) = time {
+                    out.extend(std::iter::repeat_n(' ', widest + 1 - noc_text::width(text)));
+                    time.paint(|s, style| paint(out, style, s));
+                }
+                out.push('\n');
+            }
+            index = end;
+            continue;
+        }
+        let tone = line.kind.paint();
         if let Some(fill) = tone.fill(colors) {
             paint(out, fill, "\x1b[K");
         }
-        if tone == Paint::Header {
-            let (sign, path) = text.split_at(HEADER_PREFIX);
-            paint(out, colors.detail, sign);
-            paint(out, colors.header, path);
-            if let Some(tab) = line.header_tab() {
-                out.extend(std::iter::repeat_n(' ', time_gap(lines, &texts, index)));
-                let time = noc_text::file_text(&line.raw[tab + 1..], &mut 0);
-                paint(out, colors.detail, &time);
-            }
-        } else {
-            paint_words(tone.with_words(colors), text, &words[index], |s, style| {
-                paint(out, style, s);
-            });
-        }
+        let text = &texts[index];
+        paint_words(tone.with_words(colors), text, &words[index], |s, style| {
+            paint(out, style, s);
+        });
         out.push('\n');
+        index += 1;
     }
     Some(())
 }
 
-/// Both times start one cell past the wider header of this `---` / `+++` pair.
-fn time_gap(lines: &[Line<'_>], texts: &[String], index: usize) -> usize {
-    let other = if header_pair(lines, index) {
-        index + 1
-    } else if index > 0 && header_pair(lines, index - 1) {
-        index - 1
-    } else {
-        return 1;
-    };
-    noc_text::width(&texts[other]).saturating_sub(noc_text::width(&texts[index])) + 1
+struct HeaderTime {
+    text: String,
+    changed: Vec<Range<usize>>,
+    styles: [Style; 2],
+}
+
+impl HeaderTime {
+    fn paint(&self, push: impl FnMut(&str, Style)) {
+        paint_words(self.styles, &self.text, &self.changed, push);
+    }
+}
+
+/// Compare the displayed parts, so neither the original offsets nor fractions count.
+fn header_times(
+    headers: &[Line<'_>],
+    locale: (&Formats, &TimeZone),
+    colors: &DiffColors,
+) -> [Option<HeaderTime>; 2] {
+    let changed = [colors.removed_word, colors.added_word];
+    let mut times = [0, 1].map(|side| {
+        Some(HeaderTime {
+            text: headers.get(side)?.time_text(locale)?,
+            changed: Vec::new(),
+            styles: [colors.detail, changed[side]],
+        })
+    });
+    if let [Some(old), Some(new)] = &mut times
+        && old.text != new.text
+    {
+        [old.changed, new.changed] = parts_changed(&old.text, &new.text);
+    }
+    times
 }
 
 impl Line<'_> {
@@ -307,11 +341,48 @@ impl Line<'_> {
         self.raw.iter().rposition(|&byte| byte == b'\t')
     }
 
-    fn inline_time(self, path: &str) -> Option<String> {
-        let tab = self.header_tab()?;
-        let mut column = noc_text::width(path);
-        Some(noc_text::file_text(&self.raw[tab..], &mut column))
+    /// GNU's offset gives an instant in `tz`; Apple's time has no offset to convert.
+    fn time_text(self, (formats, tz): (&Formats, &TimeZone)) -> Option<String> {
+        let printed = noc_text::file_text(&self.raw[self.header_tab()? + 1..], &mut 0);
+        let zoned = BrokenDownTime::parse("%Y-%m-%d %H:%M:%S%.f %z", &printed)
+            .and_then(|time| time.to_timestamp())
+            .map(|stamp| stamp.to_zoned_datetime(tz.clone()).datetime());
+        let civil = zoned
+            .or_else(|_| BrokenDownTime::parse("%Y-%m-%d %H:%M:%S%.f", &printed)?.to_datetime());
+        Some(civil.map_or_else(|_| printed, |at| formats.date_time_seconds(at)))
     }
+}
+
+/// Compare parts by position: matching words could pair a day with an hour. Separate digits
+/// from letters so that `14日` is two parts.
+fn parts_changed(old: &str, new: &str) -> [Vec<Range<usize>>; 2] {
+    let texts = [old, new];
+    let words = texts.map(|text| {
+        runs(text, |c| {
+            if c.is_numeric() {
+                1
+            } else if c.is_alphabetic() {
+                2
+            } else if c.is_whitespace() {
+                3
+            } else {
+                0
+            }
+        })
+    });
+    [0, 1].map(|side| {
+        let (theirs, text) = (&words[1 - side], texts[1 - side]);
+        words[side]
+            .iter()
+            .enumerate()
+            .filter(|&(at, word)| {
+                theirs
+                    .get(at)
+                    .is_none_or(|other| texts[side][word.clone()] != text[other.clone()])
+            })
+            .map(|(_, word)| word.clone())
+            .collect()
+    })
 }
 
 /// Make the text safe before coloring it. File times have their own style in both layouts.

@@ -54,8 +54,8 @@ impl Cell {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Row {
     Full(Cell),
-    /// Full width, with a guide beside the text and corners on separate screen rows.
-    Bracketed {
+    /// Full width, with optional blank dividers above and below the group.
+    Grouped {
         cell: Cell,
         opening: bool,
         closing: bool,
@@ -108,7 +108,7 @@ impl Rows {
             cell.text.len() + cell.label.content.len() + suffix
         };
         let len = match &row {
-            Row::Full(cell) | Row::Bracketed { cell, .. } => bytes(cell),
+            Row::Full(cell) | Row::Grouped { cell, .. } => bytes(cell),
             Row::Pair { cells, .. } => cells.iter().flatten().map(bytes).sum(),
         };
         let end = self.offset(self.rows.len()) + u64::try_from(len).unwrap_or(u64::MAX) + 1;
@@ -128,7 +128,7 @@ impl Rows {
                 closing,
                 ..
             }
-            | Row::Bracketed { closing, .. },
+            | Row::Grouped { closing, .. },
         ) = self.rows.last_mut()
         {
             *closing = true;

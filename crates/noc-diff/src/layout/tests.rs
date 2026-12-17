@@ -181,16 +181,15 @@ fn messages_are_bold_in_the_file_text_colors_in_any_language() {
     assert_eq!(below(said), expected);
     let rows = split(said);
     assert_eq!(rows.as_slice().len(), 2);
-    for (index, (row, line)) in rows.as_slice().iter().zip(said.lines()).enumerate() {
-        let Row::Bracketed {
+    for (row, line) in rows.as_slice().iter().zip(said.lines()) {
+        let Row::Grouped {
             cell,
-            opening,
-            closing,
+            opening: false,
+            closing: false,
         } = row
         else {
-            panic!("expected a bracketed row")
+            panic!("expected a message without dividers")
         };
-        assert_eq!((*opening, *closing), (index == 0, index == 1));
         assert_eq!(cell.text(), line);
         assert_eq!(cell.runs(), [(0, Style::new().bold())]);
     }
@@ -202,15 +201,15 @@ fn a_lone_header_separates_message_groups_without_joining_either() {
     assert!(matches!(
         rows.as_slice(),
         [
-            Row::Bracketed {
-                opening: true,
+            Row::Grouped {
+                opening: false,
                 closing: true,
                 ..
             },
             Row::Full(_),
-            Row::Bracketed {
+            Row::Grouped {
                 opening: true,
-                closing: true,
+                closing: false,
                 ..
             },
         ]

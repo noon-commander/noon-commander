@@ -930,15 +930,10 @@ impl Viewer {
         start..end.min(self.len())
     }
 
-    /// Align full-width groups with the headings, leaving room for a wide character.
-    fn group_margin(&self) -> usize {
-        if self.width >= 6 { 4 } else { 0 }
-    }
-
     fn wraps_in_columns(&self, index: usize) -> bool {
         matches!(
             self.row(index),
-            Some(Row::Pair { .. } | Row::Bracketed { .. })
+            Some(Row::Pair { .. } | Row::Grouped { .. })
         )
     }
 
@@ -949,8 +944,7 @@ impl Viewer {
                 Row::Pair {
                     gutter, heading, ..
                 } => Some(geometry(self.width, *gutter, *heading).0[0]),
-                Row::Bracketed { .. } => Some(self.width - self.group_margin()),
-                Row::Full(_) => None,
+                Row::Full(_) | Row::Grouped { .. } => None,
             })
             .min()
             .unwrap_or(self.width)
@@ -973,10 +967,7 @@ impl Viewer {
                         .map_or_else(Stretch::default, |cell| Stretch::cell(cell, rooms[i]))
                 });
             }
-            Some(Row::Bracketed { cell, .. }) => {
-                Stretch::cell(cell, self.width - self.group_margin())
-            }
-            Some(Row::Full(cell)) => Stretch::cell(cell, self.width),
+            Some(Row::Full(cell) | Row::Grouped { cell, .. }) => Stretch::cell(cell, self.width),
             None => match &self.state {
                 State::Text { lines, paint } => Stretch {
                     text: &lines[index],
@@ -1026,24 +1017,22 @@ impl Viewer {
     }
 
     fn divider_before(&self, index: usize) -> bool {
-        matches!(&self.state, State::Text { paint, .. }
-            if paint.get(index).is_some_and(|line| line.divider))
+        if let State::Text { paint, .. } = &self.state {
+            return paint.get(index).is_some_and(|line| line.divider);
+        }
+        matches!(self.row(index), Some(Row::Grouped { opening: true, .. }))
     }
 
     /// Screen rows occupied by text within a logical row, excluding corners and dividers.
     fn text_rows(&self, index: usize) -> Range<usize> {
-        let first = usize::from(
-            self.divider_before(index)
-                || self.group_margin() > 0
-                    && matches!(self.row(index), Some(Row::Bracketed { opening: true, .. })),
-        );
+        let first = usize::from(self.divider_before(index));
         let count = self
             .row_starts(index)
             .map_or(1, |starts| starts[0].len().max(starts[1].len()));
         first..first + count
     }
 
-    /// Corners scroll with the first and last rows without adding logical lines.
+    /// Dividers and corners scroll with the group without adding logical lines.
     fn rows_of(&self, index: usize) -> usize {
         let closes = match self.row(index) {
             Some(Row::Pair {
@@ -1051,7 +1040,7 @@ impl Viewer {
                 closing: true,
                 ..
             }) => geometry(self.width, *gutter, false).1 > 0,
-            Some(Row::Bracketed { closing: true, .. }) => self.group_margin() > 0,
+            Some(Row::Grouped { closing, .. }) => *closing,
             _ => false,
         };
         self.text_rows(index).end + usize::from(closes)
@@ -1345,28 +1334,19 @@ impl Viewer {
         let mut fills = areas;
         let pair = self.row(index);
         let divider = area.x + area.width.saturating_sub(1) / 2;
-        if self.divider_before(index) {
-            if row == 0 {
-                frame.buffer_mut().set_style(area, styles.divider);
-                return;
-            }
-            row -= 1;
-        } else if matches!(
-            pair,
-            Some(Row::Bracketed { .. } | Row::Pair { closing: true, .. })
-        ) {
+        if self.divider_before(index)
+            || matches!(
+                pair,
+                Some(Row::Grouped { closing: true, .. } | Row::Pair { closing: true, .. })
+            )
+        {
             let text = self.text_rows(index);
             if !text.contains(&row) {
                 let buffer = frame.buffer_mut();
-                let corner = if row < text.start {
-                    styles.corners.0
-                } else {
-                    styles.corners.1
-                };
                 buffer.set_style(area, styles.divider);
-                buffer.set_string(area.x, area.y, corner, styles.guide);
                 if matches!(pair, Some(Row::Pair { .. })) {
-                    buffer.set_string(divider + 1, area.y, corner, styles.guide);
+                    buffer.set_string(area.x, area.y, styles.corners.1, styles.guide);
+                    buffer.set_string(divider + 1, area.y, styles.corners.1, styles.guide);
                 }
                 return;
             }
@@ -1431,15 +1411,6 @@ impl Viewer {
                     frame.render_widget(label, Rect::new(x - gutter, area.y, gutter - 1, 1));
                 }
             }
-        } else if matches!(pair, Some(Row::Bracketed { .. })) && self.group_margin() > 0 {
-            let margin = u16::try_from(self.group_margin()).unwrap_or_default();
-            areas[0].x += margin;
-            areas[0].width -= margin;
-            let buffer = frame.buffer_mut();
-            buffer.set_style(Rect::new(area.x, area.y, margin, 1), styles.divider);
-            buffer[(area.x, area.y)]
-                .set_char(styles.vertical)
-                .set_style(styles.guide);
         }
         self.draw_text(frame, areas, fills, (index, row), starts.as_deref(), styles);
     }
@@ -3329,7 +3300,7 @@ mod tests {
         rows.push(linked("short", "text"));
         let mut cell = Cell::default();
         cell.push("abcdefghijklmnopqrstuv", Style::new());
-        rows.push(Row::Bracketed {
+        rows.push(Row::Grouped {
             cell,
             opening: true,
             closing: true,
@@ -3338,14 +3309,14 @@ mod tests {
         let mut viewer = Viewer::new("columns".into(), SIZES);
         read_rows(&mut viewer, &Arc::new(rows));
         viewer.handle(Command::ToggleWrap);
-        // Two screen rows, 17 cells of text beside the guide and the scroll bar.
+        // Two screen rows, 17 cells of text beside the scroll bar.
         for (row, column) in [
-            ("┌─", 0),
-            ("┌─", 5),
-            ("│   «ghijklmnopqrstuv", 5),
-            ("└─", 0),
+            ("│1 short", 0),
+            ("abcdefghijklmnop»", 5),
+            ("«ghijklmnopqrstuv", 5),
+            ("│1 short", 0),
         ] {
-            let screen = draw(&mut viewer, 22, 3);
+            let screen = draw(&mut viewer, 18, 3);
             assert!(screen.contains(row), "{screen}");
             viewer.handle(Command::ScrollEnd);
             assert_eq!(viewer.column, column, "{screen}");

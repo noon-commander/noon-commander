@@ -64,13 +64,14 @@ pub(super) fn beside(
         paint: lines[index].kind.paint(),
     };
     let mut change: [Vec<Cell<'_>>; 2] = Default::default();
+    // A group at the start needs no divider above it, as one at the end needs none below.
     let mut before = Kind::Other;
     let mut index = 0;
     while let Some(line) = lines.get(index) {
         if cancel.is_cancelled() {
             return None;
         }
-        let continues = index > 0 && before == Kind::Other && line.kind == Kind::Other;
+        let continues = before == Kind::Other && line.kind == Kind::Other;
         if !continues && matches!(line.kind, Kind::Header | Kind::Hunk | Kind::Other) {
             flush(&mut change, &columns, out)?;
             out.rows.close_group();
@@ -116,7 +117,7 @@ pub(super) fn beside(
             }
             Kind::Other => {
                 out.starts[index] = out.rows.as_slice().len();
-                out.rows.push(Row::Bracketed {
+                out.rows.push(Row::Grouped {
                     cell: painted(&cell(index, None), &columns),
                     opening: !continues,
                     closing: false,
@@ -137,7 +138,9 @@ pub(super) fn beside(
         index += 1;
     }
     flush(&mut change, &columns, out)?;
-    out.rows.close_group();
+    if before != Kind::Other {
+        out.rows.close_group();
+    }
     Some(())
 }
 

@@ -507,7 +507,7 @@ fn what_diff_printed_fits_the_viewer_side_by_side() {
         +++ /srv/b\t2026-12-15 09:21:43.524000000 +0300\n@@ -98,3 +98,4 @@\n \
         one\n-two\n+2\n three\n+a line too long for its column\nOnly in /srv/b: config.toml\n";
     app.diffed(request.id, Ok(laid_with(request.layout, unified)));
-    let mut terminal = Terminal::new(TestBackend::new(56, 19)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(56, 17)).unwrap();
     terminal
         .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
         .unwrap();
@@ -515,7 +515,7 @@ fn what_diff_printed_fits_the_viewer_side_by_side() {
 }
 
 #[test]
-fn messages_wrap_inside_one_bracket_and_share_the_horizontal_scroll() {
+fn leading_messages_wrap_across_both_columns_and_scroll_together() {
     let mut app = on_two_files();
     app.config.diff.split = true;
     let request = diff_request(keys(&mut app, &["f", "d"]));
@@ -524,33 +524,33 @@ fn messages_wrap_inside_one_bracket_and_share_the_horizontal_scroll() {
     app.diffed(request.id, Ok(laid_with(request.layout, &unified)));
 
     assert!(on_top(&mut app, 6)[0].starts_with("Only"));
-    assert!(on_top(&mut app, 20)[0].starts_with("┌─"));
-    keys(&mut app, &["j", "j"]);
+    assert!(on_top(&mut app, 20)[0].starts_with("Only in a: "));
+    keys(&mut app, &["j"]);
     let [continuation, second] = on_top(&mut app, 20);
     assert!(
-        continuation.starts_with("│   »abcdefghijklmn"),
+        continuation.starts_with("»abcdefghijklmn"),
         "{continuation}"
     );
-    assert!(second.starts_with("│   Only in b: x"), "{second}");
-    assert!(on_top(&mut app, 80)[0].starts_with("│   Only in a: abcdefghijklmn"));
+    assert!(second.starts_with("Only in b: x"), "{second}");
+    assert!(on_top(&mut app, 80)[0].starts_with("Only in a: abcdefghijklmn"));
 
     keys(&mut app, &["f2"]);
-    assert!(on_top(&mut app, 20)[0].starts_with("│   Only in a: abc»"));
+    assert!(on_top(&mut app, 20)[0].starts_with("Only in a: abcdefg»"));
     keys(&mut app, &["l"]);
     let [first, second] = on_top(&mut app, 20);
-    assert!(first.starts_with("│   «ly in a: abcd»"), "{first}");
-    assert!(second.starts_with("│   «ly in b: x"), "{second}");
+    assert!(first.starts_with("«ly in a: abcdefgh»"), "{first}");
+    assert!(second.starts_with("«ly in b: x"), "{second}");
     keys(&mut app, &["z", "e"]);
-    assert!(on_top(&mut app, 20)[0].starts_with("│   «abcdefghijklmn"));
+    assert!(on_top(&mut app, 20)[0].starts_with("« a: abcdefghijklmn"));
 
     keys(&mut app, &["j", "j"]);
     let [closing, next] = on_top(&mut app, 80);
-    assert!(closing.starts_with("└─"), "{closing}");
+    assert!(closing.starts_with(&" ".repeat(79)), "{closing}");
     assert!(next.starts_with("┌─  -1,30"), "{next}");
     keys(&mut app, &["f6"]);
     assert!(on_top(&mut app, 80)[0].starts_with("Only in b: x"));
     keys(&mut app, &["f6"]);
-    assert!(on_top(&mut app, 80)[0].starts_with("│   Only in b: x"));
+    assert!(on_top(&mut app, 80)[0].starts_with("Only in b: x"));
     let effects = keys(&mut app, &["f8"]);
     finish_layout(&mut app, effects);
     assert!(on_top(&mut app, 80)[0].starts_with("Only in b: x"));
@@ -578,7 +578,9 @@ fn a_unified_divider_keeps_the_first_message_in_place_across_views() {
     assert!(messages[1].starts_with("Only in b: y"));
     let effects = keys(&mut app, &["f8"]);
     finish_layout(&mut app, effects);
-    assert!(on_top(&mut app, 80)[1].starts_with("│   Only in a: x"));
+    let [first, second] = on_top(&mut app, 80);
+    assert!(first.starts_with("Only in a: x"), "{first}");
+    assert!(second.starts_with("Only in b: y"), "{second}");
     let effects = keys(&mut app, &["f8"]);
     finish_layout(&mut app, effects);
     assert_eq!(on_top(&mut app, 80), messages);
@@ -655,7 +657,8 @@ fn each_time_fits_after_its_own_path_or_hides_until_the_column_is_wide_enough() 
 fn headers_and_changes_fill_their_own_areas_but_messages_and_notes_use_the_panel() {
     let unified = b"--- a\t2026-12-14 09:18:43\n+++ b\n@@ -8,2 +8,3 @@\n \
         same\n--- removed\n\\ No newline\n+++ added\n+extra\n\
-        Only in b: release notes with a name long enough to wrap onto another row\n";
+        Only in b: release notes with a name long enough to wrap onto another row\n\
+        --- c\n+++ d\n@@ -0,0 +1 @@\n+more\n";
     for split in [false, true] {
         let mut app = on_two_files();
         app.config.diff.split = split;
@@ -663,7 +666,7 @@ fn headers_and_changes_fill_their_own_areas_but_messages_and_notes_use_the_panel
         app.set_color_depth(ColorDepth::TrueColor);
         let request = diff_request(keys(&mut app, &["f", "d"]));
         app.diffed(request.id, Ok(laid_with(request.layout, unified)));
-        let mut terminal = Terminal::new(TestBackend::new(61, 14)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(61, 19)).unwrap();
         terminal
             .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
             .unwrap();
@@ -673,17 +676,17 @@ fn headers_and_changes_fill_their_own_areas_but_messages_and_notes_use_the_panel
         let removed = diff.removed.bg.unwrap();
         let added = diff.added.bg.unwrap();
         let panel = app.theme.panel.bg.unwrap();
-        let (file_rows, message_rows, text_x) = if split {
+        let (file_rows, message_rows, note_x) = if split {
             (3..6, 8..10, 4)
         } else {
             (4..9, 10..12, 0)
         };
-        let message = &buffer[(text_x, message_rows.start)];
+        let message = &buffer[(0, message_rows.start)];
         assert_eq!(message.symbol(), "O");
         assert_eq!(message.fg, app.theme.panel.fg.unwrap());
         assert!(message.modifier.contains(ratatui::style::Modifier::BOLD));
         assert_eq!(
-            buffer[(text_x, file_rows.start + 2)].fg,
+            buffer[(note_x, file_rows.start + 2)].fg,
             app.theme.diff.detail.fg.unwrap()
         );
         if split {
@@ -704,14 +707,12 @@ fn headers_and_changes_fill_their_own_areas_but_messages_and_notes_use_the_panel
                 let cell = &buffer[(x, y)];
                 assert_eq!((cell.symbol(), cell.fg), (symbol, ink), "{x},{y}");
             }
-            for (y, symbol) in [(7, "┌"), (8, "│"), (9, "│"), (10, "└")] {
-                assert_eq!(buffer[(0, y)].symbol(), symbol);
-                assert_eq!(buffer[(0, y)].fg, hunk);
-            }
         }
+        assert_eq!(buffer[(0, message_rows.start + 1)].symbol(), "»");
         for x in 0..61 {
-            if !split {
-                assert_eq!(buffer[(x, 9)].symbol(), " ", "empty divider at {x}");
+            assert_eq!(buffer[(x, message_rows.start - 1)].symbol(), " ");
+            if split {
+                assert_eq!(buffer[(x, message_rows.end)].symbol(), " ");
             }
             let gutter = split && matches!(x, 0..=3 | 30..=34);
             for y in 1..=11 {
@@ -720,7 +721,7 @@ fn headers_and_changes_fill_their_own_areas_but_messages_and_notes_use_the_panel
                     (true, 4, 4..=29) | (false, 5, _) => removed,
                     (true, 4 | 5, 35..) | (false, 7 | 8, _) => added,
                     _ if file_rows.contains(&y) && !gutter => panel,
-                    _ if message_rows.contains(&y) && x >= text_x => panel,
+                    _ if message_rows.contains(&y) => panel,
                     _ => band,
                 };
                 assert_eq!(buffer[(x, y)].bg, background, "{x},{y} split={split}");

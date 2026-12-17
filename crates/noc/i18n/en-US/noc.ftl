@@ -1002,6 +1002,7 @@ help-viewer-reload = Read the file again, up to the line on top, or compare agai
 help-viewer-next-file = The next file: of the panel, of the files found, or of the directory of the log; with a count, that many on
 help-viewer-prev-file = The file before: of the panel, of the files found, or of the directory of the log; with a count, that many back
 help-viewer-follow = Follow the end of the file as it grows, as tail -f; again, or a move up, stops
+help-viewer-jobs = Show the Diff dialog while comparing directories
 help-viewer-quit = Close the viewer
 help-row-up = One row up
 help-row-down = One row down

@@ -641,6 +641,21 @@ fn viewing(names: &[&str], text: impl Into<Vec<u8>>) -> App {
 }
 
 #[test]
+fn space_pages_like_ctrl_f_and_neither_b_nor_f_j_scrolls_a_file() {
+    let mut app = viewing(&["notes"], forty_lines());
+    let first = screen_of(&mut app, 12);
+    keys(&mut app, &["space"]);
+    let next = screen_of(&mut app, 12);
+    assert_ne!(next, first);
+    keys(&mut app, &["b", "f", "j"]);
+    assert_eq!(screen_of(&mut app, 12), next);
+    keys(&mut app, &["ctrl-b"]);
+    assert_eq!(screen_of(&mut app, 12), first);
+    keys(&mut app, &["ctrl-f"]);
+    assert_eq!(screen_of(&mut app, 12), next);
+}
+
+#[test]
 fn cancelling_and_running_a_command_keep_the_file_and_its_position() {
     let mut app = viewing(&["notes"], forty_lines());
     keys(&mut app, &["j", "j", "f2"]);

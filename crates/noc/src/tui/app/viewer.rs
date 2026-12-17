@@ -533,6 +533,15 @@ impl App {
                 return self.view_neighbour(action == Action::NextFile);
             }
             Action::Follow => return self.follow_viewed(),
+            Action::Jobs => {
+                if let Some(viewing) = &self.viewing
+                    && let Source::Diff {
+                        id, walking: true, ..
+                    } = viewing.source
+                {
+                    self.show_job(id);
+                }
+            }
             Action::ToggleRaw => return self.switch_diff(Toggle::Raw),
             Action::ToggleSplit => return self.switch_diff(Toggle::Split),
             action => {

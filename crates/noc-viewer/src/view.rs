@@ -1874,8 +1874,7 @@ mod tests {
         assert!(top.contains("/srv/log"), "{top}");
         assert!(top.contains("1/20 25%"), "{top}");
         assert!(top.contains("line 5") && !top.contains("line 6"), "{top}");
-        // Ctrl+f keeps two of the five rows on screen, as vim's; Space turns the whole page, as
-        // less.
+        // A page keeps two of the five rows on screen, as in vim. A whole window keeps none.
         assert!(press(Motion::PageDown).contains("4/20"));
         assert!(press(Motion::WindowDown).contains("9/20"));
         press(Motion::WindowUp);

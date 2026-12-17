@@ -21,7 +21,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- `f d` shows progress in a Diff dialog over the viewer as it compares directories. Press Enter on Background to scroll and switch between raw text, one column and two columns as differences arrive. The spinner in the viewer's title runs until the comparison ends. Remote files are downloaded as needed, one pair at a time ([ADR 0181](docs/adr/0181-f-d-compares-trees-through-the-vfs.md)).
+- `f d` shows progress in a Diff dialog over the viewer as it compares directories. Press Enter on Background to scroll and switch between raw text, one column and two columns as differences arrive. Press `f j` in the viewer to bring the dialog back. The spinner in the viewer's title runs until the comparison ends. Remote files are downloaded as needed, one pair at a time ([ADR 0181](docs/adr/0181-f-d-compares-trees-through-the-vfs.md)).
+- In the viewer, Space now scrolls down like Ctrl+f. The single keys `f` and `b` no longer turn pages. Use Ctrl+b or PgUp to go back.
 - Single-column diffs now show file times to the second and highlight only the parts that differ, just like side-by-side diffs. F6 shows the original timestamps.
 - In both diff layouts, removed lines now have a red background and added lines a green one. The text keeps its normal color. The background reaches the edge of the column on every wrap and on empty lines. Changed words use a stronger shade.
 - Single-column diffs now show file text without the leading `+`, `-` or space, so indentation and tabs line up as in the file. F6 shows the original markers.

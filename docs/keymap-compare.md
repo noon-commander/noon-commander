@@ -564,7 +564,7 @@ A dialog whose focus is on a button, a check box, or a list, and the windows of 
 
 ## Help (`help`, Normal mode)
 
-g ? or F1: About, and the keys of every mode and context, grouped by part of the app, and tips, and what the glyphs of the search modes mean, in Normal mode, in sections on the left, as the Configuration dialog. It opens where it was left. It falls back to `dialog`, whose j, k, Ctrl+b, Ctrl+f, g g, G, Esc, and q choose a section or scroll the help and close it, Tab, h, and l move between the sections and the text, then to `global`; the keys of the other programs' help that do the same are there too. It adds the keys of the viewer: Ctrl+y, Ctrl+e, Ctrl+u, and Ctrl+d, as in vim, and Space, f, b, d, and u, as in less and ranger's pager, which scroll as in the viewer; Space presses no button here. Each section has a letter, highlighted in its name, and Alt and it show the section, Keys the group chosen last, with the text to scroll, as the letters of dialogs do ([ADR 0033](adr/0033-letters-in-dialogs.md)). `/` searches it, as vim's and less's `/`, in a filter across its top that takes text as those of the lists do (`list`, Insert mode): the sidebar and the text show only what matches, a line found is marked, Enter goes to it in the whole text, and `n` and `N` mark the next and the one before, through every section; Esc leaves the filter, then closes the help
+g ? or F1: About, and the keys of every mode and context, grouped by part of the app, and tips, and what the glyphs of the search modes mean, in Normal mode, in sections on the left, as the Configuration dialog. It opens where it was left. It falls back to `dialog`, whose j, k, Ctrl+b, Ctrl+f, g g, G, Esc, and q choose a section or scroll the help and close it, Tab, h, and l move between the sections and the text, then to `global`; the keys of the other programs' help that do the same are there too. Ctrl+y, Ctrl+e, Ctrl+u, Ctrl+d, d, and u scroll as in the viewer. Space, f, and b turn a whole page here, as in less and ranger's pager. Each section has a letter, highlighted in its name, and Alt and it show the section, Keys the group chosen last, with the text to scroll, as the letters of dialogs do ([ADR 0033](adr/0033-letters-in-dialogs.md)). `/` searches it, as vim's and less's `/`, in a filter across its top that takes text as those of the lists do (`list`, Insert mode): the sidebar and the text show only what matches, a line found is marked, Enter goes to it in the whole text, and `n` and `N` mark the next and the one before, through every section; Esc leaves the filter, then closes the help
 ([ADR 0130](adr/0130-the-help-searches-in-a-filter-over-it.md)).
 
 | Description | Action | Status | noc | mc | far | yazi | ranger |
@@ -681,11 +681,11 @@ The list of the choices of a combo box, open under the box in a dialog or the Co
 
 ## Viewer (`viewer`, Normal mode)
 
-g f or F3, in Normal mode, and Ctrl+\\ for the log; it falls back to `global`. yazi has no viewer: it previews the file under the cursor beside the list. The ranger column has the keys of its pager, which shows files, the output of commands, and the log. Ctrl+f and Ctrl+b turn the page but for two rows, as in vim; Space, f, and b turn the whole page, and u and d half of it, as in less. Unlike vim's, every key down stops with the end of the text at the bottom, where a dimmed line marks it; the help scrolls the same way. Lines cut show `«` and `»` where they go on past the screen, as vim's 'listchars' `precedes` and `extends`, and the z keys scroll them as vim's do; wrapped lines start each row after the first with `»`, as vim's 'showbreak'; the F-key bar shows F2 as `Unwrap` while lines wrap, and `Wrap` while they are cut. The keys down read the next part of a large file when they reach the end of what is held, and the keys up read a part dropped before; G and End read the last part of the file alone, however large it is, as mc's End shows its end at once; a read that takes long shows a dialog, whose keys are those of `dialog` (Esc stops it). e, F4, g x, and R do what they do in the panels, to the file viewed, in every viewer but one of text that noc holds, such as checksums ([ADR 0080](adr/0080-the-viewer-edits-opens-and-follows-its-file.md)).
+g f or F3, in Normal mode, and Ctrl+\\ for the log; it falls back to `global`. yazi has no viewer: it previews the file under the cursor beside the list. The ranger column has the keys of its pager, which shows files, the output of commands, and the log. Ctrl+f and Ctrl+b turn the page with vim's overlap: two rows when five or more fit, one when four fit, none in a smaller window. Space does the same as Ctrl+f. u and d scroll half a page, as in less. Unlike vim's, every key down stops with the end of the text at the bottom, where a dimmed line marks it; the help stops there too. Lines cut show `«` and `»` where they go on past the screen, as vim's 'listchars' `precedes` and `extends`, and the z keys scroll them as vim's do; wrapped lines start each row after the first with `»`, as vim's 'showbreak'; the F-key bar shows F2 as `Unwrap` while lines wrap, and `Wrap` while they are cut. The keys down read the next part of a large file when they reach the end of what is held, and the keys up read a part dropped before; G and End read the last part of the file alone, however large it is, as mc's End shows its end at once; a read that takes long shows a dialog, whose keys are those of `dialog` (Esc stops it). e, F4, g x, and R do what they do in the panels, to the file viewed, in every viewer but one of text that noc holds, such as checksums ([ADR 0080](adr/0080-the-viewer-edits-opens-and-follows-its-file.md)).
 
 Only the viewer of f d has g S and F6 (`Raw` or `Parsed`) and Ctrl+w v and F8 (`Split` or `Unsplit`), and only when there are differences to show. From raw text, F6 restores the previous formatted view and F8 always opens two columns ([ADR 0175](adr/0175-f-d-shows-what-differs-in-the-viewer.md)).
 
-When f d or R compares directories, Enter on Background in the Diff dialog gives the keys to the viewer. Scroll, change wrapping and switch views while differences arrive. Esc in the dialog asks before aborting. Esc in the viewer closes it and stops the comparison ([ADR 0181](adr/0181-f-d-compares-trees-through-the-vfs.md)).
+When f d or R compares directories, Enter on Background in the Diff dialog gives the keys to the viewer. Scroll, change wrapping and switch views while differences arrive. Press f j to see the current progress again. Esc in the dialog asks before aborting. Esc in the viewer closes it and stops the comparison ([ADR 0181](adr/0181-f-d-compares-trees-through-the-vfs.md)).
 
 In every viewer `!` and `:` open the command line of the active panel. Its directory and host are where `!command` and `:!command` run, even when the viewer shows a file elsewhere. Esc or the end of the command returns to the same place in the viewer ([ADR 0180](adr/0180-the-command-line-opens-in-the-viewer.md)).
 
@@ -693,10 +693,8 @@ In every viewer `!` and `:` open the command line of the active panel. Its direc
 | ----------- | ------ | :----: | --- | -- | --- | ---- | ------ |
 | One line up | `up` | ✅ | k<br>Ctrl+y<br>Up<br>Ctrl+p | Up<br>k<br>y<br>Insert<br>Ctrl+p | Up | — | Up<br>k<br>Ctrl+p |
 | One line down | `down` | ✅ | j<br>Ctrl+e<br>Down<br>Ctrl+n<br>Enter<br>Ctrl+m | Down<br>j<br>e<br>Enter<br>Delete<br>Ctrl+n | Down | — | Down<br>j<br>Ctrl+n<br>Enter |
-| One page up, less the two rows that vim's Ctrl+b keeps | `page_up` | ⏳ | Ctrl+b<br>PgUp | PgUp<br>Alt+v | PgUp | — | PgUp<br>p<br>Ctrl+b |
-| One page down, less the two rows that vim's Ctrl+f keeps | `page_down` | ⏳ | Ctrl+f<br>PgDn | PgDn<br>Ctrl+v | PgDn | — | PgDn<br>n<br>Ctrl+f |
-| A whole page up, as less's b | `window_up` | ⏳ | b | b<br>Backspace<br>Ctrl+h | — | — | b |
-| A whole page down, as less's Space and f | `window_down` | ⏳ | Space<br>f | Space<br>f | — | — | f<br>Space |
+| One page up with vim's overlap | `page_up` | ⏳ | Ctrl+b<br>PgUp | PgUp<br>Alt+v | PgUp | — | PgUp<br>p<br>Ctrl+b |
+| One page down with vim's overlap | `page_down` | ⏳ | Ctrl+f<br>PgDn<br>Space | PgDn<br>Ctrl+v | PgDn | — | PgDn<br>n<br>Ctrl+f |
 | Half a page up | `half_page_up` | ✅ | Ctrl+u<br>u | u | — | — | Ctrl+u<br>u |
 | Half a page down | `half_page_down` | ✅ | Ctrl+d<br>d | d | — | — | Ctrl+d<br>d |
 | The start of the file | `home` | ✅ | g g<br>Home | Home<br>A1<br>g<br>Ctrl+Home<br>Ctrl+PgUp<br>Alt+< | Home<br>Ctrl+Home | — | Home<br>g |
@@ -718,10 +716,13 @@ In every viewer `!` and `:` open the command line of the active panel. Its direc
 | The next file, as vim-unimpaired's ] f: of the panel it was viewed from, whose cursor goes along, of the files the search of a tree found, or of the directory of the log; with a count, that many (mc, Far: of the panel) | `next_file` | ⏳ | ] f | Ctrl+f | Numpad+ | — | — |
 | The file before, likewise | `prev_file` | ⏳ | [ f | Ctrl+b | Numpad- | — | — |
 | Follow the end of the file as it grows, as tail -f and less's F; again, or a move up, stops | `follow` | ⏳ | F | — | — | — | — |
+| Show the Diff dialog while comparing directories | `jobs` | ⏳ | f j | — | — | — | — |
 | Open the command line for a shell command | `shell` | ✅ | ! | — | — | — | — |
 | Open the command line for a command of noc | `command` | ✅ | : | — | — | — | — |
 | Help | `help` | ✅ | g ?<br>F1 | F1 | F1 | — | — |
 | Close the viewer | `quit` | ✅ | q<br>Esc<br>Ctrl+[<br>Ctrl+c<br>F3<br>F10 | F3<br>F10<br>q<br>Esc | F10<br>F3<br>Numpad5<br>Esc | — | Esc<br>q<br>Q<br>i<br>F3 |
+| A whole page up, as less's b | — | 🚫 | — | b<br>Backspace<br>Ctrl+h | — | — | b |
+| A whole page down, as less's Space and f | — | 🚫 | — | Space<br>f | — | — | f<br>Space |
 | F1…F10 on terminals without function keys | — | 🚫 | — | Esc, then 1…9, 0 | — | — | — |
 | Wrap type (by chars/words) | — | ⏳ | — | — | Shift+F2 | — | — |
 | Hex/code mode | — | ⏳ | — | F4 | F4 | — | — |

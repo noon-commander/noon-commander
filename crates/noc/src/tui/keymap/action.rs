@@ -308,9 +308,9 @@ pub(crate) enum Action {
     PageUp,
     /// One page down; in the viewer and the help, a window less two rows, as vim's Ctrl+f.
     PageDown,
-    /// A whole window up in the viewer and the help, as less's `b`.
+    /// A whole window up in the help, as less's `b`.
     WindowUp,
-    /// A whole window down in the viewer and the help, as less's Space and `f`.
+    /// A whole window down in the help, as less's Space and `f`.
     WindowDown,
     /// Half a page up.
     HalfPageUp,
@@ -400,7 +400,7 @@ pub(crate) enum Action {
     /// Shows in the viewer what differs between what is under the cursors of both panels, two
     /// files or two directories, as diff tells it; on `..`, the directory shown.
     Diff,
-    /// Lists the running jobs.
+    /// Lists the running jobs in the panels or shows the current comparison in the viewer.
     Jobs,
     /// Asks for a pattern and marks the entries whose names match it.
     Select,

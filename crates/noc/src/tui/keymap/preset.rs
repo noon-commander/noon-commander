@@ -664,11 +664,11 @@ pub(super) const PRESET: Preset = &[
             (Action::Cancel, &["esc", "ctrl-[", "ctrl-c", "q", "f10"]),
         ]),
     ),
-    // The viewer of F3. Space, f, and b turn the page, and u and d half of it, as in less. e and
-    // F4 edit the file, g x opens it, and R reads it again, as in the panels; ] f and [ f go to
-    // the next file and the one before, as vim-unimpaired's; F follows the end, as less's. Ctrl+w
-    // v shows what f d compared side by side, as vim's splits a window in two columns, and so
-    // does F8. g S (source) and F6 show the raw output, as F8 does in mc's viewer.
+    // The viewer of F3. Space pages as Ctrl+f does, leaving f free for f j to show the progress
+    // of a directory comparison. e and F4 edit the file, g x opens it, and R reads it again, as in
+    // the panels; ] f and [ f go to the next file and the one before, as vim-unimpaired's; F
+    // follows the end, as less's. Ctrl+w v and F8 show what f d compared side by side, as vim's
+    // Ctrl+w v splits a window in two columns. g S (source) and F6 show the raw output.
     (
         Mode::Normal,
         Context::Viewer,
@@ -682,9 +682,7 @@ pub(super) const PRESET: Preset = &[
                         &["j", "ctrl-e", "down", "ctrl-n", "enter", "ctrl-m"],
                     ),
                     (Action::PageUp, &["ctrl-b", "pageup"]),
-                    (Action::PageDown, &["ctrl-f", "pagedown"]),
-                    (Action::WindowUp, &["b"]),
-                    (Action::WindowDown, &["space", "f"]),
+                    (Action::PageDown, &["ctrl-f", "pagedown", "space"]),
                     (Action::HalfPageUp, &["ctrl-u", "u"]),
                     (Action::HalfPageDown, &["ctrl-d", "d"]),
                     (Action::Home, &["g g", "home"]),
@@ -716,6 +714,7 @@ pub(super) const PRESET: Preset = &[
                     (Action::NextFile, &["] f"]),
                     (Action::PrevFile, &["[ f"]),
                     (Action::Follow, &["shift-f"]),
+                    (Action::Jobs, &["f j"]),
                 ],
             ),
             (

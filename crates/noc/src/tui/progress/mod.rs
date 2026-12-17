@@ -1323,8 +1323,7 @@ impl JobView {
         .collect()
     }
 
-    /// Resume while paused, else Pause. A comparison sent behind the viewer could not be resumed:
-    /// the viewer has no job list.
+    /// Resume while paused, else Pause. A directory comparison offers only Background and Abort.
     pub(crate) fn pause_button(&self) -> Option<Button> {
         if self.front || self.aborting || matches!(self.stage, Stage::Comparing { .. }) {
             None
@@ -1807,6 +1806,13 @@ impl JobView {
     /// is Abort, as in mc. The button pressed, if any.
     pub(crate) fn handle(&mut self, typed: Typed) -> Option<Button> {
         match self.dialog.handle_typed(typed, &mut Registers::default()) {
+            DialogEvent::Pressed(Button::Background)
+                if matches!(self.stage, Stage::Comparing { .. }) =>
+            {
+                // Alt+b can hide the dialog with Abort focused. Enter after f j should hide it.
+                self.dialog.focus_default();
+                Some(Button::Background)
+            }
             DialogEvent::Pressed(button) => Some(button),
             DialogEvent::Cancelled => Some(Button::Abort),
             DialogEvent::Pending | DialogEvent::Opened(_) => None,

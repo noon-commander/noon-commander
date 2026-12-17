@@ -1684,6 +1684,7 @@ pub(crate) fn describe(context: Context, action: Action) -> Option<String> {
     if let Some(text) = describe_find(context, action)
         .or_else(|| describe_rows(context, action))
         .or_else(|| describe_panel(context, action))
+        .or_else(|| describe_viewer(context, action))
         .or_else(|| describe_tabs(context, action))
         .or_else(|| describe_completion(context, action))
         .or_else(|| describe_list(context, action))
@@ -1756,29 +1757,41 @@ pub(crate) fn describe(context: Context, action: Action) -> Option<String> {
         (Context::KeyHints, Action::Cancel) => fl!("help-key-hints-close"),
         (Context::Rename, Action::Confirm) => fl!("help-rename-confirm"),
         (Context::Rename, Action::Cancel) => fl!("help-rename-cancel"),
-        (Context::Viewer, Action::Home) => fl!("help-viewer-top"),
-        (Context::Viewer, Action::End) => fl!("help-viewer-end"),
-        (Context::Viewer, Action::Left) => fl!("help-viewer-left"),
-        (Context::Viewer, Action::Right) => fl!("help-viewer-right"),
-        (Context::Viewer, Action::ScrollLeft) => fl!("help-viewer-scroll-left"),
-        (Context::Viewer, Action::ScrollRight) => fl!("help-viewer-scroll-right"),
-        (Context::Viewer, Action::ScrollHalfLeft) => fl!("help-viewer-scroll-half-left"),
-        (Context::Viewer, Action::ScrollHalfRight) => fl!("help-viewer-scroll-half-right"),
-        (Context::Viewer, Action::ScrollStart) => fl!("help-viewer-scroll-start"),
-        (Context::Viewer, Action::ScrollEnd) => fl!("help-viewer-scroll-end"),
-        (Context::Viewer, Action::ToggleWrap) => fl!("help-viewer-wrap"),
-        (Context::Viewer, Action::ToggleRaw) => fl!("help-viewer-raw"),
-        (Context::Viewer, Action::ToggleSplit) => fl!("help-viewer-split"),
-        (Context::Viewer, Action::Edit) => fl!("help-viewer-edit"),
-        (Context::Viewer, Action::SystemOpen) => fl!("help-viewer-system-open"),
-        (Context::Viewer, Action::Reload) => fl!("help-viewer-reload"),
-        (Context::Viewer, Action::NextFile) => fl!("help-viewer-next-file"),
-        (Context::Viewer, Action::PrevFile) => fl!("help-viewer-prev-file"),
-        (Context::Viewer, Action::Follow) => fl!("help-viewer-follow"),
-        (Context::Viewer, Action::Quit) => fl!("help-viewer-quit"),
         (Context::QuickSearch, Action::NextMatch) => fl!("help-search-next-match"),
         // The F-keys of quick search do what they do in the panel.
         (Context::QuickSearch, _) => return describe(Context::Panel, action),
+        _ => return None,
+    };
+    Some(text)
+}
+
+/// What keys do in the viewer beyond scrolling by rows and pages.
+fn describe_viewer(context: Context, action: Action) -> Option<String> {
+    if context != Context::Viewer {
+        return None;
+    }
+    let text = match action {
+        Action::Home => fl!("help-viewer-top"),
+        Action::End => fl!("help-viewer-end"),
+        Action::Left => fl!("help-viewer-left"),
+        Action::Right => fl!("help-viewer-right"),
+        Action::ScrollLeft => fl!("help-viewer-scroll-left"),
+        Action::ScrollRight => fl!("help-viewer-scroll-right"),
+        Action::ScrollHalfLeft => fl!("help-viewer-scroll-half-left"),
+        Action::ScrollHalfRight => fl!("help-viewer-scroll-half-right"),
+        Action::ScrollStart => fl!("help-viewer-scroll-start"),
+        Action::ScrollEnd => fl!("help-viewer-scroll-end"),
+        Action::ToggleWrap => fl!("help-viewer-wrap"),
+        Action::ToggleRaw => fl!("help-viewer-raw"),
+        Action::ToggleSplit => fl!("help-viewer-split"),
+        Action::Edit => fl!("help-viewer-edit"),
+        Action::SystemOpen => fl!("help-viewer-system-open"),
+        Action::Reload => fl!("help-viewer-reload"),
+        Action::NextFile => fl!("help-viewer-next-file"),
+        Action::PrevFile => fl!("help-viewer-prev-file"),
+        Action::Follow => fl!("help-viewer-follow"),
+        Action::Jobs => fl!("help-viewer-jobs"),
+        Action::Quit => fl!("help-viewer-quit"),
         _ => return None,
     };
     Some(text)
@@ -2324,6 +2337,8 @@ mod tests {
         );
         // The help's own keys, which scroll it as less does.
         assert!(has("Space, f", "A whole page down, as less's Space and f"));
+        assert!(has("Ctrl+f, PgDn, Space", &fl!("help-page-down")));
+        assert!(has("f j", &fl!("help-viewer-jobs")));
         let tips = &help.groups.last().unwrap().entries;
         assert_eq!(
             tips.last(),

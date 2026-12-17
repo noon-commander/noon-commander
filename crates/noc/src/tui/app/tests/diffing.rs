@@ -1410,6 +1410,8 @@ fn directory_comparison_dialog() {
     keys(&mut app, &["alt-p"]);
     assert!(!*request.pause.borrow());
 
+    keys(&mut app, &["right", "alt-b"]);
+    assert_eq!(app.context(), Context::Viewer);
     let mut progress = TreeProgress::new(&request.roots);
     progress.path = local("/srv/d/src/lib.rs");
     progress.stage = TreeStage::Comparing;
@@ -1417,11 +1419,54 @@ fn directory_comparison_dialog() {
     progress.files = 3;
     progress.differences = 1;
     app.tree_event(request.id, TreeEvent::Progress(progress));
+    assert!(keys(&mut app, &["f", "j"]).is_empty());
+    assert_eq!(app.in_front().unwrap().id, request.id);
     let mut terminal = Terminal::new(TestBackend::new(80, 16)).unwrap();
     terminal
         .draw(|frame| app.render(frame, start, &TimeZone::UTC))
         .unwrap();
     insta::assert_snapshot!(terminal.backend());
+    keys(&mut app, &["enter"]);
+    assert_eq!(app.context(), Context::Viewer);
+    assert!(!request.cancel.is_cancelled());
+}
+
+#[test]
+fn f_j_shows_only_the_walk_in_the_current_viewer_and_keeps_its_position() {
+    let mut app = on_two_dirs();
+    let (other, ..) = delete_job(app.start_delete(local("/srv"), &[b"a".to_vec()]));
+    keys(&mut app, &["enter"]);
+    let request = start_walk(&mut app, &["f", "d"]);
+    keys(&mut app, &["enter"]);
+    let mut stream = StreamLayout::new(request.layout);
+    app.tree_event(request.id, tree_chunk(&mut stream, &thirty_changed()));
+    keys(&mut app, &["f8", "j", "j"]);
+    let top = on_top(&mut app, 80);
+
+    app.about.files = Some(files());
+    let Effect::Read(log) = one(app.handle(action(Action::ViewLog))) else {
+        panic!("expected the log to open");
+    };
+    app.read(log.id, Ok(whole("log\n")));
+    keys(&mut app, &["f", "j", "q"]);
+    assert_eq!(app.context(), Context::Viewer);
+    assert!(app.in_front().is_none() && app.jobs_list.is_none());
+
+    for _ in 0..2 {
+        assert!(keys(&mut app, &["f", "j"]).is_empty());
+        assert_eq!(app.in_front().unwrap().id, request.id);
+        assert!(screen_of(&mut app, 16).contains("{ Background } [ Abort ]"));
+        keys(&mut app, &["enter"]);
+        assert_eq!(on_top(&mut app, 80), top);
+    }
+    keys(&mut app, &["f", "j"]);
+    app.tree_event(request.id, TreeEvent::Finished(Ok(())));
+    assert_eq!(app.context(), Context::Viewer);
+    assert!(keys(&mut app, &["f", "j"]).is_empty());
+    assert_eq!(app.context(), Context::Viewer);
+    assert_eq!(on_top(&mut app, 80), top);
+    keys(&mut app, &["q", "f", "j", "enter"]);
+    assert_eq!(app.in_front().unwrap().id, other);
 }
 
 #[test]
@@ -1779,7 +1824,7 @@ fn confirming_abort_on_reload_drops_a_download_question_that_came_meanwhile() {
     let first = start_walk(&mut app, &["f", "d"]);
     app.tree_event(first.id, TreeEvent::Finished(Ok(())));
     let again = start_walk(&mut app, &["shift-r"]);
-    keys(&mut app, &["esc"]);
+    keys(&mut app, &["enter", "f", "j", "esc"]);
     let (reply, mut answer) = oneshot::channel();
     app.tree_event(again.id, TreeEvent::Permission(reply));
     assert!(screen_of(&mut app, 18).contains("Abort the comparison?"));

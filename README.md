@@ -25,7 +25,7 @@ A two-panel terminal file manager for macOS and Linux, written in Rust, where SF
 - **Viewer and editor.** F3 reads large files in parts, on hosts too, and `F` follows a growing file; F4 opens your editor (`edit.editor`, else `$VISUAL` or `$EDITOR`), on a local copy for a remote file.
 - **Shell command line.** `!` runs a command in the panel's directory, on a host too, with the aliases of your shell; `g <` shows the output.
 - **Checksums.** `f #`: SHA-256, SHA-512, SHA-1, MD5, and BLAKE3 of files and trees, compared with an expected value or the file in the other panel.
-- **Diff.** `f d` compares the files or directories under both cursors, on hosts too. As it walks directories it compares the paths stored in symlinks and downloads matching files one pair at a time when needed. Press Enter on Background in the Diff dialog to scroll through differences as they arrive. F8 switches between one and two columns, F6 or `g S` between formatted and raw text. Esc in the dialog asks before stopping; Esc in the viewer closes it and stops the comparison.
+- **Diff.** `f d` compares the files or directories under both cursors, on hosts too. As it walks directories it compares the paths stored in symlinks and downloads matching files one pair at a time when needed. Press Enter on Background in the Diff dialog to scroll through differences as they arrive. Press `f j` in the viewer to see progress again. F8 switches between one and two columns, F6 or `g S` between formatted and raw text. Esc in the dialog asks before stopping; Esc in the viewer closes it and stops the comparison.
 - **Looks.** Themes `mc-classic`, `terminal`, `noon-dark`, `noon-light`, `catppuccin-mocha`, and `catppuccin-latte`; Nerd Font icons; the mouse.
 
 ## Requirements

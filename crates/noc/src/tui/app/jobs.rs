@@ -71,9 +71,7 @@ impl App {
         match list.handle(typed, &rows) {
             JobsEvent::Pending => {}
             JobsEvent::Show(id) => {
-                if let Some(job) = self.jobs.iter_mut().find(|job| job.id == id) {
-                    job.background = false;
-                }
+                self.show_job(id);
                 self.jobs_list = None;
             }
             JobsEvent::Pause { id, paused } => self.pause_job(id, paused),
@@ -81,6 +79,12 @@ impl App {
             JobsEvent::Closed => self.jobs_list = None,
         }
         true
+    }
+
+    pub(super) fn show_job(&mut self, id: u64) {
+        if let Some(job) = self.jobs.iter_mut().find(|job| job.id == id) {
+            job.background = false;
+        }
     }
 
     /// Asks before Abort stops the job `id`, with No as the default, so that a stray Esc or

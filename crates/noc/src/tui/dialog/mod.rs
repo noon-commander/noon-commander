@@ -620,8 +620,12 @@ impl Dialog {
 
     /// The same dialog with the focus on its default button.
     pub(crate) fn with_focus_on_default(mut self) -> Self {
-        self.focus = Focus::Button(self.default);
+        self.focus_default();
         self
+    }
+
+    pub(crate) fn focus_default(&mut self) {
+        self.focus = Focus::Button(self.default);
     }
 
     fn new(title: &str, message: &str, buttons: Vec<Button>) -> Self {

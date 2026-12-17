@@ -403,9 +403,7 @@ impl App {
                 }
             }
             TreeEvent::Progress(update) => {
-                if let Some(job) = self.jobs.iter_mut().find(|job| job.id == id)
-                    && !job.background
-                {
+                if let Some(job) = self.jobs.iter_mut().find(|job| job.id == id) {
                     tree_status(job, &update, &self.home);
                 }
             }

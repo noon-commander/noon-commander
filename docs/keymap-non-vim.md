@@ -175,7 +175,8 @@ The panels group keys of noc's own under a first key, as vim groups its own unde
 
 | Keys | Action | From | Vim-style keys | Without kitty | Why |
 | ---- | ------ | ---- | -------------- | ------------- | --- |
-| b<br>Space<br>f<br>u<br>d | `window_up`<br>`window_down`<br>`window_down`<br>`half_page_up`<br>`half_page_down` | less | b (less)<br>Space, f (less)<br>Space, f (less)<br>Ctrl+u (vim); u (less)<br>Ctrl+d (vim); d (less) | Same | As in the help. |
+| Space | `page_down` | less, noc | Ctrl+f (vim) | Same | Page down with the same overlap as Ctrl+f. In less, Space turns a whole page. |
+| u<br>d | `half_page_up`<br>`half_page_down` | less | Ctrl+u (vim); u (less)<br>Ctrl+d (vim); d (less) | Same | Half a page up or down, as in the help. |
 | F2 | `toggle_wrap` | mc, Far | — | Same | Their key to wrap long lines, or cut them. |
 | g S<br>F6 | `toggle_raw` | noc | g S (noc) | Same | S for source: show the raw comparison of f d, including changes to symlink paths and directory entries, or return to the previous formatted view. Vim and Neovim leave g S free; g s sleeps. F6 leaves F8 for the columns. |
 | F8 | `toggle_split` | noc | Ctrl+w v (vim) | Same | What f d compared, side by side, or one below the other again, from the F-key bar, as Ctrl+w v ([ADR 0175](adr/0175-f-d-shows-what-differs-in-the-viewer.md)). From raw text it always opens two columns. mc's viewer shows the same file raw or parsed with F8, and Far's in another code page: the same text shown another way. It deletes in the panels, but a viewer has nothing to delete. |
@@ -183,6 +184,7 @@ The panels group keys of noc's own under a first key, as vim groups its own unde
 | R | `reload` | less, ranger | R (less) | Same | Read the file again, as less's R, and as R reads a directory again in the panels; or compare again what `f d` compared. vim's R starts Replace mode, which the viewer has not. |
 | ] f<br>[ f | `next_file`<br>`prev_file` | vim-unimpaired | ] f (vim-unimpaired)<br>[ f (vim-unimpaired) | Same | The next file and the one before, as vim-unimpaired's; f says what to go to, as in vim's pairs of ] and [ and as ] t goes through the tabs. vim's own ] f and [ f are an old name of g f. mc goes there with Ctrl+f and Ctrl+b, which turn the page here, as in vim. |
 | F | `follow` | less | F (less) | Same | Follow the end of the file as it grows, as less's F and tail -f. vim's F finds a character back in the line, which the viewer has not. |
+| f j | `jobs` | noc | f j (noc) | Same | The same keys that list jobs in the panels bring back the Diff dialog after Background while the viewer compares directories ([ADR 0181](adr/0181-f-d-compares-trees-through-the-vfs.md)). |
 | g ?<br>F1 | `help` | noc, mc | g ? (noc) | Same | As in the panels. |
 | q<br>F3<br>F10 | `quit` | less, mc | Esc, Ctrl+c (vim); q (less) | Same | q quits less, mc's viewer, and ranger's pager; vim's q records a macro. F3 and F10 close mc's viewer. |
 

@@ -105,6 +105,7 @@ pub struct Styles {
     /// Two-cell opening and closing corners and the line beside the labels between them.
     pub corners: (&'static str, &'static str),
     pub vertical: char,
+    pub heavy_vertical: char,
     pub guide: Style,
     /// The style of the marks of text that goes on past the screen.
     pub mark: Style,
@@ -1358,6 +1359,7 @@ impl Viewer {
             }
             row -= text.start;
         }
+        let starts = self.row_starts(index);
         if let Some(Row::Pair {
             cells,
             gutter,
@@ -1389,9 +1391,16 @@ impl Viewer {
                     buffer.set_string(start, area.y, styles.corners.0, styles.guide);
                     continue;
                 }
-                buffer[(start, area.y)]
-                    .set_char(styles.vertical)
-                    .set_style(styles.guide);
+                // The other side may wrap farther than this one.
+                let (vertical, guide) = if let Some(cell) = &cells[side]
+                    && cell.heavy_guide
+                    && (row == 0 || starts.as_ref().is_some_and(|s| row < s[side].len()))
+                {
+                    (styles.heavy_vertical, cell.label.style)
+                } else {
+                    (styles.vertical, styles.guide)
+                };
+                buffer[(start, area.y)].set_char(vertical).set_style(guide);
                 if row == 0
                     && let Some(cell) = &cells[side]
                     && !cell.label.content.is_empty()
@@ -1410,7 +1419,7 @@ impl Viewer {
                 .set_char(styles.vertical)
                 .set_style(styles.guide);
         }
-        self.draw_text(frame, areas, fills, (index, row), styles);
+        self.draw_text(frame, areas, fills, (index, row), starts.as_deref(), styles);
     }
 
     fn draw_text(
@@ -1419,9 +1428,9 @@ impl Viewer {
         areas: [Rect; 2],
         fills: [Rect; 2],
         (index, row): (usize, usize),
+        starts: Option<&Starts>,
         styles: &Styles,
     ) {
-        let starts = self.row_starts(index);
         let columns = if self.wrap { None } else { self.columns(index) };
         for (side, stretch) in self.stretches(index).into_iter().enumerate() {
             if let Some(paint) = stretch.paint
@@ -1435,9 +1444,7 @@ impl Viewer {
             let mut spans = Vec::new();
             if self.wrap {
                 let text = stretch.text;
-                let range = starts
-                    .as_ref()
-                    .map_or(0..text.len(), |s| row_range(text, &s[side], row));
+                let range = starts.map_or(0..text.len(), |s| row_range(text, &s[side], row));
                 if row > 0 && !self.wraps_in_columns(index) && breaks(self.width) {
                     spans.push(Span::styled(styles.marks.after, styles.mark));
                 }
@@ -1698,6 +1705,7 @@ mod tests {
         divider: Style::new().bg(ratatui::style::Color::Blue),
         corners: ("┌─", "└─"),
         vertical: '│',
+        heavy_vertical: '┃',
         guide: Style::new().fg(ratatui::style::Color::Cyan),
         mark: Style::new(),
         marks: Marks {

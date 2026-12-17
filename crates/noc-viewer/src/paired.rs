@@ -14,6 +14,8 @@ use crate::read::{Part, Stamp, Want};
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Cell {
     pub label: Span<'static>,
+    /// Draw a heavy guide in the label's style, including on continuation rows.
+    pub heavy_guide: bool,
     /// At the right edge only when the whole text, a space and this line fit together.
     pub suffix: Option<Box<Line<'static>>>,
     pub(crate) text: String,

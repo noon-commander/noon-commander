@@ -182,12 +182,14 @@ fn side_by_side_what_was_taken_out_is_beside_what_was_put_in_with_numbers() {
     ];
     for (cell, style, ink) in changes {
         assert_eq!(cell.label.style, colors.band.bg(ink));
+        assert!(cell.heavy_guide);
         assert_eq!(cell.runs(), [(0, style)]);
     }
     let same = pair(&rows[4]);
     assert_eq!(same.map(Cell::text), ["three", "three"]);
     for cell in same {
         assert_eq!(cell.label.style, colors.band.bg(Color::Gray));
+        assert!(!cell.heavy_guide);
     }
     assert!(matches!(
         &rows[5],

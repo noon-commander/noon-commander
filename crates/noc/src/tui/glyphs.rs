@@ -421,6 +421,8 @@ pub(crate) const LINE: &str = "─";
 pub(crate) const COLUMN: char = '│';
 pub(crate) const COLUMN_FOOT: char = '┴';
 pub(crate) const COLUMN_HEAD: char = '┬';
+/// Centered like [`COLUMN`] so the guide stays continuous through a change in a diff.
+pub(crate) const HEAVY_COLUMN: char = '┃';
 /// The ends of a group in linked columns, and the branches under Keys in the help sidebar.
 pub(crate) const FIRST_BRANCH: &str = "┌─";
 pub(crate) const BRANCH: &str = "├─";

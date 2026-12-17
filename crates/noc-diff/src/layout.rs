@@ -24,7 +24,7 @@ const HEADER_PREFIX: usize = 4;
 /// Styles over the viewer's text. Plain lines inherit the viewer's own colors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiffColors {
-    /// Behind file headers, hunk ranges, line numbers and the divider between columns.
+    /// Behind file headers, hunk ranges, line number fields and the divider between columns.
     pub band: Style,
     /// The paths of the two files.
     pub header: Style,
@@ -32,9 +32,9 @@ pub struct DiffColors {
     pub hunk: Style,
     /// `---` and `+++`, file times, hunk headings and missing-newline notes.
     pub detail: Style,
-    /// The numbers of the lines in both side by side: quieter than the text.
+    /// The numbers of common lines side by side: quieter than the text.
     pub number: Style,
-    /// The lines taken out, and those put in, with their numbers side by side.
+    /// The lines taken out and those put in, with their numbers and guides side by side.
     pub removed: Style,
     pub added: Style,
     /// The words that changed in them, apart from the rest of their line.

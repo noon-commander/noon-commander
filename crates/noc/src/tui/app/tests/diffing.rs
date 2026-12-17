@@ -293,7 +293,7 @@ fn reload_in_raw_keeps_the_line_and_wrapping_and_f6_returns_to_the_pair() {
     app.diffed(again.id, Ok(laid_with(again.layout, &printed)));
     assert_eq!(on_top(&mut app, 80), raw);
     assert!(keys(&mut app, &["f6"]).is_empty());
-    assert!(on_top(&mut app, 80)[0].starts_with("│10 old 10"));
+    assert!(on_top(&mut app, 80)[0].starts_with("┃10 old 10"));
     assert!(!app.viewing.as_ref().unwrap().viewer.wraps());
     assert!(keys(&mut app, &["f6"]).is_empty());
     assert!(on_top(&mut app, 80)[0].starts_with("-old 10"));
@@ -565,11 +565,11 @@ fn closing_corners_follow_the_last_wrap_and_hide_with_the_numbers() {
     keys(&mut app, &["j", "j"]);
     let [continuation, corners] = on_top(&mut app, 18);
     assert!(
-        continuation.starts_with("│   efgh │   mnop"),
+        continuation.starts_with("┃   efgh ┃   mnop"),
         "{continuation}"
     );
     assert!(corners.starts_with("└─       └─"), "{corners}");
-    assert!(on_top(&mut app, 80)[0].starts_with("│ 9 abcdefgh"));
+    assert!(on_top(&mut app, 80)[0].starts_with("┃ 9 abcdefgh"));
     keys(&mut app, &["j"]);
     let [top, next] = on_top(&mut app, 18);
     assert!(top.starts_with("└─       └─"), "{top}");
@@ -649,16 +649,27 @@ fn headers_fill_the_row_but_messages_notes_and_header_lookalikes_use_the_file_ba
             app.theme.diff.detail.fg.unwrap()
         );
         if split {
+            let diff = app.theme.diff;
+            let hunk = diff.hunk.fg.unwrap();
             for x in [0, 31] {
-                for (y, symbol) in [(2, "┌"), (3, "│"), (4, "│"), (5, "│"), (6, "└")] {
+                for (y, symbol) in [(2, "┌"), (3, "│"), (6, "└")] {
                     let cell = &buffer[(x, y)];
                     assert_eq!(cell.symbol(), symbol, "{x},{y}");
-                    assert_eq!(cell.fg, app.theme.diff.hunk.fg.unwrap());
+                    assert_eq!(cell.fg, hunk);
                 }
+            }
+            for (x, y, symbol, ink) in [
+                (0, 4, "┃", diff.removed.fg.unwrap()),
+                (31, 4, "┃", diff.added.fg.unwrap()),
+                (0, 5, "│", hunk),
+                (31, 5, "┃", diff.added.fg.unwrap()),
+            ] {
+                let cell = &buffer[(x, y)];
+                assert_eq!((cell.symbol(), cell.fg), (symbol, ink), "{x},{y}");
             }
             for (y, symbol) in [(7, "┌"), (8, "│"), (9, "│"), (10, "└")] {
                 assert_eq!(buffer[(0, y)].symbol(), symbol);
-                assert_eq!(buffer[(0, y)].fg, app.theme.diff.hunk.fg.unwrap());
+                assert_eq!(buffer[(0, y)].fg, hunk);
             }
         }
         for x in 0..61 {
@@ -700,7 +711,8 @@ fn a_wrapped_newline_note_uses_the_file_background_on_either_side() {
         let panel = app.theme.panel.bg.unwrap();
         assert_eq!(cells[(note_x, 3)].symbol(), "\\");
         for x in [0, 21] {
-            for y in [2, 3, 4] {
+            assert_eq!(cells[(x, 2)].symbol(), "┃");
+            for y in [3, 4] {
                 assert_eq!(cells[(x, y)].symbol(), "│");
             }
             assert_eq!(cells[(x, 5)].symbol(), "└");
@@ -797,24 +809,24 @@ fn f2_cuts_both_columns_and_scrolls_their_text_together() {
         terminal.backend().to_string()
     };
     let wrapped = draw(&mut app);
-    assert!(wrapped.contains("│1 abcdefghi │1 abcdefghi"), "{wrapped}");
+    assert!(wrapped.contains("┃1 abcdefghi ┃1 abcdefghi"), "{wrapped}");
     assert!(keys(&mut app, &["f2"]).is_empty());
     let cut = draw(&mut app);
-    assert!(cut.contains("│1 abcdefgh» │1 abcdefgh»"), "{cut}");
+    assert!(cut.contains("┃1 abcdefgh» ┃1 abcdefgh»"), "{cut}");
     assert!(cut.lines().nth(3).unwrap().contains("│2 x         │2 x"));
-    assert!(cut.contains("│            │3 abcdefgh»"), "{cut}");
+    assert!(cut.contains("│            ┃3 abcdefgh»"), "{cut}");
     assert!(keys(&mut app, &["l"]).is_empty());
     let shifted = draw(&mut app);
-    assert!(shifted.contains("│1 «cdefghi» │1 «cdefghi»"), "{shifted}");
+    assert!(shifted.contains("┃1 «cdefghi» ┃1 «cdefghi»"), "{shifted}");
     keys(&mut app, &["h"]);
     assert_eq!(draw(&mut app), cut);
     keys(&mut app, &["z", "shift-l"]);
     let half = draw(&mut app);
-    assert!(half.contains("│1 «fghij o» │1 «fghij n»"), "{half}");
+    assert!(half.contains("┃1 «fghij o» ┃1 «fghij n»"), "{half}");
     keys(&mut app, &["z", "e"]);
     let end = draw(&mut app);
-    assert!(end.contains("│1 «ij old   │1 «ij new"), "{end}");
-    assert!(end.contains("│            │3 «ij alone"), "{end}");
+    assert!(end.contains("┃1 «ij old   ┃1 «ij new"), "{end}");
+    assert!(end.contains("│            ┃3 «ij alone"), "{end}");
     assert!(end.contains("└─           └─"), "{end}");
     keys(&mut app, &["z", "s"]);
     assert_eq!(draw(&mut app), cut);
@@ -827,13 +839,13 @@ fn a_wide_grapheme_does_not_move_the_other_column_wrapped_or_cut() {
     let mut app = on_two_files();
     app.config.diff.split = true;
     let request = diff_request(keys(&mut app, &["f", "d"]));
-    let unified = "@@ -1,2 +1 @@\n-❤️abcdefghi\n-b\n+abcdefghijk\n";
+    let unified = "@@ -1,2 +1 @@\n-❤️abcdefghijklmnopqrs\n-b\n+abcdefghijk\n";
     app.diffed(
         request.id,
         Ok(laid_with(request.layout, unified.as_bytes())),
     );
     for wrapped in [true, false] {
-        let mut terminal = Terminal::new(TestBackend::new(26, 8)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(26, 10)).unwrap();
         terminal
             .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
             .unwrap();
@@ -842,7 +854,7 @@ fn a_wide_grapheme_does_not_move_the_other_column_wrapped_or_cut() {
         let panel = app.theme.panel.bg.unwrap();
         assert_eq!(cells[(12, 2)].symbol(), " ", "{:?}", terminal.backend());
         assert_eq!(cells[(16, 2)].symbol(), "a");
-        let unpaired = if wrapped { 4 } else { 3 };
+        let unpaired = if wrapped { 5 } else { 3 };
         for y in 2..=unpaired {
             for x in [0, 1, 2, 12, 13, 14, 15] {
                 assert_eq!(cells[(x, y)].bg, band, "{x},{y} wrapped={wrapped}");
@@ -854,32 +866,66 @@ fn a_wide_grapheme_does_not_move_the_other_column_wrapped_or_cut() {
             assert_eq!(cells[(14, 3)].symbol(), " ");
             assert_eq!(cells[(3, 3)].symbol(), "h");
             assert_eq!(cells[(16, 3)].symbol(), "k");
+            assert_eq!(cells[(0, 4)].symbol(), "┃");
+            assert_eq!(cells[(13, 4)].symbol(), "│", "the right line ended first");
             assert!(keys(&mut app, &["f2"]).is_empty());
         }
     }
 }
 
 #[test]
-fn a_changed_word_keeps_its_colors_across_a_column_break() {
-    let mut app = on_two_files();
-    app.config.diff.split = true;
-    app.config.ui.theme = "catppuccin-mocha".to_owned();
-    app.set_color_depth(ColorDepth::TrueColor);
-    let request = diff_request(keys(&mut app, &["f", "d"]));
-    let unified = b"@@ -1 +1 @@\n-same same same bbbbbbbbbbbb\n+same same same cccccccccccc\n";
-    app.diffed(request.id, Ok(laid_with(request.layout, unified)));
-    let mut terminal = Terminal::new(TestBackend::new(25, 12)).unwrap();
-    terminal
-        .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
-        .unwrap();
-    let cells = terminal.backend().buffer();
-    let colors = app.theme.diff;
-    for (x, letter, style) in [(3, "b", colors.removed_word), (16, "c", colors.added_word)] {
-        for y in [5, 6] {
-            assert_eq!(cells[(x, y)].symbol(), letter, "{:?}", terminal.backend());
-            assert_eq!(cells[(x, y)].bg, style.bg.unwrap());
+fn changed_lines_color_the_number_and_the_guide_but_keep_the_band_across_wraps() {
+    use ratatui::style::Modifier;
+
+    let unified = b"@@ -1,2 +1,2 @@\n\
+        -same same same bbbbbbbbbbbb\n+same same same cccccccccccc\n x\n";
+    for &name in Theme::NAMES {
+        for depth in [ColorDepth::TrueColor, ColorDepth::Indexed] {
+            let mut app = on_two_files();
+            app.config.diff.split = true;
+            app.config.ui.theme = name.to_owned();
+            app.set_color_depth(depth);
+            let request = diff_request(keys(&mut app, &["f", "d"]));
+            app.diffed(request.id, Ok(laid_with(request.layout, unified)));
+            let mut terminal = Terminal::new(TestBackend::new(25, 12)).unwrap();
+            terminal
+                .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
+                .unwrap();
+            let cells = terminal.backend().buffer();
+            let visible = |x: u16, y: u16| {
+                let cell = &cells[(x, y)];
+                if cell.modifier.contains(Modifier::REVERSED) {
+                    (cell.bg, cell.fg)
+                } else {
+                    (cell.fg, cell.bg)
+                }
+            };
+            let diff = app.theme.diff;
+            for (x, letter, style) in [(3, "b", diff.removed_word), (16, "c", diff.added_word)] {
+                let number = &cells[(x - 2, 2)];
+                let common = &cells[(x - 2, 7)];
+                assert_eq!(number.symbol(), "1");
+                assert_eq!(common.symbol(), "2");
+                let ink = visible(x, 2).0;
+                let background = visible(x - 2, 7).1;
+                assert_ne!(ink, background, "{name} {depth:?}");
+                assert_eq!(visible(x - 2, 2), (ink, background), "{name} {depth:?}");
+                for y in 2..=6 {
+                    let guide = &cells[(x - 3, y)];
+                    assert_eq!(guide.symbol(), "┃");
+                    assert!(!guide.modifier.contains(Modifier::BOLD));
+                    assert_eq!(guide.style(), number.style(), "{name} {depth:?}");
+                    assert_eq!(visible(x - 2, y).1, background, "{name} {depth:?}");
+                }
+                for y in [5, 6] {
+                    let word = &cells[(x, y)];
+                    assert_eq!(word.symbol(), letter, "{:?}", terminal.backend());
+                    assert_eq!(word.bg, style.bg.unwrap_or_default(), "{name}");
+                    assert_eq!(word.modifier, style.add_modifier, "{name}");
+                }
+                assert_eq!(cells[(x, 4)].bg, app.theme.panel.bg.unwrap_or_default());
+            }
         }
-        assert_eq!(cells[(x, 4)].bg, app.theme.panel.bg.unwrap());
     }
 }
 
@@ -893,8 +939,8 @@ fn f2_needs_no_task_and_f8_and_r_keep_the_wrapping_and_position() {
     assert!(keys(&mut app, &["f2"]).is_empty());
     keys(&mut app, &["j"; 10]);
     let [top, next] = on_top(&mut app, 18);
-    assert!(top.starts_with("│10 old» │10 new»"), "{top}");
-    assert!(next.starts_with("│11 old» │11 new»"), "{next}");
+    assert!(top.starts_with("┃10 old» ┃10 new»"), "{top}");
+    assert!(next.starts_with("┃11 old» ┃11 new»"), "{next}");
     for _ in 0..2 {
         let effects = keys(&mut app, &["f8"]);
         finish_layout(&mut app, effects);
@@ -905,7 +951,7 @@ fn f2_needs_no_task_and_f8_and_r_keep_the_wrapping_and_position() {
     app.diffed(again.id, Ok(laid_with(again.layout, &unified)));
     assert_eq!(on_top(&mut app, 18)[0], top);
     assert!(on_top(&mut app, 10)[0].starts_with("ol»   ne»"));
-    assert!(on_top(&mut app, 80)[0].starts_with("│10 old 10"));
+    assert!(on_top(&mut app, 80)[0].starts_with("┃10 old 10"));
 }
 
 #[test]
@@ -1020,14 +1066,14 @@ fn the_viewer_fits_both_columns_to_each_frame_keeping_the_pair_on_top() {
     );
     keys(&mut app, &["j"; 10]);
     let before = on_top(&mut app, 80);
-    assert!(before[0].starts_with("│10 old 10"), "{before:?}");
+    assert!(before[0].starts_with("┃10 old 10"), "{before:?}");
     let narrow = on_top(&mut app, 18);
     assert!(
-        narrow[0].starts_with("│10 old  │10 new") && narrow[1].starts_with("│   10   │   10"),
+        narrow[0].starts_with("┃10 old  ┃10 new") && narrow[1].starts_with("┃   10   ┃   10"),
         "{narrow:?}"
     );
     assert!(keys(&mut app, &["j"]).is_empty());
-    assert!(on_top(&mut app, 18)[0].starts_with("│   10   │   10"));
+    assert!(on_top(&mut app, 18)[0].starts_with("┃   10   ┃   10"));
     assert_eq!(on_top(&mut app, 80), before);
     assert!(app.read_more().is_empty());
     assert!(!request.cancel.is_cancelled());
@@ -1040,12 +1086,12 @@ fn a_failed_r_restores_the_columns_at_the_current_width() {
     let request = diff_request(keys(&mut app, &["f", "d"]));
     app.diffed(request.id, Ok(laid_with(request.layout, &thirty_changed())));
     keys(&mut app, &["j"; 10]);
-    assert!(on_top(&mut app, 60)[0].starts_with("│10 old 10                    │10 new"));
+    assert!(on_top(&mut app, 60)[0].starts_with("┃10 old 10                    ┃10 new"));
     let again = diff_request(keys(&mut app, &["shift-r"]));
     app.diffed(again.id, Err("diff is not installed".to_owned().into()));
     assert!(app.handle(action(Action::Cancel)).is_empty());
     let [top, _] = on_top(&mut app, 40);
-    assert!(top.starts_with("│10 old 10          │10 new"), "{top}");
+    assert!(top.starts_with("┃10 old 10          ┃10 new"), "{top}");
 }
 
 #[test]
@@ -1061,7 +1107,7 @@ fn a_comparison_covered_by_the_log_fits_when_uncovered() {
     );
     assert!(app.handle(action(Action::Cancel)).is_empty());
     let [_, pair] = on_top(&mut app, 40);
-    assert!(pair.starts_with("│ 1 old 1           │ 1 new"), "{pair}");
+    assert!(pair.starts_with("┃ 1 old 1           ┃ 1 new"), "{pair}");
 }
 
 #[test]
@@ -1077,11 +1123,11 @@ fn ctrl_w_v_shows_the_same_line_of_diff_on_top_both_ways() {
     assert_eq!(on_top(&mut app, 80), shown);
     finish_layout(&mut app, effects);
     let beside = on_top(&mut app, 80);
-    assert!(beside[0].starts_with("│10 old 10"), "{beside:?}");
+    assert!(beside[0].starts_with("┃10 old 10"), "{beside:?}");
     let effects = keys(&mut app, &["f8"]);
     assert_eq!(on_top(&mut app, 80), beside);
-    assert!(on_top(&mut app, 40)[0].starts_with("│10 old 10          │10 new"));
-    assert!(screen_of(&mut app, 12).contains("│10 old 10"));
+    assert!(on_top(&mut app, 40)[0].starts_with("┃10 old 10          ┃10 new"));
+    assert!(screen_of(&mut app, 12).contains("┃10 old 10"));
     assert!(app.scroll_bars().is_empty(), "the old bar takes no input");
     assert!(keys(&mut app, &["f8", "j", "shift-r"]).is_empty());
     finish_layout(&mut app, effects);

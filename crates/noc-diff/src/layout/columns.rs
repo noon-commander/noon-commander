@@ -282,6 +282,7 @@ fn painted(cell: &Cell<'_>, columns: &Columns<'_>) -> ViewerCell {
         let mut ink = if cell.paint == Paint::Plain {
             layout.colors.number
         } else {
+            content.heavy_guide = true;
             styles[0]
         };
         let band = layout.colors.band;

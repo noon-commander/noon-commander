@@ -439,16 +439,17 @@ impl Theme {
             tab_active: on(Color::White, Color::Blue).bold(),
             tab_active_idle: on(Color::Gray, Color::Blue),
             tab_number: fg(Color::LightYellow),
-            // The light colors, which read on blue, as the names do; the words black on them,
-            // as the rows of files that came or went.
+            // The light colors stand out on the black band and behind the changed words.
             diff: DiffColors {
                 band: Style::new().bg(Color::Black),
                 header: fg(Color::White).bold(),
                 hunk: fg(Color::LightCyan),
                 detail: fg(Color::Cyan),
                 number: fg(Color::Cyan),
-                removed: fg(Color::LightRed),
-                added: fg(Color::LightGreen),
+                removed_number: fg(Color::LightRed),
+                added_number: fg(Color::LightGreen),
+                removed: Style::new().bg(Color::Red),
+                added: Style::new().bg(Color::Green),
                 removed_word: on(Color::Black, Color::LightRed),
                 added_word: on(Color::Black, Color::LightGreen),
             },
@@ -572,18 +573,19 @@ impl Theme {
             tab_active: plain.bold().underlined(),
             tab_active_idle: plain.bold(),
             tab_number: plain,
-            // The terminal's own red and green, as `diff --color` paints, where weight alone
-            // would not tell what went from what came.
+            // The words also mark differences in the times on the reversed band.
             diff: DiffColors {
                 band: reversed,
                 header: plain.bold(),
                 hunk: plain,
                 detail: plain,
                 number: plain.dim(),
-                removed: plain.fg(Color::Red),
-                added: plain.fg(Color::Green),
-                removed_word: plain.fg(Color::Red).reversed(),
-                added_word: plain.fg(Color::Green).reversed(),
+                removed_number: plain.fg(Color::Red),
+                added_number: plain.fg(Color::Green),
+                removed: plain.bg(Color::Red),
+                added: plain.bg(Color::Green),
+                removed_word: reversed.fg(Color::LightRed).bg(Color::Black),
+                added_word: reversed.fg(Color::LightGreen).bg(Color::Black),
             },
             shadow: None,
             borders: Borders::default(),
@@ -601,10 +603,8 @@ impl Theme {
         let on = |fg: Color, bg: Color| Style::new().fg(fg).bg(bg);
         let fg = |fg: Color| Style::new().fg(fg);
         let cursor = on(p.base, p.blue);
-        let word = |color, index: usize| match (p.base, p.words_indexed) {
-            (Color::Indexed(_), Some(words)) => Style::new().bg(words[index]),
-            _ => over(color, p.base, LIT),
-        };
+        let [[removed, added], [removed_word, added_word]] =
+            diff_backgrounds(p.base, p.red, p.green, p.diff_indexed);
         Self {
             panel: on(p.text, p.base),
             panel_border: on(p.overlay0, p.base),
@@ -718,10 +718,12 @@ impl Theme {
                 hunk: fg(p.blue),
                 detail: fg(p.subtext0),
                 number: fg(p.overlay1),
-                removed: fg(p.red),
-                added: fg(p.diff_added),
-                removed_word: word(p.red, 0).fg(p.text),
-                added_word: word(p.green, 1).fg(p.text),
+                removed_number: fg(p.red),
+                added_number: fg(p.diff_added),
+                removed,
+                added,
+                removed_word: removed_word.fg(p.text),
+                added_word: added_word.fg(p.text),
             },
             shadow: Some(on(p.overlay0, p.crust)),
             borders: Borders::default(),
@@ -742,10 +744,8 @@ impl Theme {
         let fg = |fg: Color| Style::new().fg(fg);
         let cursor = on(p.ink, p.sun);
         let bar = on(p.ink, p.amber);
-        let word = |color, index: usize| match (p.panel, p.words_indexed) {
-            (Color::Indexed(_), Some(words)) => Style::new().bg(words[index]),
-            _ => over(color, p.panel, LIT),
-        };
+        let [[removed, added], [removed_word, added_word]] =
+            diff_backgrounds(p.panel, p.red, p.green, p.diff_indexed);
         Self {
             panel: on(p.text, p.panel),
             panel_border: on(p.line, p.panel),
@@ -862,10 +862,12 @@ impl Theme {
                 hunk: fg(p.teal),
                 detail: fg(p.muted),
                 number: fg(p.faint),
-                removed: fg(p.red),
-                added: fg(p.green),
-                removed_word: word(p.red, 0).fg(p.text),
-                added_word: word(p.green, 1).fg(p.text),
+                removed_number: fg(p.red),
+                added_number: fg(p.green),
+                removed,
+                added,
+                removed_word: removed_word.fg(p.text),
+                added_word: added_word.fg(p.text),
             },
             shadow: Some(on(p.faint, p.deep)),
             borders: Borders::default(),
@@ -1073,13 +1075,9 @@ struct Palette {
     red: Color,
     yellow: Color,
     green: Color,
-    /// The text of the lines put in, in the viewer of `f d`: `green`, darkened in Latte, where
-    /// it does not read on `base` as text.
+    /// Numbers and guides of added lines: `green`, darkened in Latte to read on the band.
     diff_added: Color,
-    /// The colors of the 256 behind the words that changed, taken out and put in, in the viewer
-    /// of `f d`, where a blend over `base` comes down to a gray or a color that the text does
-    /// not read on.
-    words_indexed: Option<[Color; 2]>,
+    diff_indexed: [[u8; 2]; 2],
     teal: Color,
     blue: Color,
     lavender: Color,
@@ -1109,7 +1107,7 @@ impl Palette {
         yellow: Color::from_u32(0x00f9_e2af),
         green: Color::from_u32(0x00a6_e3a1),
         diff_added: Color::from_u32(0x00a6_e3a1),
-        words_indexed: Some([Color::Indexed(88), Color::Indexed(22)]),
+        diff_indexed: DARK_DIFF,
         teal: Color::from_u32(0x0094_e2d5),
         blue: Color::from_u32(0x0089_b4fa),
         lavender: Color::from_u32(0x00b4_befe),
@@ -1138,7 +1136,7 @@ impl Palette {
         yellow: Color::from_u32(0x00df_8e1d),
         green: Color::from_u32(0x0040_a02b),
         diff_added: Color::from_u32(0x002d_7a1f),
-        words_indexed: Some([Color::Indexed(217), Color::Indexed(151)]),
+        diff_indexed: LIGHT_DIFF,
         teal: Color::from_u32(0x0017_9299),
         blue: Color::from_u32(0x001e_66f5),
         lavender: Color::from_u32(0x0072_87fd),
@@ -1169,7 +1167,7 @@ impl Palette {
             yellow: indexed(self.yellow),
             green: indexed(self.green),
             diff_added: indexed(self.diff_added),
-            words_indexed: self.words_indexed,
+            diff_indexed: self.diff_indexed,
             teal: indexed(self.teal),
             blue: indexed(self.blue),
             lavender: indexed(self.lavender),
@@ -1241,9 +1239,7 @@ struct Noon {
     /// The color of the 256 that stands for `gone`, where the nearest is that of the light of a
     /// change, and a blend over the panel that of `danger`.
     gone_indexed: Option<Color>,
-    /// The colors of the 256 behind the words that changed, taken out and put in, in the viewer
-    /// of `f d`, where a blend over `panel` comes down to a gray.
-    words_indexed: Option<[Color; 2]>,
+    diff_indexed: [[u8; 2]; 2],
     /// Shades of `danger` and `warning`, for the dialogs in them: behind their text fields,
     /// darker in the dark variant and lighter in the light one; and behind what has the focus,
     /// the other way, apart from `sun` and `amber`. Each is the text on the other.
@@ -1284,7 +1280,7 @@ impl Noon {
         warning_indexed: Some(Color::Indexed(166)),
         gone: Color::from_u32(0x0091_4e57),
         gone_indexed: Some(Color::Indexed(88)),
-        words_indexed: Some([Color::Indexed(88), Color::Indexed(22)]),
+        diff_indexed: DARK_DIFF,
         danger_field: Color::from_u32(0x005e_1f1a),
         danger_focus: Color::from_u32(0x00f2_a39a),
         warning_field: Color::from_u32(0x005c_2c08),
@@ -1318,7 +1314,7 @@ impl Noon {
         warning_indexed: None,
         gone: Color::from_u32(0x00da_787b),
         gone_indexed: None,
-        words_indexed: None,
+        diff_indexed: LIGHT_DIFF,
         danger_field: Color::from_u32(0x00ff_e0dc),
         danger_focus: Color::from_u32(0x00b8_2a26),
         warning_field: Color::from_u32(0x00ff_e4c0),
@@ -1356,7 +1352,7 @@ impl Noon {
             warning_indexed: None,
             gone: self.gone_indexed.unwrap_or_else(|| indexed(self.gone)),
             gone_indexed: None,
-            words_indexed: self.words_indexed,
+            diff_indexed: self.diff_indexed,
             danger_field: indexed(self.danger_field),
             danger_focus: indexed(self.danger_focus),
             warning_field: indexed(self.warning_field),
@@ -1437,6 +1433,23 @@ const GONE: u16 = 550;
 /// around it, so that it stands apart from them in 256 colors too, where both kinds may come
 /// down to one gray.
 const FAINT_LIT: u16 = 200;
+
+// In 256 colors the two faint blends can round to the same gray. Reds and greens for the
+// lines first, then stronger ones for the words.
+const DARK_DIFF: [[u8; 2]; 2] = [[52, 22], [88, 28]];
+const LIGHT_DIFF: [[u8; 2]; 2] = [[224, 194], [217, 151]];
+
+fn diff_backgrounds(
+    panel: Color,
+    red: Color,
+    green: Color,
+    indexed: [[u8; 2]; 2],
+) -> [[Style; 2]; 2] {
+    if matches!(panel, Color::Indexed(_)) {
+        return indexed.map(|pair| pair.map(|index| Style::new().bg(Color::Indexed(index))));
+    }
+    [TINT, LIT].map(|alpha| [red, green].map(|color| over(color, panel, alpha)))
+}
 
 /// A background of `color` laid at `alpha` per mille over `under`; none where either is a color
 /// the terminal's palette decides.
@@ -2353,11 +2366,7 @@ mod tests {
             for depth in [ColorDepth::TrueColor, ColorDepth::Indexed] {
                 let theme = Theme::by_name(name, depth).unwrap();
                 let (diff, on_panel) = (theme.diff, |style| theme.panel.patch(style));
-                assert_ne!(
-                    on_panel(diff.removed),
-                    on_panel(diff.added),
-                    "{name} {depth:?}"
-                );
+                assert_ne!(diff.removed.bg, diff.added.bg, "{name} {depth:?}");
                 let band = on_panel(diff.band);
                 assert_ne!(band, theme.panel, "{name} {depth:?}");
                 assert_ne!(band, on_panel(theme.cursor_inactive), "{name} {depth:?}");
@@ -2370,7 +2379,10 @@ mod tests {
                     [diff.added, diff.added_word],
                 ];
                 for [line, word] in lines.map(|pair| pair.map(on_panel)) {
-                    assert_ne!(line, word, "{name} {depth:?}");
+                    assert_eq!(line.fg, theme.panel.fg, "{name} {depth:?}");
+                    assert_ne!(line.bg, theme.panel.bg, "{name} {depth:?}");
+                    assert_ne!(line.bg, band.bg, "{name} {depth:?}");
+                    assert_ne!(line.bg, word.bg, "{name} {depth:?}");
                     if let (Some(fg), Some(bg)) = (word.fg, word.bg) {
                         assert_ne!(fg, bg, "{name} {depth:?}");
                     }
@@ -2382,11 +2394,11 @@ mod tests {
                         let (fg, bg) = (style.fg.unwrap(), style.bg.unwrap());
                         let ratio = contrast(fg, bg);
                         assert!(ratio >= 3.0, "{name} {depth:?}: {style:?} {ratio:.2}");
-                    }
-                    let (r, g, b) = rgb(word.bg.unwrap()).unwrap();
-                    assert!(r != g || g != b, "{name} {depth:?}: words on gray");
-                    if depth == ColorDepth::Indexed {
-                        assert_matches!(word.bg, Some(Color::Indexed(16..=231)), "{name}");
+                        let (r, g, b) = rgb(bg).unwrap();
+                        assert!(r != g || g != b, "{name} {depth:?}: text on gray");
+                        if depth == ColorDepth::Indexed {
+                            assert_matches!(bg, Color::Indexed(16..=231), "{name}");
+                        }
                     }
                 }
                 // Styles that ratatui would turn off in SGR sequences that the viewer does not read.
@@ -2396,12 +2408,13 @@ mod tests {
                     diff.hunk,
                     diff.detail,
                     diff.number,
+                    diff.removed_number,
+                    diff.added_number,
                     diff.removed,
+                    diff.added,
+                    diff.removed_word,
+                    diff.added_word,
                 ];
-                let styles =
-                    styles
-                        .into_iter()
-                        .chain([diff.added, diff.removed_word, diff.added_word]);
                 for style in styles {
                     assert!(style.sub_modifier.is_empty(), "{name} {depth:?}");
                 }

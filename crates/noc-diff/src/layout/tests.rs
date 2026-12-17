@@ -13,10 +13,12 @@ fn layout(split: bool) -> Layout {
             hunk: plain.fg(Color::Cyan),
             detail: plain.dim(),
             number: plain.fg(Color::Gray),
-            removed: plain.fg(Color::Red),
-            added: plain.fg(Color::Green),
-            removed_word: plain.fg(Color::Red).reversed(),
-            added_word: plain.fg(Color::Green).reversed(),
+            removed_number: plain.fg(Color::Red),
+            added_number: plain.fg(Color::Green),
+            removed: plain.bg(Color::Red),
+            added: plain.bg(Color::Green),
+            removed_word: plain.bg(Color::LightRed),
+            added_word: plain.bg(Color::LightGreen),
         },
     }
 }
@@ -33,7 +35,7 @@ fn laid_with(unified: &str, layout: Layout) -> DiffShown {
         .unwrap()
 }
 
-/// Each SGR sequence as `<…>`, a color of the palette as `<fgN>`, the ends of both as `</>`.
+/// Show the SGR colors as `<fgNm>` or `<bgNm>`, the erase to the end of a line as `<fill>`.
 fn below(unified: &str) -> String {
     let Output::Unified(bytes) = laid_with(unified, layout(false)).output else {
         panic!("expected unified output");
@@ -41,9 +43,12 @@ fn below(unified: &str) -> String {
     String::from_utf8(bytes)
         .unwrap()
         .replace("\x1b[7m\x1b[K\x1b[0m", "<band>")
+        .replace("\x1b[K\x1b[49m", "<fill>")
         .replace("\x1b[0m", "</>")
         .replace("\x1b[39m", "</>")
+        .replace("\x1b[49m", "</>")
         .replace("\x1b[38;5;", "<fg")
+        .replace("\x1b[48;5;", "<bg")
         .replace("\x1b[", "<")
 }
 
@@ -86,11 +91,11 @@ fn one_below_the_other_only_file_headers_and_hunk_ranges_get_a_band() {
 <band><2m--- </><1ma/f</> <2m2026-12-14 09:18:43.018000000 +0300</>
 <band><2m+++ </><1mb/f</> <2m2026-12-15 09:21:43.524000000 +0300</>
 <band><fg6m@@ -1,3 +1,4 @@</>
- one
-<fg1m-two</>
-<fg2m+2</>
- three
-<fg2m+four</>
+one
+<bg1m<fill>two
+<bg2m<fill>2
+three
+<bg2m<fill>four
 <1mOnly in a: g</>
 "
     );
@@ -98,6 +103,25 @@ fn one_below_the_other_only_file_headers_and_hunk_ranges_get_a_band() {
         below("diff -r -u a/x b/x\nOnly in a: y\n"),
         "<1mdiff -r -u a/x b/x</>\n<1mOnly in a: y</>\n",
         "only before ---"
+    );
+}
+
+#[test]
+fn unified_strips_only_the_hunk_mark_before_expanding_tabs_and_comparing_words() {
+    let unified = "@@ -1,5 +1,5 @@\n   indented\n-\tlet x\n+\tlet y\n--- old\n+++ new\n-\n+\n \n";
+    assert_eq!(
+        below(unified),
+        "\
+<band><fg6m@@ -1,5 +1,5 @@</>
+  indented
+<bg1m<fill>        let <bg9mx</>
+<bg2m<fill>        let <bg10my</>
+<bg1m<fill>-- old
+<bg2m<fill>++ new
+<bg1m<fill>
+<bg2m<fill>
+
+"
     );
 }
 
@@ -176,14 +200,10 @@ fn side_by_side_what_was_taken_out_is_beside_what_was_put_in_with_numbers() {
         ["2", "2"]
     );
     let colors = layout(true).colors;
-    let changes = [
-        (old, colors.removed, Color::Red),
-        (new, colors.added, Color::Green),
-    ];
-    for (cell, style, ink) in changes {
+    for (cell, ink) in [(old, Color::Red), (new, Color::Green)] {
         assert_eq!(cell.label.style, colors.band.bg(ink));
         assert!(cell.heavy_guide);
-        assert_eq!(cell.runs(), [(0, style)]);
+        assert!(cell.runs().is_empty(), "ordinary text over the fill");
     }
     let same = pair(&rows[4]);
     assert_eq!(same.map(Cell::text), ["three", "three"]);
@@ -350,7 +370,7 @@ fn a_carriage_return_stays_only_where_it_may_be_what_changed() {
     assert_eq!(raws, [&b"@@ -1,2 +1,2 @@"[..], b" a", b"-b\r", b"+b"]);
     assert_eq!(
         below("@@ -1 +1 @@\n-b\r\n+b\n"),
-        "<band><fg6m@@ -1 +1 @@</>\n<fg1m-b</><fg1m<7m\u{fffd}</>\n<fg2m+b</>\n"
+        "<band><fg6m@@ -1 +1 @@</>\n<bg1m<fill>b<bg9m\u{fffd}</>\n<bg2m<fill>b\n"
     );
 }
 
@@ -359,24 +379,24 @@ fn changed_words_pair_past_no_newline_in_both_layouts() {
     let unified = "@@ -1 +1,2 @@\n-x a\n\\ No newline at end of file\n+x b\n+z\n";
     assert_eq!(
         below(unified),
-        "<band><fg6m@@ -1 +1,2 @@</>\n<fg1m-x </><fg1m<7ma</>\n\
-         <2m\\ No newline at end of file</>\n<fg2m+x </><fg2m<7mb</>\n<fg2m+z</>\n"
+        "<band><fg6m@@ -1 +1,2 @@</>\n<bg1m<fill>x <bg9ma</>\n\
+         <2m\\ No newline at end of file</>\n<bg2m<fill>x <bg10mb</>\n<bg2m<fill>z\n"
     );
     let document = split(unified);
     let [old, new] = pair(&document.as_slice()[1]);
     let colors = layout(true).colors;
-    assert_eq!(old.runs(), [(0, colors.removed), (2, colors.removed_word)]);
-    assert_eq!(new.runs(), [(0, colors.added), (2, colors.added_word)]);
+    assert_eq!(old.runs(), [(2, colors.removed_word)]);
+    assert_eq!(new.runs(), [(2, colors.added_word)]);
     let unified = "@@ -1 +1 @@\n-same same same bbbbbbbbbbbb\n+same same same cccccccccccc\n";
     assert_eq!(
         below(unified),
-        "<band><fg6m@@ -1 +1 @@</>\n<fg1m-same same same </><fg1m<7mbbbbbbbbbbbb</>\n\
-         <fg2m+same same same </><fg2m<7mcccccccccccc</>\n"
+        "<band><fg6m@@ -1 +1 @@</>\n<bg1m<fill>same same same <bg9mbbbbbbbbbbbb</>\n\
+         <bg2m<fill>same same same <bg10mcccccccccccc</>\n"
     );
     let document = split(unified);
     let [old, new] = pair(&document.as_slice()[1]);
-    assert_eq!(old.runs()[1], (15, colors.removed_word));
-    assert_eq!(new.runs()[1], (15, colors.added_word));
+    assert_eq!(old.runs(), [(15, colors.removed_word)]);
+    assert_eq!(new.runs(), [(15, colors.added_word)]);
 }
 
 #[test]

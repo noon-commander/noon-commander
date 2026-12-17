@@ -1720,7 +1720,7 @@ async fn f_d_runs_diff_and_removes_the_copies_it_compared_once_it_ends_or_stops(
     };
     let text = String::from_utf8(text).unwrap();
     assert!(
-        text.contains("\x1b[38;5;1m-one") && text.contains("+two"),
+        text.contains("\x1b[48;5;1m\x1b[K\x1b[49mone") && text.ends_with("\x1b[49mtwo\n"),
         "{text}"
     );
     let unified = compared.unified;
@@ -1761,7 +1761,7 @@ async fn f_d_runs_diff_and_removes_the_copies_it_compared_once_it_ends_or_stops(
         rows.last(),
         Some(noc_viewer::Row::Pair { cells: [Some(old), Some(new)], .. })
             if old.text() == "one" && new.text() == "two"
-                && old.runs() == [(0, Theme::terminal().diff.removed)]
+                && old.runs().is_empty() && old.heavy_guide
     ));
     assert_eq!((id, shown.unified), (8, unified));
     assert!(
@@ -1941,7 +1941,7 @@ async fn f_d_on_a_host_runs_diff_there_or_says_that_it_has_none() {
         panic!("expected unified output");
     };
     let text = String::from_utf8(text).unwrap();
-    assert!(text.contains("-one") && text.contains("+two"), "{text}");
+    assert!(text.contains("one\n") && text.ends_with("two\n"), "{text}");
     // In the directory of both, which the output names them from.
     let args = ["-r", "-u", "--", "a", "b"].map(OsString::from).to_vec();
     let dir = RemotePath::new(root.clone().into_os_string().into_vec());

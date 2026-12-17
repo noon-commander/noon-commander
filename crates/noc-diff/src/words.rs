@@ -18,12 +18,10 @@ const MOST_WORK: usize = 1 << 24;
 
 /// The bytes of the words that changed in each line of `lines` taken out or put in, `texts` as
 /// they show, by the line in its place on the other side of its change, as side by side shows
-/// them; `skip` bytes of each, its mark, left out. None in the other lines; nothing at all once
-/// `cancel` stops it.
+/// them. None in the other lines; nothing at all once `cancel` stops it.
 pub(crate) fn changed_words(
     lines: &[Line<'_>],
     texts: &[String],
-    skip: usize,
     cancel: &CancellationToken,
 ) -> Option<Vec<Vec<Range<usize>>>> {
     let mut words = vec![Vec::new(); lines.len()];
@@ -31,15 +29,8 @@ pub(crate) fn changed_words(
     let mut change: [Vec<usize>; 2] = Default::default();
     let mut pair = |change: &mut [Vec<usize>; 2]| {
         for (&old, &new) in change[0].iter().zip(&change[1]) {
-            let shift = |ranges: Vec<Range<usize>>| -> Vec<Range<usize>> {
-                ranges
-                    .into_iter()
-                    .map(|range| range.start + skip..range.end + skip)
-                    .collect()
-            };
-            let (old_text, new_text) = (&texts[old][skip..], &texts[new][skip..]);
-            if let Some([taken, put]) = changed(old_text, new_text, &mut work) {
-                (words[old], words[new]) = (shift(taken), shift(put));
+            if let Some([taken, put]) = changed(&texts[old], &texts[new], &mut work) {
+                (words[old], words[new]) = (taken, put);
             }
         }
         change.iter_mut().for_each(Vec::clear);

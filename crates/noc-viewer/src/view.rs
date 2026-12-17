@@ -1379,22 +1379,32 @@ impl Viewer {
             let left = area.x + gutter + u16::from(gutter > 0);
             let origins = [left, area.right() - widths[1]];
             for side in 0..2 {
+                let start = fills[side].x;
                 let x = origins[side];
                 areas[side] = Rect::new(x, area.y, widths[side], 1);
+                let cell = cells[side].as_ref();
+                let labeled = cell.filter(|cell| !cell.label.content.is_empty());
+                // A blank line has a first row. Space below the shorter side does not.
+                let on_line = row == 0 || starts.as_ref().is_some_and(|s| row < s[side].len());
+                if labeled.is_some() {
+                    fills[side] = if on_line {
+                        Rect::new(x, area.y, fills[side].right() - x, 1)
+                    } else {
+                        Rect::default()
+                    };
+                }
                 if gutter == 0 {
                     continue;
                 }
-                let start = fills[side].x;
                 let buffer = frame.buffer_mut();
                 buffer.set_style(Rect::new(start, area.y, x - start, 1), styles.divider);
                 if *heading && row == 0 {
                     buffer.set_string(start, area.y, styles.corners.0, styles.guide);
                     continue;
                 }
-                // The other side may wrap farther than this one.
-                let (vertical, guide) = if let Some(cell) = &cells[side]
+                let (vertical, guide) = if let Some(cell) = cell
                     && cell.heavy_guide
-                    && (row == 0 || starts.as_ref().is_some_and(|s| row < s[side].len()))
+                    && on_line
                 {
                     (styles.heavy_vertical, cell.label.style)
                 } else {
@@ -1402,8 +1412,7 @@ impl Viewer {
                 };
                 buffer[(start, area.y)].set_char(vertical).set_style(guide);
                 if row == 0
-                    && let Some(cell) = &cells[side]
-                    && !cell.label.content.is_empty()
+                    && let Some(cell) = labeled
                 {
                     let label = Line::from(cell.label.clone()).right_aligned();
                     frame.render_widget(label, Rect::new(x - gutter, area.y, gutter - 1, 1));

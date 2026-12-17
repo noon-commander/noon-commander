@@ -23,7 +23,7 @@ pub struct Cell {
 }
 
 impl Cell {
-    /// Fill the column behind this cell, including its label and all its screen rows.
+    /// Fill the column. A labeled cell fills only the text area, through its own wraps.
     pub fn fill(&mut self, style: Style) {
         self.paint.fill = style;
     }

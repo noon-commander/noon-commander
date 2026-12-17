@@ -21,9 +21,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- In both diff layouts, removed lines now have a red background and added lines a green one. The text keeps its normal color. The background reaches the edge of the column on every wrap and on empty lines. Changed words use a stronger shade.
+- Single-column diffs now show file text without the leading `+`, `-` or space, so indentation and tabs line up as in the file. F6 shows the original markers.
 - In side-by-side diffs, the line number and the `┃` beside it are red for removals and green for additions. The guide lines up with `│` beside common lines and continues when the text wraps. All line numbers share the same background.
 - In side-by-side diffs, a bracket now marks each hunk in both columns. It runs from the range down the left edge of the line numbers and closes below the last line, even when it wraps.
-- In both diff layouts, messages and `\ No newline at end of file` use the same background as file text to the end of each row. Messages such as `Only in` and `Binary files … differ` are bold in the normal text color. Side by side, consecutive messages share one bracket that stays in place as the text scrolls sideways.
+- In both diff layouts, messages and `\ No newline at end of file` use the same background as common lines to the end of each row. Messages such as `Only in` and `Binary files … differ` are bold in the normal text color. Side by side, consecutive messages share one bracket that stays in place as the text scrolls sideways.
 - In every viewer, `(EOF)` and `(MORE)` now appear between two short lines in the center. The row and the space below it use the same background as diff headers, making blank lines at the end of a file easier to see.
 - Info, success, warning, and error callouts wrap long messages to the available width. While a list shows any results, each callout below them takes just one line. A cut mark on the last visible line tells when more text would not fit ([ADR 0177](docs/adr/0177-callouts-wrap-to-the-available-width.md)).
 - The viewer opens before `f d` copies files and stays open if the host has no `diff`. Read errors appear over the viewer. Retry keeps the requested line, and Cancel after a failed reload or step to another file brings back the file and position you were reading ([ADR 0176](docs/adr/0176-the-viewer-stays-open-while-it-waits.md)).

@@ -34,7 +34,10 @@ pub struct DiffColors {
     pub detail: Style,
     /// The numbers of common lines side by side: quieter than the text.
     pub number: Style,
-    /// The lines taken out and those put in, with their numbers and guides side by side.
+    /// The numbers and guides of removed and added lines side by side.
+    pub removed_number: Style,
+    pub added_number: Style,
+    /// Behind the text of removed and added lines, to the edge of the column.
     pub removed: Style,
     pub added: Style,
     /// The words that changed in them, apart from the rest of their line.
@@ -153,37 +156,30 @@ enum Paint {
     Note,
     Removed,
     Added,
-    RemovedWord,
-    AddedWord,
 }
 
 impl Paint {
-    fn on_band(self) -> bool {
-        matches!(self, Self::Header | Self::Hunk)
-    }
-
-    fn style(self, colors: &DiffColors) -> Style {
+    fn fill(self, colors: &DiffColors) -> Option<Style> {
         match self {
-            Self::Plain => Style::new(),
-            Self::Message => Style::new().bold(),
-            Self::Header => colors.header,
-            Self::Hunk => colors.hunk,
-            Self::Removed => colors.removed,
-            Self::Added => colors.added,
-            Self::RemovedWord => colors.removed_word,
-            Self::AddedWord => colors.added_word,
-            Self::Note => colors.detail,
+            Self::Header | Self::Hunk => Some(colors.band),
+            Self::Removed => Some(colors.removed),
+            Self::Added => Some(colors.added),
+            Self::Plain | Self::Message | Self::Note => None,
         }
     }
 
-    /// How it looks in `colors`, and how the words that changed in text that looks as this do.
+    /// The text and the words that changed in it, over the row's fill.
     fn with_words(self, colors: &DiffColors) -> [Style; 2] {
-        let word = match self {
-            Self::Removed => Self::RemovedWord,
-            Self::Added => Self::AddedWord,
-            other => other,
-        };
-        [self.style(colors), word.style(colors)]
+        let plain = Style::new();
+        match self {
+            Self::Plain => [plain; 2],
+            Self::Message => [plain.bold(); 2],
+            Self::Header => [colors.header; 2],
+            Self::Hunk => [colors.hunk; 2],
+            Self::Note => [colors.detail; 2],
+            Self::Removed => [plain, colors.removed_word],
+            Self::Added => [plain, colors.added_word],
+        }
     }
 }
 
@@ -237,16 +233,15 @@ fn below(
     cancel: &CancellationToken,
 ) -> Option<()> {
     let texts = shown(lines, false, cancel)?;
-    let words = changed_words(lines, &texts, 1, cancel)?;
+    let words = changed_words(lines, &texts, cancel)?;
     for (index, line) in lines.iter().enumerate() {
         if cancel.is_cancelled() {
             return None;
         }
         let text = &texts[index];
         let tone = line.kind.paint();
-        if tone.on_band() {
-            // Erase to the end of the line in the band's color before painting the text.
-            paint(out, colors.band, "\x1b[K");
+        if let Some(fill) = tone.fill(colors) {
+            paint(out, fill, "\x1b[K");
         }
         if tone == Paint::Header {
             let (sign, path) = text.split_at(HEADER_PREFIX);
@@ -319,7 +314,7 @@ fn shown(lines: &[Line<'_>], split: bool, cancel: &CancellationToken) -> Option<
                         header
                     }
                 }
-                Kind::Context(..) | Kind::Removed(_) | Kind::Added(_) if split => {
+                Kind::Context(..) | Kind::Removed(_) | Kind::Added(_) => {
                     line.raw.get(1..).unwrap_or_default()
                 }
                 _ => line.raw,

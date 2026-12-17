@@ -55,7 +55,7 @@ pub(super) fn beside(
         cancel,
     };
     let texts = shown(lines, true, cancel)?;
-    let words = changed_words(lines, &texts, 0, cancel)?;
+    let words = changed_words(lines, &texts, cancel)?;
     let cell = |index: usize, number| Cell {
         line: index,
         number,
@@ -273,25 +273,25 @@ fn row(cells: [Option<&Cell<'_>>; 2], columns: &Columns<'_>, out: &mut Sheet) {
 
 fn painted(cell: &Cell<'_>, columns: &Columns<'_>) -> ViewerCell {
     let mut content = ViewerCell::default();
-    let layout = columns.layout;
-    let styles = cell.paint.with_words(&layout.colors);
-    if cell.paint.on_band() {
-        content.fill(layout.colors.band);
+    let colors = &columns.layout.colors;
+    if let Some(fill) = cell.paint.fill(colors) {
+        content.fill(fill);
     }
     if let Some(number) = cell.number {
-        let mut ink = if cell.paint == Paint::Plain {
-            layout.colors.number
-        } else {
-            content.heavy_guide = true;
-            styles[0]
+        let mut ink = match cell.paint {
+            Paint::Removed => colors.removed_number,
+            Paint::Added => colors.added_number,
+            _ => colors.number,
         };
-        let band = layout.colors.band;
+        content.heavy_guide = matches!(cell.paint, Paint::Removed | Paint::Added);
+        let band = colors.band;
         // In reverse video the background color is the ink of the digits.
         if band.add_modifier.contains(Modifier::REVERSED) {
             std::mem::swap(&mut ink.fg, &mut ink.bg);
         }
         content.label = Span::styled(columns.formats.integer(number), band.patch(ink));
     }
+    let styles = cell.paint.with_words(colors);
     paint_words(styles, cell.text, cell.words, |text, style| {
         content.push(text, style);
     });

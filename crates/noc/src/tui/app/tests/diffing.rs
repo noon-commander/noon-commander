@@ -226,6 +226,10 @@ fn f6_shows_the_plain_output_with_original_names_and_g_s_brings_the_formatting_b
         before.contains("6Raw") && !before.contains("diff -r"),
         "{before}"
     );
+    assert!(
+        before.contains("new·[31m") && !before.contains("+new"),
+        "{before}"
+    );
     assert!(keys(&mut app, &["f6"]).is_empty());
     let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
     terminal
@@ -617,7 +621,7 @@ fn each_time_fits_after_its_own_path_or_hides_until_the_column_is_wide_enough() 
 }
 
 #[test]
-fn headers_fill_the_row_but_messages_notes_and_header_lookalikes_use_the_file_background() {
+fn headers_and_changes_fill_their_own_areas_but_messages_and_notes_use_the_panel() {
     let unified = b"--- a\t2026-12-14 09:18:43\n+++ b\n@@ -8,2 +8,3 @@\n \
         same\n--- removed\n\\ No newline\n+++ added\n+extra\n\
         Only in b: release notes with a name long enough to wrap onto another row\n";
@@ -633,7 +637,10 @@ fn headers_fill_the_row_but_messages_notes_and_header_lookalikes_use_the_file_ba
             .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
             .unwrap();
         let buffer = terminal.backend().buffer();
-        let band = app.theme.diff.band.bg.unwrap();
+        let diff = app.theme.diff;
+        let band = diff.band.bg.unwrap();
+        let removed = diff.removed.bg.unwrap();
+        let added = diff.added.bg.unwrap();
         let panel = app.theme.panel.bg.unwrap();
         let (file_rows, message_rows, text_x) = if split {
             (3..6, 8..10, 4)
@@ -649,7 +656,6 @@ fn headers_fill_the_row_but_messages_notes_and_header_lookalikes_use_the_file_ba
             app.theme.diff.detail.fg.unwrap()
         );
         if split {
-            let diff = app.theme.diff;
             let hunk = diff.hunk.fg.unwrap();
             for x in [0, 31] {
                 for (y, symbol) in [(2, "┌"), (3, "│"), (6, "└")] {
@@ -659,10 +665,10 @@ fn headers_fill_the_row_but_messages_notes_and_header_lookalikes_use_the_file_ba
                 }
             }
             for (x, y, symbol, ink) in [
-                (0, 4, "┃", diff.removed.fg.unwrap()),
-                (31, 4, "┃", diff.added.fg.unwrap()),
+                (0, 4, "┃", diff.removed_number.fg.unwrap()),
+                (31, 4, "┃", diff.added_number.fg.unwrap()),
                 (0, 5, "│", hunk),
-                (31, 5, "┃", diff.added.fg.unwrap()),
+                (31, 5, "┃", diff.added_number.fg.unwrap()),
             ] {
                 let cell = &buffer[(x, y)];
                 assert_eq!((cell.symbol(), cell.fg), (symbol, ink), "{x},{y}");
@@ -673,22 +679,47 @@ fn headers_fill_the_row_but_messages_notes_and_header_lookalikes_use_the_file_ba
             }
         }
         for x in 0..61 {
-            // Both fields include the guide and a space after the number, even for short numbers.
-            let body = if split && matches!(x, 0..=3 | 30..=34) {
-                band
-            } else {
-                panel
-            };
+            let gutter = split && matches!(x, 0..=3 | 30..=34);
             for y in 1..=10 {
-                let background = if file_rows.contains(&y) {
-                    body
-                } else if message_rows.contains(&y) && x >= text_x {
-                    panel
-                } else {
-                    band
+                let background = match (split, y, x) {
+                    // Inside the hunk, --- and +++ are changes, not headers.
+                    (true, 4, 4..=29) | (false, 5, _) => removed,
+                    (true, 4 | 5, 35..) | (false, 7 | 8, _) => added,
+                    _ if file_rows.contains(&y) && !gutter => panel,
+                    _ if message_rows.contains(&y) && x >= text_x => panel,
+                    _ => band,
                 };
                 assert_eq!(buffer[(x, y)].bg, background, "{x},{y} split={split}");
             }
+        }
+    }
+}
+
+#[test]
+fn an_empty_changed_line_has_a_background_but_an_absent_or_shorter_side_does_not() {
+    let mut app = on_two_files();
+    app.config.diff.split = true;
+    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let unified = b"@@ -1,2 +1,3 @@\n-\n+abcdefghijklmnopqrst\n x\n+\n";
+    app.diffed(request.id, Ok(laid_with(request.layout, unified)));
+    let mut terminal = Terminal::new(TestBackend::new(25, 10)).unwrap();
+    terminal
+        .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
+        .unwrap();
+    let cells = terminal.backend().buffer();
+    let panel = app.theme.panel.bg.unwrap();
+    let removed = app.theme.diff.removed.bg.unwrap();
+    let added = app.theme.diff.added.bg.unwrap();
+    for (y, left, right) in [
+        (2, removed, added),
+        (3, panel, added),
+        (4, panel, added),
+        (5, panel, panel),
+        (6, panel, added),
+    ] {
+        for x in 3..12 {
+            assert_eq!(cells[(x, y)].bg, left, "{x},{y}");
+            assert_eq!(cells[(x + 13, y)].bg, right, "right at {x},{y}");
         }
     }
 }
@@ -861,6 +892,7 @@ fn a_wide_grapheme_does_not_move_the_other_column_wrapped_or_cut() {
             }
         }
         assert_eq!(cells[(16, unpaired)].bg, panel);
+        assert_eq!(cells[(11, unpaired)].bg, app.theme.diff.removed.bg.unwrap());
         if wrapped {
             assert_eq!(cells[(1, 3)].symbol(), " ");
             assert_eq!(cells[(14, 3)].symbol(), " ");
@@ -901,12 +933,16 @@ fn changed_lines_color_the_number_and_the_guide_but_keep_the_band_across_wraps()
                 }
             };
             let diff = app.theme.diff;
-            for (x, letter, style) in [(3, "b", diff.removed_word), (16, "c", diff.added_word)] {
+            let changes = [
+                (3, "b", diff.removed_number, diff.removed, diff.removed_word),
+                (16, "c", diff.added_number, diff.added, diff.added_word),
+            ];
+            for (x, letter, marker, fill, style) in changes {
                 let number = &cells[(x - 2, 2)];
                 let common = &cells[(x - 2, 7)];
                 assert_eq!(number.symbol(), "1");
                 assert_eq!(common.symbol(), "2");
-                let ink = visible(x, 2).0;
+                let ink = marker.fg.unwrap();
                 let background = visible(x - 2, 7).1;
                 assert_ne!(ink, background, "{name} {depth:?}");
                 assert_eq!(visible(x - 2, 2), (ink, background), "{name} {depth:?}");
@@ -922,8 +958,15 @@ fn changed_lines_color_the_number_and_the_guide_but_keep_the_band_across_wraps()
                     assert_eq!(word.symbol(), letter, "{:?}", terminal.backend());
                     assert_eq!(word.bg, style.bg.unwrap_or_default(), "{name}");
                     assert_eq!(word.modifier, style.add_modifier, "{name}");
+                    assert_ne!(visible(x, y).1, visible(x, 2).1, "{name} {depth:?}");
                 }
-                assert_eq!(cells[(x, 4)].bg, app.theme.panel.bg.unwrap_or_default());
+                let line = (visible(x, 7).0, fill.bg.unwrap());
+                for y in 2..=4 {
+                    for column in x..x + 9 {
+                        assert_eq!(visible(column, y), line, "{name} {depth:?} at {column},{y}");
+                    }
+                }
+                assert_eq!(visible(x + 8, 6), line, "after the last word in {name}");
             }
         }
     }
@@ -970,12 +1013,45 @@ fn what_diff_printed_shows_in_the_colors_of_the_theme() {
     let buffer = terminal.backend().buffer();
     let (diff, panel) = (app.theme.diff, app.theme.panel);
     let style = |x: u16| (buffer[(x, 2)].fg, buffer[(x, 2)].bg);
-    assert_eq!(buffer[(0, 2)].symbol(), "-", "{:?}", terminal.backend());
-    assert_eq!(style(1), (diff.removed.fg.unwrap(), panel.bg.unwrap()));
+    assert_eq!(buffer[(0, 2)].symbol(), "l", "{:?}", terminal.backend());
+    assert_eq!(style(0), (panel.fg.unwrap(), diff.removed.bg.unwrap()));
     let word = (diff.removed_word.fg.unwrap(), diff.removed_word.bg.unwrap());
-    assert_eq!((buffer[(5, 2)].symbol(), style(5)), ("x", word));
-    assert_eq!(style(6), style(1), "the line goes on as it was");
-    assert_eq!(buffer[(5, 3)].bg, diff.added_word.bg.unwrap());
+    assert_eq!((buffer[(4, 2)].symbol(), style(4)), ("x", word));
+    assert_eq!(style(5), style(0), "the line goes on as it was");
+    assert_eq!(style(39), style(0), "through the trailing blanks");
+    assert_eq!(buffer[(4, 3)].bg, diff.added_word.bg.unwrap());
+    assert_eq!(buffer[(39, 3)].bg, diff.added.bg.unwrap());
+}
+
+#[test]
+fn unified_changes_fill_wrapped_rows_up_to_the_scroll_bar_in_every_theme() {
+    let unified = b"@@ -1,2 +1,2 @@\n-abcdefghijklmnopqrst\n+ABCDEFGHIJKLMNOPQRST\n x\n";
+    for &name in Theme::NAMES {
+        for depth in [ColorDepth::TrueColor, ColorDepth::Indexed] {
+            let mut app = on_two_files();
+            app.config.ui.theme = name.to_owned();
+            app.set_color_depth(depth);
+            let request = diff_request(keys(&mut app, &["f", "d"]));
+            app.diffed(request.id, Ok(laid_with(request.layout, unified)));
+            let mut terminal = Terminal::new(TestBackend::new(17, 8)).unwrap();
+            terminal
+                .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
+                .unwrap();
+            assert_eq!(app.scroll_bars()[0].1.area().x, 16);
+            let cells = terminal.backend().buffer();
+            let normal = app.theme.panel;
+            assert_ne!(cells[(1, 2)].bg, cells[(1, 4)].bg, "{name} {depth:?}");
+            for y in [2, 4] {
+                let line = &cells[(1, y)];
+                assert_eq!(line.fg, normal.fg.unwrap_or_default(), "{name} {depth:?}");
+                assert_ne!(line.bg, normal.bg.unwrap_or_default(), "{name} {depth:?}");
+                for row in [y, y + 1] {
+                    assert_eq!(cells[(15, row)].bg, line.bg, "{name} {depth:?} at {row}");
+                    assert_ne!(cells[(16, row)].bg, line.bg, "scroll bar in {name}");
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -1118,7 +1194,7 @@ fn ctrl_w_v_shows_the_same_line_of_diff_on_top_both_ways() {
     app.diffed(request.id, Ok(laid_with(request.layout, &unified)));
     keys(&mut app, &["j"; 40]);
     let shown = on_top(&mut app, 80);
-    assert!(shown[0].starts_with("+new 10"), "{shown:?}");
+    assert!(shown[0].starts_with("new 10"), "{shown:?}");
     let effects = keys(&mut app, &["ctrl-w", "v"]);
     assert_eq!(on_top(&mut app, 80), shown);
     finish_layout(&mut app, effects);
@@ -1132,7 +1208,7 @@ fn ctrl_w_v_shows_the_same_line_of_diff_on_top_both_ways() {
     assert!(keys(&mut app, &["f8", "j", "shift-r"]).is_empty());
     finish_layout(&mut app, effects);
     let [below, _] = on_top(&mut app, 80);
-    assert!(below.starts_with("-old 10"), "the left one: {below}");
+    assert!(below.starts_with("old 10"), "the left one: {below}");
 }
 
 /// The files of a run, as About tells them, the log among them.

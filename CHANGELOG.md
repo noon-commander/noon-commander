@@ -39,6 +39,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `f /` and `f f` on a host that serves SFTP alone, as with `ForceCommand internal-sftp` or `nologin`, say that the host runs no programs rather than showing that they found nothing ([ADR 0178](docs/adr/0178-a-program-on-a-host-shows-that-it-runs.md)).
 - F2 in the viewer reads `Unwrap` on the F-key bar while long lines wrap, as they do from the start, and `Wrap` only while they are cut.
 - F2 now cuts long lines in both columns of a side-by-side diff. `h`, `l`, Left, Right and the z keys scroll both sides together, keeping the line numbers and divider in place.
+- Side-by-side diffs now mark wrapped lines with `»` at the start of each continuation, as in F3. The mark appears only on the side where the text continues.
 - The viewer counts each pair of lines in a side-by-side diff once, even if one side wraps. F2 and resizing the terminal fit the columns without preparing the comparison again.
 - In both diff layouts, file paths, times and hunk ranges share a background distinct from the file text. One below the other, `---` and `+++` are quieter than the paths, and both times line up one space after the wider path of each pair. Side by side, each column shows its path without a prefix and its own range. The divider and both line number fields share that background.
 - In side-by-side diffs, the line number columns now keep their background when text wraps or one side is empty, including opposite `\ No newline at end of file`.

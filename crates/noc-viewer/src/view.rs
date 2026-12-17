@@ -1069,7 +1069,7 @@ impl Viewer {
         }
         Some(wrapped[0].1.get(index, || {
             let starts = if self.wraps_in_columns(index) {
-                stretches.map(|s| column_starts(s.text, s.room))
+                stretches.map(|s| column_starts(s.text, s.room, continued(s.room)))
             } else {
                 let first = row_starts(stretches[0].text, self.width, continued(self.width));
                 [first, Vec::new()]
@@ -1454,7 +1454,12 @@ impl Viewer {
             if self.wrap {
                 let text = stretch.text;
                 let range = starts.map_or(0..text.len(), |s| row_range(text, &s[side], row));
-                if row > 0 && !self.wraps_in_columns(index) && breaks(self.width) {
+                // A shorter side may have ended, and a wide grapheme may need the whole row.
+                if row > 0
+                    && breaks(stretch.room)
+                    && let Some((_, _, cells)) = noc_text::graphemes(&text[range.clone()]).next()
+                    && cells < stretch.room
+                {
                     spans.push(Span::styled(styles.marks.after, styles.mark));
                 }
                 push_painted(&mut spans, (text, range), stretch.paint, styles);
@@ -3239,16 +3244,30 @@ mod tests {
         let screen = draw(&mut viewer, 22, 4);
         assert!(screen.contains("1/2"), "{screen}");
         assert!(screen.contains("│1 cat     │2 black"), "{screen}");
-        assert!(screen.contains("│          │  cat"), "{screen}");
+        assert!(screen.contains("│          │  »cat"), "{screen}");
         assert!(viewer.bar().is_some());
         viewer.handle(Command::Scroll(Motion::Down));
         assert_eq!(viewer.top, (0, 1));
         let screen = draw(&mut viewer, 22, 4);
-        assert!(screen.contains("│  long"), "{screen}");
+        assert!(screen.contains("│  »long"), "{screen}");
         assert_eq!(viewer.line(), Some(0));
         assert!(draw(&mut viewer, 48, 4).contains("1/2 (END)"));
         assert_eq!(viewer.top, (0, 0));
         assert!(viewer.bar().is_none());
+    }
+
+    #[test]
+    fn a_break_mark_leaves_room_for_the_first_grapheme_in_each_column() {
+        let mut rows = Rows::default();
+        rows.push(linked("ab", "12文xy"));
+        let mut viewer = Viewer::new("columns".into(), SIZES);
+        read_rows(&mut viewer, &Arc::new(rows));
+        // One cell on the left, two on the right.
+        let (screen, marks) = draw_marks(&mut viewer, 10, 6);
+        assert!(screen.contains("│  b │  文"), "{screen}");
+        assert!(screen.contains("│    │  »x"), "{screen}");
+        assert!(screen.contains("│    │  »y"), "{screen}");
+        assert_eq!(marks[1..=4], ["", "", "»", "»"], "{screen}");
     }
 
     #[test]

@@ -528,7 +528,7 @@ fn messages_wrap_inside_one_bracket_and_share_the_horizontal_scroll() {
     keys(&mut app, &["j", "j"]);
     let [continuation, second] = on_top(&mut app, 20);
     assert!(
-        continuation.starts_with("│   abcdefghijklmn"),
+        continuation.starts_with("│   »abcdefghijklmn"),
         "{continuation}"
     );
     assert!(second.starts_with("│   Only in b: x"), "{second}");
@@ -567,11 +567,14 @@ fn closing_corners_follow_the_last_wrap_and_hide_with_the_numbers() {
 
     on_top(&mut app, 18);
     keys(&mut app, &["j", "j"]);
-    let [continuation, corners] = on_top(&mut app, 18);
+    let [continuation, last] = on_top(&mut app, 18);
     assert!(
-        continuation.starts_with("┃   efgh ┃   mnop"),
+        continuation.starts_with("┃   »efg ┃   »mno"),
         "{continuation}"
     );
+    assert!(last.starts_with("┃   »h   ┃   »p"), "{last}");
+    keys(&mut app, &["j"]);
+    let [_, corners] = on_top(&mut app, 18);
     assert!(corners.starts_with("└─       └─"), "{corners}");
     assert!(on_top(&mut app, 80)[0].starts_with("┃ 9 abcdefgh"));
     keys(&mut app, &["j"]);
@@ -741,6 +744,7 @@ fn a_wrapped_newline_note_uses_the_file_background_on_either_side() {
         let band = app.theme.diff.band.bg.unwrap();
         let panel = app.theme.panel.bg.unwrap();
         assert_eq!(cells[(note_x, 3)].symbol(), "\\");
+        assert_eq!(cells[(note_x, 4)].symbol(), "»");
         for x in [0, 21] {
             assert_eq!(cells[(x, 2)].symbol(), "┃");
             for y in [3, 4] {
@@ -815,6 +819,7 @@ fn a_wrapped_path_keeps_the_band_up_to_the_scroll_bar_on_both_sides() {
             .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
             .unwrap();
         let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(0, 2)].symbol(), "»", "split={split}");
         for x in 0..24 {
             assert_eq!(
                 buffer[(x, 2)].modifier.contains(Modifier::REVERSED),
@@ -841,6 +846,8 @@ fn f2_cuts_both_columns_and_scrolls_their_text_together() {
     };
     let wrapped = draw(&mut app);
     assert!(wrapped.contains("┃1 abcdefghi ┃1 abcdefghi"), "{wrapped}");
+    assert!(wrapped.contains("┃  »j old    ┃  »j new"), "{wrapped}");
+    assert!(wrapped.contains("│            ┃  »j alone"), "{wrapped}");
     assert!(keys(&mut app, &["f2"]).is_empty());
     let cut = draw(&mut app);
     assert!(cut.contains("┃1 abcdefgh» ┃1 abcdefgh»"), "{cut}");
@@ -896,10 +903,13 @@ fn a_wide_grapheme_does_not_move_the_other_column_wrapped_or_cut() {
         if wrapped {
             assert_eq!(cells[(1, 3)].symbol(), " ");
             assert_eq!(cells[(14, 3)].symbol(), " ");
-            assert_eq!(cells[(3, 3)].symbol(), "h");
-            assert_eq!(cells[(16, 3)].symbol(), "k");
+            assert_eq!(cells[(3, 3)].symbol(), "»");
+            assert_eq!(cells[(4, 3)].symbol(), "h");
+            assert_eq!(cells[(16, 3)].symbol(), "»");
+            assert_eq!(cells[(17, 3)].symbol(), "k");
             assert_eq!(cells[(0, 4)].symbol(), "┃");
             assert_eq!(cells[(13, 4)].symbol(), "│", "the right line ended first");
+            assert_eq!(cells[(16, 4)].symbol(), " ");
             assert!(keys(&mut app, &["f2"]).is_empty());
         }
     }
@@ -915,6 +925,7 @@ fn changed_lines_color_the_number_and_the_guide_but_keep_the_band_across_wraps()
         for depth in [ColorDepth::TrueColor, ColorDepth::Indexed] {
             let mut app = on_two_files();
             app.config.diff.split = true;
+            app.config.ui.icons = true;
             app.config.ui.theme = name.to_owned();
             app.set_color_depth(depth);
             let request = diff_request(keys(&mut app, &["f", "d"]));
@@ -953,16 +964,24 @@ fn changed_lines_color_the_number_and_the_guide_but_keep_the_band_across_wraps()
                     assert_eq!(guide.style(), number.style(), "{name} {depth:?}");
                     assert_eq!(visible(x - 2, y).1, background, "{name} {depth:?}");
                 }
+                let accent = app.theme.truncated;
+                for y in 3..=6 {
+                    let mark = &cells[(x, y)];
+                    assert_eq!(mark.symbol(), app.theme.glyphs.marks.after);
+                    assert_eq!(mark.fg, accent.fg.unwrap_or_default(), "{name}");
+                    assert_eq!(mark.bg, fill.bg.unwrap(), "{name}");
+                    assert_eq!(mark.modifier, accent.add_modifier, "{name}");
+                }
                 for y in [5, 6] {
-                    let word = &cells[(x, y)];
+                    let word = &cells[(x + 1, y)];
                     assert_eq!(word.symbol(), letter, "{:?}", terminal.backend());
                     assert_eq!(word.bg, style.bg.unwrap_or_default(), "{name}");
                     assert_eq!(word.modifier, style.add_modifier, "{name}");
-                    assert_ne!(visible(x, y).1, visible(x, 2).1, "{name} {depth:?}");
+                    assert_ne!(visible(x + 1, y).1, visible(x, 2).1, "{name} {depth:?}");
                 }
                 let line = (visible(x, 7).0, fill.bg.unwrap());
-                for y in 2..=4 {
-                    for column in x..x + 9 {
+                for (y, start) in [(2, x), (3, x + 1), (4, x + 1)] {
+                    for column in start..x + 9 {
                         assert_eq!(visible(column, y), line, "{name} {depth:?} at {column},{y}");
                     }
                 }
@@ -1145,11 +1164,11 @@ fn the_viewer_fits_both_columns_to_each_frame_keeping_the_pair_on_top() {
     assert!(before[0].starts_with("┃10 old 10"), "{before:?}");
     let narrow = on_top(&mut app, 18);
     assert!(
-        narrow[0].starts_with("┃10 old  ┃10 new") && narrow[1].starts_with("┃   10   ┃   10"),
+        narrow[0].starts_with("┃10 old  ┃10 new") && narrow[1].starts_with("┃   »10  ┃   »10"),
         "{narrow:?}"
     );
     assert!(keys(&mut app, &["j"]).is_empty());
-    assert!(on_top(&mut app, 18)[0].starts_with("┃   10   ┃   10"));
+    assert!(on_top(&mut app, 18)[0].starts_with("┃   »10  ┃   »10"));
     assert_eq!(on_top(&mut app, 80), before);
     assert!(app.read_more().is_empty());
     assert!(!request.cancel.is_cancelled());

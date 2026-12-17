@@ -13,7 +13,7 @@ expression: terminal.backend()
 "┃ 99 two                    ┃ 99 2                      "
 "│100 three                  │100 three                  "
 "│                           ┃101 a line too long for    "
-"│                           ┃    its column             "
+"│                           ┃    »its column            "
 "└─                          └─                          "
 "┌─                                                      "
 "│   Only in /srv/b: config.toml                         "

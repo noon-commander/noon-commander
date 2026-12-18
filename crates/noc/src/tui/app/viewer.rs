@@ -70,6 +70,21 @@ impl Viewing {
         true
     }
 
+    /// Returns whether `App::read_more` should check for another part or a poll. Only a file
+    /// can be followed, even when the text of another source grows on screen.
+    fn handle(&mut self, action: Action) -> bool {
+        if action == Action::Follow {
+            if matches!(self.source, Source::File(_)) {
+                self.viewer.follow(!self.viewer.following());
+            }
+        } else if let Some(command) = viewer_command(action) {
+            self.viewer.handle(command);
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// A step to another file or reopening the log replaces only the top viewer. Keep the
     /// location and cursor of the text still on screen, even across several quick steps.
     fn replace_file(&mut self, old: Self, found: Option<FindCursor>) {
@@ -549,7 +564,6 @@ impl App {
             Action::NextFile | Action::PrevFile => {
                 return self.view_neighbour(action == Action::NextFile);
             }
-            Action::Follow => return self.follow_viewed(),
             Action::Jobs => {
                 if let Some(id) = self.viewing.as_ref().and_then(|viewing| viewing.job)
                     && let Some(view) = self.show_job(id)
@@ -561,9 +575,8 @@ impl App {
             Action::ToggleSplit => return self.switch_diff(Toggle::Split),
             action => {
                 if let Some(viewing) = &mut self.viewing
-                    && let Some(command) = viewer_command(action)
+                    && viewing.handle(action)
                 {
-                    viewing.viewer.handle(command);
                     return self.read_more();
                 }
             }
@@ -645,18 +658,6 @@ impl App {
             return self.read_more();
         }
         Vec::new()
-    }
-
-    /// Follows the end of the file of the viewer as it grows, as `tail -f` and less's `F`; or
-    /// stops.
-    fn follow_viewed(&mut self) -> Vec<Effect> {
-        if let Some(viewing) = &mut self.viewing
-            && matches!(viewing.source, Source::File(_))
-        {
-            let on = !viewing.viewer.following();
-            viewing.viewer.follow(on);
-        }
-        self.read_more()
     }
 
     /// Takes how the file of the viewer `id`, which it follows, is now: what was added to it is

@@ -1361,6 +1361,30 @@ fn f_follows_the_end_of_the_file_as_it_grows_until_it_scrolls_up() {
 }
 
 #[test]
+fn f_in_the_log_follows_only_the_log_and_stops_before_a_late_reply() {
+    let mut app = viewing(&["notes"], forty_lines());
+    keys(&mut app, &["j", "j"]);
+    let before = screen_of(&mut app, 12);
+    view_log_over(&mut app);
+    let Effect::Poll(poll) = one(keys(&mut app, &["shift-f"])) else {
+        panic!("expected a look at the log");
+    };
+    assert_eq!(poll.location, local(LOG));
+    assert!(app.switched_on(Action::Follow));
+    assert!(screen_of(&mut app, 12).contains("(FOLLOW)"));
+
+    assert!(keys(&mut app, &["shift-f"]).is_empty());
+    assert!(!app.switched_on(Action::Follow));
+    assert!(
+        app.polled(poll.id, Err("gone".to_owned().into()))
+            .is_empty()
+    );
+    assert!(app.message.is_none());
+    keys(&mut app, &["q"]);
+    assert_eq!(screen_of(&mut app, 12), before);
+}
+
+#[test]
 fn cancelling_a_failed_read_while_following_keeps_the_text_and_stops_polling() {
     for (text, size, offset) in [("old\n", 8, 4), ("old", 8, 0), ("old\n", 1, 0)] {
         let mut app = viewing(&["a1"], text);

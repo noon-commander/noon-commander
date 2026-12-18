@@ -1709,6 +1709,8 @@ fn a_growing_diff_keeps_its_position_and_switches_without_interrupting_the_walk(
     keys(&mut app, &["j", "j"]);
     let top = app.viewing.as_ref().unwrap().viewer.line();
     assert!(top.is_some_and(|top| top > 0));
+    assert!(keys(&mut app, &["shift-f"]).is_empty());
+    assert!(!app.switched_on(Action::Follow));
     app.tree_event(id, tree_chunk(&mut stream, b"Only in b: last\n"));
     assert_eq!(app.viewing.as_ref().unwrap().viewer.line(), top);
     assert!(keys(&mut app, &["g", "shift-s"]).is_empty());
@@ -1719,6 +1721,8 @@ fn a_growing_diff_keeps_its_position_and_switches_without_interrupting_the_walk(
         "{text}"
     );
     app.tree_event(id, TreeEvent::Finished(Ok(())));
+    assert!(keys(&mut app, &["shift-f"]).is_empty());
+    assert!(!app.switched_on(Action::Follow));
     let text = screen_of(&mut app, 15);
     assert!(
         text.contains("(EOF)") && !text.contains("Comparing "),

@@ -1319,7 +1319,7 @@ struct Viewing {
     /// The job `f j` brings back. Its id survives a change of read id under another viewer.
     job: Option<u64>,
     viewer: Viewer,
-    /// For the file, whose dots turn on its icon until it is read.
+    /// The title spinner keeps turning while the job adds to the text already on screen.
     wait: Wait,
     source: Source,
     /// The part being read, if any, with its window.
@@ -1391,8 +1391,7 @@ struct Step {
 
 impl Viewing {
     fn title_wait(&self) -> Option<&Wait> {
-        let walking = matches!(self.source, Source::Diff { id, .. } if self.job == Some(id));
-        (self.viewer.loading() || walking).then_some(&self.wait)
+        (self.viewer.loading() || self.job.is_some()).then_some(&self.wait)
     }
 
     /// The path of the file, or the name of the text, as messages name it: as the title shows
@@ -1423,9 +1422,7 @@ impl Viewing {
         Some((location.clone(), sniffed, line))
     }
 
-    /// Draws the viewer over `area`, the icon of the file in front of its path: while the file
-    /// is read, the dots turn in its place. A part that takes a while shows its window over it,
-    /// with a gauge.
+    /// Draws the viewer over `area`. A slow read of one part shows a gauge over the text.
     fn render(
         &mut self,
         frame: &mut Frame<'_>,

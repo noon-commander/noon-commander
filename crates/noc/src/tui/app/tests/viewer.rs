@@ -672,6 +672,29 @@ fn f_j_uses_the_job_attached_to_the_viewer_regardless_of_its_source() {
 }
 
 #[test]
+fn a_loaded_viewer_spins_only_for_its_own_job() {
+    let mut app = viewing(&["notes"], forty_lines());
+    app.config.animations.spinners = true;
+    let (id, ..) = delete_job(app.start_delete(local("/srv"), &[b"old".to_vec()]));
+    keys(&mut app, &["enter"]);
+    let start = Instant::now();
+    let idle = screen_at(&mut app, 12, start);
+    assert_eq!(app.spin_due(start), None);
+
+    app.viewing.as_mut().unwrap().job = Some(id);
+    let shown = start + spinner::DELAY;
+    assert_eq!(screen_at(&mut app, 12, start), idle);
+    assert_eq!(app.spin_due(start), Some(shown));
+    let text = screen_at(&mut app, 12, shown);
+    assert!(text.contains(" | /srv/notes"), "{text}");
+    assert_eq!(app.spin_due(shown), Some(shown + spinner::DOTS_FRAME));
+
+    app.job_event(id, JobEvent::Finished { complete: true });
+    assert_eq!(screen_at(&mut app, 12, shown), idle);
+    assert_eq!(app.spin_due(shown), None);
+}
+
+#[test]
 fn cancelling_and_running_a_command_keep_the_file_and_its_position() {
     let mut app = viewing(&["notes"], forty_lines());
     keys(&mut app, &["j", "j", "f2"]);

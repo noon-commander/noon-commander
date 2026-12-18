@@ -695,6 +695,33 @@ fn a_loaded_viewer_spins_only_for_its_own_job() {
 }
 
 #[test]
+fn abort_and_closing_the_viewer_stop_only_its_own_job() {
+    for confirm in [false, true] {
+        let mut app = viewing(&["notes"], forty_lines());
+        let (other, _, _, unrelated) =
+            delete_job(app.start_delete(local("/srv"), &[b"a".to_vec()]));
+        keys(&mut app, &["enter"]);
+        let (id, _, _, cancel) = delete_job(app.start_delete(local("/srv"), &[b"b".to_vec()]));
+        app.viewing.as_mut().unwrap().job = Some(id);
+        keys(&mut app, &["enter"]);
+        if confirm {
+            keys(&mut app, &["f", "j", "esc"]);
+            let question = screen_of(&mut app, 16);
+            assert!(question.contains("Abort the job?") && question.contains("{ No }"));
+            keys(&mut app, &["enter"]);
+            assert!(!cancel.is_cancelled());
+            assert_eq!(app.in_front().unwrap().id, id);
+            keys(&mut app, &["esc", "left", "enter"]);
+        } else {
+            keys(&mut app, &["esc"]);
+        }
+        assert!(cancel.is_cancelled() && !unrelated.is_cancelled());
+        assert_eq!(app.context(), Context::Panel);
+        assert_matches!(&app.jobs[..], [job] if job.id == other);
+    }
+}
+
+#[test]
 fn cancelling_and_running_a_command_keep_the_file_and_its_position() {
     let mut app = viewing(&["notes"], forty_lines());
     keys(&mut app, &["j", "j", "f2"]);

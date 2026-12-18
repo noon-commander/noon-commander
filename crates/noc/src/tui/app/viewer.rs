@@ -795,11 +795,26 @@ impl App {
         self.close_matching_viewer(|_| true)
     }
 
-    /// A comparison or a connection may end while the log covers its viewer.
-    pub(super) fn close_matching_viewer(
+    /// Abort restores the previous comparison until a reload replaces it (ADR 0176). Otherwise
+    /// it closes the matching viewer. `None` leaves other jobs to the usual job controls.
+    pub(super) fn abort_viewer(
         &mut self,
         matches: impl Fn(&Viewing) -> bool,
-    ) -> Vec<Effect> {
+    ) -> Option<Vec<Effect>> {
+        let (viewing, _) = self.find_viewer(&matches)?;
+        if let Source::Diff { id, view, .. } = &mut viewing.source
+            && view.cancel_reload(&mut viewing.viewer)
+        {
+            let (id, job) = (*id, viewing.job);
+            let mut effects = self.stop_viewer_job(job);
+            effects.extend(self.give_up_diff(id));
+            return Some(effects);
+        }
+        Some(self.close_matching_viewer(matches))
+    }
+
+    /// A comparison or a connection may end while the log covers its viewer.
+    fn close_matching_viewer(&mut self, matches: impl Fn(&Viewing) -> bool) -> Vec<Effect> {
         let visible = self.viewing.as_ref().is_some_and(&matches);
         let closed = if visible {
             self.viewing.take().map(|mut viewing| {
@@ -820,7 +835,7 @@ impl App {
         let Some(viewing) = closed else {
             return Vec::new();
         };
-        let mut effects = Vec::new();
+        let mut effects = self.stop_viewer_job(viewing.job);
         viewing.cancel.cancel();
         if let Some(id) = viewing.failed {
             self.pending.retain(
@@ -829,8 +844,6 @@ impl App {
         }
         if let Source::Diff { id, view, .. } = &viewing.source {
             view.token().cancel();
-            self.pending
-                .retain(|again| !matches!(again, Again::Diff { id: waiting, .. } if waiting == id));
             effects.extend(self.give_up_diff(*id));
         }
         if let Source::Text {

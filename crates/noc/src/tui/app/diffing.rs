@@ -254,12 +254,13 @@ impl App {
 
     /// The job still copying removes its own copy once it ends.
     pub(super) fn give_up_diff(&mut self, id: u64) -> Vec<Effect> {
+        self.pending
+            .retain(|again| !matches!(again, Again::Diff { id: waiting, .. } if *waiting == id));
         let Some(diffing) = self.diffing.take_if(|diffing| diffing.id == id) else {
             return Vec::new();
         };
         if diffing.sides[0].directory {
-            diffing.cancel.cancel();
-            return self.job_event(id, JobEvent::Finished { complete: false });
+            return Vec::new();
         }
         let copying = self
             .jobs
@@ -788,21 +789,9 @@ impl App {
         self.diff_on(id)
     }
 
-    /// Gives up the comparison `id`: the viewer that `R` compared in again shows what it showed
-    /// before, as `R` in the viewer of a file does (ADR 0176), for the width of the screen now;
-    /// else it closes.
+    /// A comparison can wait for a connection or a copy without an attached viewer job.
     pub(super) fn close_diff(&mut self, id: u64) -> Vec<Effect> {
-        let Some((viewing, _)) = self.find_viewer(|viewing| viewing.waits_for_diff(id)) else {
-            return Vec::new();
-        };
-        let Source::Diff { view, .. } = &mut viewing.source else {
-            return Vec::new();
-        };
-        if !view.cancel_reload(&mut viewing.viewer) {
-            return self.close_matching_viewer(|viewing| viewing.waits_for_diff(id));
-        }
-        self.pending
-            .retain(|again| !matches!(again, Again::Diff { id: waiting, .. } if *waiting == id));
-        self.give_up_diff(id)
+        self.abort_viewer(|viewing| viewing.waits_for_diff(id))
+            .unwrap_or_default()
     }
 }

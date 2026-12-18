@@ -105,13 +105,12 @@ impl App {
 
     /// Stops the job `id`; one that waits goes at once, as it has not started.
     pub(super) fn abort_job(&mut self, id: u64) -> Vec<Effect> {
+        if let Some(effects) = self.abort_viewer(|v| v.job == Some(id)) {
+            return effects;
+        }
         let Some(job) = self.jobs.iter_mut().find(|job| job.id == id) else {
             return Vec::new();
         };
-        // A download question may have arrived behind the confirmation of Abort.
-        if job.kind == JobKind::Compare {
-            return self.close_diff(id);
-        }
         if job.queued.is_some() {
             self.end_job(id);
         } else {
@@ -119,6 +118,16 @@ impl App {
             job.view.abort();
         }
         Vec::new()
+    }
+
+    /// The worker owns its temporary files. Its questions go away with the viewer's job,
+    /// including any that arrived while Abort was asking.
+    pub(super) fn stop_viewer_job(&mut self, id: Option<u64>) -> Vec<Effect> {
+        let Some(job) = id.and_then(|id| self.end_job(id)) else {
+            return Vec::new();
+        };
+        job.cancel.cancel();
+        self.start_queued()
     }
 
     /// The jobs, as the list shows them.
@@ -541,12 +550,8 @@ impl App {
             .collect();
         let mut effects = Vec::new();
         for id in lost {
-            if self
-                .jobs
-                .iter()
-                .any(|j| j.id == id && j.kind == JobKind::Compare)
-            {
-                effects.extend(self.close_diff(id));
+            if let Some(stopped) = self.abort_viewer(|v| v.job == Some(id)) {
+                effects.extend(stopped);
                 continue;
             }
             // Until the worker replies we cannot know whether it created its directory.

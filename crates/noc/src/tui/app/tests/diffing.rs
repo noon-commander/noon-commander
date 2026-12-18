@@ -1868,6 +1868,29 @@ fn confirming_abort_on_reload_drops_a_download_question_that_came_meanwhile() {
 }
 
 #[test]
+fn disconnecting_ends_a_background_walk_under_the_log_and_drops_its_question() {
+    let mut app = on_remote_and_local_dirs();
+    let request = start_walk(&mut app, &["f", "d"]);
+    keys(&mut app, &["enter"]);
+    let mut stream = StreamLayout::new(request.layout);
+    app.tree_event(request.id, tree_chunk(&mut stream, b"Only in a: file\n"));
+    app.about.files = Some(files());
+    let Effect::Read(log) = one(app.handle(action(Action::ViewLog))) else {
+        panic!("expected the log to open");
+    };
+    app.read(log.id, Ok(whole("still in the log\n")));
+    let (reply, mut answer) = oneshot::channel();
+    app.tree_event(request.id, TreeEvent::Permission(reply));
+    app.end_jobs_on("web");
+    assert!(request.cancel.is_cancelled() && app.jobs.is_empty());
+    assert_matches!(answer.try_recv(), Err(oneshot::error::TryRecvError::Closed));
+    app.tree_event(request.id, TreeEvent::Finished(Ok(())));
+    assert!(screen_of(&mut app, 16).contains("still in the log"));
+    keys(&mut app, &["q"]);
+    assert_eq!(app.context(), Context::Panel);
+}
+
+#[test]
 fn a_tree_asks_before_the_first_download_even_if_only_a_reload_needs_it() {
     let mut app = on_remote_and_local_dirs();
     let request = start_walk(&mut app, &["f", "d"]);

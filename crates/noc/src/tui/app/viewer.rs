@@ -22,7 +22,7 @@ use crate::tui::reading::Reading;
 use crate::tui::spinner::Wait;
 
 use super::{
-    Again, App, Completes, CoveredInput, Effect, Message, Neighbours, Open, PollRequest,
+    Again, App, Completes, CoveredInput, Diffing, Effect, Message, Neighbours, Open, PollRequest,
     PreviousFile, ReadRequest, Results, Source, Step, Viewing, Way, file_name, sums_file,
     sums_name, viewer_command,
 };
@@ -46,13 +46,28 @@ impl Viewing {
         self.polling = false;
     }
 
-    fn reload(&mut self, last_job: &mut u64) {
-        if !matches!(self.source, Source::File(_)) || self.viewer.loading() {
-            return;
+    /// Keep the previous view until the replacement arrives. A job can still be adding to
+    /// readable text, so another reload must wait for it to finish.
+    fn reload(&mut self, last_job: &mut u64) -> bool {
+        if self.busy() {
+            return false;
         }
-        self.viewer.reload();
-        self.interrupt(last_job);
+        match &mut self.source {
+            Source::File(_) => {
+                self.viewer.reload();
+                self.interrupt(last_job);
+            }
+            Source::Text { .. } => return false,
+            Source::Diff { id, view, .. } => {
+                if !view.reload(&mut self.viewer) {
+                    return false;
+                }
+                *last_job += 1;
+                *id = *last_job;
+            }
+        }
         self.wait = Wait::default();
+        true
     }
 
     /// A step to another file or reopening the log replaces only the top viewer. Keep the
@@ -597,14 +612,18 @@ impl App {
     /// Reads the file of the viewer again, up to the line on top, as `R` reads a directory
     /// again in the panels; or compares again what `f d` compared.
     fn reload_viewed(&mut self) -> Vec<Effect> {
-        match &mut self.viewing {
-            Some(viewing) if matches!(viewing.source, Source::Diff { .. }) => {
-                return self.compare_again();
-            }
-            Some(viewing) => viewing.reload(&mut self.last_job),
-            None => {}
+        let Some(viewing) = &mut self.viewing else {
+            return Vec::new();
+        };
+        if !viewing.reload(&mut self.last_job) {
+            return Vec::new();
         }
-        self.read_more()
+        let Some(diffing) = Diffing::for_source(&viewing.source) else {
+            return self.read_more();
+        };
+        let id = diffing.id;
+        self.diffing = Some(diffing);
+        self.diff_on(id)
     }
 
     /// Reads the file at `location` again in the viewers that show it: the editor changed it.
@@ -614,8 +633,9 @@ impl App {
         let mut next = self.viewing.as_mut();
         let mut top = true;
         while let Some(viewing) = next {
-            if matches!(&viewing.source, Source::File(shown) if shown == location) {
-                viewing.reload(&mut self.last_job);
+            if matches!(&viewing.source, Source::File(shown) if shown == location)
+                && viewing.reload(&mut self.last_job)
+            {
                 on_screen |= top;
             }
             top = false;

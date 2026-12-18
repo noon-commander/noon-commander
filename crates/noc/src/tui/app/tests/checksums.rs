@@ -534,6 +534,8 @@ fn the_checksums_filter_finds_a_file_and_f3_views_them_all_then_comes_back() {
     );
     assert!(text.contains(&format!("{}  a", "02".repeat(32))), "{text}");
     assert!(!text.contains(&filter("")), "{text}");
+    assert!(keys(&mut app, &["shift-r"]).is_empty());
+    assert_eq!(screen_of(&mut app, 30), text);
     // q closes the viewer, and the window comes back as it was, its filter typing.
     keys(&mut app, &["q"]);
     assert_eq!(app.place(), (Mode::Insert, Context::Checksums));

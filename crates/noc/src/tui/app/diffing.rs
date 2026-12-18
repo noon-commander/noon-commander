@@ -73,28 +73,39 @@ impl DiffSide {
 }
 
 impl Diffing {
-    /// The comparison `id` of `sides` for `view`, where nothing is known yet but what is local;
-    /// `diff` runs first on the host of both, if they are on one.
-    fn new(id: u64, sides: [DiffSide; 2], view: &DiffView) -> Self {
-        let real = sides.clone().map(|side| (!side.link).then_some(side.shown));
-        let paths = sides.clone().map(|side| match side.shown {
-            Location::Local(path) => Some(path),
+    /// Both `f d` and `R` start from the original sides. Only permission actually given carries
+    /// over: the previous walk may have needed no downloads.
+    pub(super) fn for_source(source: &Source) -> Option<Self> {
+        let Source::Diff {
+            id,
+            sides,
+            view,
+            copy_allowed,
+        } = source
+        else {
+            return None;
+        };
+        let real = sides
+            .each_ref()
+            .map(|side| (!side.link).then(|| side.shown.clone()));
+        let paths = sides.each_ref().map(|side| match &side.shown {
+            Location::Local(path) => Some(path.clone()),
             Location::Remote { .. } => None,
         });
         let on_host = matches!(
             sides.each_ref().map(|side| &side.shown),
             [Location::Remote { host, .. }, Location::Remote { host: other, .. }] if host == other
         );
-        Self {
-            id,
+        Some(Self {
+            id: *id,
             cancel: view.token().clone(),
-            sides,
+            sides: (**sides).clone(),
             on_host,
             real,
             paths,
             permission: None,
-            copy_allowed: false,
-        }
+            copy_allowed: *copy_allowed,
+        })
     }
 
     /// What is on a host and not copied here yet.
@@ -236,17 +247,15 @@ impl App {
             left = place_text(&sides[0].shown, &self.home),
             right = place_text(&sides[1].shown, &self.home)
         );
-        let view = DiffView::new(self.config.diff.split);
-        let diffing = Diffing::new(id, sides.clone(), &view);
         let viewer = Viewer::new(name, self.viewer_sizes(None));
         let source = Source::Diff {
             id,
             sides: Box::new(sides),
-            view,
+            view: DiffView::new(self.config.diff.split),
             copy_allowed: false,
         };
+        self.diffing = Diffing::for_source(&source);
         self.open_viewer(viewer, source, Neighbours::Alone);
-        self.diffing = Some(diffing);
         effects.extend(self.diff_on(id));
         effects
     }
@@ -506,37 +515,6 @@ impl App {
             layout: self.theme.diff_layout(view.split()),
             cancel: view.token().clone(),
         }]
-    }
-
-    /// `R` compares the same two again. Only reuse permission that was actually given:
-    /// on the previous walk there may have been no files to download.
-    /// While the viewer waits, nothing happens; where the comparison fails, the viewer shows
-    /// what it showed before.
-    pub(super) fn compare_again(&mut self) -> Vec<Effect> {
-        let Some(viewing) = &mut self.viewing else {
-            return Vec::new();
-        };
-        let Source::Diff {
-            id,
-            sides,
-            view,
-            copy_allowed,
-        } = &mut viewing.source
-        else {
-            return Vec::new();
-        };
-        if !view.reload(&mut viewing.viewer) {
-            return Vec::new();
-        }
-        self.last_job += 1;
-        *id = self.last_job;
-        let mut diffing = Diffing::new(*id, (**sides).clone(), view);
-        diffing.copy_allowed = *copy_allowed;
-        viewing.wait = Wait::default();
-        let id = diffing.id;
-        // No other comparison gets ready: `f d` does not run while a viewer is on top.
-        self.diffing = Some(diffing);
-        self.diff_on(id)
     }
 
     /// Copy the file selected directly under its own name.

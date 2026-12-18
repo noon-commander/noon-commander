@@ -1482,8 +1482,23 @@ fn a_walk_ending_under_the_log_finishes_the_stream_and_releases_the_viewer() {
     let mut stream = StreamLayout::new(request.layout);
     app.tree_event(request.id, tree_chunk(&mut stream, b"Only in a: file\n"));
     app.about.files = Some(files());
-    app.handle(action(Action::ViewLog));
+    let Effect::Read(log) = one(app.handle(action(Action::ViewLog))) else {
+        panic!("expected the log to open");
+    };
+    app.read(log.id, Ok(whole("old\n".repeat(40))));
+    keys(&mut app, &["g", "g", "j"]);
+    let Effect::Read(again) = one(keys(&mut app, &["shift-r", "shift-r"])) else {
+        panic!("expected one reload of the log");
+    };
+    assert_eq!(again.location, log.location);
+    assert_ne!(again.id, log.id);
+    assert!(log.cancel.is_cancelled());
+    assert!(!again.cancel.is_cancelled() && !request.cancel.is_cancelled());
     app.tree_event(request.id, TreeEvent::Finished(Ok(())));
+    app.read(again.id, Ok(whole("new\n".repeat(40))));
+    let text = screen_of(&mut app, 16);
+    assert!(text.lines().nth(1).unwrap().contains("new"), "{text}");
+    assert_eq!(app.viewing.as_ref().unwrap().viewer.line(), Some(1));
     keys(&mut app, &["q", "f", "j"]);
     assert_eq!(app.context(), Context::Viewer);
     assert_eq!(app.viewing.as_ref().unwrap().job, None);

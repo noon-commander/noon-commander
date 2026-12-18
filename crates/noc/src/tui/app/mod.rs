@@ -1390,8 +1390,12 @@ struct Step {
 }
 
 impl Viewing {
+    fn busy(&self) -> bool {
+        self.viewer.loading() || self.job.is_some()
+    }
+
     fn title_wait(&self) -> Option<&Wait> {
-        (self.viewer.loading() || self.job.is_some()).then_some(&self.wait)
+        self.busy().then_some(&self.wait)
     }
 
     /// The path of the file, or the name of the text, as messages name it: as the title shows

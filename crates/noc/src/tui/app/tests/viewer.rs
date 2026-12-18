@@ -1110,6 +1110,21 @@ fn g_x_in_the_viewer_opens_its_file_externally_and_r_reads_it_again() {
 }
 
 #[test]
+fn r_ignores_a_viewer_with_a_running_job_even_when_it_already_shows_text() {
+    let mut app = viewing(&["notes"], forty_lines());
+    let (id, _, _, cancel) = delete_job(app.start_delete(local("/srv"), &[b"old".to_vec()]));
+    app.viewing.as_mut().unwrap().job = Some(id);
+    keys(&mut app, &["enter"]);
+    assert!(keys(&mut app, &["shift-r"]).is_empty());
+    assert!(!cancel.is_cancelled());
+    app.job_event(id, JobEvent::Finished { complete: true });
+    assert_eq!(
+        read_of(keys(&mut app, &["shift-r"])),
+        (local("/srv/notes"), 0)
+    );
+}
+
+#[test]
 fn cancelling_a_failed_reload_or_step_keeps_the_file_position_wrap_and_panel_cursor() {
     let mut app = viewing(&["a1", "b2", "c3"], forty_lines());
     screen_of(&mut app, 12);

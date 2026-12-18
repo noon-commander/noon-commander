@@ -1300,15 +1300,13 @@ enum Source {
         bytes: Vec<u8>,
         results: Option<Box<Results>>,
     },
-    /// The comparison of `sides`, with the job `id` that may update it. Its callout survives
+    /// The comparison of `sides`, with the id of its current request. Its callout survives
     /// changes of layout and a failed reload.
     Diff {
         id: u64,
         sides: Box<[DiffSide; 2]>,
         view: DiffView,
         callout: Option<(Callout, String)>,
-        /// A walk can still send more differences after the first ones appear.
-        walking: bool,
         /// A reload can be the first comparison with files to download.
         copy_allowed: bool,
     },
@@ -1318,6 +1316,8 @@ enum Source {
 #[derive(Debug)]
 struct Viewing {
     id: u64,
+    /// The job `f j` brings back. Its id survives a change of read id under another viewer.
+    job: Option<u64>,
     viewer: Viewer,
     /// For the file, whose dots turn on its icon until it is read.
     wait: Wait,
@@ -1391,7 +1391,7 @@ struct Step {
 
 impl Viewing {
     fn title_wait(&self) -> Option<&Wait> {
-        let walking = matches!(self.source, Source::Diff { walking: true, .. });
+        let walking = matches!(self.source, Source::Diff { id, .. } if self.job == Some(id));
         (self.viewer.loading() || walking).then_some(&self.wait)
     }
 

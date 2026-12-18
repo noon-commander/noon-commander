@@ -656,6 +656,22 @@ fn space_pages_like_ctrl_f_and_neither_b_nor_f_j_scrolls_a_file() {
 }
 
 #[test]
+fn f_j_uses_the_job_attached_to_the_viewer_regardless_of_its_source() {
+    let mut app = viewing(&["notes"], forty_lines());
+    // Stand in for a source with a job whose dialog also offers Pause.
+    let (id, ..) = delete_job(app.start_delete(local("/srv"), &[b"old".to_vec()]));
+    app.viewing.as_mut().unwrap().job = Some(id);
+    keys(&mut app, &["right", "alt-b"]);
+    assert_eq!(app.context(), Context::Viewer);
+    keys(&mut app, &["f", "j"]);
+    assert_eq!(app.in_front().unwrap().id, id);
+    keys(&mut app, &["enter"]);
+    assert_eq!(app.context(), Context::Viewer);
+    app.job_event(id, JobEvent::Finished { complete: true });
+    assert_eq!(app.viewing.as_ref().unwrap().job, None);
+}
+
+#[test]
 fn cancelling_and_running_a_command_keep_the_file_and_its_position() {
     let mut app = viewing(&["notes"], forty_lines());
     keys(&mut app, &["j", "j", "f2"]);

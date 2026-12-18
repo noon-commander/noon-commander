@@ -168,8 +168,8 @@ impl Viewing {
     fn waits_for_diff(&self, id: u64) -> bool {
         matches!(
             &self.source,
-            Source::Diff { id: job, view, walking, .. }
-                if *job == id && (*walking || view.shown().is_none())
+            Source::Diff { id: request, view, .. }
+                if *request == id && (self.job == Some(id) || view.shown().is_none())
         )
     }
 }
@@ -244,7 +244,6 @@ impl App {
             sides: Box::new(sides),
             view,
             callout: None,
-            walking: false,
             copy_allowed: false,
         };
         self.open_viewer(viewer, source, Neighbours::Alone);
@@ -355,10 +354,10 @@ impl App {
         let Some((viewing, _)) = self.find_viewer(|v| v.waits_for_diff(id)) else {
             return Vec::new();
         };
-        let Source::Diff { view, walking, .. } = &mut viewing.source else {
+        let Source::Diff { view, .. } = &viewing.source else {
             return Vec::new();
         };
-        *walking = true;
+        viewing.job = Some(id);
         let split = view.split();
         let pause = job.pause.subscribe();
         self.jobs.push(job);
@@ -408,7 +407,7 @@ impl App {
                 }
             }
             TreeEvent::Chunk(chunk) => {
-                if let Some((viewing, visible)) = self.find_viewer(|v| v.waits_for_diff(id))
+                if let Some((viewing, visible)) = self.find_viewer(|v| v.job == Some(id))
                     && let Source::Diff { view, callout, .. } = &mut viewing.source
                 {
                     *callout = None;
@@ -419,37 +418,27 @@ impl App {
                 }
             }
             TreeEvent::Aborted => return self.close_diff(id),
-            TreeEvent::Finished(result) => return self.finish_tree(id, result),
+            TreeEvent::Finished(result) => {
+                self.diffing = None;
+                let complete = result.is_ok();
+                // Finish the stream before the job releases its viewer, even under the log.
+                let mut effects = self.finish_tree(id, result);
+                effects.extend(self.job_event(id, JobEvent::Finished { complete }));
+                return effects;
+            }
         }
         Vec::new()
     }
 
     fn finish_tree(&mut self, id: u64, result: Result<(), Reason>) -> Vec<Effect> {
-        self.diffing = None;
-        let mut effects = self.job_event(
-            id,
-            JobEvent::Finished {
-                complete: result.is_ok(),
-            },
-        );
-        let Some((viewing, visible)) = self.find_viewer(|v| v.waits_for_diff(id)) else {
-            return effects;
+        let Some((viewing, visible)) = self.find_viewer(|v| v.job == Some(id)) else {
+            return Vec::new();
         };
-        let Source::Diff {
-            view,
-            callout,
-            walking,
-            ..
-        } = &mut viewing.source
-        else {
-            return effects;
+        let Source::Diff { view, callout, .. } = &mut viewing.source else {
+            return Vec::new();
         };
-        *walking = false;
         match result {
-            Err(reason) if view.shown().is_none() => {
-                effects.extend(self.diffed(id, Err(reason)));
-                return effects;
-            }
+            Err(reason) if view.shown().is_none() => return self.diffed(id, Err(reason)),
             Err(reason) => {
                 *callout = Some((
                     Callout::Warning,
@@ -461,9 +450,10 @@ impl App {
         }
         view.finish_stream(&mut viewing.viewer);
         if visible {
-            effects.extend(self.read_more());
+            self.read_more()
+        } else {
+            Vec::new()
         }
-        effects
     }
 
     /// Runs `diff` for the viewer that has waited since `f d`.
@@ -533,7 +523,6 @@ impl App {
             sides,
             view,
             copy_allowed,
-            walking: false,
             ..
         } = &mut viewing.source
         else {
@@ -806,13 +795,12 @@ impl App {
         let Some((viewing, _)) = self.find_viewer(|viewing| viewing.waits_for_diff(id)) else {
             return Vec::new();
         };
-        let Source::Diff { view, walking, .. } = &mut viewing.source else {
+        let Source::Diff { view, .. } = &mut viewing.source else {
             return Vec::new();
         };
         if !view.cancel_reload(&mut viewing.viewer) {
             return self.close_matching_viewer(|viewing| viewing.waits_for_diff(id));
         }
-        *walking = false;
         self.pending
             .retain(|again| !matches!(again, Again::Diff { id: waiting, .. } if *waiting == id));
         self.give_up_diff(id)

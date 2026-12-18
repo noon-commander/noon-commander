@@ -1435,7 +1435,7 @@ fn directory_comparison_dialog() {
 fn f_j_shows_only_the_walk_in_the_current_viewer_and_keeps_its_position() {
     let mut app = on_two_dirs();
     let (other, ..) = delete_job(app.start_delete(local("/srv"), &[b"a".to_vec()]));
-    keys(&mut app, &["enter"]);
+    keys(&mut app, &["right", "alt-b"]);
     let request = start_walk(&mut app, &["f", "d"]);
     keys(&mut app, &["enter"]);
     let mut stream = StreamLayout::new(request.layout);
@@ -1467,6 +1467,33 @@ fn f_j_shows_only_the_walk_in_the_current_viewer_and_keeps_its_position() {
     assert_eq!(on_top(&mut app, 80), top);
     keys(&mut app, &["q", "f", "j", "enter"]);
     assert_eq!(app.in_front().unwrap().id, other);
+    keys(&mut app, &["enter"]);
+    assert!(
+        *app.in_front().unwrap().pause.borrow(),
+        "Pause kept the focus"
+    );
+}
+
+#[test]
+fn a_walk_ending_under_the_log_finishes_the_stream_and_releases_the_viewer() {
+    let mut app = on_two_dirs();
+    let request = start_walk(&mut app, &["f", "d"]);
+    keys(&mut app, &["enter"]);
+    let mut stream = StreamLayout::new(request.layout);
+    app.tree_event(request.id, tree_chunk(&mut stream, b"Only in a: file\n"));
+    app.about.files = Some(files());
+    app.handle(action(Action::ViewLog));
+    app.tree_event(request.id, TreeEvent::Finished(Ok(())));
+    keys(&mut app, &["q", "f", "j"]);
+    assert_eq!(app.context(), Context::Viewer);
+    assert_eq!(app.viewing.as_ref().unwrap().job, None);
+    let text = screen_of(&mut app, 16);
+    assert!(
+        text.contains("Only in a: file") && text.contains("(EOF)"),
+        "{text}"
+    );
+    let next = start_walk(&mut app, &["shift-r"]);
+    assert_ne!(next.id, request.id);
 }
 
 #[test]

@@ -1801,18 +1801,16 @@ impl JobView {
         matches!(&self.stage, Stage::Working { counts, .. } if self.paced(counts))
     }
 
+    /// Alt+b can hide the dialog with Abort focused. Enter after `f j` should hide it again.
+    pub(crate) fn focus_background(&mut self) {
+        self.dialog.focus_default();
+    }
+
     /// Takes a key as its dialog does: Enter or Space presses the button with the focus, the
     /// arrows, Tab, `g g`, and `G` move the focus, and Alt and a button's letter press it; Esc
     /// is Abort, as in mc. The button pressed, if any.
     pub(crate) fn handle(&mut self, typed: Typed) -> Option<Button> {
         match self.dialog.handle_typed(typed, &mut Registers::default()) {
-            DialogEvent::Pressed(Button::Background)
-                if matches!(self.stage, Stage::Comparing { .. }) =>
-            {
-                // Alt+b can hide the dialog with Abort focused. Enter after f j should hide it.
-                self.dialog.focus_default();
-                Some(Button::Background)
-            }
             DialogEvent::Pressed(button) => Some(button),
             DialogEvent::Cancelled => Some(Button::Abort),
             DialogEvent::Pending | DialogEvent::Opened(_) => None,

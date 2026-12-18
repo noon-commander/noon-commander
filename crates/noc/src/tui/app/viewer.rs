@@ -294,6 +294,7 @@ impl App {
         self.last_job += 1;
         self.viewing = Some(Viewing {
             id: self.last_job,
+            job: None,
             viewer,
             wait: Wait::default(),
             source,
@@ -534,12 +535,10 @@ impl App {
             }
             Action::Follow => return self.follow_viewed(),
             Action::Jobs => {
-                if let Some(viewing) = &self.viewing
-                    && let Source::Diff {
-                        id, walking: true, ..
-                    } = viewing.source
+                if let Some(id) = self.viewing.as_ref().and_then(|viewing| viewing.job)
+                    && let Some(view) = self.show_job(id)
                 {
-                    self.show_job(id);
+                    view.focus_background();
                 }
             }
             Action::ToggleRaw => return self.switch_diff(Toggle::Raw),

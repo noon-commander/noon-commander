@@ -13,7 +13,7 @@ use crate::tui::dialog::{Button, Dialog, Problem};
 use crate::tui::jobs::{JobsEvent, Row};
 use crate::tui::keymap::{Resolved, Typed};
 use crate::tui::panel::{Destination, Panel, child, place_text};
-use crate::tui::progress::Found;
+use crate::tui::progress::{Found, JobView};
 use crate::tui::tasks::{HostHandle, HostLink, JobEvent, Relink};
 use crate::tui::window::Tone;
 
@@ -81,10 +81,10 @@ impl App {
         true
     }
 
-    pub(super) fn show_job(&mut self, id: u64) {
-        if let Some(job) = self.jobs.iter_mut().find(|job| job.id == id) {
-            job.background = false;
-        }
+    pub(super) fn show_job(&mut self, id: u64) -> Option<&mut JobView> {
+        let job = self.jobs.iter_mut().find(|job| job.id == id)?;
+        job.background = false;
+        Some(&mut job.view)
     }
 
     /// Asks before Abort stops the job `id`, with No as the default, so that a stray Esc or
@@ -468,6 +468,9 @@ impl App {
         self.dialogs.retain(|open| !open.asks_for(job.id));
         let mut next = self.viewing.as_mut();
         while let Some(viewing) = next {
+            if viewing.job == Some(id) {
+                viewing.job = None;
+            }
             if viewing
                 .question
                 .as_ref()

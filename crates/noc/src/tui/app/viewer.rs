@@ -298,6 +298,7 @@ impl App {
             viewer,
             wait: Wait::default(),
             source,
+            callout: None,
             reading: None,
             failed: None,
             previous: None,

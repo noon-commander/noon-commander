@@ -1415,6 +1415,39 @@ fn view_log_over(app: &mut App) {
 }
 
 #[test]
+fn each_viewer_keeps_its_own_callout_above_the_scrolling_text() {
+    let mut app = viewing(&["notes"], forty_lines());
+    app.viewing.as_mut().unwrap().callout = Some((Callout::Warning, "Incomplete".to_owned()));
+    keys(&mut app, &["j"]);
+    let file = screen(&mut app);
+    assert!(
+        file.lines().nth(1).unwrap().contains("▌ ! Incomplete"),
+        "{file}"
+    );
+    assert!(file.lines().nth(2).unwrap().contains("line 2 "), "{file}");
+    assert_eq!(app.scroll_bars()[0].1.area().y, 2);
+
+    let viewer = Viewer::new("preview".to_owned(), app.viewer_sizes(None));
+    let source = Source::Text {
+        name: "preview".to_owned(),
+        bytes: Vec::new(),
+        results: None,
+    };
+    app.open_viewer(viewer, source, Neighbours::Alone);
+    app.read_more();
+    assert!(screen(&mut app).contains("(EOF)"));
+    app.viewing.as_mut().unwrap().callout = Some((Callout::Info, "Empty preview".to_owned()));
+    let text = screen(&mut app);
+    assert!(
+        text.lines().nth(1).unwrap().contains("▌ i Empty preview"),
+        "{text}"
+    );
+    assert!(!text.contains("(EOF)"), "{text}");
+    keys(&mut app, &["q"]);
+    assert_eq!(screen(&mut app), file);
+}
+
+#[test]
 fn a_viewer_opened_over_another_gives_it_back_as_it_was() {
     let mut app = viewing(&["a1"], forty_lines());
     keys(&mut app, &["j", "j"]);

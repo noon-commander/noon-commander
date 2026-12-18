@@ -243,7 +243,6 @@ impl App {
             id,
             sides: Box::new(sides),
             view,
-            callout: None,
             copy_allowed: false,
         };
         self.open_viewer(viewer, source, Neighbours::Alone);
@@ -409,9 +408,9 @@ impl App {
             }
             TreeEvent::Chunk(chunk) => {
                 if let Some((viewing, visible)) = self.find_viewer(|v| v.job == Some(id))
-                    && let Source::Diff { view, callout, .. } = &mut viewing.source
+                    && let Source::Diff { view, .. } = &mut viewing.source
                 {
-                    *callout = None;
+                    viewing.callout = None;
                     view.append(&mut viewing.viewer, *chunk);
                     if visible {
                         return self.read_more();
@@ -435,20 +434,18 @@ impl App {
         let Some((viewing, visible)) = self.find_viewer(|v| v.job == Some(id)) else {
             return Vec::new();
         };
-        let Source::Diff { view, callout, .. } = &mut viewing.source else {
+        let Source::Diff { view, .. } = &mut viewing.source else {
             return Vec::new();
         };
-        match result {
+        viewing.callout = match result {
             Err(reason) if view.shown().is_none() => return self.diffed(id, Err(reason)),
-            Err(reason) => {
-                *callout = Some((
-                    Callout::Warning,
-                    fl!("diff-trouble", reason = reason.sanitized().one_line()),
-                ));
-            }
-            Ok(()) if view.shown().is_none() => *callout = Some((Callout::Info, fl!("diff-same"))),
-            Ok(()) => *callout = None,
-        }
+            Err(reason) => Some((
+                Callout::Warning,
+                fl!("diff-trouble", reason = reason.sanitized().one_line()),
+            )),
+            Ok(()) if view.shown().is_none() => Some((Callout::Info, fl!("diff-same"))),
+            Ok(()) => None,
+        };
         view.finish_stream(&mut viewing.viewer);
         if visible {
             self.read_more()
@@ -524,7 +521,6 @@ impl App {
             sides,
             view,
             copy_allowed,
-            ..
         } = &mut viewing.source
         else {
             return Vec::new();
@@ -748,18 +744,19 @@ impl App {
         let Some((viewing, visible)) = self.find_viewer(|v| v.waits_for_diff(id)) else {
             return Vec::new();
         };
-        let Source::Diff { view, callout, .. } = &mut viewing.source else {
+        let Source::Diff { view, .. } = &mut viewing.source else {
             return Vec::new();
         };
         match result {
             Ok(mut shown) => {
                 if let Some(line) = shown.trouble.take() {
                     let reason = cells::sanitize(line.as_bytes());
-                    *callout = Some((Callout::Warning, fl!("diff-trouble", reason = reason)));
+                    viewing.callout =
+                        Some((Callout::Warning, fl!("diff-trouble", reason = reason)));
                 } else if shown.output.is_empty() {
-                    *callout = Some((Callout::Info, fl!("diff-same")));
+                    viewing.callout = Some((Callout::Info, fl!("diff-same")));
                 } else if view.reloading() {
-                    *callout = None;
+                    viewing.callout = None;
                 }
                 view.take(&mut viewing.viewer, shown);
                 if visible {

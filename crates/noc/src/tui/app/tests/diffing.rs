@@ -1612,6 +1612,28 @@ fn the_walk_dialog_keeps_both_path_ends_and_never_takes_a_row_from_the_diff() {
 }
 
 #[test]
+fn the_first_difference_on_reload_replaces_the_previous_notice() {
+    let mut app = on_two_dirs();
+    let first = start_walk(&mut app, &["f", "d"]);
+    app.tree_event(first.id, TreeEvent::Finished(Ok(())));
+    let again = start_walk(&mut app, &["shift-r"]);
+    keys(&mut app, &["enter"]);
+    assert!(screen_of(&mut app, 14).contains("No differences."));
+
+    let mut stream = StreamLayout::new(again.layout);
+    app.tree_event(again.id, tree_chunk(&mut stream, b"Only in a: file\n"));
+    let text = screen_of(&mut app, 14);
+    assert!(
+        text.lines().nth(1).unwrap().contains("Only in a: file"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("No differences.") && text.contains("(MORE)"),
+        "{text}"
+    );
+}
+
+#[test]
 fn a_failed_tree_reload_preserves_the_last_page_under_a_wrapped_warning() {
     let mut app = on_two_dirs();
     let request = start_walk(&mut app, &["f", "d"]);

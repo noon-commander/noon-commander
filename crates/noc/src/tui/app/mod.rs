@@ -1300,13 +1300,11 @@ enum Source {
         bytes: Vec<u8>,
         results: Option<Box<Results>>,
     },
-    /// The comparison of `sides`, with the id of its current request. Its callout survives
-    /// changes of layout and a failed reload.
+    /// The comparison of `sides`, with the id of its current request.
     Diff {
         id: u64,
         sides: Box<[DiffSide; 2]>,
         view: DiffView,
-        callout: Option<(Callout, String)>,
         /// A reload can be the first comparison with files to download.
         copy_allowed: bool,
     },
@@ -1322,6 +1320,8 @@ struct Viewing {
     /// The title spinner keeps turning while the job adds to the text already on screen.
     wait: Wait,
     source: Source,
+    /// The message under the title stays with this viewer while another one covers it.
+    callout: Option<(Callout, String)>,
     /// The part being read, if any, with its window.
     reading: Option<Reading>,
     /// The failed read awaiting Retry or Connect. Covering the viewer changes `id`, not this.
@@ -1430,22 +1430,20 @@ impl Viewing {
         (theme, decor): (&Theme, Decor),
         spin: &Spin,
     ) {
-        let (name, callout) = match &self.source {
-            Source::File(location) => {
-                let shown = self.previous.as_ref().map_or(location, |old| &old.location);
-                (file_name(shown).unwrap_or_default(), None)
-            }
-            Source::Text { name, .. } => (name.clone().into_bytes(), None),
-            // The icon of a patch, which its extension tells.
-            Source::Diff { callout, .. } => (b".diff".to_vec(), callout.as_ref()),
-        };
-        let notice_rows = callout.map_or(0, |(kind, text)| {
+        let notice_rows = self.callout.as_ref().map_or(0, |(kind, text)| {
             draw_viewer_notice(frame, area, *kind, text, theme)
         });
         let icon = self
             .title_wait()
             .and_then(|wait| spin.wait_dots(wait))
-            .unwrap_or_else(|| decor.file(&name));
+            .unwrap_or_else(|| match &self.source {
+                Source::File(location) => {
+                    let shown = self.previous.as_ref().map_or(location, |old| &old.location);
+                    decor.file(&file_name(shown).unwrap_or_default())
+                }
+                Source::Text { name, .. } => decor.file(name.as_bytes()),
+                Source::Diff { .. } => decor.file(b".diff"),
+            });
         let styles = viewer_styles(theme, notice_rows);
         let pair = |first: &str, second: &str| fl!("pair", first = first, second = second);
         self.viewer
@@ -2189,7 +2187,7 @@ impl App {
     }
 }
 
-/// Draws a callout under the title and returns its height, leaving a row for the diff if possible.
+/// Draws a callout under the title and returns its height, leaving a row for text if possible.
 fn draw_viewer_notice(
     frame: &mut Frame<'_>,
     area: Rect,

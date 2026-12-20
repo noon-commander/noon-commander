@@ -1,5 +1,6 @@
 //! Words that changed in a pair of lines, with a work limit per pair and per comparison.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use tokio_util::sync::CancellationToken;
@@ -16,12 +17,16 @@ const MOST_PAIRS: usize = 1 << 14;
 /// show no words apart, so that a large comparison shows soon.
 pub(crate) const MOST_WORK: usize = 1 << 24;
 
+/// Byte ranges of expanded tabs, only for changed lines that contain them.
+pub(crate) type Tabs = BTreeMap<usize, Vec<Range<usize>>>;
+
 /// The bytes of the words that changed in each line of `lines` taken out or put in, `texts` as
 /// they show, by the line in its place on the other side of its change, as side by side shows
 /// them. None in the other lines; nothing at all once `cancel` stops it.
 pub(crate) fn changed_words(
     lines: &[Line<'_>],
     texts: &[String],
+    tabs: &Tabs,
     work: &mut usize,
     cancel: &CancellationToken,
 ) -> Option<Vec<Vec<Range<usize>>>> {
@@ -29,7 +34,8 @@ pub(crate) fn changed_words(
     let mut change: [Vec<usize>; 2] = Default::default();
     let mut pair = |change: &mut [Vec<usize>; 2]| {
         for (&old, &new) in change[0].iter().zip(&change[1]) {
-            if let Some([taken, put]) = changed(&texts[old], &texts[new], work) {
+            let stops = [old, new].map(|i| tabs.get(&i).map_or(&[][..], Vec::as_slice));
+            if let Some([taken, put]) = changed(&texts[old], &texts[new], stops, work) {
                 (words[old], words[new]) = (taken, put);
             }
         }
@@ -59,12 +65,20 @@ pub(crate) fn changed_words(
 /// that are not among the most words both have in the same order. None where they changed in
 /// more than 60% of the bytes of both, lines too unlike to pair, or where the pairs of words to
 /// compare are more than [`MOST_PAIRS`] or what is left of `work`, which they take.
-///
-/// shortcut: words are compared as they show, so a tab before a word that changed may show as
-/// blanks that changed too; compare the bytes of the files if that turns out to matter.
-fn changed(old: &str, new: &str, work: &mut usize) -> Option<[Vec<Range<usize>>; 2]> {
+fn changed(
+    old: &str,
+    new: &str,
+    [old_tabs, new_tabs]: [&[Range<usize>]; 2],
+    work: &mut usize,
+) -> Option<[Vec<Range<usize>>; 2]> {
     let (olds, news) = (words(old), words(new));
-    let same = |i: usize, j: usize| old[olds[i].clone()] == new[news[j].clone()];
+    let same = |i: usize, j: usize| {
+        if old_tabs.is_empty() && new_tabs.is_empty() {
+            old[olds[i].clone()] == new[news[j].clone()]
+        } else {
+            between_tabs(old, &olds[i], old_tabs).eq(between_tabs(new, &news[j], new_tabs))
+        }
+    };
     let shorter = olds.len().min(news.len());
     let start = (0..shorter).take_while(|&i| same(i, i)).count();
     let end = (0..shorter - start)
@@ -116,14 +130,37 @@ fn changed(old: &str, new: &str, work: &mut usize) -> Option<[Vec<Range<usize>>;
     (bytes * 10 <= (old.len() + new.len()) * 6).then_some(changed)
 }
 
+/// The pieces of a word separated by tabs, including empty ones. Comparing the pieces keeps
+/// literal spaces significant while ignoring how many cells each tab took.
+fn between_tabs<'a>(
+    text: &'a str,
+    word: &Range<usize>,
+    tabs: &'a [Range<usize>],
+) -> impl Iterator<Item = &'a str> {
+    let mut at = word.start;
+    let end = word.end;
+    let first = tabs.partition_point(|tab| tab.start < at);
+    tabs[first..]
+        .iter()
+        .take_while(move |tab| tab.start < end)
+        .cloned()
+        .chain(std::iter::once(end..end))
+        .map(move |tab| {
+            let piece = &text[at..tab.start];
+            at = tab.end;
+            piece
+        })
+}
+
 /// The words of `text` by their bytes, which cover it: runs of letters, digits, and `_`, runs
 /// of blanks, and each other character alone; by graphemes, so that an accent stays with its
 /// letter, which a run of its own would draw apart.
 fn words(text: &str) -> Vec<Range<usize>> {
-    runs(text, |c| {
-        if c.is_alphanumeric() || c == '_' {
+    runs(text, |g| {
+        // A Unicode Prepend character can join the first space of a tab. Keep the tab in one run.
+        if g.starts_with(char::is_whitespace) || g.len() > 1 && g.contains(' ') {
             1
-        } else if c.is_whitespace() {
+        } else if g.starts_with(|c: char| c.is_alphanumeric() || c == '_') {
             2
         } else {
             0
@@ -131,10 +168,8 @@ fn words(text: &str) -> Vec<Range<usize>> {
     })
 }
 
-/// The bytes of the runs of `text`, which cover it: graphemes whose first characters `class`
-/// puts in the same class together, but those of class 0, each alone.
-pub(crate) fn runs(text: &str, class: fn(char) -> u8) -> Vec<Range<usize>> {
-    let class = |grapheme: &str| grapheme.chars().next().map_or(0, class);
+/// Byte ranges of successive graphemes in the same class, with each of class 0 on its own.
+pub(crate) fn runs(text: &str, class: fn(&str) -> u8) -> Vec<Range<usize>> {
     let mut words: Vec<Range<usize>> = Vec::new();
     let mut last = 0;
     for (at, grapheme) in text.grapheme_indices(true) {
@@ -155,7 +190,7 @@ mod tests {
     #[test]
     fn the_words_that_changed_are_those_not_in_both_in_the_same_order() {
         let changed = |old, new| {
-            changed(old, new, &mut { MOST_WORK }).map(|sides| {
+            changed(old, new, [&[], &[]], &mut { MOST_WORK }).map(|sides| {
                 sides.map(|ranges| {
                     ranges
                         .iter()
@@ -186,6 +221,6 @@ mod tests {
 
     /// Whether `changed` tells the words apart with `work` left.
     fn changed_at(old: &str, new: &str, work: &mut usize) -> bool {
-        changed(old, new, work).is_some()
+        changed(old, new, [&[], &[]], work).is_some()
     }
 }

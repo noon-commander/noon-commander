@@ -158,6 +158,77 @@ fn unified_strips_only_the_hunk_mark_before_expanding_tabs_and_comparing_words()
 }
 
 #[test]
+fn a_tab_keeps_its_line_color_when_the_words_around_it_change_width() {
+    let unified = "@@ -1 +1 @@\n-user 1\told\n+user 12\tnew\n";
+    assert_eq!(
+        below(unified),
+        "<band><fg6m@@ -1 +1 @@</>\n\
+         <bg1m<fill>user <bg9m1</>  <bg9mold</>\n\
+         <bg2m<fill>user <bg10m12</> <bg10mnew</>\n"
+    );
+    let document = split(unified);
+    let [old, new] = pair(&document.as_slice()[1]);
+    let colors = layout(true).colors;
+    for (cell, end, word) in [(old, 6, colors.removed_word), (new, 7, colors.added_word)] {
+        assert_eq!(cell.runs(), [(5, word), (end, Style::new()), (8, word)]);
+    }
+}
+
+#[test]
+fn different_blanks_stand_out_even_when_they_look_alike() {
+    let unified = "@@ -1 +1 @@\n-user 1\told\n+user 1  old\n";
+    assert_eq!(
+        below(unified),
+        "<band><fg6m@@ -1 +1 @@</>\n\
+         <bg1m<fill>user 1<bg9m  </>old\n\
+         <bg2m<fill>user 1<bg10m  </>old\n"
+    );
+    let colors = layout(true).colors;
+    for (before, after, start) in [("1\t", "1  ", 6), ("12 ", "12\t", 7), ("1 \t", "1\t", 6)] {
+        let diff = format!("@@ -1 +1 @@\n-user {before}old\n+user {after}old\n");
+        let document = split(&diff);
+        let [old, new] = pair(&document.as_slice()[1]);
+        assert_eq!(old.text(), new.text());
+        for (cell, word) in [(old, colors.removed_word), (new, colors.added_word)] {
+            assert_eq!(cell.runs(), [(start, word), (8, Style::new())], "{diff}");
+        }
+    }
+}
+
+#[test]
+fn tab_stops_follow_cells_but_highlights_follow_displayed_bytes() {
+    let unified = "@@ -1,2 +1,2 @@\n-文\tx\t\tend\n-\told\n+e\u{301}\txx\t\tend\n+\tnew\n";
+    let document = split(unified);
+    let [old, new] = pair(&document.as_slice()[1]);
+    let colors = layout(true).colors;
+    let plain = Style::new();
+    let (removed, added) = (colors.removed_word, colors.added_word);
+    assert_eq!(
+        old.runs(),
+        [(0, removed), (3, plain), (9, removed), (10, plain)]
+    );
+    assert_eq!(
+        new.runs(),
+        [(0, added), (3, plain), (10, added), (12, plain)]
+    );
+    let [old, new] = pair(&document.as_slice()[2]);
+    assert_eq!(old.runs(), [(8, removed)]);
+    assert_eq!(new.runs(), [(8, added)]);
+}
+
+#[test]
+fn a_grapheme_that_includes_the_first_space_does_not_split_a_tab() {
+    let unified = "@@ -1 +1 @@\n-user 1\u{113d1}\told\n+user 12\u{113d1}\tnew\n";
+    let document = split(unified);
+    let [old, new] = pair(&document.as_slice()[1]);
+    let colors = layout(true).colors;
+    for (cell, end, word) in [(old, 6, colors.removed_word), (new, 7, colors.added_word)] {
+        let last = cell.text().len() - 3;
+        assert_eq!(cell.runs(), [(5, word), (end, Style::new()), (last, word)]);
+    }
+}
+
+#[test]
 fn unified_times_line_up_one_cell_after_the_wider_path_of_each_pair() {
     let unified = "\
 --- old\t2026-12-14 09:18:43
@@ -531,7 +602,7 @@ fn read_more(view: &DiffView, viewer: &mut Viewer) {
 
 #[test]
 fn streamed_groups_positions_and_numbers_match_a_single_layout() {
-    let pairs = format!("{TWO_FILES}--- a\n+++ b\n@@ -999 +1000 @@\n-old x\n+old y\n");
+    let pairs = format!("{TWO_FILES}--- a\n+++ b\n@@ -999 +1000 @@\n-old\tx\n+older\ty\n");
     for split in [false, true] {
         let mut view = DiffView::new(split);
         let mut viewer = Viewer::new(String::new(), SIZES);

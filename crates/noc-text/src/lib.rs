@@ -4,6 +4,8 @@
 //! Every crate that draws text shares these, so that what is safe to show, how wide a
 //! character is, and what counts as a binary file are decided in one place.
 
+use std::ops::Range;
+
 use ratatui::buffer::CellWidth as _;
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -67,6 +69,15 @@ const TAB: usize = 8;
 /// moves past them: as UTF-8, tabs going to the next stop, and invalid bytes and what a terminal
 /// would act on as U+FFFD, the bytes of a binary file too.
 pub fn file_text(bytes: &[u8], column: &mut usize) -> String {
+    file_text_with_tabs(bytes, column, |_| {})
+}
+
+/// Like [`file_text`], reporting the byte range of each expanded tab in the returned text.
+pub fn file_text_with_tabs(
+    bytes: &[u8],
+    column: &mut usize,
+    mut tab: impl FnMut(Range<usize>),
+) -> String {
     let mut text = String::with_capacity(bytes.len());
     // Measure up to each tab after sanitizing: the last character can join the one before it.
     let mut start = 0;
@@ -75,6 +86,7 @@ pub fn file_text(bytes: &[u8], column: &mut usize) -> String {
             if c == '\t' {
                 *column += width(&text[start..]);
                 let spaces = TAB - *column % TAB;
+                tab(text.len()..text.len() + spaces);
                 text.extend(std::iter::repeat_n(' ', spaces));
                 *column += spaces;
                 start = text.len();
@@ -469,6 +481,16 @@ mod tests {
         assert_eq!(text, "❤️      x");
         assert_eq!((column, width(&text)), (9, 9));
         assert_eq!(file_text("👩‍💻\t".as_bytes(), &mut column), "👩‍💻     ");
+        assert_eq!(column, 16);
+    }
+
+    #[test]
+    fn tab_ranges_use_bytes_of_the_safe_text_even_for_one_space() {
+        let mut column = 5;
+        let mut tabs = Vec::new();
+        let text = file_text_with_tabs(b"\xffA\t\x1b\t", &mut column, |r| tabs.push(r));
+        assert_eq!(text, "\u{fffd}A \u{fffd}       ");
+        assert_eq!(tabs, [4..5, 8..15]);
         assert_eq!(column, 16);
     }
 

@@ -36,6 +36,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- In both formatted views of `f d`, changing the width of text before a tab no longer highlights the tab as changed. Replacing a tab with spaces can now stand out even when the text stays aligned ([ADR 0184](docs/adr/0184-diff-distinguishes-tabs-from-spaces.md)).
 - In the file viewer, `G` and End immediately show the last available lines with `(MORE)` or `(EOF)`. If more data is needed, the viewer then reads it and goes to the end of the file automatically.
 - `R` in the file viewer keeps `(EOF)` visible after `G`, even if the file grew. Scrolling up before `R` no longer shifts the top line by one on each reload ([ADR 0183](docs/adr/0183-reloading-a-file-at-its-end.md)).
 - Abort in the `f d` dialog keeps the differences already shown, with a `Comparison aborted.` warning. Cancel in F3 shows what it has read without waiting for another block. Both close the viewer only when there is nothing to show ([ADR 0182](docs/adr/0182-cancelling-viewer-operations.md)).

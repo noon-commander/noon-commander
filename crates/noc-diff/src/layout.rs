@@ -13,7 +13,7 @@ use ratatui::style::Style;
 use tokio_util::sync::CancellationToken;
 
 use crate::unified::{CopyNames, Kind, Line, read};
-use crate::words::{MOST_WORK, changed_words, runs};
+use crate::words::{MOST_WORK, Tabs, changed_words, runs};
 
 mod columns;
 #[cfg(test)]
@@ -173,8 +173,9 @@ impl<'a> Prepared<'a> {
             return None;
         }
         let (lines, largest, starts) = read(unified);
-        let texts = shown(&lines, cancel)?;
-        let words = changed_words(&lines, &texts, work, cancel)?;
+        let mut tabs = Tabs::new();
+        let texts = shown(&lines, &mut tabs, cancel)?;
+        let words = changed_words(&lines, &texts, &tabs, work, cancel)?;
         Some((
             Self {
                 lines,
@@ -550,12 +551,12 @@ impl<'a> Line<'a> {
 fn parts_changed(old: &str, new: &str) -> [Vec<Range<usize>>; 2] {
     let texts = [old, new];
     let words = texts.map(|text| {
-        runs(text, |c| {
-            if c.is_numeric() {
+        runs(text, |g| {
+            if g.starts_with(char::is_numeric) {
                 1
-            } else if c.is_alphabetic() {
+            } else if g.starts_with(char::is_alphabetic) {
                 2
-            } else if c.is_whitespace() {
+            } else if g.starts_with(char::is_whitespace) {
                 3
             } else {
                 0
@@ -578,10 +579,11 @@ fn parts_changed(old: &str, new: &str) -> [Vec<Range<usize>>; 2] {
 }
 
 /// Make the text safe before coloring it. File times have their own style in both layouts.
-fn shown(lines: &[Line<'_>], cancel: &CancellationToken) -> Option<Vec<String>> {
+fn shown(lines: &[Line<'_>], tabs: &mut Tabs, cancel: &CancellationToken) -> Option<Vec<String>> {
     lines
         .iter()
-        .map(|line| {
+        .enumerate()
+        .map(|(index, line)| {
             if cancel.is_cancelled() {
                 return None;
             }
@@ -592,7 +594,11 @@ fn shown(lines: &[Line<'_>], cancel: &CancellationToken) -> Option<Vec<String>> 
                 }
                 _ => line.raw,
             };
-            Some(noc_text::file_text(raw, &mut 0))
+            Some(noc_text::file_text_with_tabs(raw, &mut 0, |tab| {
+                if matches!(line.kind, Kind::Removed(_) | Kind::Added(_)) {
+                    tabs.entry(index).or_default().push(tab);
+                }
+            }))
         })
         .collect()
 }

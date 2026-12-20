@@ -4,7 +4,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::io::{self, Write as _};
-use std::ops::ControlFlow;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
@@ -111,10 +110,10 @@ pub(crate) enum Done {
     },
     /// A report from the job `id` of [`Effect::Delete`] or [`Effect::Copy`].
     Job { id: u64, event: JobEvent },
-    /// The part of the file of [`Effect::Read`], or why not.
+    /// The part of the file of [`Effect::Read`], `None` if stopped before the first byte.
     Read {
         id: u64,
-        result: Result<Part, Reason>,
+        result: Result<Option<Part>, Reason>,
     },
     /// How far [`Effect::Read`] is with its part.
     ReadProgress { id: u64, progress: Progress },
@@ -1310,35 +1309,21 @@ impl Tasks {
         tokio::spawn(async move {
             let mut sent: Option<Instant> = None;
             let report = |progress: Progress| {
-                let flow = if stop.is_cancelled() {
-                    ControlFlow::Break(())
-                } else {
-                    // The last report always goes, so that the gauge ends full.
-                    let last = progress.read >= progress.total;
-                    if last || sent.is_none_or(|sent| sent.elapsed() >= FIND_REPORTS) {
-                        sent = Some(Instant::now());
-                        let _ = done.send(Done::ReadProgress { id, progress });
-                    }
-                    ControlFlow::Continue(())
-                };
-                // Owned: a future that borrows the task's locals cannot be shown to be `Send`.
-                #[cfg(debug_assertions)]
-                let stop = stop.clone();
+                // The last report always goes, so that the gauge ends full.
+                let last = progress.read >= progress.total;
+                if last || sent.is_none_or(|sent| sent.elapsed() >= FIND_REPORTS) {
+                    sent = Some(Instant::now());
+                    let _ = done.send(Done::ReadProgress { id, progress });
+                }
                 async move {
                     #[cfg(debug_assertions)]
-                    if flow.is_continue()
-                        && let Some(pace) = slow
-                    {
-                        tokio::select! {
-                            () = tokio::time::sleep(pace) => {}
-                            () = stop.cancelled() => return ControlFlow::Break(()),
-                        }
+                    if let Some(pace) = slow {
+                        tokio::time::sleep(pace).await;
                     }
-                    flow
                 }
             };
             let result = tokio::select! {
-                result = read(location, host, want, report) => result,
+                result = read(location, host, want, &stop, report) => result,
                 () = cancel.cancelled() => return,
             };
             let _ = done.send(Done::Read { id, result });
@@ -1891,16 +1876,22 @@ pub(crate) async fn remote_command(
 }
 
 /// The part `want` of the file at `location`; `report` hears how far it is.
-async fn read<F: Future<Output = ControlFlow<()>>>(
+async fn read<F: Future<Output = ()>>(
     location: Location,
     host: Option<HostHandle>,
     want: Want,
+    stop: &CancellationToken,
     report: impl FnMut(Progress) -> F,
-) -> Result<Part, Reason> {
-    let result = match (location, share(host).await) {
-        (Location::Local(path), _) => read_part(&LocalFs, &path, want, report).await,
+) -> Result<Option<Part>, Reason> {
+    let Some(shared) = stop.run_until_cancelled(share(host)).await else {
+        return Ok(None);
+    };
+    let result = match (location, shared) {
+        (Location::Local(path), _) => {
+            read_part(&LocalFs, &path, want, stop.cancelled(), report).await
+        }
         (Location::Remote { path, .. }, Some(Some(fs))) => {
-            read_part(&*fs, &path, want, report).await
+            read_part(&*fs, &path, want, stop.cancelled(), report).await
         }
         _ => return Err(fl!("error-connection-closed").into()),
     };

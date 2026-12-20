@@ -701,7 +701,7 @@ enum Purpose {
     /// `diff` failed without output. Dismiss its viewer with the error.
     DiffFailed(u64),
     /// The comparison `id` is to copy here what is on `hosts`: Copy copies, and with its box
-    /// checked, from them without asking until Noon Commander quits; else its viewer closes.
+    /// checked, from them without asking until Noon Commander quits; Cancel stops the comparison.
     DiffCopy { id: u64, hosts: Vec<String> },
     /// Something to read, such as an error.
     Info,

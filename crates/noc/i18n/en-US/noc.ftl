@@ -1755,6 +1755,7 @@ diff-tree-error = { $path }: { $reason }
 diff-symlink = Symlink
 diff-ask-pairs = Download matching files as needed, one pair at a time?
 diff-abort-ask = Abort the comparison?
+diff-aborted = Comparison aborted.
 diff-comparing = Comparing
 diff-scanning = Scanning
 diff-downloading = Downloading { $bytes }

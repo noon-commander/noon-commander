@@ -1359,6 +1359,8 @@ fn only_two_files_or_two_directories_compare_and_ctrl_x_takes_the_other_first() 
         panic!("expected a directory walk");
     };
     assert_eq!(request.roots, [local("/srv/d"), local("/srv/d")]);
+    let mut stream = StreamLayout::new(request.layout);
+    app.tree_event(request.id, tree_chunk(&mut stream, b"Only in a: file\n"));
     keys(&mut app, &["enter", "esc"]);
     assert!(request.cancel.is_cancelled());
     assert!(app.jobs.is_empty());
@@ -1535,6 +1537,47 @@ fn aborting_a_walk_asks_first_and_wins_over_a_queued_result() {
     app.tree_event(request.id, TreeEvent::Finished(Ok(())));
     assert_eq!(app.context(), Context::Panel);
     assert!(app.viewing.is_none() && app.jobs.is_empty());
+}
+
+#[test]
+fn confirming_abort_from_f_j_keeps_the_partial_diff_in_place_and_allows_reload() {
+    let mut app = on_two_dirs();
+    let request = start_walk(&mut app, &["f", "d"]);
+    let mut stream = StreamLayout::new(request.layout);
+    app.tree_event(request.id, tree_chunk(&mut stream, &thirty_changed()));
+    keys(&mut app, &["enter", "f8", "f2"]);
+    keys(&mut app, &["j"; 10]);
+    keys(&mut app, &["f", "j", "esc", "left", "enter"]);
+    assert!(request.cancel.is_cancelled());
+    assert!(app.jobs.is_empty() && app.diffing.is_none());
+    let viewing = app.viewing.as_ref().unwrap();
+    assert!(!viewing.busy() && !viewing.viewer.wraps());
+
+    app.tree_event(request.id, tree_chunk(&mut stream, b"Only in b: late\n"));
+    app.tree_event(request.id, TreeEvent::Finished(Ok(())));
+    let [warning, top] = on_top(&mut app, 80);
+    assert!(warning.contains("▌ ! Comparison aborted."), "{warning}");
+    assert!(top.starts_with("┃10 old 10"), "{top}");
+    keys(&mut app, &["shift-g"]);
+    let text = screen_of(&mut app, 12);
+    assert!(text.contains("(EOF)") && !text.contains("late"), "{text}");
+    let again = start_walk(&mut app, &["shift-r"]);
+    assert!(again.layout.split && !again.cancel.is_cancelled());
+}
+
+#[test]
+fn an_aborted_worker_keeps_the_new_differences_that_arrived_on_reload() {
+    let mut app = on_two_dirs();
+    let first = start_walk(&mut app, &["f", "d"]);
+    app.tree_event(first.id, TreeEvent::Finished(Ok(())));
+    let again = start_walk(&mut app, &["shift-r"]);
+    let mut stream = StreamLayout::new(again.layout);
+    app.tree_event(again.id, tree_chunk(&mut stream, b"Only in a: file\n"));
+    app.tree_event(again.id, TreeEvent::Aborted);
+    assert!(app.jobs.is_empty());
+    let [warning, top] = on_top(&mut app, 80);
+    assert!(warning.contains("Comparison aborted."), "{warning}");
+    assert!(top.starts_with("Only in a: file"), "{top}");
 }
 
 #[test]
@@ -1925,10 +1968,14 @@ fn disconnecting_ends_a_background_walk_under_the_log_and_drops_its_question() {
     app.end_jobs_on("web");
     assert!(request.cancel.is_cancelled() && app.jobs.is_empty());
     assert_matches!(answer.try_recv(), Err(oneshot::error::TryRecvError::Closed));
+    assert!(app.dialog_in_front().is_none());
     app.tree_event(request.id, TreeEvent::Finished(Ok(())));
     assert!(screen_of(&mut app, 16).contains("still in the log"));
     keys(&mut app, &["q"]);
-    assert_eq!(app.context(), Context::Panel);
+    assert_eq!(app.context(), Context::Viewer);
+    let [warning, top] = on_top(&mut app, 80);
+    assert!(warning.contains("Comparison aborted."), "{warning}");
+    assert!(top.starts_with("Only in a: file"), "{top}");
 }
 
 #[test]

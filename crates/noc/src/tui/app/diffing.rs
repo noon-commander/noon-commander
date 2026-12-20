@@ -676,7 +676,7 @@ impl App {
     }
 
     /// Takes the answer to the question before the comparison `id` copies from `hosts`: `copy`,
-    /// and from then on without asking where `remember`; else the viewer closes.
+    /// and from then on without asking where `remember`; otherwise stop the comparison.
     pub(super) fn diff_copy_answered(
         &mut self,
         id: u64,

@@ -20,6 +20,7 @@ use crate::tui::keymap::{Action, Resolved};
 use crate::tui::panel::{self, child, place_text};
 use crate::tui::reading::Reading;
 use crate::tui::spinner::Wait;
+use crate::tui::window::Callout;
 
 use super::{
     Again, App, Completes, CoveredInput, Diffing, Effect, Message, Neighbours, Open, PollRequest,
@@ -362,11 +363,12 @@ impl App {
         self.completion = input.completion;
     }
 
-    /// Readies `viewing`, which another viewer covers now, to wait under it: what it reads or
-    /// looks at stops, and what is on its way for it is no longer its own, by its new id. On
-    /// screen again, it asks for what it still wants.
+    /// A covered viewer resumes its reads when it comes back. A read already stopped by Cancel
+    /// must still deliver its last fragment or restore the previous file under the covering view.
     fn cover(&mut self, mut viewing: Viewing) -> Box<Viewing> {
-        viewing.interrupt(&mut self.last_job);
+        if !viewing.reading.as_ref().is_some_and(Reading::stopped) {
+            viewing.interrupt(&mut self.last_job);
+        }
         Box::new(viewing)
     }
 
@@ -425,27 +427,32 @@ impl App {
     /// Takes the part [`Effect::Read`] read for the viewer `id`, and reads the next one it
     /// wants. An error leaves the part and the goal of the read in place for Retry.
     pub(crate) fn read(&mut self, id: u64, result: Result<ViewerPart, Reason>) -> Vec<Effect> {
-        let Some(viewing) = self.viewing.as_mut().filter(|viewing| viewing.id == id) else {
+        let Some((viewing, visible)) = self.find_viewer(|v| v.id == id) else {
             return Vec::new();
         };
         let Some(reading) = viewing.reading.take() else {
             return Vec::new();
         };
+        let stopped = reading.stopped();
         match result {
             Ok(part) => {
                 if !part.stopped {
                     let now = Instant::now();
                     viewing.finished = reading.finish(now);
                 }
-                if viewing.viewer.take(part) == Taken::Changed {
+                let taken = viewing.viewer.take(part);
+                if stopped && viewing.viewer.loading() {
+                    return self.cancel_read(|v| v.id == id);
+                }
+                if taken == Taken::Changed {
                     viewing.wait = Wait::default();
                     let path = viewing.name();
                     self.message = Some(Message::Warning(fl!("viewer-changed", path = path)));
-                }
-                if !viewing.viewer.loading() {
+                } else if !viewing.viewer.loading() {
                     viewing.previous = None;
                 }
             }
+            Err(_) if stopped => return self.cancel_read(|v| v.id == id),
             Err(reason) => {
                 let Source::File(location) = &viewing.source else {
                     return Vec::new();
@@ -466,27 +473,49 @@ impl App {
                 return Vec::new();
             }
         }
-        self.read_more()
+        if visible {
+            self.read_more()
+        } else {
+            Vec::new()
+        }
     }
 
-    /// Retry keeps the requested line or byte, even under the log. Cancel returns to the last
-    /// readable file, or to what opened the viewer if it never had one.
+    /// The stopped read had no usable part, even if the log now covers its viewer.
+    pub(crate) fn read_stopped(&mut self, id: u64) -> Vec<Effect> {
+        self.cancel_read(|v| v.id == id && v.reading.as_ref().is_some_and(Reading::stopped))
+    }
+
+    /// Retry keeps the requested line or byte, even under the log.
     pub(super) fn answer_read(&mut self, id: u64, retry: bool) -> Vec<Effect> {
         let waits = |viewing: &Viewing| viewing.failed == Some(id);
+        if !retry {
+            return self.cancel_read(waits);
+        }
         let Some((viewing, visible)) = self.find_viewer(waits) else {
             return Vec::new();
         };
-        if !retry {
-            viewing.viewer.cancel_reload();
-            if viewing.viewer.loading() {
-                return self.close_matching_viewer(waits);
-            }
-        }
         viewing.failed = None;
-        if retry {
-            viewing.viewer.resume();
-            viewing.wait = Wait::default();
-        } else if let Some(previous) = viewing.previous.take() {
+        viewing.viewer.resume();
+        viewing.wait = Wait::default();
+        if visible {
+            self.read_more()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Return to the last readable file, or to what opened the viewer if it never had one.
+    fn cancel_read(&mut self, waits: impl Fn(&Viewing) -> bool) -> Vec<Effect> {
+        let Some((viewing, _)) = self.find_viewer(&waits) else {
+            return Vec::new();
+        };
+        viewing.viewer.cancel_reload();
+        if viewing.viewer.loading() {
+            return self.close_matching_viewer(waits);
+        }
+        viewing.reading = None;
+        viewing.failed = None;
+        if let Some(previous) = viewing.previous.take() {
             let name = file_name(&previous.location);
             viewing.source = Source::File(previous.location);
             match viewing.neighbours {
@@ -506,11 +535,7 @@ impl App {
             // Otherwise the next poll asks for the same unreadable bytes.
             viewing.viewer.follow(false);
         }
-        if visible {
-            self.read_more()
-        } else {
-            Vec::new()
-        }
+        Vec::new()
     }
 
     /// Shows how far [`Effect::Read`] is with the part of the viewer `id`.
@@ -534,6 +559,7 @@ impl App {
         {
             if reading.handle(input) {
                 reading.stop();
+                viewing.viewer.follow(false);
                 viewing.viewer.stop();
             }
             return Vec::new();
@@ -664,21 +690,22 @@ impl App {
     /// read, and a file that changed otherwise is read again. A file that cannot be looked at
     /// stops the following, and the line of the mode says why.
     pub(crate) fn polled(&mut self, id: u64, result: Result<Stamp, Reason>) -> Vec<Effect> {
-        let Some(viewing) = self.viewing.as_mut().filter(|viewing| viewing.id == id) else {
+        let Some((viewing, visible)) = self.find_viewer(|v| v.id == id) else {
             return Vec::new();
         };
         viewing.polling = false;
-        if !viewing.viewer.following() {
+        if !visible || !viewing.viewer.following() {
             return Vec::new();
         }
         let path = viewing.name();
         match result {
             Ok(stamp) => {
-                if viewing.viewer.check(stamp) == Checked::Changed {
-                    self.message = Some(Message::Warning(fl!("viewer-changed", path = path)));
-                }
+                let checked = viewing.viewer.check(stamp);
                 if viewing.viewer.loading() {
                     viewing.wait = Wait::default();
+                }
+                if checked == Checked::Changed {
+                    self.message = Some(Message::Warning(fl!("viewer-changed", path = path)));
                 }
             }
             Err(reason) => {
@@ -817,22 +844,34 @@ impl App {
         self.close_matching_viewer(|_| true)
     }
 
-    /// Abort restores the previous comparison until a reload replaces it (ADR 0176). Otherwise
-    /// it closes the matching viewer. `None` leaves other jobs to the usual job controls.
+    /// Abort keeps readable output, including the previous view during a reload (ADR 0176).
+    /// `None` leaves other jobs to the usual job controls.
     pub(super) fn abort_viewer(
         &mut self,
         matches: impl Fn(&Viewing) -> bool,
     ) -> Option<Vec<Effect>> {
-        let (viewing, _) = self.find_viewer(&matches)?;
-        if let Source::Diff { id, view, .. } = &mut viewing.source
-            && view.cancel_reload(&mut viewing.viewer)
-        {
-            let (id, job) = (*id, viewing.job);
-            let mut effects = self.stop_viewer_job(job);
-            effects.extend(self.give_up_diff(id));
-            return Some(effects);
+        let (viewing, visible) = self.find_viewer(&matches)?;
+        let job = viewing.job;
+        let Source::Diff { id, view, .. } = &mut viewing.source else {
+            return Some(if viewing.viewer.loading() {
+                self.close_matching_viewer(matches)
+            } else {
+                self.stop_viewer_job(job)
+            });
+        };
+        if view.shown().is_some() {
+            view.finish_stream(&mut viewing.viewer);
+            viewing.callout = Some((Callout::Warning, fl!("diff-aborted")));
+        } else if !view.cancel_reload(&mut viewing.viewer) {
+            return Some(self.close_matching_viewer(matches));
         }
-        Some(self.close_matching_viewer(matches))
+        let id = *id;
+        let mut effects = self.stop_viewer_job(job);
+        effects.extend(self.give_up_diff(id));
+        if visible {
+            effects.extend(self.read_more());
+        }
+        Some(effects)
     }
 
     /// A comparison or a connection may end while the log covers its viewer.

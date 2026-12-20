@@ -234,6 +234,36 @@ impl Parts {
         })
     }
 
+    /// A stopped reread leaves the rest of the known part for the next scroll. Splitting a
+    /// line with no line feed in the prefix adds one line, as at the limit of a new part.
+    pub(crate) fn split(&mut self, index: usize, prefix: Known) {
+        let whole = self[index];
+        let rest = Known {
+            offset: prefix.end(),
+            len: whole.len - prefix.len,
+            lines: whole.lines - prefix.lines + usize::from(prefix.open),
+            open: whole.open,
+        };
+        if index < self.order.len() {
+            self.order[index] = rest;
+            self.order.insert(index, prefix);
+            let through = self.through[index] - whole.lines + prefix.lines;
+            self.through.insert(index, through);
+            if prefix.open {
+                for count in &mut self.through[index + 1..] {
+                    *count += 1;
+                }
+            }
+        } else {
+            let at = index - self.order.len();
+            self.apart[at] = rest;
+            self.apart.insert(at, prefix);
+        }
+        if index < self.held.start {
+            self.held = self.held.start + 1..self.held.end + 1;
+        }
+    }
+
     /// What to ask for to read the next part in order from the start, of `length` bytes, or
     /// `most` where a line goes on: no further than the parts apart, which it then joins.
     pub(crate) fn in_order(&self, length: u64, most: u64) -> Option<Want> {
@@ -452,6 +482,27 @@ mod tests {
         assert_eq!(parts.byte_at(2), 120);
         assert_eq!(parts.byte_at(5), 150, "after the last line");
         assert_eq!(parts.lines(), None);
+    }
+
+    #[test]
+    fn a_split_keeps_the_held_range_and_counts_both_halves_of_a_cut_line() {
+        let mut parts = parts();
+        let mut prefix = known(0, 4, 1);
+        prefix.open = true;
+        parts.split(0, prefix);
+        assert_eq!(parts.held(), 2..3);
+        assert_eq!(parts.first_line(), Some(11));
+        assert_eq!(parts[1], known(4, 96, 10));
+        assert_eq!(parts.part_of_line(1), Some(1));
+        assert_eq!(parts.part_of_line(11), Some(2));
+
+        assert_eq!(parts.add(known(300, 100, 10), JUMP, true), Some(3));
+        parts.split(3, known(300, 20, 2));
+        assert_eq!(parts[4], known(320, 80, 8));
+        assert_eq!(parts.held(), 2..3);
+        assert!(parts.ended());
+        assert_eq!(parts.add(known(150, 150, 15), NEXT, false), Some(3));
+        assert_eq!(parts.lines(), Some(41));
     }
 
     #[test]

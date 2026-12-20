@@ -1,12 +1,14 @@
 //! Reading a file for the viewer in parts, through any [`Vfs`].
 
-use std::ops::{ControlFlow, Range};
+use std::ops::Range;
+use std::pin::pin;
 use std::time::SystemTime;
 
 use noc_vfs::{FileKind, FileReader as _, Vfs, VfsError};
 
 use crate::paint::{Paint, painted_lines_of};
 use crate::paired::Window;
+use crate::parts::Known;
 use crate::text::lines_of;
 
 /// A part of a file the viewer asks for.
@@ -89,7 +91,14 @@ impl Part {
     /// The part of `bytes` read for `want`, from where it asks on, its lines made at once: in
     /// a part of megabytes that takes long enough to be kept away from the screen.
     pub fn new(want: Want, bytes: &[u8], ends: (bool, bool), stamp: Stamp) -> Self {
-        Self::at((want.offset, false), want, bytes, ends, stamp)
+        Self::at(
+            (want.offset, false),
+            want,
+            bytes,
+            0..bytes.len(),
+            ends,
+            stamp,
+        )
     }
 
     /// The part of `bytes`, which start at `offset`, read for `want`; with the colors of their
@@ -98,9 +107,13 @@ impl Part {
         (offset, painted): (u64, bool),
         want: Want,
         bytes: &[u8],
+        kept: Range<usize>,
         (end, stopped): (bool, bool),
         stamp: Stamp,
     ) -> Self {
+        // A NUL in the unfinished line still matters when the file is opened for editing.
+        let binary = offset == 0 && noc_text::is_binary(bytes);
+        let bytes = &bytes[kept];
         let (lines, paint) = if painted {
             painted_lines_of(bytes)
         } else {
@@ -113,7 +126,7 @@ impl Part {
             lines,
             paint,
             rows: None,
-            binary: offset == 0 && noc_text::is_binary(bytes),
+            binary,
             open: bytes.last().is_some_and(|&byte| byte != b'\n'),
             end,
             stopped,
@@ -125,12 +138,24 @@ impl Part {
     pub(crate) fn is_empty(&self) -> bool {
         self.len == 0
     }
+
+    pub(crate) fn known(&self) -> Known {
+        Known {
+            offset: self.offset,
+            len: self.len,
+            lines: self
+                .rows
+                .as_ref()
+                .map_or(self.lines.len(), |w| w.range.len()),
+            open: self.open,
+        }
+    }
 }
 
 /// Reads the part of the file at `path` that `want` asks for, and asks the file system for no
-/// byte more. `report` hears how far it is after each chunk, holds the reading while it waits,
-/// and stops it when it breaks: the part is then what was read, cut as a new part is. Its lines
-/// are made on a thread for blocking work.
+/// byte more. `report` hears how far it is after each chunk. `stop` interrupts a pending read
+/// and keeps the bytes already received, cut as a new part is. Stopping before any bytes returns
+/// `None`; reaching the end of an empty file returns a part. Lines are made off the async thread.
 ///
 /// Cancel-safe: dropping the future closes the file; lines being made are thrown away.
 ///
@@ -138,12 +163,13 @@ impl Part {
 ///
 /// The [`VfsError`] of `vfs` if it fails to tell of `path`, to open it, or to read it;
 /// [`VfsError::Io`] if the thread that makes the lines fails.
-pub async fn read_part<V: Vfs, F: Future<Output = ControlFlow<()>>>(
+pub async fn read_part<V: Vfs, F: Future<Output = ()>>(
     vfs: &V,
     path: &V::Path,
     want: Want,
+    stop: impl Future<Output = ()>,
     mut report: impl FnMut(Progress) -> F,
-) -> Result<Part, VfsError> {
+) -> Result<Option<Part>, VfsError> {
     let start = start_of(want);
     let before = usize::try_from(want.offset - start).unwrap_or(usize::MAX);
     let bytes_of = |length: u64| {
@@ -159,7 +185,12 @@ pub async fn read_part<V: Vfs, F: Future<Output = ControlFlow<()>>>(
         vfs.open_file_range(path, offset, length)
     };
     // Both at once: on a host each takes a round trip.
-    let (metadata, mut reader) = tokio::try_join!(vfs.metadata(path), open(0, limit))?;
+    let mut stop = pin!(stop);
+    let (metadata, mut reader) = tokio::select! {
+        biased;
+        () = &mut stop => return Ok(None),
+        result = async { tokio::try_join!(vfs.metadata(path), open(0, limit)) } => result?,
+    };
     let stamp = Stamp {
         size: metadata.size,
         modified: metadata.modified,
@@ -172,41 +203,52 @@ pub async fn read_part<V: Vfs, F: Future<Output = ControlFlow<()>>>(
         want.length.min(size.saturating_sub(want.offset))
     });
     let mut bytes = Vec::new();
-    let (mut eof, mut stopped) = (false, false);
     // Whether a line feed came that the part can end after; without one, a new part reads on.
     let mut feed = !want.new;
-    let mut on = false;
     let wanted = |read: usize, feed: bool| read < if feed { limit } else { most };
-    while wanted(bytes.len(), feed) {
-        let Some(chunk) = reader.read().await? else {
-            if on || bytes.len() < limit {
-                eof = true;
-                break;
-            }
-            // Its reader gave all it was opened for: another goes on with the line.
-            on = true;
-            reader = open(limit, most).await?;
-            continue;
-        };
-        let known = bytes.len().max(before);
-        bytes.extend_from_slice(&chunk);
-        feed = feed || bytes.get(known..).is_some_and(|new| new.contains(&b'\n'));
-        let read = u64::try_from(bytes.len()).unwrap_or(u64::MAX).min(total);
-        if report(Progress { read, total, size }).await.is_break() {
-            stopped = wanted(bytes.len(), feed);
-            break;
+    let read = async {
+        let mut on = false;
+        while wanted(bytes.len(), feed) {
+            let Some(chunk) = reader.read().await? else {
+                if on || bytes.len() < limit {
+                    return Ok(true);
+                }
+                // Its reader gave all it was opened for: another goes on with the line.
+                on = true;
+                reader = open(limit, most).await?;
+                continue;
+            };
+            let known = bytes.len().max(before);
+            bytes.extend_from_slice(&chunk);
+            feed = feed || bytes.get(known..).is_some_and(|new| new.contains(&b'\n'));
+            let read = u64::try_from(bytes.len()).unwrap_or(u64::MAX).min(total);
+            report(Progress { read, total, size }).await;
         }
+        Ok::<_, VfsError>(false)
+    };
+    let (eof, stopped) = tokio::select! {
+        biased;
+        () = &mut stop => (false, wanted(bytes.len(), feed)),
+        result = read => (result?, false),
+    };
+    if stopped && bytes.len() <= before {
+        return Ok(None);
     }
     let kept = taken(&bytes, before, limit, most, want.new);
     let over = bytes.len() > kept;
     bytes.truncate(kept);
     let read = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     let end = !over && (eof || size.is_some_and(|size| start + read >= size));
-    let (offset, kept) = cut(want, start, &bytes, end);
+    let cut_as = Want {
+        new: want.new || stopped,
+        ..want
+    };
+    let (offset, kept) = cut(cut_as, start, &bytes, end);
     tokio::task::spawn_blocking(move || {
-        Part::at((offset, false), want, &bytes[kept], (end, stopped), stamp)
+        Part::at((offset, false), want, &bytes, kept, (end, stopped), stamp)
     })
     .await
+    .map(Some)
     .map_err(|error| VfsError::Io(std::io::Error::other(error)))
 }
 
@@ -242,7 +284,7 @@ fn text_part(text: &[u8], want: Want, painted: bool) -> Part {
         size: Some(u64::try_from(text.len()).unwrap_or(u64::MAX)),
         modified: None,
     };
-    Part::at((offset, painted), want, &bytes[kept], (end, false), stamp)
+    Part::at((offset, painted), want, bytes, kept, (end, false), stamp)
 }
 
 /// How many of `bytes`, which start `before` bytes before the part, a part of `limit` bytes
@@ -293,6 +335,7 @@ fn whole_lines(bytes: &[u8], want: Want, end: bool) -> usize {
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
+    use std::future::{pending, ready};
     use std::path::PathBuf;
     use std::sync::Mutex;
 
@@ -437,11 +480,10 @@ mod tests {
     }
 
     async fn read(path: &std::path::PathBuf, want: Want) -> Part {
-        read_part(&LocalFs, path, want, |_| async {
-            ControlFlow::Continue(())
-        })
-        .await
-        .unwrap()
+        read_part(&LocalFs, path, want, pending(), |_| ready(()))
+            .await
+            .unwrap()
+            .unwrap()
     }
 
     #[tokio::test]
@@ -530,7 +572,7 @@ mod tests {
         std::fs::write(&path, b"one\ntwo\nabcdefghijklmnop\nend\n").unwrap();
         let asked = async |want| {
             let vfs = Asked::default();
-            read_part(&vfs, &path, want, |_| async { ControlFlow::Continue(()) })
+            read_part(&vfs, &path, want, pending(), |_| ready(()))
                 .await
                 .unwrap();
             vfs.0.into_inner().unwrap()
@@ -631,19 +673,60 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stops_when_the_report_breaks() {
+    async fn stopping_before_the_first_byte_is_distinct_from_an_empty_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f");
+        std::fs::write(&path, b"").unwrap();
+        let want = new(0, 100);
+        let stopped = read_part(&LocalFs, &path, want, ready(()), |_| ready(())).await;
+        assert_eq!(stopped.unwrap(), None);
+        let empty = read(&path, want).await;
+        assert!(empty.is_empty() && empty.end && !empty.stopped);
+    }
+
+    #[tokio::test]
+    async fn a_stopped_reread_detects_a_nul_past_the_last_whole_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f");
+        let mut bytes = vec![b'x'; 1 << 20];
+        bytes[..6].copy_from_slice(b"head\n\0");
+        std::fs::write(&path, bytes).unwrap();
+        let want = Want {
+            new: false,
+            ..new(0, 1 << 20)
+        };
+        let stop = tokio::sync::Notify::new();
+        let part = read_part(&LocalFs, &path, want, stop.notified(), |_| {
+            stop.notify_one();
+            pending()
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(part.stopped && part.binary);
+        assert_eq!(part.lines, ["head"]);
+    }
+
+    #[tokio::test]
+    async fn stopping_while_waiting_keeps_the_first_chunk() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("f");
         // More than a chunk of the local reader.
         let text = "line\n".repeat(200_000);
         std::fs::write(&path, &text).unwrap();
         let mut reports = Vec::new();
-        let part = read_part(&LocalFs, &path, new(0, 1 << 20), |progress| {
+        let stop = tokio::sync::Notify::new();
+        let report = |progress| {
             reports.push(progress);
-            async { ControlFlow::Break(()) }
-        })
-        .await
-        .unwrap();
+            stop.notify_one();
+            pending()
+        };
+        let read = read_part(&LocalFs, &path, new(0, 1 << 20), stop.notified(), report);
+        let part = tokio::time::timeout(std::time::Duration::from_secs(5), read)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
         assert!(part.stopped && !part.end);
         assert!(!part.is_empty() && part.len % 5 == 0, "whole lines");
         assert_eq!(reports.len(), 1);
@@ -655,7 +738,8 @@ mod tests {
                 &LocalFs,
                 &dir.path().join("missing"),
                 new(0, 1),
-                |_| async { ControlFlow::Continue(()) }
+                pending(),
+                |_| ready(())
             )
             .await,
             Err(VfsError::NotFound(..))

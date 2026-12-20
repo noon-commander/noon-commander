@@ -147,7 +147,10 @@ fn take_done(app: &mut App, tasks: &mut Tasks, done: Done) -> bool {
             tasks.run(effects);
             return changes;
         }
-        Done::Read { id, result } => tasks.run(app.read(id, result)),
+        Done::Read { id, result } => tasks.run(match result.transpose() {
+            Some(result) => app.read(id, result),
+            None => app.read_stopped(id),
+        }),
         Done::ReadProgress { id, progress } => app.read_progress(id, progress),
         Done::Polled { id, result } => tasks.run(app.polled(id, result)),
         Done::Siblings { id, result } => tasks.run(app.siblings(id, result)),

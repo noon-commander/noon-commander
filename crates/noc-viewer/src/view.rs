@@ -17,7 +17,7 @@ use crate::i18n::fl;
 use crate::kept::{Change, Kept};
 use crate::paint::Paint;
 use crate::paired::{Cell, Row, Rows, Window, geometry};
-use crate::parts::{Known, Parts};
+use crate::parts::Parts;
 use crate::read::{Part, Stamp, Want};
 use crate::text::{Columns, column_starts, cut, row_range, row_starts, rows_of_lines, width};
 
@@ -304,6 +304,10 @@ impl Viewer {
     /// The part of the file to read next, if any: the first one while it loads, then the one
     /// a scroll past the held parts or a place to go to needs.
     pub fn want(&self) -> Option<Want> {
+        self.request(self.goal, self.pull)
+    }
+
+    fn request(&self, goal: Option<Goal>, pull: Option<Pull>) -> Option<Want> {
         let length = self.sizes.part.max(1);
         let most = length.max(AT_ONCE);
         if matches!(self.state, State::Loading) {
@@ -316,8 +320,8 @@ impl Viewer {
                 ahead: false,
             });
         }
-        let Some(goal) = self.goal else {
-            return match self.pull {
+        let Some(goal) = goal else {
+            return match pull {
                 Some(Pull::Forward) => self.parts.next(length, most),
                 Some(Pull::Back) => self.parts.previous(length),
                 None => self.ahead(length, most),
@@ -436,9 +440,18 @@ impl Viewer {
     pub fn take(&mut self, part: Part) -> Taken {
         let again = !part.want.new && !part.want.after_feed;
         let known = self.parts.at(part.want.offset).filter(|_| again);
-        let same = part.stopped || known.is_none_or(|index| self.parts[index].len == part.len);
-        // As the file was when it was asked for: a larger one has its end elsewhere.
-        let wanted = self.want() == Some(part.want);
+        let same = known.is_none_or(|index| {
+            let old = self.parts[index];
+            old.len == part.len
+                || (part.stopped
+                    && part.len < old.len
+                    && part.lines.len() < old.lines + usize::from(part.open))
+        });
+        // A stopped jump still owns its last fragment unless a move superseded it.
+        // Check before updating the size: a larger file has its end elsewhere.
+        let jump = part.want.new && part.want.after_feed;
+        let (goal, pull) = self.stopped.unwrap_or((self.goal, self.pull));
+        let superseded = jump && self.request(goal, pull) != Some(part.want);
         let other = self.stamp.filter(|&stamp| stamp != part.stamp);
         let grew = other.is_some_and(|stamp| stamp.size < part.stamp.size && stamp.size.is_some());
         if !same || (other.is_some() && !grew) {
@@ -451,18 +464,34 @@ impl Viewer {
         self.stamp = Some(part.stamp);
         self.parts.set_size(part.stamp.size);
         if part.offset == 0 {
-            self.binary = Some(part.binary);
+            // A shorter reread can stop before a NUL we already saw.
+            self.binary = Some(part.binary || self.binary == Some(true));
         }
+        if superseded {
+            return Taken::Read;
+        }
+        // The last fragment may already contain the requested position. Keep the stop in effect.
+        (self.goal, self.pull) = (goal, pull);
         if !again {
-            self.take_new(part, wanted);
+            self.take_new(part, jump);
         } else if let Some(index) = known
-            && !part.stopped
             && !self.parts.held().contains(&index)
             && self.serves(index)
         {
-            self.place(index, part);
+            let prefix = part.len < self.parts[index].len;
+            let gap = prefix && self.goal.is_none() && self.parts.precedes(index);
+            if prefix {
+                self.parts.split(index, part.known());
+            }
+            // A prefix read while scrolling back may have a gap before the text on screen.
+            if !gap {
+                self.place(index, part);
+            }
         }
         self.settle();
+        if self.stopped.is_some() {
+            self.stop();
+        }
         // A short final part still needs the one before it. Read-ahead can run behind the view.
         if self.previous.is_some() && self.want().is_none_or(|want| want.ahead) {
             self.previous = None;
@@ -470,15 +499,9 @@ impl Viewer {
         Taken::Read
     }
 
-    /// Takes a part that was not known; `wanted` if it is the one the viewer asks for.
-    fn take_new(&mut self, part: Part, wanted: bool) {
+    /// Takes a part that was not known.
+    fn take_new(&mut self, part: Part, jump: bool) {
         let want = part.want;
-        let jump = want.new && want.after_feed;
-        // The part of a jump takes the place of the parts apart, which may be the ones on
-        // screen: only while the viewer still goes there.
-        if jump && !wanted {
-            return;
-        }
         self.add(part, jump);
         // A jump that came to nothing, or to a part without the byte it went to, which lies in
         // the line the part starts after, would be asked for again, for ever.
@@ -505,20 +528,15 @@ impl Viewer {
             }
             return;
         }
-        let known = Known {
-            offset: part.offset,
-            len: part.len,
-            lines: part
-                .rows
-                .as_ref()
-                .map_or(part.lines.len(), |w| w.range.len()),
-            open: part.open,
-        };
-        let Some(index) = self.parts.add(known, part.want, part.end) else {
+        let Some(index) = self.parts.add(part.known(), part.want, part.end) else {
             return;
         };
-        // The parts on the way to a line are only counted.
-        if matches!(self.state, State::Loading) || jump || self.serves(index) {
+        // Parts on the way to a line are only counted, except the last one delivered on Cancel.
+        if matches!(self.state, State::Loading)
+            || jump
+            || self.stopped.is_some()
+            || self.serves(index)
+        {
             self.place(index, part);
         }
     }
@@ -793,6 +811,11 @@ impl Viewer {
     /// the window, and stops pulling once the screen is filled.
     fn settle(&mut self) {
         self.reach();
+        // Keep the last available lines in view when Cancel stops short of a distant target.
+        if self.stopped.is_some() && self.goal.is_some() && self.parts.held_bytes() > self.window()
+        {
+            self.top = self.last_top().min(self.last_row());
+        }
         self.trim();
         self.pull = self.pull.filter(|pull| match pull {
             Pull::Forward => self.bottom() == self.end() && self.parts.more_after(),
@@ -832,7 +855,8 @@ impl Viewer {
         };
         // A jump to a line puts its text on top, past any divider above it.
         let row = usize::from(matches!(goal, Goal::Line(_)) && self.divider_before(line));
-        if self.streaming && matches!(goal, Goal::Line(_) | Goal::Byte(_)) {
+        let partial = self.streaming || (self.stopped.is_some() && !at_end);
+        if partial && matches!(goal, Goal::Line(_) | Goal::Byte(_)) {
             if line == usize::MAX {
                 // This is only the end of the available batch. A scroll can supersede the
                 // original request before its line arrives.
@@ -919,7 +943,12 @@ impl Viewer {
         if self.previous.is_some() && !matches!(command, Command::Top(_) | Command::ToggleWrap) {
             return;
         }
-        self.stopped = None;
+        if matches!(
+            command,
+            Command::Scroll(_) | Command::Top(_) | Command::Bar(_)
+        ) {
+            self.stopped = None;
+        }
         let leaves = match command {
             Command::Scroll(motion) => {
                 matches!(motion.step(self.page), Step::Back(_) | Step::Start)
@@ -2709,6 +2738,67 @@ mod tests {
     }
 
     #[test]
+    fn stopping_before_the_requested_line_keeps_the_last_fragment() {
+        for (counted, expected) in [(false, &["first", "fragment"][..]), (true, &["fragment"])] {
+            let mut viewer = Viewer::new("f".to_owned(), SMALL);
+            viewer.handle(Command::Top(20));
+            viewer.take(part(0, b"first\n", false));
+            if counted {
+                viewer.take(part(6, b"counted\n", false));
+            }
+            let want = viewer.want().unwrap();
+            viewer.stop();
+            viewer.take(Part::new(want, b"fragment\n", (false, true), STAMP));
+            assert_eq!(viewer.lines(), expected);
+            assert_eq!(viewer.want(), None);
+        }
+    }
+
+    #[test]
+    fn stopping_a_read_back_at_the_start_keeps_the_prefix_and_reads_on_from_it() {
+        let mut text = short_lines(1..=48);
+        text[15] = 0;
+        let mut viewer = Viewer::new("f".to_owned(), SMALL);
+        feed(&mut viewer, &text);
+        draw(&mut viewer, 20, 6);
+        viewer.handle(Command::Scroll(Motion::End));
+        feed(&mut viewer, &text);
+        viewer.handle(Command::Scroll(Motion::Home));
+        let first = viewer.want().unwrap();
+        assert!(!first.new && first.offset == 0);
+        viewer.stop();
+        let stamp = viewer.stamp.unwrap();
+        viewer.take(Part::new(first, &text[..10], (false, true), stamp));
+        let top = draw(&mut viewer, 20, 6);
+        assert!(top.contains("l001") && top.contains("(MORE)"), "{top}");
+        assert_eq!(viewer.binary(), Some(true), "the NUL lay past the prefix");
+        assert_eq!(viewer.want(), None);
+        viewer.handle(Command::Scroll(Motion::Down));
+        assert_eq!(viewer.want().unwrap().offset, 10);
+        feed(&mut viewer, &text);
+        assert_eq!(viewer.lines(), crate::text::lines_of(&text[..40]));
+        assert_eq!(viewer.line(), Some(0));
+    }
+
+    #[test]
+    fn a_stopped_read_to_a_distant_line_keeps_its_last_part_in_a_full_window() {
+        for height in [6, 2] {
+            let mut viewer = Viewer::new("f".to_owned(), SMALL);
+            viewer.handle(Command::Top(20));
+            viewer.take(part(0, &short_lines(1..=8), false));
+            draw(&mut viewer, 20, height);
+            let want = viewer.want().unwrap();
+            viewer.stop();
+            viewer.take(Part::new(want, &short_lines(9..=17), (false, true), STAMP));
+            assert!(draw(&mut viewer, 20, height).contains("l017"));
+            let text = draw(&mut viewer, 20, 6);
+            assert!(text.contains("l017") && text.contains("(MORE)"), "{text}");
+            assert!(viewer.parts.held_bytes() <= SMALL.window);
+            assert_eq!(viewer.want(), None);
+        }
+    }
+
+    #[test]
     fn the_end_of_a_file_is_jumped_to_and_what_is_before_it_comes_as_it_scrolls_up() {
         let text = short_lines(1..=48);
         let mut viewer = Viewer::new("f".to_owned(), SMALL);
@@ -2890,14 +2980,14 @@ mod tests {
 
     /// Reads the parts `viewer` wants from the file at `path`, as the app does.
     async fn read(viewer: &mut Viewer, path: &std::path::PathBuf) {
-        use std::ops::ControlFlow;
+        use std::future::{pending, ready};
         for _ in 0..10_000 {
             let Some(want) = viewer.want() else {
                 return;
             };
-            let go_on = |_| async { ControlFlow::Continue(()) };
-            let part = crate::read::read_part(&noc_vfs::LocalFs, path, want, go_on);
-            viewer.take(part.await.unwrap());
+            let part =
+                crate::read::read_part(&noc_vfs::LocalFs, path, want, pending(), |_| ready(()));
+            viewer.take(part.await.unwrap().unwrap());
         }
         panic!("it wants {:?} for ever", viewer.want());
     }

@@ -41,8 +41,6 @@ pub(crate) struct Reading {
     wait: Wait,
     /// Whether the last frame drew the window, which then takes the keys.
     shown: Cell<bool>,
-    /// Cancel was pressed: the window is gone while the reading ends.
-    stopped: bool,
     /// The part came whole while the window showed: it shows full for as long as a spinner
     /// waits, from its first frame, and takes no keys.
     finished: Option<Wait>,
@@ -68,7 +66,6 @@ impl Reading {
             pacer: Pacer::default(),
             wait: Wait::default(),
             shown: Cell::new(false),
-            stopped: false,
             finished: None,
             dialog,
         }
@@ -111,12 +108,12 @@ impl Reading {
 
     /// The wait whose spinner the window shows with, while it may still show.
     pub(crate) fn wait(&self) -> Option<&Wait> {
-        (!self.want.ahead && !self.stopped && self.finished.is_none()).then_some(&self.wait)
+        (!self.want.ahead && !self.stopped() && self.finished.is_none()).then_some(&self.wait)
     }
 
     /// Whether the window is on screen and takes the keys.
     pub(crate) fn shown(&self) -> bool {
-        self.shown.get() && !self.stopped && self.finished.is_none()
+        self.shown.get() && !self.stopped() && self.finished.is_none()
     }
 
     /// The part came whole at `now`: the window, if it showed, stays a while with its gauge
@@ -146,9 +143,13 @@ impl Reading {
     }
 
     /// Ends the reading with what it read, and takes the window away.
-    pub(crate) fn stop(&mut self) {
+    pub(crate) fn stop(&self) {
         self.stop.cancel();
-        self.stopped = true;
+    }
+
+    /// Cancel was pressed: the window is gone while the reading ends.
+    pub(crate) fn stopped(&self) -> bool {
+        self.stop.is_cancelled()
     }
 
     /// Takes a key as its dialog does; whether it stops the reading: Esc, F10, Enter, Space,
@@ -173,7 +174,7 @@ impl Reading {
     /// Draws the window over `area`, once the reading has taken as long as a spinner waits;
     /// never for a part read ahead of the screen.
     pub(crate) fn render(&mut self, frame: &mut Frame<'_>, area: Rect, theme: &Theme, spin: &Spin) {
-        if self.want.ahead || self.stopped || spin.wait_dots(&self.wait).is_none() {
+        if self.want.ahead || self.stopped() || spin.wait_dots(&self.wait).is_none() {
             return;
         }
         self.shown.set(true);

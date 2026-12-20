@@ -269,6 +269,38 @@ async fn answer_of<T>(request: tokio::task::JoinHandle<T>) -> T {
 }
 
 #[tokio::test]
+async fn cancelling_a_viewer_read_while_the_host_is_silent_returns_no_part() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (context, _runtime) = context_under(tmp.path());
+    let (done, mut reports) = mpsc::unbounded_channel();
+    let tasks = Tasks::start(context, done).await;
+    let (host, mut requests) = HostHandle::channel();
+    let stop = CancellationToken::new();
+    tasks.read(ReadRequest {
+        id: 7,
+        location: Location::Remote {
+            host: "web".to_owned(),
+            path: RemotePath::new(b"/file".to_vec()),
+        },
+        host: Some(host),
+        want: tree_viewer().want().unwrap(),
+        stop: stop.clone(),
+        cancel: CancellationToken::new(),
+    });
+    let Some(HostRequest::Share(reply)) = requests.recv().await else {
+        panic!("expected a request for the session");
+    };
+    stop.cancel();
+    let result = next(&mut reports, |done| match done {
+        Done::Read { id: 7, result } => Some(result),
+        _ => None,
+    })
+    .await;
+    assert_eq!(result.unwrap(), None);
+    assert!(reply.is_closed());
+}
+
+#[tokio::test]
 async fn f4_reads_the_start_of_regular_files_alone_and_follows_symlinks() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

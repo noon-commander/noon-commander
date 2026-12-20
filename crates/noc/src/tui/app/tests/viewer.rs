@@ -457,9 +457,12 @@ fn the_window_of_a_read_ends_full_and_then_goes() {
 }
 
 #[test]
-fn enter_in_the_window_of_a_read_stops_it_and_esc_then_closes_the_viewer() {
+fn cancelling_before_the_first_byte_closes_the_viewer() {
     let (mut app, read) = view_big();
-    let Effect::Read(ReadRequest { stop, cancel, .. }) = read else {
+    let Effect::Read(ReadRequest {
+        id, stop, cancel, ..
+    }) = read
+    else {
         panic!("expected a read");
     };
     screen_of(&mut app, 16);
@@ -467,10 +470,32 @@ fn enter_in_the_window_of_a_read_stops_it_and_esc_then_closes_the_viewer() {
     app.handle(action(Action::NextField));
     app.handle(action(Action::Confirm));
     assert!(stop.is_cancelled() && !cancel.is_cancelled());
-    assert_eq!(app.context(), Context::Viewer);
-    app.handle(action(Action::Cancel));
+    assert!(app.read_stopped(id).is_empty());
     assert_eq!(app.context(), Context::Panel);
     assert!(cancel.is_cancelled());
+}
+
+#[test]
+fn cancelling_a_later_part_keeps_the_text_and_ignores_a_late_error() {
+    let (mut app, read) = view_big();
+    let Effect::Read(first) = read else {
+        panic!("expected a read");
+    };
+    app.read(first.id, Ok(part_of_big(first.want, b"one\ntwo\n")));
+    let before = screen_of(&mut app, 16);
+    let Effect::Read(next) = one(app.handle(action(Action::PageDown))) else {
+        panic!("expected another part");
+    };
+    assert!(screen_of(&mut app, 16).contains("Reading"));
+    keys(&mut app, &["esc"]);
+    assert!(
+        app.read(next.id, Err("too late".to_owned().into()))
+            .is_empty()
+    );
+    assert_eq!(screen_of(&mut app, 16), before);
+    assert_eq!(app.context(), Context::Viewer);
+    keys(&mut app, &["esc"]);
+    assert_eq!(app.context(), Context::Panel);
 }
 
 #[test]
@@ -716,7 +741,13 @@ fn abort_and_closing_the_viewer_stop_only_its_own_job() {
             keys(&mut app, &["esc"]);
         }
         assert!(cancel.is_cancelled() && !unrelated.is_cancelled());
-        assert_eq!(app.context(), Context::Panel);
+        if confirm {
+            assert_eq!(app.context(), Context::Viewer);
+            assert!(screen_of(&mut app, 12).contains("line 1"));
+            assert_eq!(app.viewing.as_ref().unwrap().job, None);
+        } else {
+            assert_eq!(app.context(), Context::Panel);
+        }
         assert_matches!(&app.jobs[..], [job] if job.id == other);
     }
 }
@@ -1158,6 +1189,25 @@ fn cancelling_a_failed_reload_or_step_keeps_the_file_position_wrap_and_panel_cur
 }
 
 #[test]
+fn stopping_a_reload_or_step_before_the_first_byte_restores_the_file_and_cursor() {
+    let mut app = viewing(&["a1", "b2"], forty_lines());
+    keys(&mut app, &["f2", "j", "j"]);
+    let before = screen_of(&mut app, 12);
+    for command in [&["shift-r"][..], &["]", "f"]] {
+        let Effect::Read(request) = one(keys(&mut app, command)) else {
+            panic!("expected a read");
+        };
+        assert!(screen_of(&mut app, 12).contains("Reading"));
+        keys(&mut app, &["esc"]);
+        assert!(request.stop.is_cancelled());
+        assert!(app.read_stopped(request.id).is_empty());
+        app.read(request.id, Ok(whole("too late")));
+        assert_eq!(screen_of(&mut app, 12), before);
+        assert_eq!(cursor_name(&app, Side::Left), "a1");
+    }
+}
+
+#[test]
 fn a_step_replaces_the_title_and_the_text_together_only_for_the_last_answer() {
     let mut app = viewing(&["a1", "b2", "c3"], "first file");
     let Effect::Read(second) = one(keys(&mut app, &["]", "f"])) else {
@@ -1201,6 +1251,87 @@ fn a_reload_keeps_its_text_past_the_first_part_on_the_way_to_the_top_line() {
     app.read(next.id, Ok(part_of_big(next.want, rest.as_bytes())));
     let after = screen_of(&mut app, 12);
     assert!(after.lines().nth(1).unwrap().contains("new 20 "), "{after}");
+}
+
+#[test]
+fn cancelling_a_reload_keeps_the_top_line_when_the_fragment_has_it() {
+    let mut app = viewing(&["a1"], forty_lines());
+    keys(&mut app, &["j"; 4]);
+    let Effect::Read(request) = one(keys(&mut app, &["shift-r"])) else {
+        panic!("expected a reload");
+    };
+    assert!(screen_of(&mut app, 12).contains("Reading"));
+    keys(&mut app, &["esc"]);
+    let mut part = part_of_big(request.want, b"one\ntwo\nthree\nfour\nnew 5\n");
+    part.stopped = true;
+    assert!(app.read(request.id, Ok(part)).is_empty());
+    let after = screen_of(&mut app, 12);
+    assert!(after.lines().nth(1).unwrap().contains("new 5 "), "{after}");
+}
+
+#[test]
+fn opening_the_log_while_a_reload_stops_still_restores_the_previous_view() {
+    let mut app = viewing(&["a1"], forty_lines());
+    keys(&mut app, &["j"; 20]);
+    let before = screen_of(&mut app, 12);
+    let Effect::Read(first) = one(keys(&mut app, &["shift-r"])) else {
+        panic!("expected a reload");
+    };
+    let Effect::Read(next) = one(app.read(first.id, Ok(part_of_big(first.want, b"start\n"))))
+    else {
+        panic!("expected the part with the requested line");
+    };
+    assert!(screen_of(&mut app, 12).contains("Reading"));
+    keys(&mut app, &["esc"]);
+    view_log_over(&mut app);
+    assert!(app.read_stopped(next.id).is_empty());
+    assert!(screen_of(&mut app, 12).contains("the last line"));
+    assert!(keys(&mut app, &["q"]).is_empty());
+    assert_eq!(screen_of(&mut app, 12), before);
+    assert_matches!(one(keys(&mut app, &["shift-r"])), Effect::Read(_));
+}
+
+fn viewing_end_of_big() -> App {
+    let (mut app, read) = view_big();
+    let Effect::Read(first) = read else {
+        panic!("expected a read");
+    };
+    app.read(first.id, Ok(part_of_big(first.want, b"head\n")));
+    screen_of(&mut app, 12);
+    let Effect::Read(last) = one(keys(&mut app, &["shift-g"])) else {
+        panic!("expected a jump");
+    };
+    let mut end = part_of_big(last.want, forty_lines().as_bytes());
+    end.end = true;
+    app.read(last.id, Ok(end));
+    assert!(screen_of(&mut app, 12).contains("line 40"));
+    app
+}
+
+#[test]
+fn cancelling_a_jump_on_reload_keeps_the_fragment_near_the_end() {
+    let mut app = viewing_end_of_big();
+    let Effect::Read(reload) = one(keys(&mut app, &["shift-r"])) else {
+        panic!("expected a reload");
+    };
+    let Effect::Read(jump) = one(app.read(reload.id, Ok(part_of_big(reload.want, b"new head\n"))))
+    else {
+        panic!("expected a jump back to the same position");
+    };
+    assert!(jump.want.after_feed);
+    assert!(screen_of(&mut app, 12).contains("Reading"));
+    keys(&mut app, &["esc", "f2"]);
+    view_log_over(&mut app);
+    let mut part = part_of_big(jump.want, b"fragment near the end\n");
+    part.stopped = true;
+    assert!(app.read(jump.id, Ok(part)).is_empty());
+    assert!(keys(&mut app, &["q"]).is_empty());
+    assert!(!app.switched_on(Action::ToggleWrap));
+    let text = screen_of(&mut app, 12);
+    assert!(
+        text.contains("fragment near the end") && text.contains("(MORE)"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -1358,6 +1489,27 @@ fn f_follows_the_end_of_the_file_as_it_grows_until_it_scrolls_up() {
     assert!(screen(&mut app).contains("Stopped following /srv/a1: no such file"));
     keys(&mut app, &["shift-f"]);
     assert!(keys(&mut app, &["shift-f"]).is_empty(), "stopped");
+}
+
+#[test]
+fn a_poll_answered_under_the_log_during_cancel_allows_following_again() {
+    let mut app = viewing_end_of_big();
+    let Effect::Poll(poll) = one(keys(&mut app, &["shift-f"])) else {
+        panic!("expected a look at the file");
+    };
+    let Effect::Read(read) = one(keys(&mut app, &["g", "g"])) else {
+        panic!("expected a read of the first part");
+    };
+    assert!(screen_of(&mut app, 12).contains("Reading"));
+    keys(&mut app, &["esc"]);
+    view_log_over(&mut app);
+    assert!(
+        app.polled(poll.id, Err("late".to_owned().into()))
+            .is_empty()
+    );
+    assert!(app.read_stopped(read.id).is_empty());
+    assert!(keys(&mut app, &["q"]).is_empty());
+    assert_matches!(one(keys(&mut app, &["shift-f"])), Effect::Poll(_));
 }
 
 #[test]

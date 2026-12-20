@@ -49,13 +49,17 @@ impl Viewing {
 
     /// Keep the previous view until the replacement arrives. A job can still be adding to
     /// readable text, so another reload must wait for it to finish.
-    fn reload(&mut self, last_job: &mut u64) -> bool {
+    fn reload(&mut self, last_job: &mut u64, after_edit: bool) -> bool {
         if self.busy() {
             return false;
         }
         match &mut self.source {
             Source::File(_) => {
-                self.viewer.reload();
+                if after_edit {
+                    self.viewer.reload_keeping_top();
+                } else {
+                    self.viewer.reload();
+                }
                 self.read_after_draw = false;
                 self.interrupt(last_job);
             }
@@ -677,13 +681,12 @@ impl App {
         }
     }
 
-    /// Reads the file of the viewer again, up to the line on top, as `R` reads a directory
-    /// again in the panels; or compares again what `f d` compared.
+    /// Rereads the file at the visible end or the current position, or repeats the comparison.
     fn reload_viewed(&mut self) -> Vec<Effect> {
         let Some(viewing) = &mut self.viewing else {
             return Vec::new();
         };
-        if !viewing.reload(&mut self.last_job) {
+        if !viewing.reload(&mut self.last_job, false) {
             return Vec::new();
         }
         let Some(diffing) = Diffing::for_source(&viewing.source) else {
@@ -702,7 +705,7 @@ impl App {
         let mut top = true;
         while let Some(viewing) = next {
             if matches!(&viewing.source, Source::File(shown) if shown == location)
-                && viewing.reload(&mut self.last_job)
+                && viewing.reload(&mut self.last_job, true)
             {
                 on_screen |= top;
             }

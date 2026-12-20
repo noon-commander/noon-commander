@@ -374,6 +374,17 @@ fn r_compares_the_same_two_again_as_they_show_up_to_the_line_on_top() {
 }
 
 #[test]
+fn r_keeps_the_top_of_a_comparison_even_when_the_end_was_visible() {
+    let mut app = on_two_files();
+    let first = diff_request(keys(&mut app, &["f", "d"]));
+    app.diffed(first.id, Ok(printed(b"-one\n+two\n")));
+    assert!(screen_of(&mut app, 12).contains("(EOF)"));
+    let again = diff_request(keys(&mut app, &["shift-r"]));
+    app.diffed(again.id, Ok(printed(&thirty_changed())));
+    assert!(on_top(&mut app, 80)[0].starts_with("@@"));
+}
+
+#[test]
 fn r_that_fails_shows_what_the_viewer_showed_before() {
     let mut app = on_two_files();
     let request = diff_request(keys(&mut app, &["f", "d"]));

@@ -1061,6 +1061,26 @@ fn e_and_f4_in_the_viewer_edit_its_file_at_the_line_on_top_which_it_reads_again(
 }
 
 #[test]
+fn returning_from_the_editor_at_eof_keeps_the_line_being_edited() {
+    let mut app = viewing(&["notes"], forty_lines());
+    keys(&mut app, &["shift-g"]);
+    let now = Instant::now();
+    let before = screen_at(&mut app, 12, now);
+    assert!(before.contains("(EOF)"));
+    assert!(app.read_after_draw(now).is_empty());
+    keys(&mut app, &["f4"]);
+    assert!(app.take_edit().is_some());
+    app.edited(Ok(Some(before_edit())));
+    let id = app.viewing.as_ref().unwrap().id;
+    let added = forty_lines().replace("line", "added");
+    let grown = format!("{}\n{added}", forty_lines());
+    app.read(id, Ok(whole(grown)));
+    let after = screen_of(&mut app, 12);
+    assert_eq!(after.lines().nth(1), before.lines().nth(1));
+    assert!(!after.contains("(EOF)"), "{after}");
+}
+
+#[test]
 fn a_file_that_looks_binary_or_is_large_is_edited_after_a_question() {
     let mut app = viewing(&["a1"], *b"\x7fELF\x02\x01\x01\0\0\0");
     assert!(keys(&mut app, &["e"]).is_empty());
@@ -1320,6 +1340,23 @@ fn a_step_replaces_the_title_and_the_text_together_only_for_the_last_answer() {
         "{after}"
     );
     assert!(!after.contains("first file"));
+}
+
+#[test]
+fn r_at_eof_shows_the_new_end_once_without_following() {
+    let mut app = viewing(&["notes"], forty_lines());
+    assert!(keys(&mut app, &["shift-g"]).is_empty());
+    let now = Instant::now();
+    assert!(screen_at(&mut app, 12, now).contains("(EOF)"));
+    assert!(app.read_after_draw(now).is_empty());
+    let Effect::Read(reload) = one(keys(&mut app, &["shift-r"])) else {
+        panic!("expected a reload");
+    };
+    let grown = format!("{}\nline 41", forty_lines());
+    assert!(app.read(reload.id, Ok(whole(grown))).is_empty());
+    let end = screen_of(&mut app, 12);
+    assert!(end.contains("line 41") && end.contains("(EOF)"), "{end}");
+    assert!(!app.switched_on(Action::Follow));
 }
 
 #[test]

@@ -197,7 +197,11 @@ type Starts = [Vec<usize>; 2];
 enum Goal {
     Start,
     Line(usize),
-    Byte(u64),
+    /// On reload, return to a known part boundary and skip whole lines from there.
+    Byte {
+        offset: u64,
+        skip: usize,
+    },
     /// The end of the file at the bottom of the screen.
     End,
 }
@@ -330,7 +334,7 @@ impl Viewer {
         let part = match goal {
             Goal::Start => self.parts.at(0),
             Goal::Line(line) => self.parts.part_of_line(line),
-            Goal::Byte(byte) => self.parts.part_of_byte(byte),
+            Goal::Byte { offset, .. } => self.parts.part_of_byte(offset),
             Goal::End => self.last_part().filter(|_| self.parts.ended()),
         };
         match part {
@@ -392,18 +396,21 @@ impl Viewer {
         match goal {
             Goal::Start => self.parts.in_order(length, most),
             Goal::Line(_) => self.parts.in_order(most, most).or_else(last),
-            Goal::Byte(byte) => {
+            Goal::Byte { offset, .. } => {
                 // Not read: between the parts in order and those apart, or after the last.
-                let between = self.parts.apart_start().is_some_and(|start| byte < start);
+                let between = self.parts.apart_start().is_some_and(|start| offset < start);
                 let read = if between {
                     self.parts.frontier()
                 } else {
                     self.parts.last_end()
                 };
                 let near = read.saturating_add(self.near());
-                if byte > near && size > near {
+                if self.previous.is_some() && offset > read && offset < size {
+                    // The saved line index is relative to this boundary, even when it is near.
+                    jump(offset)
+                } else if offset > near && size > near {
                     // No nearer the end than a part, which then has the byte.
-                    jump(byte.min(size - length))
+                    jump(offset.min(size - length))
                 } else if between {
                     self.parts.in_order(length, most)
                 } else {
@@ -455,7 +462,7 @@ impl Viewer {
         let other = self.stamp.filter(|&stamp| stamp != part.stamp);
         let grew = other.is_some_and(|stamp| stamp.size < part.stamp.size && stamp.size.is_some());
         if !same || (other.is_some() && !grew) {
-            self.reload();
+            self.reload_keeping_top();
             return Taken::Changed;
         }
         if grew {
@@ -567,14 +574,23 @@ impl Viewer {
         self.previous.is_some()
     }
 
-    /// Reads the file again from its start, up to the line on top, as when it changed; to its
-    /// end while it follows the file.
+    /// Reads the file again, keeping the end on screen if it was visible, even if the file grew.
     pub fn reload(&mut self) {
+        let end = self.at_file_end() && !self.streaming && self.bottom() == self.end();
+        self.reload_to(end);
+    }
+
+    /// Keeps the top line after editing or replacing a comparison, even if the end was visible.
+    pub fn reload_keeping_top(&mut self) {
+        self.reload_to(false);
+    }
+
+    fn reload_to(&mut self, keep_end: bool) {
         if matches!(self.state, State::Loading) {
             return;
         }
         let next = Self {
-            goal: self.reload_goal(),
+            goal: Some(self.reload_goal(keep_end)),
             following: self.following,
             column: self.column,
             wrap: self.wrap,
@@ -705,17 +721,30 @@ impl Viewer {
     }
 
     /// Where to return after a reload, even if the file changed on the way there.
-    fn reload_goal(&self) -> Option<Goal> {
+    fn reload_goal(&self, keep_end: bool) -> Goal {
         if self.following {
-            return Some(Goal::End);
+            return Goal::End;
         }
-        if self.goal.is_some() {
-            return self.goal;
+        if let Some(goal) = self.goal {
+            return goal;
         }
-        Some(match self.line() {
-            Some(line) => Goal::Line(line),
-            None => Goal::Byte(self.parts.byte_at(self.top.0)),
-        })
+        if keep_end {
+            return Goal::End;
+        }
+        if let Some(line) = self.line() {
+            return Goal::Line(line);
+        }
+        // A byte estimated from the average line length can land inside the line we want.
+        match self.parts.held_part(self.top.0) {
+            Some((part, skip)) => Goal::Byte {
+                offset: part.offset,
+                skip,
+            },
+            None => Goal::Byte {
+                offset: self.parts.byte_at(self.top.0),
+                skip: 0,
+            },
+        }
     }
 
     /// Forgets the rows of the whole text, and moves what is kept of each line with it.
@@ -748,9 +777,9 @@ impl Viewer {
                 Some(at) => at == index,
                 None => last && self.parts.all_known(),
             },
-            Some(Goal::Byte(byte)) => match self.parts.part_of_byte(byte) {
+            Some(Goal::Byte { offset, .. }) => match self.parts.part_of_byte(offset) {
                 Some(at) => at == index,
-                None => last && byte >= self.parts.last_end(),
+                None => last && offset >= self.parts.last_end(),
             },
             Some(Goal::End) => last || joins,
         }
@@ -840,12 +869,16 @@ impl Viewer {
                 None if at_end && self.parts.all_known() => Some(usize::MAX),
                 _ => None,
             },
-            Goal::Byte(byte) => match self.parts.part_of_byte(byte) {
+            Goal::Byte { offset, skip } => match self.parts.part_of_byte(offset) {
                 Some(index) if held.contains(&index) => Some(match &self.state {
-                    State::Rows(window) => window.document.row_at(byte) - window.range.start,
-                    _ => self.parts.held_line_at(index, byte),
+                    State::Rows(window) => window.document.row_at(offset) - window.range.start,
+                    _ => self
+                        .parts
+                        .held_line_at(index, offset)
+                        .saturating_add(skip)
+                        .min(self.len().saturating_sub(1)),
                 }),
-                None if at_end && byte >= self.parts.last_end() => Some(usize::MAX),
+                None if at_end && offset >= self.parts.last_end() => Some(usize::MAX),
                 _ => None,
             },
             Goal::End if !at_end => {
@@ -861,7 +894,8 @@ impl Viewer {
         // A jump to a line puts its text on top, past any divider above it.
         let row = usize::from(matches!(goal, Goal::Line(_)) && self.divider_before(line));
         let partial = self.streaming || (self.stopped.is_some() && !at_end);
-        if partial && matches!(goal, Goal::Line(_) | Goal::Byte(_)) {
+        let restoring = self.previous.is_some() && matches!(goal, Goal::Byte { .. });
+        if partial && matches!(goal, Goal::Line(_) | Goal::Byte { .. }) {
             if line == usize::MAX {
                 // This is only the end of the available batch. A scroll can supersede the
                 // original request before its line arrives.
@@ -869,18 +903,23 @@ impl Viewer {
                 return;
             }
             self.top = (line, row);
+        } else if restoring && !at_end {
+            // A reloaded top line may need rows from the next part to fill the screen.
+            self.top = (line, row);
+            self.pull = Some(Pull::Forward);
         } else {
             self.top = (line, row).min(self.last_top());
         }
         self.goal = None;
-        match goal {
-            Goal::Start => self.column = 0,
-            // The last part alone may not fill the screen: the one before it comes too, and
-            // the next frame puts the end at the bottom again.
-            Goal::End if self.short() && self.parts.more_before() => {
-                self.pull = Some(Pull::Back);
-            }
-            Goal::Line(_) | Goal::Byte(_) | Goal::End => {}
+        if goal == Goal::Start {
+            self.column = 0;
+        } else if at_end
+            && (goal == Goal::End || restoring)
+            && self.short()
+            && self.parts.more_before()
+        {
+            // A jump or a reload of a shorter file may leave too few lines above the end.
+            self.pull = Some(Pull::Back);
         }
     }
 
@@ -976,7 +1015,10 @@ impl Viewer {
                 self.top = (position, 0).min(self.last_top());
             }
             Command::Bar(position) => {
-                self.go_to(Goal::Byte(u64::try_from(position).unwrap_or(u64::MAX)));
+                self.go_to(Goal::Byte {
+                    offset: u64::try_from(position).unwrap_or(u64::MAX),
+                    skip: 0,
+                });
             }
             Command::Left => self.column = self.column.saturating_sub(1),
             Command::ToggleWrap => {
@@ -3232,6 +3274,68 @@ mod tests {
             screen.contains("200B/240B") && screen.contains("l041"),
             "{screen}"
         );
+    }
+
+    #[test]
+    fn reloading_after_a_jump_keeps_the_end_or_the_line_scrolled_back_to() {
+        let mut text = short_lines(1..=48);
+        text.pop(); // The last part has 39 bytes across eight lines.
+        let mut viewer = Viewer::new("f".into(), SMALL);
+        feed(&mut viewer, &text);
+        draw(&mut viewer, 20, 6);
+        viewer.handle(Command::Scroll(Motion::End));
+        feed(&mut viewer, &text);
+        let end = draw(&mut viewer, 20, 6);
+        assert!(end.contains("l045") && end.contains("(EOF)"), "{end}");
+        viewer.reload();
+        feed(&mut viewer, &text);
+        assert_eq!(draw(&mut viewer, 20, 6), end);
+
+        viewer.handle(Command::Scroll(Motion::Up));
+        let above = draw(&mut viewer, 20, 6);
+        assert!(
+            above.contains("l044") && !above.contains("(EOF)"),
+            "{above}"
+        );
+        viewer.reload();
+        feed(&mut viewer, &text);
+        assert_eq!(draw(&mut viewer, 20, 6), above);
+
+        // Only one line remains in the part that held the top line.
+        viewer.reload();
+        feed(&mut viewer, &short_lines(1..=41));
+        let shorter = draw(&mut viewer, 20, 6);
+        assert!(
+            shorter.lines().nth(1).unwrap().contains("l038"),
+            "{shorter}"
+        );
+        assert!(
+            shorter.contains("l041") && shorter.contains("(EOF)"),
+            "{shorter}"
+        );
+    }
+
+    #[test]
+    fn a_reload_after_scrolling_to_the_previous_part_keeps_its_last_line() {
+        let mut far = short_lines(1..=48);
+        far.insert(199, b'x');
+        for (text, top) in [(far, "l040x"), (short_lines(1..=31), "l023")] {
+            let mut viewer = Viewer::new("f".into(), SMALL);
+            feed(&mut viewer, &text);
+            draw(&mut viewer, 20, 6);
+            viewer.handle(Command::Scroll(Motion::End));
+            feed(&mut viewer, &text);
+            for _ in 0..5 {
+                viewer.handle(Command::Scroll(Motion::Up));
+                feed(&mut viewer, &text);
+            }
+            let before = draw(&mut viewer, 20, 6);
+            assert!(before.lines().nth(1).unwrap().contains(top), "{before}");
+            viewer.reload();
+            feed(&mut viewer, &text);
+            let after = draw(&mut viewer, 20, 6);
+            assert!(after.lines().nth(1).unwrap().contains(top), "{after}");
+        }
     }
 
     #[test]

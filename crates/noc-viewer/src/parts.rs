@@ -412,17 +412,25 @@ impl Parts {
         before + usize::try_from(line).unwrap_or(usize::MAX)
     }
 
-    /// The byte of the file about where held line `line` starts, as if the lines of its part
-    /// were of one length; after the last, the end of the held parts.
-    pub(crate) fn byte_at(&self, mut line: usize) -> u64 {
+    /// The part containing a held line and the line's index within that part.
+    pub(crate) fn held_part(&self, mut line: usize) -> Option<(Known, usize)> {
         for index in self.held.clone() {
-            let part = &self[index];
+            let part = self[index];
             if line < part.lines {
-                let line = u64::try_from(line).unwrap_or(u64::MAX);
-                let lines = u64::try_from(part.lines).unwrap_or(u64::MAX);
-                return part.offset + (line * part.len).checked_div(lines).unwrap_or(0);
+                return Some((part, line));
             }
             line -= part.lines;
+        }
+        None
+    }
+
+    /// The byte of the file about where held line `line` starts, as if the lines of its part
+    /// were of one length; after the last, the end of the held parts.
+    pub(crate) fn byte_at(&self, line: usize) -> u64 {
+        if let Some((part, line)) = self.held_part(line) {
+            let line = u64::try_from(line).unwrap_or(u64::MAX);
+            let lines = u64::try_from(part.lines).unwrap_or(u64::MAX);
+            return part.offset + (line * part.len).checked_div(lines).unwrap_or(0);
         }
         self.get(self.held.end.wrapping_sub(1))
             .map_or(0, Known::end)

@@ -153,7 +153,7 @@ impl DiffView {
         }
         self.change = Some(Change::Reload);
         self.cancel = CancellationToken::new();
-        viewer.reload();
+        viewer.reload_keeping_top();
         true
     }
 

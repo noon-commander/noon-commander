@@ -10,7 +10,7 @@ use std::time::Duration;
 use noc_process::Child;
 use noc_vars::Template;
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt as _, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt as _, BufReader};
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -36,6 +36,9 @@ const STDERR_LINES: usize = 20;
 const STDERR_LINE_MAX: usize = 1024;
 /// The most of what ssh says on stderr before a program on a host runs that is kept.
 const STDERR_BEFORE: usize = 64 * 1024;
+/// Limits on shell startup output before the marker of a remote command (ADR 0185).
+const STDOUT_BEFORE: usize = 64 * 1024;
+const MARKER_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The last lines a process wrote to stderr.
 #[derive(Debug, Clone, Default)]
@@ -359,17 +362,17 @@ impl Session {
     /// and stderr piped, killed when the child is dropped. The host's shell gets a line that
     /// prints a random marker, then `cd -- '<dir>' || exit`, then `exec` and the program and its
     /// arguments, each quoted for a POSIX shell, so that nothing in them is read as shell syntax
-    /// (ADR 0028). The child comes once the marker came first on its stdout, which then holds
-    /// what the program prints: the host runs programs (ADR 0178). Must be called within a tokio
-    /// runtime.
+    /// (ADR 0028). Returns the child once the marker arrives, discarding any shell startup output
+    /// before it and leaving stdout at the first byte of the program's output (ADR 0178, ADR 0185).
+    /// Must be called within a tokio runtime.
     ///
     /// # Errors
     ///
     /// [`SshError::Disconnected`] if the master connection is gone, [`SshError::Spawn`] if ssh
     /// cannot be started, [`SshError::Exited`] if ssh gave up before the marker came, as when it
-    /// could not connect, [`SshError::NoPrograms`] if the host printed something else, or
-    /// nothing, as one that serves SFTP alone, [`SshError::Io`] if no random marker can be made
-    /// or reading fails.
+    /// could not connect, [`SshError::NoPrograms`] if stdout ends without the marker or more than
+    /// 64 KiB precedes it, [`SshError::Timeout`] if the marker takes more than 10 seconds after
+    /// the first stray byte, [`SshError::Io`] if no random marker can be made or reading fails.
     pub async fn spawn_in(
         &self,
         dir: &[u8],
@@ -447,12 +450,40 @@ fn missing_pipe() -> SshError {
     SshError::Io(std::io::Error::other("ssh pipe is not available"))
 }
 
-/// Takes `line` from the start of the stdout of `child`, a program [`Session::spawn_in`] started,
-/// or says why it is not there: ssh gave up, with 255, as when it could not connect; else the
-/// host ran no program. Meanwhile it reads what ssh says on stderr, as `-v` does, which would
-/// otherwise fill the pipe and hold ssh up, keeping the last [`STDERR_BEFORE`] bytes.
+/// Reads through the exact marker, or returns `false` at EOF so the caller can check ssh's status.
+async fn read_marker(mut stdout: impl AsyncRead + Unpin, line: &[u8]) -> Result<bool, SshError> {
+    let mut prefix = Vec::with_capacity(line.len());
+    let mut skipped = 0;
+    // Start the clock only once we discard output. A direct connection may wait for a password.
+    let mut timer = std::pin::pin!(async { tokio::time::sleep(MARKER_TIMEOUT).await });
+    while prefix.len() < line.len() {
+        // The caller gets the original pipe, so even one byte read past the marker would be lost.
+        let mut left = (&mut stdout).take((line.len() - prefix.len()) as u64);
+        tokio::select! {
+            biased;
+            () = &mut timer, if skipped > 0 => return Err(SshError::Timeout),
+            read = left.read_buf(&mut prefix) => {
+                if read? == 0 {
+                    return Ok(false);
+                }
+            }
+        }
+        // A greeting can end anywhere, even partway through a copy of the marker.
+        let discard = (0..prefix.len())
+            .find(|&i| line.starts_with(&prefix[i..]))
+            .unwrap_or(prefix.len());
+        skipped += discard;
+        if skipped > STDOUT_BEFORE {
+            return Err(SshError::NoPrograms);
+        }
+        prefix.drain(..discard);
+    }
+    Ok(true)
+}
+
+/// Drain ssh's diagnostics while waiting for the marker: `-v` alone can fill the pipe.
 async fn ran(child: &mut Child, line: &[u8]) -> Result<(), SshError> {
-    let (mut first, mut said) = (Vec::with_capacity(line.len()), Vec::new());
+    let mut said = Vec::new();
     let mut open = true;
     {
         let process: &mut tokio::process::Child = child;
@@ -460,16 +491,17 @@ async fn ran(child: &mut Child, line: &[u8]) -> Result<(), SshError> {
         else {
             return Err(missing_pipe());
         };
-        while first.len() < line.len() {
-            let mut left = (&mut *stdout).take((line.len() - first.len()) as u64);
+        let mut marker = std::pin::pin!(read_marker(stdout, line));
+        loop {
             tokio::select! {
                 // stdout first: ssh writes what came there no later than what came after it on
                 // stderr, so that what the program says there after the line stays in the pipe.
                 biased;
-                read = left.read_buf(&mut first) => {
-                    if read? == 0 {
-                        break;
+                found = &mut marker => {
+                    if found? {
+                        return Ok(());
                     }
+                    break;
                 }
                 read = stderr.read_buf(&mut said), if open => {
                     open = read.is_ok_and(|read| read > 0);
@@ -477,13 +509,6 @@ async fn ran(child: &mut Child, line: &[u8]) -> Result<(), SshError> {
                 }
             }
         }
-    }
-    if first == line {
-        return Ok(());
-    }
-    // What the host printed instead came through ssh.
-    if first.len() == line.len() {
-        return Err(SshError::NoPrograms);
     }
     let status = match tokio::time::timeout(STDERR_GRACE, child.wait()).await {
         Ok(Ok(status)) if status.code() == Some(255) => status,
@@ -672,7 +697,58 @@ impl ChannelProcess {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
+
+    use tokio::io::AsyncWriteExt as _;
+    use tokio::time::timeout;
+
     use super::*;
+
+    const MARKER: &[u8] = b"noc-0123456789abcdef\n";
+
+    #[tokio::test]
+    async fn a_partial_marker_before_the_real_one_can_split_it_at_any_byte() {
+        for split in 0..MARKER.len() {
+            let bytes = [&MARKER[..split], MARKER, b"\0result"].concat();
+            let mut stdout = bytes.as_slice();
+            let found = read_marker(&mut stdout, MARKER).await;
+            assert_matches!(found, Ok(true), "split at {split}");
+            assert_eq!(stdout, b"\0result", "split at {split}");
+        }
+    }
+
+    #[tokio::test]
+    async fn neither_another_marker_nor_an_echo_of_the_command_shows_that_it_ran() {
+        let stdout = b"noc-0123456789abcdee\nprintf '%s%s\\n' 'noc-' '0123456789abcdef'\n";
+        let found = read_marker(&stdout[..], MARKER).await;
+        assert_matches!(found, Ok(false));
+    }
+
+    #[tokio::test]
+    async fn the_limit_on_shell_output_excludes_the_marker() {
+        let mut bytes = vec![0xff; STDOUT_BEFORE + 1];
+        bytes.extend_from_slice(MARKER);
+        let at_limit = read_marker(&bytes[1..], MARKER).await;
+        assert_matches!(at_limit, Ok(true));
+        assert_matches!(
+            read_marker(&bytes[..], MARKER).await,
+            Err(SshError::NoPrograms)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_the_first_stray_byte_starts_the_marker_timeout() {
+        let (mut shell, stdout) = tokio::io::duplex(2);
+        let mut marker = std::pin::pin!(read_marker(stdout, MARKER));
+        assert!(timeout(MARKER_TIMEOUT * 2, &mut marker).await.is_err());
+
+        // Two shorter waits together exceed the deadline, even with more output in between.
+        let wait = MARKER_TIMEOUT * 3 / 4;
+        shell.write_all(b"x").await.unwrap();
+        assert!(timeout(wait, &mut marker).await.is_err());
+        shell.write_all(b"y").await.unwrap();
+        assert_matches!(timeout(wait, marker).await, Ok(Err(SshError::Timeout)));
+    }
 
     #[test]
     fn stderr_tail_keeps_the_last_lines() {

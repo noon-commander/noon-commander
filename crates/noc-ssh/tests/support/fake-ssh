@@ -13,6 +13,7 @@
 #   FAKE_SSH_USER, FAKE_SSH_HOSTNAME, FAKE_SSH_PORT   values printed by `ssh -G`
 #   FAKE_SSH_ROOT         start directory of sftp-server and of remote commands (default: $HOME)
 #   FAKE_SSH_REFUSE       serve SFTP alone: print this for a remote command and run none, as nologin
+#   FAKE_SSH_PREAMBLE     print this on stdout before running a remote command, as a shell rc file
 #   FAKE_SSH_SFTP_SERVER  sftp-server binary (default: /usr/libexec/sftp-server)
 #
 # Like a real master, `ssh -M` creates its control socket only after authentication; here it
@@ -176,6 +177,7 @@ if [ "${subsystem}" = no ] && [ $# -ge 2 ]; then
         printf '%s\n' "${FAKE_SSH_REFUSE}"
         exit 1
     fi
+    printf '%s' "${FAKE_SSH_PREAMBLE:-}"
     # Like sshd: the command, its words joined by spaces, runs in the user's shell at home.
     shift
     cd "${FAKE_SSH_ROOT:-${HOME}}"

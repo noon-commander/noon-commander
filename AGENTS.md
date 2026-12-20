@@ -129,7 +129,7 @@ Two-panel, Midnight Commander-style terminal file manager for macOS and Linux. A
 - `ssh -G` runs `Match exec`: call it lazily (on selection or connect), never for every host at startup.
 - Minimum OpenSSH 8.7; `StdinNull` and `ForkAfterAuthentication` are forced off.
 - Every ssh child runs in its own session (`setsid`) without a controlling terminal; prompts go through the askpass bridge. Exception: the command line's ssh keeps the terminal (ADR 0019).
-- Programs noc runs on a host (`rg`, `fd`, `fdfind`, `id`, `diff`) go through `Session::spawn_in`: no terminal, every word quoted for a POSIX shell and fish, and a random marker printed first, which shows that the host runs programs (ADR 0028, ADR 0054, ADR 0097, ADR 0178).
+- Programs noc runs on a host (`rg`, `fd`, `fdfind`, `id`, `diff`) go through `Session::spawn_in`: no terminal, every word quoted for a POSIX shell and fish. The remote command prints a random marker before `cd` and `exec`. Skip shell startup output through that exact marker and leave all subsequent bytes in the pipe (ADR 0028, ADR 0054, ADR 0097, ADR 0178, ADR 0185).
 - `ssh -O` commands use `-F /dev/null`.
 
 <!-- <<< custom -->

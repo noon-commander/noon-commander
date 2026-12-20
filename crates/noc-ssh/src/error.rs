@@ -46,8 +46,7 @@ pub enum SshError {
     /// The master connection to the host is gone.
     #[error("the connection is closed{}", stderr_suffix(stderr))]
     Disconnected { stderr: String },
-    /// The host ran no program: what came first from it was not the line that the remote
-    /// command prints before anything else, as on a host that serves SFTP alone.
+    /// The remote command's marker was missing or followed too much shell startup output.
     #[error("the host runs no programs")]
     NoPrograms,
     /// `ssh -G` printed something Noon Commander cannot read.

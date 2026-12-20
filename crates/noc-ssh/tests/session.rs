@@ -426,6 +426,26 @@ fn assert_marker(line: &str) {
 }
 
 #[tokio::test]
+async fn a_shell_can_print_before_the_marker_with_or_without_a_newline() {
+    for preamble in ["Welcome!\n", "x", "Hello\nnoc-"] {
+        let fake = Fake::new(&[("FAKE_SSH_PREAMBLE", preamble)]);
+        for multiplex in [true, false] {
+            let settings = SshSettings {
+                multiplex,
+                ..fake.settings.clone()
+            };
+            let session = fake.connect(&settings).await.unwrap();
+            let args = os_args(&[r"\000one\ntwo"]);
+            let child = session.spawn_in(b"", "printf", &args).await.unwrap();
+            let output = child.wait_with_output().await.unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(output.stdout, b"\0one\ntwo");
+            session.close().await;
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_program_runs_however_much_ssh_says_before_it() {
     // More than a pipe holds, as `-vvv` may say while it connects.
     let said = "debug3: ".repeat(10_000);

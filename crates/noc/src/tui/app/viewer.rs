@@ -56,6 +56,7 @@ impl Viewing {
         match &mut self.source {
             Source::File(_) => {
                 self.viewer.reload();
+                self.read_after_draw = false;
                 self.interrupt(last_job);
             }
             Source::Text { .. } => return false,
@@ -80,10 +81,18 @@ impl Viewing {
             }
         } else if let Some(command) = viewer_command(action) {
             self.viewer.handle(command);
+            if action == Action::End && matches!(self.source, Source::File(_)) {
+                self.read_after_draw = true;
+            }
         } else {
             return false;
         }
         true
+    }
+
+    /// A jump requested during the first read needs a frame with text before its next read.
+    fn waits_for_draw(&self) -> bool {
+        self.read_after_draw && !self.viewer.loading()
     }
 
     /// A step to another file or reopening the log replaces only the top viewer. Keep the
@@ -331,6 +340,7 @@ impl App {
             source,
             callout: None,
             reading: None,
+            read_after_draw: false,
             failed: None,
             previous: None,
             finished: None,
@@ -372,6 +382,25 @@ impl App {
         Box::new(viewing)
     }
 
+    /// Start a jump only once the terminal has received the frame with the end marker.
+    pub(crate) fn read_after_draw(&mut self, drawn: Instant) -> Vec<Effect> {
+        let Some(viewing) = &mut self.viewing else {
+            return Vec::new();
+        };
+        if !viewing.waits_for_draw() || viewing.reading.is_some() {
+            return Vec::new();
+        }
+        viewing.read_after_draw = false;
+        let effects = self.read_more();
+        // The frame missed this wait. A silent host may send no progress to wake the loop.
+        if let Some(reading) = self.viewing.as_ref().and_then(|v| v.reading.as_ref())
+            && let Some(wait) = reading.wait()
+        {
+            wait.since(drawn);
+        }
+        effects
+    }
+
     /// Reads the part the viewer wants next, unless it reads one already; while it follows the
     /// file and wants none, looks at the file again a moment later. Text that the app holds
     /// gives every part it wants at once, including the output of `f d` once it arrives.
@@ -379,7 +408,7 @@ impl App {
         let Some(viewing) = &mut self.viewing else {
             return Vec::new();
         };
-        if viewing.reading.is_some() || viewing.failed.is_some() {
+        if viewing.reading.is_some() || viewing.failed.is_some() || viewing.waits_for_draw() {
             return Vec::new();
         }
         let location = match &viewing.source {

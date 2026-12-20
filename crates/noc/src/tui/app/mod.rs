@@ -1324,6 +1324,8 @@ struct Viewing {
     callout: Option<(Callout, String)>,
     /// The part being read, if any, with its window.
     reading: Option<Reading>,
+    /// G and End show the last available lines before starting a new file read.
+    read_after_draw: bool,
     /// The failed read awaiting Retry or Connect. Covering the viewer changes `id`, not this.
     failed: Option<u64>,
     /// Until the replacement file can show the requested position.

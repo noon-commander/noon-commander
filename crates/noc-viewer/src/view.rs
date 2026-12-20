@@ -848,7 +848,12 @@ impl Viewer {
                 None if at_end && byte >= self.parts.last_end() => Some(usize::MAX),
                 _ => None,
             },
-            Goal::End => at_end.then_some(usize::MAX),
+            Goal::End if !at_end => {
+                // Show (MORE) while the jump or the next part is still on its way.
+                self.top = self.last_top();
+                return;
+            }
+            Goal::End => Some(usize::MAX),
         };
         let Some(line) = line else {
             return;
@@ -1356,8 +1361,11 @@ impl Viewer {
                 (new.start + self.top.1 - old.start).min(new.end - 1)
             };
         }
-        // A taller or wider screen shows the text above rather than empty rows after its end.
-        if self.at_file_end() && (!self.streaming || self.top == self.end()) {
+        // Keep (MORE) at the bottom across resizes until the jump reaches the file's end.
+        if self.goal == Some(Goal::End) {
+            self.top = self.last_top();
+        } else if self.at_file_end() && (!self.streaming || self.top == self.end()) {
+            // A taller or wider screen shows the text above rather than empty rows after its end.
             self.top = self.top.min(self.last_top());
         }
         // Other lines on screen, or a wider screen, may need less of the scroll. Wrapped lines
@@ -2965,6 +2973,11 @@ mod tests {
         draw(&mut viewer, 20, 6);
         viewer.handle(Command::Scroll(Motion::End));
         assert_eq!(viewer.want(), Some(NEXT));
+        let more = draw(&mut viewer, 20, 6);
+        assert!(more.contains("l008") && more.contains("(MORE)"), "{more}");
+        viewer.take(crate::read::part_of(&text, NEXT));
+        let more = draw(&mut viewer, 20, 6);
+        assert!(more.contains("l016") && more.contains("(MORE)"), "{more}");
         feed(&mut viewer, &text);
         let end = draw(&mut viewer, 20, 6);
         assert!(end.contains("45/48 (END)") && end.contains("l048"), "{end}");
@@ -3104,14 +3117,23 @@ mod tests {
         draw(&mut viewer, 20, 6);
         viewer.handle(Command::Scroll(Motion::End));
         let last = viewer.want().expect("the last part");
-        viewer.handle(Command::Scroll(Motion::Down));
+        let more = draw(&mut viewer, 20, 6);
+        assert!(more.contains("l008") && more.contains("(MORE)"), "{more}");
+        let smaller = draw(&mut viewer, 20, 4);
+        assert!(
+            smaller.contains("l008") && smaller.contains("(MORE)"),
+            "{smaller}"
+        );
+        assert_eq!(draw(&mut viewer, 20, 6), more);
+        viewer.handle(Command::Scroll(Motion::Up));
+        let before = draw(&mut viewer, 20, 6);
+        assert!(
+            before.contains("l004") && !before.contains("(MORE)"),
+            "{before}"
+        );
         viewer.take(crate::read::part_of(&text, last));
         assert_eq!(viewer.parts.len(), 1);
-        let screen = draw(&mut viewer, 20, 6);
-        assert!(
-            screen.contains("2/? ") && screen.contains("l002"),
-            "{screen}"
-        );
+        assert_eq!(draw(&mut viewer, 20, 6), before);
 
         // Nor does one take the place of the end on screen.
         viewer.handle(Command::Scroll(Motion::End));

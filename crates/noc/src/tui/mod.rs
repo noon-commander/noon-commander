@@ -482,14 +482,14 @@ pub(crate) async fn run(
             news = true;
             continue;
         }
-        let now = Instant::now();
         app.set_hints(&keys);
         if !std::mem::take(&mut idle) {
+            drawn = Instant::now();
             app.frame_for_time(!std::mem::take(&mut news));
-            if let Err(error) = draw_whole(&mut terminal, &mut app, &mut asked, (now, &tz)) {
+            if let Err(error) = draw_whole(&mut terminal, &mut app, &mut asked, (drawn, &tz)) {
                 break Err(error.into());
             }
-            drawn = now;
+            tasks.run(app.read_after_draw(drawn));
             pace.drew();
         } else if let Err(error) = take_terminal_requests(&mut terminal, &mut app, &mut asked) {
             break Err(error.into());

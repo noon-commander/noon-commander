@@ -36,6 +36,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- In the file viewer, `G` and End immediately show the last available lines with `(MORE)` or `(EOF)`. If more data is needed, the viewer then reads it and goes to the end of the file automatically.
 - Abort in the `f d` dialog keeps the differences already shown, with a `Comparison aborted.` warning. Cancel in F3 shows what it has read without waiting for another block. Both close the viewer only when there is nothing to show ([ADR 0182](docs/adr/0182-cancelling-viewer-operations.md)).
 - `f d` compares the paths stored in symlinks inside directories, including broken links and cycles. A link in a remote tree can no longer make `diff` read a local file at the same path. Selecting a link directly still compares its target ([ADR 0181](docs/adr/0181-f-d-compares-trees-through-the-vfs.md)).
 - The viewer no longer flashes blank when switching diff columns with F8 or Ctrl+w v, reloading, following changes, stepping between files or reopening the log. The previous text and its title stay together until the new view is ready.

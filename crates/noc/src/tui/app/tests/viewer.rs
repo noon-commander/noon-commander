@@ -543,6 +543,23 @@ fn the_viewer_reads_the_next_part_at_the_end_and_keeps_its_text_if_it_fails() {
     assert!(text.contains("two"), "{text}");
 }
 
+/// Show the end of `forty_lines` before taking the read, as the event loop does.
+fn jump_after_more(app: &mut App, now: Instant) -> (String, ReadRequest) {
+    let more = screen_at(app, 16, now);
+    assert!(
+        more.contains("line 40") && more.contains("(MORE)"),
+        "{more}"
+    );
+    assert!(
+        !more.contains("(EOF)") && !more.contains("Reading"),
+        "{more}"
+    );
+    let Effect::Read(last) = one(app.read_after_draw(now)) else {
+        panic!("expected the last part");
+    };
+    (more, last)
+}
+
 #[test]
 fn g_in_a_large_file_reads_its_last_part_alone_and_says_where_it_is_in_bytes() {
     let (mut app, read) = view_big();
@@ -553,27 +570,99 @@ fn g_in_a_large_file_reads_its_last_part_alone_and_says_where_it_is_in_bytes() {
         size: Some(1 << 30),
         modified: None,
     };
-    let first = ViewerPart::new(want, b"one\ntwo\n", (false, false), stamp);
+    let first = ViewerPart::new(want, forty_lines().as_bytes(), (false, false), stamp);
     assert!(app.read(id, Ok(first)).is_empty());
-    screen_of(&mut app, 16);
-    let Effect::Read(ReadRequest { id, want, .. }) = one(app.handle(action(Action::End))) else {
-        panic!("expected the last part");
-    };
+    let now = Instant::now();
+    assert!(!screen_at(&mut app, 16, now).contains("(MORE)"));
+    assert!(keys(&mut app, &["shift-g"]).is_empty());
+    let (_, ReadRequest { id, want, .. }) = jump_after_more(&mut app, now);
     assert_eq!(
         (want.offset, want.length),
         ((1 << 30) - (1 << 20), 1 << 20),
         "not the parts on the way"
     );
     assert!(want.new && want.after_feed, "from the start of a line");
-    let lines = (1..=40)
-        .map(|n| format!("line {n}"))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let lines = format!("{}\nlast line", forty_lines());
     let last = ViewerPart::new(want, lines.as_bytes(), (true, false), stamp);
     assert!(app.read(id, Ok(last)).is_empty(), "it fills the screen");
     let text = screen_of(&mut app, 16);
-    assert!(text.contains("line 40") && text.contains("EOF"), "{text}");
+    assert!(
+        text.contains("last line") && text.contains("(EOF)"),
+        "{text}"
+    );
     assert!(text.contains("1023M/1.0G (END)"), "{text}");
+    assert!(keys(&mut app, &["k", "end"]).is_empty());
+    assert_eq!(screen_at(&mut app, 16, now), text);
+    assert!(app.read_after_draw(now).is_empty());
+}
+
+#[test]
+fn end_on_a_host_shows_more_before_the_read_and_keeps_it_on_cancel() {
+    let (mut app, _) = on_a_host();
+    let Effect::Read(first) = one(keys(&mut app, &["f3"])) else {
+        panic!("expected a read");
+    };
+    let part = part_of_big(first.want, forty_lines().as_bytes());
+    app.read(first.id, Ok(part));
+    let now = Instant::now();
+    screen_at(&mut app, 16, now);
+    assert!(keys(&mut app, &["end"]).is_empty());
+    let (more, last) = jump_after_more(&mut app, now);
+    assert_eq!(last.want.offset, BIG - (256 << 10));
+    let due = now + spinner::DELAY;
+    assert_eq!(app.spin_due(now), Some(due));
+    assert!(keys(&mut app, &["shift-g"]).is_empty());
+    assert_eq!(screen_at(&mut app, 16, now), more);
+    assert!(app.read_after_draw(now).is_empty());
+    assert!(screen_at(&mut app, 16, due).contains("Reading"));
+    keys(&mut app, &["esc"]);
+    assert!(last.stop.is_cancelled());
+    assert!(app.read_stopped(last.id).is_empty());
+    assert_eq!(screen_at(&mut app, 16, due), more);
+}
+
+#[test]
+fn g_before_the_first_part_waits_for_the_first_screen_of_text() {
+    for covered in [false, true] {
+        let (mut app, mut read) = view_big();
+        let now = Instant::now();
+        assert!(keys(&mut app, &["shift-g"]).is_empty());
+        assert!(!screen_at(&mut app, 16, now).contains("(MORE)"));
+        assert!(app.read_after_draw(now).is_empty());
+        if covered {
+            view_log_over(&mut app);
+            read = one(keys(&mut app, &["q"]));
+        }
+        let Effect::Read(first) = read else {
+            panic!("expected a read");
+        };
+        let part = part_of_big(first.want, forty_lines().as_bytes());
+        assert!(app.read(first.id, Ok(part)).is_empty());
+        let (_, last) = jump_after_more(&mut app, now);
+        assert!(last.want.after_feed);
+    }
+}
+
+#[test]
+fn g_while_a_read_stops_requests_the_jump_again() {
+    let (mut app, read) = view_big();
+    let Effect::Read(first) = read else {
+        panic!("expected a read");
+    };
+    let part = part_of_big(first.want, forty_lines().as_bytes());
+    app.read(first.id, Ok(part));
+    let now = Instant::now();
+    screen_at(&mut app, 16, now);
+    assert!(keys(&mut app, &["shift-g"]).is_empty());
+    let (_, last) = jump_after_more(&mut app, now);
+    let due = now + spinner::DELAY;
+    assert!(screen_at(&mut app, 16, due).contains("Reading"));
+    assert!(keys(&mut app, &["esc", "shift-g"]).is_empty());
+    assert!(screen_at(&mut app, 16, due).contains("(MORE)"));
+    assert!(app.read_after_draw(due).is_empty());
+    assert!(app.read_stopped(last.id).is_empty());
+    let (_, next) = jump_after_more(&mut app, due);
+    assert_eq!(next.want, last.want);
 }
 
 #[test]
@@ -1298,7 +1387,10 @@ fn viewing_end_of_big() -> App {
     };
     app.read(first.id, Ok(part_of_big(first.want, b"head\n")));
     screen_of(&mut app, 12);
-    let Effect::Read(last) = one(keys(&mut app, &["shift-g"])) else {
+    assert!(keys(&mut app, &["shift-g"]).is_empty());
+    let now = Instant::now();
+    screen_at(&mut app, 12, now);
+    let Effect::Read(last) = one(app.read_after_draw(now)) else {
         panic!("expected a jump");
     };
     let mut end = part_of_big(last.want, forty_lines().as_bytes());

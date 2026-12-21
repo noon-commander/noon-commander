@@ -269,6 +269,99 @@ fn f6_shows_the_plain_output_with_original_names_and_g_s_brings_the_formatting_b
     assert_eq!(screen_of(&mut app, 12), before);
 }
 
+/// Exercise F6 with small parts and no read-ahead.
+fn toggle_raw(app: &mut App) {
+    let viewing = app.viewing.as_mut().unwrap();
+    let Source::Diff { view, .. } = &mut viewing.source else {
+        panic!("expected a comparison");
+    };
+    let sizes = noc_viewer::Sizes {
+        part: 40,
+        window: 80,
+        ahead: 0,
+    };
+    assert_eq!(
+        view.switch(noc_diff::Toggle::Raw, &mut viewing.viewer, sizes),
+        None
+    );
+    assert!(app.read_more().is_empty());
+}
+
+#[test]
+fn switching_to_raw_fills_the_screen_after_a_long_unwrapped_line() {
+    let mut app = on_two_files();
+    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let text = format!("{}\nsecond\n{}", "x".repeat(60), "next\n".repeat(12));
+    app.diffed(request.id, Ok(laid_with(request.layout, text.as_bytes())));
+    keys(&mut app, &["f2"]);
+    assert!(on_top(&mut app, 40)[1].starts_with("second"));
+    toggle_raw(&mut app);
+    let rows = on_top(&mut app, 40);
+    assert!(rows[1].starts_with("second"), "{rows:?}");
+}
+
+#[test]
+fn a_wider_screen_reads_the_lines_after_a_wrapped_diff_line() {
+    let mut app = on_two_files();
+    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let text = format!("{}\nsecond\n{}", "x".repeat(240), "next\n".repeat(12));
+    app.diffed(request.id, Ok(laid_with(request.layout, text.as_bytes())));
+    on_top(&mut app, 20);
+    toggle_raw(&mut app);
+    assert!(!on_top(&mut app, 20)[1].starts_with("second"));
+    let rows = on_top(&mut app, 260);
+    assert!(rows[1].starts_with("second"), "{rows:?}");
+}
+
+#[test]
+fn releasing_the_diff_thumb_measures_the_new_page_again() {
+    let mut app = on_two_files();
+    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let text = format!("{}\n{}", "x".repeat(209), "y\n".repeat(45));
+    app.diffed(request.id, Ok(laid_with(request.layout, text.as_bytes())));
+    keys(&mut app, &["f2"]);
+    on_top(&mut app, 40);
+    toggle_raw(&mut app);
+    on_top(&mut app, 40);
+    let (_, bar) = app.scroll_bars()[0];
+    let area = bar.area();
+    let (total, page, _) = bar.position();
+    press(&mut app, Press::Click, area.x, area.y + 1);
+    press(&mut app, Press::Drag, area.x, area.bottom());
+    on_top(&mut app, 40);
+    assert_eq!(
+        app.scroll_bars()[0].1.position(),
+        (total, page, total - page)
+    );
+    assert!(app.release_thumb());
+    assert!(!app.dragging());
+    on_top(&mut app, 40);
+    let (_, shorter, offset) = app.scroll_bars()[0].1.position();
+    assert!(shorter < page);
+    assert_eq!(offset + shorter, total);
+}
+
+#[test]
+fn switching_back_to_split_keeps_the_last_line_of_a_part_on_top() {
+    let mut app = on_two_files();
+    app.config.diff.split = true;
+    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let text = format!("{}l008\n{}", "line\n".repeat(7), "more\n".repeat(16));
+    app.diffed(request.id, Ok(laid_with(request.layout, text.as_bytes())));
+    on_top(&mut app, 20);
+    toggle_raw(&mut app);
+    app.viewing
+        .as_mut()
+        .unwrap()
+        .viewer
+        .handle(ViewerCommand::Top(7));
+    assert!(app.read_more().is_empty());
+    assert!(on_top(&mut app, 20)[0].starts_with("l008"));
+    toggle_raw(&mut app);
+    let rows = on_top(&mut app, 20);
+    assert!(rows[0].starts_with("l008"), "{rows:?}");
+}
+
 #[test]
 fn split_from_raw_always_opens_two_columns() {
     let mut app = on_two_files();
@@ -1485,6 +1578,32 @@ fn f_j_shows_only_the_walk_in_the_current_viewer_and_keeps_its_position() {
         *app.in_front().unwrap().pause.borrow(),
         "Pause kept the focus"
     );
+}
+
+#[test]
+fn opening_the_log_releases_the_thumb_of_a_growing_diff() {
+    let mut app = on_two_dirs();
+    app.about.files = Some(files());
+    let request = start_walk(&mut app, &["f", "d"]);
+    keys(&mut app, &["enter"]);
+    let mut stream = StreamLayout::new(request.layout);
+    let lines = b"Only in a: extra\n".repeat(40);
+    app.tree_event(request.id, tree_chunk(&mut stream, &lines));
+    toggle_raw(&mut app);
+    on_top(&mut app, 40);
+    let (_, bar) = app.scroll_bars()[0];
+    assert_eq!(bar.position().0, lines.len());
+    press(&mut app, Press::Click, bar.area().x, bar.area().y + 1);
+    assert!(app.dragging());
+    app.handle(action(Action::ViewLog));
+    assert!(!app.dragging());
+    assert!(!app.release_thumb());
+    let last = b"Only in b: last\n";
+    app.tree_event(request.id, tree_chunk(&mut stream, last));
+    app.handle(action(Action::Cancel));
+    on_top(&mut app, 40);
+    let (_, grown) = app.scroll_bars()[0];
+    assert_eq!(grown.position().0, lines.len() + last.len());
 }
 
 #[test]

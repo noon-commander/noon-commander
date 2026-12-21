@@ -1565,6 +1565,32 @@ fn bracket_f_in_the_log_goes_through_the_logs_of_its_directory() {
 }
 
 #[test]
+fn replacing_the_log_under_key_hints_keeps_their_thumb_held() {
+    let mut app = with_files(&["a1"]);
+    view_log_over(&mut app);
+    let Effect::ListSiblings { id, .. } = one(keys(&mut app, &["]", "f"])) else {
+        panic!("expected a listing");
+    };
+    keys(&mut app, &["ctrl-k"]);
+    screen_of(&mut app, 16);
+    let (target, bar) = app.scroll_bars()[0];
+    assert_eq!(target, Scrolled::KeyHints);
+    let area = bar.area();
+    press(&mut app, Press::Click, area.x, area.y + 1);
+    assert!(app.dragging());
+    let logs = vec![
+        file("noc-20261105T120000Z-42.log", 1),
+        file("noc-20261106T090000Z-7.log", 1),
+    ];
+    assert_matches!(one(app.siblings(id, Ok(logs))), Effect::Read(_));
+    assert_eq!(app.context(), Context::KeyHints);
+    press(&mut app, Press::Drag, area.x, area.bottom());
+    screen_of(&mut app, 16);
+    let (_, moved) = app.scroll_bars()[0];
+    assert!(moved.position().2 > 0);
+}
+
+#[test]
 fn f_follows_the_end_of_the_file_as_it_grows_until_it_scrolls_up() {
     let text = format!("{}\n", forty_lines());
     let mut app = viewing(&["a1"], text.clone());

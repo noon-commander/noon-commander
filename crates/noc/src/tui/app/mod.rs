@@ -1439,6 +1439,10 @@ impl Viewing {
         let notice_rows = self.callout.as_ref().map_or(0, |(kind, text)| {
             draw_viewer_notice(frame, area, *kind, text, theme)
         });
+        if matches!(self.source, Source::Diff { .. }) {
+            self.viewer.resize(area, notice_rows);
+            self.read_diff();
+        }
         let icon = self
             .title_wait()
             .and_then(|wait| spin.wait_dots(wait))

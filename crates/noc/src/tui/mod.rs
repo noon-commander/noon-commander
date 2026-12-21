@@ -63,7 +63,8 @@ use std::time::{Duration, Instant};
 use color_eyre::eyre::{Result, bail};
 use crossterm::cursor::SetCursorStyle;
 use crossterm::event::{
-    DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyEventKind, MouseEvent,
+    DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyEventKind, MouseButton,
+    MouseEvent, MouseEventKind,
 };
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use futures_util::StreamExt as _;
@@ -985,9 +986,8 @@ impl Title {
     }
 }
 
-/// Hands `event` to the app if it is a press, or a drag of the thumb of a scroll bar; whether
-/// it was. Moves of the mouse come all the time and do nothing, and so do drags of anything
-/// else. A press ends a key sequence.
+/// Hands presses and scroll bar drags to the app and reports whether to redraw. A press ends
+/// a key sequence. Releasing a thumb can change its scale.
 fn take_mouse(
     app: &mut App,
     tasks: &mut Tasks,
@@ -995,6 +995,9 @@ fn take_mouse(
     keys: &mut KeyState,
     event: MouseEvent,
 ) -> bool {
+    if event.kind == MouseEventKind::Up(MouseButton::Left) {
+        return app.release_thumb();
+    }
     let Some(pointer) = clicks.pointer(event, Instant::now()) else {
         return false;
     };

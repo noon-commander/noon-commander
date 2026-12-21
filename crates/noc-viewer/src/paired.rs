@@ -193,6 +193,7 @@ impl Rows {
             offset,
             len: self.offset(last) - offset,
             lines: Vec::new(),
+            whole_lines: true,
             paint: Vec::new(),
             rows: Some(Window {
                 document: Arc::clone(self),

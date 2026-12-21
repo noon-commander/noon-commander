@@ -601,6 +601,19 @@ fn read_more(view: &DiffView, viewer: &mut Viewer) {
 }
 
 #[test]
+fn a_line_longer_than_the_file_limit_is_one_part_in_raw_and_unified() {
+    let shown = laid_with("-a long line\n", layout(false));
+    let want = Want {
+        length: 2,
+        most: 2,
+        ..Viewer::new(String::new(), SIZES).want().unwrap()
+    };
+    for raw in [true, false] {
+        assert!(shown.part(want, raw).end, "raw={raw}");
+    }
+}
+
+#[test]
 fn streamed_groups_positions_and_numbers_match_a_single_layout() {
     let pairs = format!("{TWO_FILES}--- a\n+++ b\n@@ -999 +1000 @@\n-old\tx\n+older\ty\n");
     for split in [false, true] {
@@ -635,12 +648,12 @@ fn a_live_switch_keeps_the_comparison_the_top_line_and_wrapping() {
     let mut viewer = Viewer::new(String::new(), SIZES);
     let mut stream = StreamLayout::new(layout(false));
     let token = view.token().clone();
-    view.append(&mut viewer, chunk(&mut stream, TWO_FILES));
+    let mut printed = TWO_FILES.replace(" one", &format!(" {}", "x".repeat(256)));
+    view.append(&mut viewer, chunk(&mut stream, &printed));
     read_more(&view, &mut viewer);
     assert!(!view.reload(&mut viewer));
     viewer.handle(Command::ToggleWrap);
     viewer.handle(Command::Top(5));
-    let mut printed = TWO_FILES.to_owned();
     for (toggle, raw, split, line) in [
         (Toggle::Raw, true, false, 6),
         (Toggle::Split, false, true, 3),

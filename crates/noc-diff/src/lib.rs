@@ -127,6 +127,8 @@ impl DiffView {
             next.handle(Command::ToggleWrap);
         }
         let previous = std::mem::replace(viewer, next);
+        // Even an immediate switch needs the old screen size to know how many parts to read.
+        viewer.keep_visible(previous);
         // Split from raw always opens two columns, even when they are already laid out.
         if matches!(toggle, Toggle::Raw) || self.raw && self.split {
             self.raw = !self.raw;
@@ -142,7 +144,6 @@ impl DiffView {
             return None;
         }
         self.cancel = CancellationToken::new();
-        viewer.keep_visible(previous);
         Some(shown.unified)
     }
 

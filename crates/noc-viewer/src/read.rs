@@ -20,14 +20,15 @@ pub struct Want {
     pub length: u64,
     /// The bytes of a new part at most when it has no line feed in `length` bytes: it then
     /// goes on to the first, so that a line longer than a part stays whole, and is cut only
-    /// here. No less than `length`.
+    /// here. No less than `length`. [`part_of_lines`] and [`part_of_painted`] have no such limit.
     pub most: u64,
     /// Whether the part was never read: a new part ends after its last line feed, unless the
     /// file ends with it or it has none; a known one is read as it was.
     pub new: bool,
     /// Whether the file was not read up to `offset`, as after a jump, so that a line may be
     /// under way there: the part then starts after the first line feed from the byte before
-    /// `offset` on, at the start of a line, unless nothing follows that line feed.
+    /// `offset` on, at the start of a line, unless nothing follows that line feed. Whole lines
+    /// in memory can start before `offset`.
     pub after_feed: bool,
     /// Whether the part is read ahead of the screen, which waits for nothing: its reading shows
     /// no window.
@@ -64,11 +65,13 @@ pub struct Progress {
 pub struct Part {
     /// What was asked for.
     pub want: Want,
-    /// Where it starts: where it was asked for, or after the line feed it was to start after.
+    /// Where it starts, after any adjustment to a line boundary.
     pub(crate) offset: u64,
     /// The bytes read.
     pub(crate) len: u64,
     pub(crate) lines: Vec<String>,
+    /// The text is held in memory and its parts keep whole lines, even on a jump.
+    pub(crate) whole_lines: bool,
     /// How each line looks, where the text is painted ([`part_of_painted`]); else none.
     pub(crate) paint: Vec<Paint>,
     /// A window of linked columns instead of the lines and paint of a byte stream.
@@ -124,6 +127,7 @@ impl Part {
             offset,
             len: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
             lines,
+            whole_lines: false,
             paint,
             rows: None,
             binary,
@@ -259,10 +263,51 @@ pub fn part_of(text: &[u8], want: Want) -> Part {
     text_part(text, want, false)
 }
 
-/// [`part_of`] for text written for a terminal, such as what `f d` lays out: its lines in the
-/// colors that its SGR sequences ask for, without its other escape sequences.
+/// Like [`part_of`], keeping each line whole even past [`Want::most`]. A jump starts at the
+/// beginning of the line it lands in. Use this for text whose line numbers must match another
+/// view of it, such as the raw output of `f d`.
+pub fn part_of_lines(text: &[u8], want: Want) -> Part {
+    line_part(text, want, false)
+}
+
+/// [`part_of_lines`] for text written for a terminal, such as what `f d` lays out: its lines in
+/// the colors that its SGR sequences ask for, without its other escape sequences.
 pub fn part_of_painted(text: &[u8], want: Want) -> Part {
-    text_part(text, want, true)
+    line_part(text, want, true)
+}
+
+fn line_part(text: &[u8], want: Want, painted: bool) -> Part {
+    let mut read = Want {
+        most: u64::MAX,
+        ..want
+    };
+    let at = usize::try_from(want.offset).unwrap_or(usize::MAX);
+    if want.after_feed && (1..text.len()).contains(&at) {
+        let length = usize::try_from(want.length).unwrap_or(usize::MAX);
+        let end = at.saturating_add(length).min(text.len());
+        // Reading back, cut already skips a partial line if another follows it. Otherwise take
+        // the one long line, ending exactly where the next known part starts.
+        if want.new || !text[at - 1..end - 1].contains(&b'\n') {
+            let start = text[..at]
+                .iter()
+                .rposition(|&b| b == b'\n')
+                .map_or(0, |i| i + 1);
+            read.offset = u64::try_from(start).unwrap_or(u64::MAX);
+            read.after_feed = false;
+            if !want.new {
+                read.length = u64::try_from(end - start).unwrap_or(u64::MAX);
+            } else if start < at {
+                // Keep the target line alone so a byte within it always maps to that line, even
+                // when the viewer estimates positions in a known part by average line length.
+                read.length = 1;
+            }
+        }
+    }
+    Part {
+        want,
+        whole_lines: true,
+        ..text_part(text, read, painted)
+    }
 }
 
 /// [`part_of`], with colors where `painted`.
@@ -670,6 +715,40 @@ mod tests {
             (8, lines(&["three"]), true),
             "from the middle of a line"
         );
+    }
+
+    #[test]
+    fn a_painted_line_stays_whole_at_every_byte_boundary_in_both_directions() {
+        let text = "\x1b[L\x1b[48:2::1:2:3m\x1b[Ké\t\x1b]8;;url\x1b\\x\x1b]8;;\x07\x1b[m\r\nplain";
+        let len = (text.find('\n').unwrap() + 1) as u64;
+        let text = text.as_bytes();
+        let mut whole = part_of_painted(text, new(0, len));
+        assert_eq!(whole.lines, ["é       x"]);
+        assert!(whole.paint[0].divider);
+        assert_eq!(
+            whole.paint[0].fill.bg,
+            Some(ratatui::style::Color::Rgb(1, 2, 3))
+        );
+        whole.want.new = false;
+        assert_eq!(part_of_painted(text, whole.want), whole);
+        for at in 1..len {
+            let back = Want {
+                new: false,
+                ..jump(at, len - at)
+            };
+            for want in [new(0, at), jump(at, 1), back] {
+                whole.want = want;
+                assert_eq!(part_of_painted(text, want), whole, "{want:?}");
+            }
+        }
+        let last = part_of_painted(text, jump(len + 2, 1));
+        assert_eq!(last.lines, ["plain"]);
+        assert_eq!(last.paint, [Paint::default()]);
+        assert!(last.open && last.end);
+        for offset in [text.len() as u64, u64::MAX] {
+            let part = part_of_painted(text, jump(offset, u64::MAX));
+            assert!(part.is_empty() && part.end);
+        }
     }
 
     #[tokio::test]

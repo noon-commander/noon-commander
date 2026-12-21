@@ -141,7 +141,8 @@ impl Parts {
         let in_order = self.order.len();
         let reaches = start == Some(part.end());
         match (want.new, want.after_feed) {
-            (true, false) if part.offset == self.frontier() => {
+            // A jump into a long line can come back to its start at the frontier.
+            (true, _) if part.offset == self.frontier() => {
                 match start {
                     Some(start) if part.end() > start => return None,
                     Some(_) => {}
@@ -606,6 +607,7 @@ mod tests {
         };
         assert_eq!(parts.in_order(100, 1000), Some(most));
         assert_eq!(parts.add(known(150, 300, 30), NEXT, false), None);
+        assert_eq!(parts.add(known(150, 300, 30), JUMP, false), None);
         assert_eq!(parts.add(known(150, 100, 10), NEXT, false), Some(2));
         assert_eq!((parts.held(), parts.apart_start()), (3..4, Some(400)));
         // What lies between, once no more than a part, is read whole.

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use jiff::fmt::strtime::BrokenDownTime;
 use jiff::tz::TimeZone;
 use noc_locale::Formats;
-use noc_viewer::{Part, Rows, Viewer, Want, part_of, part_of_painted};
+use noc_viewer::{Part, Rows, Viewer, Want, part_of_lines, part_of_painted};
 use ratatui::backend::IntoCrossterm as _;
 use ratatui::style::Style;
 use tokio_util::sync::CancellationToken;
@@ -108,7 +108,7 @@ impl DiffShown {
     /// The part of the comparison the viewer asks for, as printed where `raw`.
     pub fn part(&self, want: Want, raw: bool) -> Part {
         if raw {
-            return part_of(&self.unified, want);
+            return part_of_lines(&self.unified, want);
         }
         match &self.output {
             Output::Unified(bytes) => part_of_painted(bytes, want),

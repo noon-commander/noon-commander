@@ -40,8 +40,8 @@ impl App {
         if pointer.press == Press::Drag {
             return self.drag(pointer.at);
         }
-        // Any other press lets go of the thumb, as the button that held it went up before.
-        self.grab = None;
+        // A terminal can miss a release outside its window.
+        self.release_thumb();
         let front = self.front();
         // A first click that closed a menu or a dialog, or opened one, leaves the second click
         // of a double click nothing to do.
@@ -597,6 +597,11 @@ impl App {
             Part::PageDown => (Motion::PageDown, 1),
             Part::Thumb(row) => {
                 self.grab = Some((target, row));
+                if target == Scrolled::Viewer
+                    && let Some(viewing) = &mut self.viewing
+                {
+                    viewing.viewer.grab_bar();
+                }
                 return Some(Vec::new());
             }
         };
@@ -612,6 +617,15 @@ impl App {
         self.grab.is_some()
     }
 
+    /// Ends a drag and reports whether the bar needs a redraw.
+    pub(crate) fn release_thumb(&mut self) -> bool {
+        matches!(self.grab.take(), Some((Scrolled::Viewer, _)))
+            && self
+                .viewing
+                .as_mut()
+                .is_some_and(|v| v.viewer.release_bar())
+    }
+
     /// Scrolls what holds the thumb to where it was dragged, at the row of `at`; nothing if no
     /// thumb is held, or its bar has gone.
     fn drag(&mut self, at: Position) -> Vec<Effect> {
@@ -623,7 +637,7 @@ impl App {
             .into_iter()
             .find_map(|(scrolled, bar)| (scrolled == target).then_some(bar));
         let Some(bar) = bar else {
-            self.grab = None;
+            self.release_thumb();
             return Vec::new();
         };
         self.scroll_target(target, Scroll::To(bar.dragged(row, at.y)))

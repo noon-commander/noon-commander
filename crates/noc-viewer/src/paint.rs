@@ -103,23 +103,21 @@ fn painted_line(bytes: &[u8]) -> (String, Paint) {
     }
 }
 
-/// Changes `style` as the parameters of an SGR sequence ask, `;` between them. The colon forms
-/// of the colors take `:` as `;`.
+/// Changes `style` as the parameters of an SGR sequence ask. A colon stays within one parameter.
 fn sgr(params: &[u8], style: &mut Style) {
-    // shortcut: `38:2::r:g:b`, with its empty color space, reads its colors one late; read the
-    // colon forms apart if a program writes them.
-    let mut numbers = params
-        .split(|&byte| byte == b';' || byte == b':')
-        .map(|param| {
-            std::str::from_utf8(param)
-                .ok()
-                .and_then(|param| param.parse::<u16>().ok())
-                .unwrap_or(0)
-        });
+    let Ok(params) = std::str::from_utf8(params) else {
+        return;
+    };
+    let mut params = params.split(';');
     let modifiers = |style: &mut Style, on: bool, modifier: Modifier| {
         style.add_modifier.set(modifier, on);
     };
-    while let Some(number) = numbers.next() {
+    while let Some(param) = params.next() {
+        let mut fields = param.split(':');
+        let code = fields.next().unwrap_or_default();
+        let Ok(number) = (if param.is_empty() { "0" } else { code }).parse::<u16>() else {
+            continue;
+        };
         match number {
             0 => *style = Style::default(),
             1 => modifiers(style, true, Modifier::BOLD),
@@ -139,14 +137,14 @@ fn sgr(params: &[u8], style: &mut Style) {
             28 => modifiers(style, false, Modifier::HIDDEN),
             29 => modifiers(style, false, Modifier::CROSSED_OUT),
             30..=37 => style.fg = Some(indexed(number - 30)),
-            38 => style.fg = color(&mut numbers).or(style.fg),
+            38 => style.fg = color(fields, &mut params).or(style.fg),
             39 => style.fg = None,
             40..=47 => style.bg = Some(indexed(number - 40)),
-            48 => style.bg = color(&mut numbers).or(style.bg),
+            48 => style.bg = color(fields, &mut params).or(style.bg),
             49 => style.bg = None,
             // The color of underlines, which ratatui leaves to a feature.
             58 => {
-                color(&mut numbers);
+                color(fields, &mut params);
             }
             90..=97 => style.fg = Some(indexed(number - 90 + 8)),
             100..=107 => style.bg = Some(indexed(number - 100 + 8)),
@@ -160,14 +158,32 @@ fn indexed(index: u16) -> Color {
     Color::Indexed(u8::try_from(index).unwrap_or(u8::MAX))
 }
 
-/// The color the numbers after 38, 48, or 58 give: `5;n`, or `2;r;g;b`.
-fn color(numbers: &mut impl Iterator<Item = u16>) -> Option<Color> {
-    let mut next = || u8::try_from(numbers.next()?).ok();
-    match next()? {
-        5 => Some(Color::Indexed(next()?)),
-        2 => Some(Color::Rgb(next()?, next()?, next()?)),
-        _ => None,
-    }
+/// A color takes either the fields of its own parameter or the next few parameters.
+fn color<'a>(
+    mut fields: std::str::Split<'a, char>,
+    params: &mut std::str::Split<'a, char>,
+) -> Option<Color> {
+    let (mode, values, grouped) = match fields.next() {
+        Some(mode) => (mode, &mut fields, true),
+        None => (params.next()?, params, false),
+    };
+    let color = match mode.parse::<u8>().ok()? {
+        5 => Color::Indexed(values.next()?.parse().ok()?),
+        2 => {
+            // Only the colon form can have a color space before the three components.
+            if grouped && values.clone().count() == 4 {
+                let space = values.next()?;
+                if !space.is_empty() {
+                    space.parse::<u16>().ok()?;
+                }
+            }
+            // Consume all three even if one is out of range.
+            let (r, g, b) = (values.next()?, values.next()?, values.next()?);
+            Color::Rgb(r.parse().ok()?, g.parse().ok()?, b.parse().ok()?)
+        }
+        _ => return None,
+    };
+    fields.next().is_none().then_some(color)
 }
 
 #[cfg(test)]
@@ -194,6 +210,42 @@ mod tests {
         let (text, paint) = line(b"\x1b[48;2;63;0;1mz\x1b[0m");
         let red = Style::default().bg(Color::Rgb(63, 0, 1));
         assert_eq!((text.as_str(), paint.runs), ("z", vec![(0, red)]));
+    }
+
+    #[test]
+    fn colon_colors_keep_their_fields_apart_from_other_attributes() {
+        let (_, paint) = line(
+            b"\x1b[1;38:2::1:2:3;48:5:27;58:2::4:5:6;4ma\x1b[22;24;38:5:9;48:2:7:8:9:10mb\
+              \x1b[38:2:11:12:13;48;2;14;15;16mc\x1b[md",
+        );
+        let plain = Style::default();
+        let first = plain
+            .fg(Color::Rgb(1, 2, 3))
+            .bg(Color::Indexed(27))
+            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+        let second = plain.fg(Color::Indexed(9)).bg(Color::Rgb(8, 9, 10));
+        let third = plain.fg(Color::Rgb(11, 12, 13)).bg(Color::Rgb(14, 15, 16));
+        assert_eq!(
+            paint.runs,
+            [(0, first), (1, second), (2, third), (3, plain)]
+        );
+    }
+
+    #[test]
+    fn a_bad_color_neither_changes_the_style_nor_consumes_the_next_attribute() {
+        let style = Style::default()
+            .fg(Color::Indexed(1))
+            .add_modifier(Modifier::UNDERLINED);
+        for color in [
+            "38:2:1:2",
+            "48:5:300",
+            "38:2::256:3:4",
+            "48:5:1:2",
+            "38;2;999;2;3",
+        ] {
+            let (_, paint) = line(format!("\x1b[31;{color};4mx").as_bytes());
+            assert_eq!(paint.runs, [(0, style)], "{color}");
+        }
     }
 
     #[test]

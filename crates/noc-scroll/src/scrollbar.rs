@@ -71,6 +71,11 @@ impl Bar {
         self.area
     }
 
+    /// The total, page and offset used to draw this bar, in the units of [`Self::new`].
+    pub fn position(&self) -> (usize, usize, usize) {
+        (self.total, self.page, self.offset)
+    }
+
     fn arrows(&self) -> bool {
         self.area.height >= ROWS_WITH_ARROWS
     }
@@ -124,8 +129,10 @@ impl Bar {
         if room == 0 {
             return self.offset;
         }
-        let first = i32::from(y) - i32::from(top) - i32::from(grab);
-        let first = usize::try_from(first).unwrap_or(0).min(room);
+        // The thumb can shrink as more rows arrive during the drag.
+        let grab = usize::from(grab).min(length - 1);
+        let row = usize::from(y.saturating_sub(top));
+        let first = row.saturating_sub(grab).min(room);
         (first * (self.total - self.page)).div_ceil(room)
     }
 
@@ -241,6 +248,7 @@ mod tests {
         assert_eq!(bar.dragged(0, 6), 10);
         assert_eq!(bar.dragged(0, 11), 10, "past the bottom");
         assert_eq!(bar.dragged(3, 0), 0, "past the top");
+        assert_eq!(bar.dragged(5, 6), 2, "after the thumb shrinks");
         for offset in 0..=990 {
             let long = Bar::new(Rect::new(0, 0, 1, 12), (1000, 10, offset)).unwrap();
             let (first, _) = long.thumb().unwrap();

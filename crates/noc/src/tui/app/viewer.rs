@@ -24,7 +24,7 @@ use crate::tui::window::Callout;
 
 use super::{
     Again, App, Completes, CoveredInput, Diffing, Effect, Message, Neighbours, Open, PollRequest,
-    PreviousFile, ReadRequest, Results, Source, Step, Viewing, Way, file_name, sums_file,
+    PreviousFile, ReadRequest, Results, Scrolled, Source, Step, Viewing, Way, file_name, sums_file,
     sums_name, viewer_command,
 };
 
@@ -35,6 +35,14 @@ use super::{
 const READ_AHEAD: u64 = 16 << 20;
 
 impl Viewing {
+    pub(super) fn read_diff(&mut self) {
+        if let Source::Diff { view, .. } = &self.source
+            && let Some(shown) = view.shown()
+        {
+            take_parts(&mut self.viewer, |want| shown.part(want, view.raw()));
+        }
+    }
+
     /// A read or poll already answered can still arrive after cancellation.
     fn interrupt(&mut self, last_job: &mut u64) {
         self.cancel.cancel();
@@ -170,7 +178,7 @@ impl App {
         neighbours: Neighbours,
         found: Option<FindCursor>,
     ) -> Vec<Effect> {
-        let Some(old) = self.viewing.take() else {
+        let Some(old) = self.take_viewer() else {
             return self.view_file(location, dir, line, neighbours);
         };
         // A command may have opened while the listing for ] f was on its way.
@@ -330,11 +338,19 @@ impl App {
         }
     }
 
+    fn take_viewer(&mut self) -> Option<Viewing> {
+        // A listing for ] f can arrive while the mouse holds a list above the viewer.
+        if matches!(self.grab, Some((Scrolled::Viewer, _))) {
+            self.release_thumb();
+        }
+        self.viewing.take()
+    }
+
     /// Shows `viewer` on `source`, among `neighbours`, over the viewer on screen, if any, which
     /// is there again once it closes; in front of the location menu if that is open, which is
     /// not drawn under a viewer.
     pub(super) fn open_viewer(&mut self, viewer: Viewer, source: Source, neighbours: Neighbours) {
-        let under = self.viewing.take().map(|covered| self.cover(covered));
+        let under = self.take_viewer().map(|covered| self.cover(covered));
         self.last_job += 1;
         self.viewing = Some(Viewing {
             id: self.last_job,
@@ -421,11 +437,8 @@ impl App {
                 take_parts(&mut viewing.viewer, |want| part_of(bytes, want));
                 return Vec::new();
             }
-            Source::Diff { view, .. } => {
-                let Some(shown) = view.shown() else {
-                    return Vec::new();
-                };
-                take_parts(&mut viewing.viewer, |want| shown.part(want, view.raw()));
+            Source::Diff { .. } => {
+                viewing.read_diff();
                 return Vec::new();
             }
         };
@@ -910,7 +923,7 @@ impl App {
     fn close_matching_viewer(&mut self, matches: impl Fn(&Viewing) -> bool) -> Vec<Effect> {
         let visible = self.viewing.as_ref().is_some_and(&matches);
         let closed = if visible {
-            self.viewing.take().map(|mut viewing| {
+            self.take_viewer().map(|mut viewing| {
                 self.viewing = viewing.under.take().map(|under| *under);
                 viewing
             })

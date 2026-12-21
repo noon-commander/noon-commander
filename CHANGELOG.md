@@ -36,6 +36,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- In `f d`, long lines keep their colors and count as one line even beyond 16 MiB or when scrolling back after a jump. The viewer also reads RGB colors such as `38:2::1:2:3` correctly ([ADR 0186](docs/adr/0186-diff-keeps-whole-lines.md)).
 - A greeting printed by the remote shell no longer breaks searches with `f /` or `f f`, prompts `f d` to download files unnecessarily, or prevents the panels from identifying the remote user and groups ([ADR 0185](docs/adr/0185-ignore-shell-output-before-the-program-marker.md)).
 - In both formatted views of `f d`, changing the width of text before a tab no longer highlights the tab as changed. Replacing a tab with spaces can now stand out even when the text stays aligned ([ADR 0184](docs/adr/0184-diff-distinguishes-tabs-from-spaces.md)).
 - In the file viewer, `G` and End immediately show the last available lines with `(MORE)` or `(EOF)`. If more data is needed, the viewer then reads it and goes to the end of the file automatically.

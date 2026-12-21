@@ -164,6 +164,7 @@ enum State {
     Text {
         /// The lines of the held parts: terminal-safe, tabs expanded.
         lines: Vec<String>,
+        whole_lines: bool,
         /// How each of them looks, where the text is painted; else none.
         paint: Vec<Paint>,
     },
@@ -197,10 +198,13 @@ type Starts = [Vec<usize>; 2];
 enum Goal {
     Start,
     Line(usize),
-    /// On reload, return to a known part boundary and skip whole lines from there.
+    /// A line on the scale drawn before a stream grew, and the fraction within a linked pair.
+    Thumb(usize, usize),
+    /// A reload skips whole lines from a known part boundary. With `skip: None`, the scroll
+    /// bar targets a byte that can lie partway through a wrapped line.
     Byte {
         offset: u64,
-        skip: usize,
+        skip: Option<usize>,
     },
     /// The end of the file at the bottom of the screen.
     End,
@@ -211,6 +215,14 @@ enum Goal {
 enum Pull {
     Forward,
     Back,
+}
+
+/// A stream can grow between drawing the bar and pressing it.
+#[derive(Debug, Clone, Copy)]
+enum BarUnits {
+    Bytes,
+    Lines,
+    Pairs,
 }
 
 /// A file on screen. Its position is a line and a row within it, so that wrapping takes
@@ -254,7 +266,9 @@ pub struct Viewer {
     page: usize,
     width: usize,
     /// The scroll bar of the last render, if the text did not fit.
-    bar: Option<Bar>,
+    bar: Option<(Bar, BarUnits)>,
+    /// The total, page and requested offset of a held thumb, in bytes.
+    drag: Option<(usize, usize, usize)>,
     /// The rows, the width they were counted in (zero with wrapping off), and the lines counted.
     measured: Option<(usize, usize, usize)>,
     /// Where the rows of the long lines wrapped lately start, by line, and the width they were
@@ -289,6 +303,7 @@ impl Viewer {
             page: 1,
             width: 80,
             bar: None,
+            drag: None,
             measured: None,
             wrapped: RefCell::default(),
             columns: RefCell::default(),
@@ -302,7 +317,23 @@ impl Viewer {
 
     /// The scroll bar of the last render, for the mouse; `None` when the text fit.
     pub fn bar(&self) -> Option<Bar> {
-        self.bar
+        self.bar.map(|(bar, _)| bar)
+    }
+
+    /// Hold the byte scale of a comparison as drawn. Both the text and the number of bytes
+    /// visible can change while the mouse is down.
+    pub fn grab_bar(&mut self) {
+        if self.whole_lines()
+            && let Some((bar, BarUnits::Bytes)) = self.bar
+            && bar.dragged(0, 0) != bar.dragged(0, u16::MAX)
+        {
+            self.drag = Some(bar.position());
+        }
+    }
+
+    /// Let go of the thumb. Whether the bar needs drawing again with the current scale.
+    pub fn release_bar(&mut self) -> bool {
+        self.drag.take().is_some()
     }
 
     /// The part of the file to read next, if any: the first one while it loads, then the one
@@ -324,7 +355,8 @@ impl Viewer {
                 ahead: false,
             });
         }
-        let Some(goal) = goal else {
+        // While a stream has yet to reach the saved position, fill its last page first.
+        let Some(goal) = goal.filter(|_| pull.is_none()) else {
             return match pull {
                 Some(Pull::Forward) => self.parts.next(length, most),
                 Some(Pull::Back) => self.parts.previous(length),
@@ -333,7 +365,7 @@ impl Viewer {
         };
         let part = match goal {
             Goal::Start => self.parts.at(0),
-            Goal::Line(line) => self.parts.part_of_line(line),
+            Goal::Line(line) | Goal::Thumb(line, _) => self.parts.part_of_line(line),
             Goal::Byte { offset, .. } => self.parts.part_of_byte(offset),
             Goal::End => self.last_part().filter(|_| self.parts.ended()),
         };
@@ -395,7 +427,7 @@ impl Viewer {
         let size = self.parts.size().unwrap_or(0);
         match goal {
             Goal::Start => self.parts.in_order(length, most),
-            Goal::Line(_) => self.parts.in_order(most, most).or_else(last),
+            Goal::Line(_) | Goal::Thumb(..) => self.parts.in_order(most, most).or_else(last),
             Goal::Byte { offset, .. } => {
                 // Not read: between the parts in order and those apart, or after the last.
                 let between = self.parts.apart_start().is_some_and(|start| offset < start);
@@ -407,11 +439,24 @@ impl Viewer {
                 let near = read.saturating_add(self.near());
                 if self.previous.is_some() && offset > read && offset < size {
                     // The saved line index is relative to this boundary, even when it is near.
-                    jump(offset)
-                } else if offset > near && size > near {
-                    // No nearer the end than a part, which then has the byte.
-                    jump(offset.min(size - length))
-                } else if between {
+                    return jump(offset);
+                }
+                if offset > near && size > near {
+                    // The diff reader needs the target byte even in the last part.
+                    return jump(if self.whole_lines() && offset < size {
+                        offset
+                    } else {
+                        offset.min(size - length)
+                    });
+                }
+                // In order, stop before the target line or take it alone. Its position then
+                // stays exact even if the lines before it are much shorter.
+                let length = if self.whole_lines() && offset > read {
+                    length.min(offset - read)
+                } else {
+                    length
+                };
+                if between {
                     self.parts.in_order(length, most)
                 } else {
                     self.parts.on(length, most).or_else(last)
@@ -530,6 +575,7 @@ impl Viewer {
                 // Stopped before a line came.
                 self.state = State::Text {
                     lines: Vec::new(),
+                    whole_lines: part.whole_lines,
                     paint: Vec::new(),
                 };
             }
@@ -563,7 +609,8 @@ impl Viewer {
 
     /// Show `old` until this view is ready. Several quick switches keep just one readable view.
     /// Returns whether there was one to keep.
-    pub fn keep_visible(&mut self, old: Self) -> bool {
+    pub fn keep_visible(&mut self, mut old: Self) -> bool {
+        old.release_bar();
         self.page = old.page;
         self.width = old.width;
         self.previous = if old.loading() {
@@ -738,11 +785,11 @@ impl Viewer {
         match self.parts.held_part(self.top.0) {
             Some((part, skip)) => Goal::Byte {
                 offset: part.offset,
-                skip,
+                skip: Some(skip),
             },
             None => Goal::Byte {
                 offset: self.parts.byte_at(self.top.0),
-                skip: 0,
+                skip: Some(0),
             },
         }
     }
@@ -763,6 +810,17 @@ impl Viewer {
         self.parts.ended() && self.parts.held().end == self.parts.len()
     }
 
+    fn whole_lines(&self) -> bool {
+        matches!(
+            self.state,
+            State::Rows(_)
+                | State::Text {
+                    whole_lines: true,
+                    ..
+                }
+        )
+    }
+
     /// Whether the lines of known part `index`, just read, are to be held: it has the goal,
     /// or is the last when the file ends before it; or it goes on from the held parts, unless
     /// it is on the way to a line or a byte, where the parts are only counted.
@@ -770,10 +828,10 @@ impl Viewer {
         let last = self.parts.ended() && index + 1 == self.parts.len();
         let joins =
             self.parts.held().is_empty() || self.parts.follows(index) || self.parts.precedes(index);
-        match self.goal {
+        match self.goal.filter(|_| self.pull.is_none()) {
             None => joins,
             Some(Goal::Start) => self.parts[index].offset == 0,
-            Some(Goal::Line(line)) => match self.parts.part_of_line(line) {
+            Some(Goal::Line(line) | Goal::Thumb(line, _)) => match self.parts.part_of_line(line) {
                 Some(at) => at == index,
                 None => last && self.parts.all_known(),
             },
@@ -804,12 +862,12 @@ impl Viewer {
                 self.state = State::Rows(window);
                 Change::All
             }
-            (State::Text { lines, paint }, None) if follows => {
+            (State::Text { lines, paint, .. }, None) if follows => {
                 lines.extend(part.lines);
                 paint.extend(part.paint);
                 Change::After
             }
-            (State::Text { lines, paint }, None) if precedes => {
+            (State::Text { lines, paint, .. }, None) if precedes => {
                 lines.splice(0..0, part.lines);
                 paint.splice(0..0, part.paint);
                 Change::Before(count)
@@ -817,6 +875,7 @@ impl Viewer {
             (_, None) => {
                 self.state = State::Text {
                     lines: part.lines,
+                    whole_lines: part.whole_lines,
                     paint: part.paint,
                 };
                 Change::All
@@ -852,16 +911,38 @@ impl Viewer {
         });
     }
 
-    /// Goes to the goal, if the part with it is held.
     fn reach(&mut self) {
-        let Some(goal) = self.goal else {
+        if let Some(goal) = self.goal {
+            self.reach_goal(goal);
+        }
+        // A diff part may hold just one line. Keep the requested position while filling the
+        // screen, reading back only when the text really ends or the reader asked for its end.
+        if !self.whole_lines() || self.goal.is_some() || self.stopped.is_some() {
             return;
-        };
+        }
+        if !self.at_file_end() {
+            if self.pull.is_none() && self.bottom() == self.end() {
+                self.pull = Some(Pull::Forward);
+            }
+        } else if !self.streaming || self.pull == Some(Pull::Back) {
+            self.top = self.top.min(self.last_top());
+            self.fill_above();
+        }
+    }
+
+    fn fill_above(&mut self) {
+        if self.top == (0, 0) {
+            self.pull = (self.parts.more_before() && self.short()).then_some(Pull::Back);
+        }
+    }
+
+    /// Goes to the goal, if the part with it is held.
+    fn reach_goal(&mut self, goal: Goal) {
         let held = self.parts.held();
         let at_end = self.at_file_end();
         let line = match goal {
             Goal::Start => self.parts.at(0).filter(|at| held.contains(at)).map(|_| 0),
-            Goal::Line(line) => match self.parts.part_of_line(line) {
+            Goal::Line(line) | Goal::Thumb(line, _) => match self.parts.part_of_line(line) {
                 Some(index) if held.contains(&index) => self
                     .parts
                     .first_line()
@@ -870,14 +951,27 @@ impl Viewer {
                 _ => None,
             },
             Goal::Byte { offset, skip } => match self.parts.part_of_byte(offset) {
-                Some(index) if held.contains(&index) => Some(match &self.state {
-                    State::Rows(window) => window.document.row_at(offset) - window.range.start,
-                    _ => self
-                        .parts
-                        .held_line_at(index, offset)
-                        .saturating_add(skip)
-                        .min(self.len().saturating_sub(1)),
-                }),
+                Some(index) if held.contains(&index) => {
+                    if let State::Rows(window) = &self.state {
+                        Some(window.document.row_at(offset) - window.range.start)
+                    } else {
+                        let line = self
+                            .parts
+                            .held_line_at(index, offset)
+                            .saturating_add(skip.unwrap_or(0));
+                        if line >= self.len() && (self.streaming || (self.whole_lines() && !at_end))
+                        {
+                            // A part or batch can end partway through the lines to skip on reload.
+                            self.goal = Some(Goal::Byte {
+                                offset: self.parts.byte_at(self.len()),
+                                skip: Some(line - self.len()),
+                            });
+                            Some(usize::MAX)
+                        } else {
+                            Some(line.min(self.len().saturating_sub(1)))
+                        }
+                    }
+                }
                 None if at_end && offset >= self.parts.last_end() => Some(usize::MAX),
                 _ => None,
             },
@@ -891,15 +985,24 @@ impl Viewer {
         let Some(line) = line else {
             return;
         };
-        // A jump to a line puts its text on top, past any divider above it.
-        let row = usize::from(matches!(goal, Goal::Line(_)) && self.divider_before(line));
-        let partial = self.streaming || (self.stopped.is_some() && !at_end);
+        let (line, row) = match goal {
+            Goal::Line(_) => (line, usize::from(self.divider_before(line))),
+            Goal::Thumb(_, fraction) if line < self.len() => self.pair_at(line, fraction),
+            Goal::Byte { offset, skip: None } if self.whole_lines() && line < self.len() => {
+                (line, self.drag_row(line, offset))
+            }
+            _ => (line, 0),
+        };
+        let partial = self.streaming || (!at_end && (self.stopped.is_some() || self.whole_lines()));
         let restoring = self.previous.is_some() && matches!(goal, Goal::Byte { .. });
-        if partial && matches!(goal, Goal::Line(_) | Goal::Byte { .. }) {
+        if partial && matches!(goal, Goal::Line(_) | Goal::Thumb(..) | Goal::Byte { .. }) {
             if line == usize::MAX {
                 // This is only the end of the available batch. A scroll can supersede the
                 // original request before its line arrives.
                 self.top = self.last_top();
+                if self.streaming && at_end && self.whole_lines() {
+                    self.fill_above();
+                }
                 return;
             }
             self.top = (line, row);
@@ -914,7 +1017,7 @@ impl Viewer {
         if goal == Goal::Start {
             self.column = 0;
         } else if at_end
-            && (goal == Goal::End || restoring)
+            && (goal == Goal::End || (restoring && !self.streaming))
             && self.short()
             && self.parts.more_before()
         {
@@ -945,7 +1048,7 @@ impl Viewer {
                 match &mut self.state {
                     State::Loading => return,
                     State::Rows(window) => window.range.start += front,
-                    State::Text { lines, paint } => {
+                    State::Text { lines, paint, .. } => {
                         lines.drain(..front);
                         paint.drain(..front.min(paint.len()));
                     }
@@ -958,7 +1061,7 @@ impl Viewer {
                 match &mut self.state {
                     State::Loading => return,
                     State::Rows(window) => window.range.end -= back,
-                    State::Text { lines, paint } => {
+                    State::Text { lines, paint, .. } => {
                         lines.truncate(keep);
                         paint.truncate(keep);
                     }
@@ -987,6 +1090,9 @@ impl Viewer {
         if self.previous.is_some() && !matches!(command, Command::Top(_) | Command::ToggleWrap) {
             return;
         }
+        if !matches!(command, Command::Bar(_)) {
+            self.release_bar();
+        }
         if matches!(
             command,
             Command::Scroll(_) | Command::Top(_) | Command::Bar(_)
@@ -1006,20 +1112,7 @@ impl Viewer {
         match command {
             Command::Scroll(motion) => self.scroll(motion),
             Command::Top(line) => self.go_to(Goal::Line(line)),
-            Command::Bar(position) if self.paired_bar() => {
-                self.goal = None;
-                self.drag_pairs(position);
-            }
-            Command::Bar(position) if self.bar_in_lines() => {
-                self.goal = None;
-                self.top = (position, 0).min(self.last_top());
-            }
-            Command::Bar(position) => {
-                self.go_to(Goal::Byte {
-                    offset: u64::try_from(position).unwrap_or(u64::MAX),
-                    skip: 0,
-                });
-            }
+            Command::Bar(position) => self.drag_bar(position),
             Command::Left => self.column = self.column.saturating_sub(1),
             Command::ToggleWrap => {
                 self.wrap.toggle();
@@ -1027,6 +1120,9 @@ impl Viewer {
                     self.top.1 = self.text_rows(self.top.0).start;
                 }
                 self.column = 0;
+                if self.whole_lines() {
+                    self.reach();
+                }
             }
             // Wrapped lines hold still sideways, as in vim.
             _ if self.wrap => {}
@@ -1100,7 +1196,7 @@ impl Viewer {
             }
             Some(Row::Full { cell, .. }) => Stretch::cell(cell, self.width),
             None => match &self.state {
-                State::Text { lines, paint } => Stretch {
+                State::Text { lines, paint, .. } => Stretch {
                     text: &lines[index],
                     paint: paint.get(index),
                     suffix: None,
@@ -1249,7 +1345,7 @@ impl Viewer {
 
     /// Count wraps and dividers once per width, not on every frame.
     fn total_rows(&mut self) -> usize {
-        let State::Text { lines, paint } = &self.state else {
+        let State::Text { lines, paint, .. } = &self.state else {
             return self.len();
         };
         if !self.wrap && paint.is_empty() {
@@ -1314,14 +1410,78 @@ impl Viewer {
         }
     }
 
-    /// Whether the scroll bar goes in lines, which takes counting the rows of every line held:
-    /// when the whole file is held and is not too large for that, else in bytes.
-    fn bar_in_lines(&self) -> bool {
-        self.parts.whole() && self.parts.held_bytes() <= AT_ONCE
+    /// Measuring a page in lines takes counting the rows of every line held.
+    fn bar_units(&self) -> BarUnits {
+        if self.drag.is_some() || !self.parts.whole() {
+            BarUnits::Bytes
+        } else if matches!(self.state, State::Rows(_)) {
+            BarUnits::Pairs
+        } else if self.parts.held_bytes() <= AT_ONCE {
+            BarUnits::Lines
+        } else {
+            BarUnits::Bytes
+        }
     }
 
-    fn paired_bar(&self) -> bool {
-        self.parts.whole() && matches!(self.state, State::Rows(_))
+    fn drag_bar(&mut self, position: usize) {
+        let units = match self.bar {
+            Some((_, units)) if self.whole_lines() => units,
+            _ => self.bar_units(),
+        };
+        self.goal = None;
+        match units {
+            // The first part may have left the window since this bar was drawn.
+            BarUnits::Pairs if self.parts.more_before() => {
+                self.go_to(Goal::Thumb(position / ROW_UNITS, position % ROW_UNITS));
+            }
+            BarUnits::Lines if self.parts.more_before() => self.go_to(Goal::Thumb(position, 0)),
+            BarUnits::Pairs => {
+                let last = self.before(self.last_row(), self.page.saturating_sub(1));
+                self.top = if position >= self.pair_units(last) {
+                    last
+                } else {
+                    self.pair_at(position / ROW_UNITS, position % ROW_UNITS)
+                };
+            }
+            BarUnits::Lines => self.top = (position, 0).min(self.last_top()),
+            BarUnits::Bytes => {
+                if self.drag.is_none() {
+                    self.grab_bar();
+                }
+                if let Some((total, page, _)) = self.drag {
+                    self.drag = Some((total, page, position));
+                    // The final page can span fewer bytes than the one we dragged from.
+                    if position == total - page {
+                        self.go_to(Goal::End);
+                        return;
+                    }
+                }
+                self.go_to(Goal::Byte {
+                    offset: u64::try_from(position).unwrap_or(u64::MAX),
+                    skip: None,
+                });
+            }
+        }
+    }
+
+    fn line_byte(&self, line: usize) -> usize {
+        let byte = match &self.state {
+            State::Rows(window) => window.document.offset(window.range.start + line),
+            _ => self.parts.byte_at(line),
+        };
+        usize::try_from(byte).unwrap_or(usize::MAX)
+    }
+
+    /// Invert the fraction in `thumb_in_bytes`. The dragged byte is a lower bound.
+    fn drag_row(&self, line: usize, offset: u64) -> usize {
+        let start = self.line_byte(line);
+        let bytes = self.line_byte(line + 1) - start;
+        let rows = self.rows_of(line);
+        let at = usize::try_from(offset).unwrap_or(usize::MAX);
+        at.saturating_sub(start)
+            .saturating_mul(rows)
+            .div_ceil(bytes.max(1))
+            .min(rows - 1)
     }
 
     fn pair_units(&self, (line, row): (usize, usize)) -> usize {
@@ -1329,25 +1489,19 @@ impl Viewer {
         line * ROW_UNITS + fraction.min(ROW_UNITS - 1)
     }
 
-    fn drag_pairs(&mut self, position: usize) {
-        let last = self.before(self.last_row(), self.page.saturating_sub(1));
-        let line = position / ROW_UNITS;
-        let fraction = position % ROW_UNITS;
-        self.top = if position >= self.pair_units(last) {
-            last
-        } else if fraction == 0 {
-            (line, 0)
+    fn pair_at(&self, line: usize, fraction: usize) -> (usize, usize) {
+        if fraction == 0 {
+            return (line, 0);
+        }
+        // Bar::dragged gives a lower bound. Take the first screen row whose rounded-up
+        // fraction reaches it, even when that is the start of the next pair.
+        let height = self.rows_of(line);
+        let row = (fraction - 1) * height / ROW_UNITS + 1;
+        if row == height {
+            (line + 1, 0)
         } else {
-            // Bar::dragged gives a lower bound. Take the first screen row whose rounded-up
-            // fraction reaches it, even when that is the start of the next pair.
-            let height = self.rows_of(line);
-            let row = (fraction - 1) * height / ROW_UNITS + 1;
-            if row == height {
-                (line + 1, 0)
-            } else {
-                (line, row)
-            }
-        };
+            (line, row)
+        }
     }
 
     /// Whether it still waits for the first view of the file or its replacement.
@@ -1358,6 +1512,56 @@ impl Viewer {
     /// A message in place of empty output needs neither a position nor an end marker.
     fn shows_text(&self, styles: &Styles) -> bool {
         !(self.loading() || styles.notice_rows > 0 && self.size() == Some(0))
+    }
+
+    /// Let the caller supply any extra parts of an in-memory comparison before drawing a
+    /// larger screen. Once the whole comparison is held, rendering alone handles the resize.
+    pub fn resize(&mut self, area: Rect, notice_rows: u16) {
+        if area.height >= 2 && area.width > 0 && !self.parts.whole() && self.whole_lines() {
+            self.fit(area, notice_rows);
+        }
+    }
+
+    fn fit(&mut self, area: Rect, notice_rows: u16) -> (Rect, bool) {
+        let start = 1 + notice_rows.min(area.height - 1);
+        let text_area = Rect::new(area.x, area.y + start, area.width, area.height - start);
+        let old_size = (self.width, self.page);
+        let old_text = (self.top.1 > 0).then(|| self.text_rows(self.top.0));
+        self.width = usize::from(area.width);
+        self.page = usize::from(text_area.height.max(1));
+        // The scroll bar takes the last column when the text, without the line that ends it,
+        // does not fit, wrapped narrower even less, or is not all of the file.
+        let bar = area.width > 1
+            && (!self.parts.whole() || self.after((0, 0), self.page - 1) < self.last_row());
+        if bar {
+            self.width -= 1;
+        }
+        if self.previous.is_some() {
+            return (text_area, bar);
+        }
+        // A change of width can remove a wrap. Keep a continuation on text.
+        if let Some(old) = old_text {
+            self.top.1 = if self.top.1 == old.end {
+                self.rows_of(self.top.0) - 1
+            } else {
+                let new = self.text_rows(self.top.0);
+                (new.start + self.top.1 - old.start).min(new.end - 1)
+            };
+        }
+        if old_size != (self.width, self.page) {
+            self.release_bar();
+            if self.whole_lines() && !self.parts.whole() {
+                self.reach();
+            }
+        }
+        // Keep (MORE) at the bottom across resizes until the jump reaches the file's end.
+        if self.goal == Some(Goal::End) {
+            self.top = self.last_top();
+        } else if self.at_file_end() && (!self.streaming || self.top == self.end()) {
+            // A taller or wider screen shows the text above rather than empty rows after its end.
+            self.top = self.top.min(self.last_top());
+        }
+        (text_area, bar)
     }
 
     /// Draws the viewer over `area`: a title line, `icon` in front of the path, then the text.
@@ -1378,37 +1582,10 @@ impl Viewer {
         if area.height < 2 || area.width == 0 {
             return;
         }
-        let start = 1 + styles.notice_rows.min(area.height - 1);
-        let text_area = Rect::new(area.x, area.y + start, area.width, area.height - start);
-        let old_text = (self.top.1 > 0).then(|| self.text_rows(self.top.0));
-        self.width = usize::from(area.width);
-        self.page = usize::from(text_area.height.max(1));
-        // The scroll bar takes the last column when the text, without the line that ends it,
-        // does not fit, wrapped narrower even less, or is not all of the file.
-        let bar = area.width > 1
-            && (!self.parts.whole() || self.after((0, 0), self.page - 1) < self.last_row());
-        if bar {
-            self.width -= 1;
-        }
+        let (text_area, bar) = self.fit(area, styles.notice_rows);
         if let Some(previous) = &mut self.previous {
             previous.render(frame, area, styles, icon, size, pair);
             return;
-        }
-        // A change of width can remove a wrap. Keep a continuation on text.
-        if let Some(old) = old_text {
-            self.top.1 = if self.top.1 == old.end {
-                self.rows_of(self.top.0) - 1
-            } else {
-                let new = self.text_rows(self.top.0);
-                (new.start + self.top.1 - old.start).min(new.end - 1)
-            };
-        }
-        // Keep (MORE) at the bottom across resizes until the jump reaches the file's end.
-        if self.goal == Some(Goal::End) {
-            self.top = self.last_top();
-        } else if self.at_file_end() && (!self.streaming || self.top == self.end()) {
-            // A taller or wider screen shows the text above rather than empty rows after its end.
-            self.top = self.top.min(self.last_top());
         }
         // Other lines on screen, or a wider screen, may need less of the scroll. Wrapped lines
         // never scroll sideways, and need not be counted.
@@ -1427,10 +1604,13 @@ impl Viewer {
         }
         if bar {
             let column = Rect::new(area.right() - 1, text_area.y, 1, text_area.height);
-            self.bar = scrollbar::render(frame, column, self.thumb(), styles.text, styles.bar);
+            let units = self.bar_units();
+            let thumb = self.thumb(units);
+            self.bar = scrollbar::render(frame, column, thumb, styles.text, styles.bar)
+                .map(|bar| (bar, units));
         }
         let mut position = self.top;
-        for y in start..area.height {
+        for y in text_area.y - area.y..area.height {
             if position.0 >= self.len() {
                 let label = self.end_text();
                 let label_width = width(&label).min(self.width);
@@ -1646,14 +1826,16 @@ impl Viewer {
     /// top when the last shows at the bottom, where it holds still, the end line shown too or
     /// not. Its length is the share of the rows of the whole text that show, so that it keeps
     /// it however many lines wrapped lines leave on screen.
-    fn thumb(&mut self) -> (usize, usize, usize) {
-        if self.paired_bar() {
-            let total = self.len() * ROW_UNITS;
-            let last = self.pair_units(self.before(self.last_row(), self.page.saturating_sub(1)));
-            return (total, total - last, self.pair_units(self.top).min(last));
-        }
-        if !self.bar_in_lines() {
-            return self.thumb_in_bytes();
+    fn thumb(&mut self, units: BarUnits) -> (usize, usize, usize) {
+        match units {
+            BarUnits::Bytes => return self.drag.unwrap_or_else(|| self.thumb_in_bytes()),
+            BarUnits::Pairs => {
+                let total = self.len() * ROW_UNITS;
+                let top = self.before(self.last_row(), self.page.saturating_sub(1));
+                let last = self.pair_units(top);
+                return (total, total - last, self.pair_units(self.top).min(last));
+            }
+            BarUnits::Lines => {}
         }
         let last_row = self.last_row();
         let last_top = self.before(last_row, self.page.saturating_sub(1)).0;
@@ -1675,12 +1857,28 @@ impl Viewer {
     /// The thumb in bytes of the file, as if the lines of each part were of one length: while
     /// only parts of the file are held, or too much to count its rows.
     fn thumb_in_bytes(&self) -> (usize, usize, usize) {
+        let units = |bytes: u64| usize::try_from(bytes).unwrap_or(usize::MAX);
+        if self.whole_lines() {
+            // A wrapped line can be the entire part. Estimate just the fraction on screen.
+            let at = |(line, row)| {
+                let start = self.line_byte(line);
+                if row == 0 {
+                    return start;
+                }
+                let bytes = self.line_byte(line + 1) - start;
+                start + bytes.saturating_mul(row) / self.rows_of(line)
+            };
+            let top = at(self.top);
+            let page = at(self.after(self.top, self.page))
+                .saturating_sub(top)
+                .max(1);
+            return (units(self.parts.extent()), page, top);
+        }
         let lines = u64::try_from(self.len().max(1)).unwrap_or(u64::MAX);
         let rows = u64::try_from(self.page).unwrap_or(u64::MAX);
         let page = (self.parts.held_bytes() * rows / lines).max(1);
         let total = self.parts.extent().max(page);
         let top = self.parts.byte_at(self.top.0).min(total - page);
-        let units = |bytes: u64| usize::try_from(bytes).unwrap_or(usize::MAX);
         (units(total), units(page), units(top))
     }
 
@@ -2546,11 +2744,15 @@ mod tests {
 
     /// Gives `viewer` the parts of `text` it wants, until it wants none.
     fn feed(viewer: &mut Viewer, text: &[u8]) {
+        feed_with(viewer, |want| crate::part_of(text, want));
+    }
+
+    fn feed_with(viewer: &mut Viewer, read: impl Fn(Want) -> Part) {
         for _ in 0..100 {
             let Some(want) = viewer.want() else {
                 return;
             };
-            viewer.take(crate::read::part_of(text, want));
+            viewer.take(read(want));
         }
         panic!("it wants {:?} for ever", viewer.want());
     }
@@ -2587,6 +2789,50 @@ mod tests {
         viewer.stream(None);
         assert_eq!(viewer.goal, None);
         assert_eq!(viewer.line(), Some(1));
+    }
+
+    #[test]
+    fn a_streamed_reload_after_a_jump_can_resume_partway_through_a_batch() {
+        // The part starting at byte 200 has four lines to skip. The lines just before it are
+        // shorter, so averaging their lengths would give the wrong starting point.
+        let mut text = short_lines(1..=36);
+        text.extend_from_slice(b"a\nb\nc\nd\ne\n");
+        text.extend(short_lines(39..=48));
+        let mut longer = text.clone();
+        longer.splice(200..200, [b'x'; 40]); // The first line to skip now fills a part by itself.
+        for (replacement, batches, top) in [
+            (&text, &[210, 220, 240][..], "l045"),
+            (&text, &[180, 240], "l045"),
+            (&text, &[210], "l039"),
+            (&longer, &[280], "l045"),
+        ] {
+            let mut viewer = Viewer::new("diff".into(), SMALL);
+            let read = |want| crate::part_of_lines(&text, want);
+            feed_with(&mut viewer, read);
+            draw(&mut viewer, 20, 6);
+            viewer.handle(Command::Scroll(Motion::End));
+            feed_with(&mut viewer, read);
+            assert_eq!(viewer.lines()[viewer.top.0], "l045");
+            viewer.reload_keeping_top();
+            let mut batch = &replacement[..];
+            for &end in batches {
+                batch = &replacement[..end];
+                viewer.stream(Some(batch.len() as u64));
+                feed_with(&mut viewer, |want| crate::part_of_lines(batch, want));
+                if matches!(end, 180 | 210) {
+                    let screen = draw(&mut viewer, 20, 6);
+                    let top = if end == 180 { "l033" } else { "l039" };
+                    assert!(
+                        screen.contains(top) && screen.contains("(MORE)"),
+                        "{screen}"
+                    );
+                }
+            }
+            viewer.stream(None);
+            feed_with(&mut viewer, |want| crate::part_of_lines(batch, want));
+            let screen = draw(&mut viewer, 20, 6);
+            assert_eq!(viewer.lines()[viewer.top.0], top, "{batches:?}: {screen}");
+        }
     }
 
     #[test]
@@ -3496,6 +3742,368 @@ mod tests {
     }
 
     #[test]
+    fn a_jump_into_a_long_line_followed_by_short_ones_shows_the_long_line() {
+        let mut text = short_lines(1..=20);
+        let long = "x".repeat(29);
+        text.extend_from_slice(long.as_bytes());
+        text.push(b'\n');
+        for count in [5, 44] {
+            let mut text = text.clone();
+            text.extend_from_slice(&b"y\n".repeat(count));
+            let read = |want| crate::part_of_lines(&text, want);
+            let mut viewer = Viewer::new("diff".into(), SMALL);
+            feed_with(&mut viewer, read);
+            draw(&mut viewer, 40, 7);
+            for at in [110, 126] {
+                // Byte 110 happens to be the bottom of the track in the shorter example.
+                viewer.go_to(Goal::Byte {
+                    offset: at,
+                    skip: None,
+                });
+                feed_with(&mut viewer, read);
+                assert_eq!(viewer.lines()[viewer.top.0], long, "{at}, {count}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_wrapped_line_after_a_jump_keeps_the_bar_and_fills_a_wider_screen() {
+        let mut text = short_lines(1..=20);
+        text.extend_from_slice(&[b'x'; 29]);
+        text.push(b'\n');
+        text.extend_from_slice(&b"y\n".repeat(5));
+        let read = |want| crate::part_of_lines(&text, want);
+        let mut viewer = Viewer::new("diff".into(), SMALL);
+        feed_with(&mut viewer, read);
+        draw(&mut viewer, 6, 7);
+        viewer.handle(Command::Bar(101));
+        feed_with(&mut viewer, read);
+        let narrow = draw(&mut viewer, 6, 7);
+        assert!(viewer.bar().is_some() && !narrow.contains('y'), "{narrow}");
+        draw(&mut viewer, 40, 7);
+        feed_with(&mut viewer, read);
+        let wide = draw(&mut viewer, 40, 7);
+        assert_eq!(wide.matches('y').count(), 5, "{wide}");
+    }
+
+    #[test]
+    fn dragging_the_thumb_along_a_wrapped_diff_line_moves_by_screen_row() {
+        let mut text = short_lines(1..=20);
+        text.extend_from_slice(&[b'x'; 299]);
+        text.push(b'\n');
+        text.extend_from_slice(&b"y\n".repeat(5));
+        let read = |want| crate::part_of_lines(&text, want);
+        let mut viewer = Viewer::new("diff".into(), SMALL);
+        feed_with(&mut viewer, read);
+        draw(&mut viewer, 7, 7);
+        viewer.handle(Command::Bar(110));
+        feed_with(&mut viewer, read);
+        for _ in 0..20 {
+            viewer.handle(Command::Scroll(Motion::Down));
+        }
+        draw(&mut viewer, 7, 7);
+        for y in [4, 3] {
+            let before = viewer.top;
+            let bar = viewer.bar().unwrap();
+            viewer.handle(Command::Bar(bar.dragged(0, y)));
+            feed_with(&mut viewer, read);
+            let screen = draw(&mut viewer, 7, 7);
+            assert_eq!(viewer.top.0, before.0);
+            assert_eq!(
+                viewer.top.1 > before.1,
+                y == 4,
+                "{before:?} -> {:?}",
+                viewer.top
+            );
+            assert_eq!(
+                viewer
+                    .bar()
+                    .unwrap()
+                    .part(ratatui::layout::Position::new(6, y)),
+                Some(scrollbar::Part::Thumb(0)),
+                "{screen}"
+            );
+        }
+        // On reload the saved boundary may now lie inside a line. Keep its first row on top.
+        viewer.reload_keeping_top();
+        feed_with(&mut viewer, |want| crate::part_of_lines(&text[5..], want));
+        assert_eq!(viewer.parts.byte_at(viewer.top.0), 95);
+        assert_eq!(viewer.top.1, 0);
+    }
+
+    #[test]
+    fn holding_the_thumb_still_inside_a_wrapped_diff_line_keeps_the_same_row() {
+        for tail in [b"tail\n".to_vec(), b"y\n".repeat(88)] {
+            let mut text = short_lines(1..=20);
+            text.extend_from_slice(&[b'x'; 297]);
+            text.push(b'\n');
+            text.extend(tail);
+            let read = |want| crate::part_of_lines(&text, want);
+            let mut viewer = Viewer::new("diff".into(), SMALL);
+            feed_with(&mut viewer, read);
+            draw(&mut viewer, 7, 7);
+            viewer.handle(Command::Bar(110));
+            feed_with(&mut viewer, read);
+            let mut previous = None;
+            for _ in 0..4 {
+                draw(&mut viewer, 7, 7);
+                viewer.handle(Command::Bar(viewer.bar().unwrap().dragged(0, 4)));
+                feed_with(&mut viewer, read);
+                if let Some(top) = previous {
+                    assert_eq!(viewer.top, top);
+                }
+                previous = Some(viewer.top);
+            }
+        }
+    }
+
+    #[test]
+    fn a_drag_keeps_the_thumb_under_the_pointer_between_wraps() {
+        let text = format!("{}\n{}", "x".repeat(209), "y\n".repeat(45));
+        let read = |want| crate::part_of_lines(text.as_bytes(), want);
+        let mut viewer = Viewer::new("diff".into(), SMALL);
+        feed_with(&mut viewer, read);
+        draw(&mut viewer, 106, 7);
+        feed_with(&mut viewer, read);
+        draw(&mut viewer, 106, 7);
+        let byte = viewer.bar().unwrap().dragged(0, 3);
+        assert_eq!(byte, 41);
+        viewer.handle(Command::Bar(byte));
+        feed_with(&mut viewer, read);
+        let screen = draw(&mut viewer, 106, 7);
+        assert_eq!(viewer.top, (0, 1));
+        let bar = viewer.bar().unwrap();
+        assert_eq!(
+            bar.part(ratatui::layout::Position::new(105, 3)),
+            Some(scrollbar::Part::Thumb(0)),
+            "{screen}"
+        );
+    }
+
+    #[test]
+    fn a_press_between_a_stream_update_and_redraw_keeps_lines_distinct_from_bytes() {
+        let text = short_lines(1..=16);
+        for (height, press, drag, top) in [(6, 2, 3, 5), (7, 4, 5, 11)] {
+            let mut viewer = Viewer::new("diff".into(), SMALL);
+            viewer.stream(Some(40));
+            feed_with(&mut viewer, |want| crate::part_of_lines(&text[..40], want));
+            draw(&mut viewer, 20, height);
+            let page = usize::from(height - 1);
+            let bar = viewer.bar().unwrap();
+            assert_eq!(bar.position(), (8, page, 0));
+            viewer.stream(Some(80));
+            let at = ratatui::layout::Position::new(19, press);
+            let Some(scrollbar::Part::Thumb(grab)) = bar.part(at) else {
+                panic!("expected the thumb");
+            };
+            viewer.grab_bar();
+            draw(&mut viewer, 20, height);
+            let bar = viewer.bar().unwrap();
+            assert_eq!(bar.position(), (80, page * 5, 0));
+            viewer.handle(Command::Bar(bar.dragged(grab, drag)));
+            feed_with(&mut viewer, |want| crate::part_of_lines(&text, want));
+            let screen = draw(&mut viewer, 20, height);
+            assert_eq!(viewer.line(), Some(top), "{screen}");
+        }
+    }
+
+    #[test]
+    fn a_drag_before_redraw_can_return_to_lines_dropped_as_the_stream_grew() {
+        let text = short_lines(1..=24);
+        let batch = |count| {
+            let mut rows = Rows::default();
+            for _ in 0..count {
+                rows.push(linked("a", "b")); // Five bytes, as in short_lines.
+            }
+            rows
+        };
+        for split in [false, true] {
+            let mut viewer = Viewer::new("diff".into(), SMALL);
+            let mut rows = Arc::new(batch(16));
+            let feed = |viewer: &mut Viewer, rows: &Arc<Rows>, end| {
+                if split {
+                    read_rows(viewer, rows);
+                } else {
+                    feed_with(viewer, |want| crate::part_of_lines(&text[..end], want));
+                }
+            };
+            viewer.stream(Some(80));
+            feed(&mut viewer, &rows, 80);
+            draw(&mut viewer, 20, 6);
+            viewer.handle(Command::Scroll(Motion::End));
+            feed(&mut viewer, &rows, 80);
+            draw(&mut viewer, 20, 6);
+            let bar = viewer.bar().unwrap();
+            viewer.grab_bar();
+            if split {
+                viewer.append_rows(&mut rows, batch(8), false);
+            }
+            viewer.stream(Some(120));
+            feed(&mut viewer, &rows, 120);
+            assert!(viewer.parts.more_before());
+            // Halfway down the track is line 6, or pair 5½ rounded up to 6.
+            viewer.handle(Command::Bar(bar.dragged(0, 3)));
+            feed(&mut viewer, &rows, 120);
+            assert_eq!(viewer.line(), Some(6), "split={split}");
+        }
+    }
+
+    #[test]
+    fn a_drag_to_the_bottom_keeps_its_scale_as_the_diff_grows() {
+        let mut text = format!("{}\n{}", "x".repeat(209), "y\n".repeat(5));
+        text.push_str(&format!("{}\n", "z".repeat(43)).repeat(5));
+        let first = text.len();
+        text.push_str("y\n");
+        let mut viewer = Viewer::new("diff".into(), SMALL);
+        draw(&mut viewer, 7, 7);
+        viewer.handle(Command::ToggleWrap);
+        for end in [first, text.len()] {
+            viewer.stream(Some(end as u64));
+            let read = |want| crate::part_of_lines(&text.as_bytes()[..end], want);
+            feed_with(&mut viewer, read);
+            draw(&mut viewer, 7, 7);
+            viewer.handle(Command::Bar(viewer.bar().unwrap().dragged(0, 4)));
+            feed_with(&mut viewer, read);
+            let screen = draw(&mut viewer, 7, 7);
+            assert!(
+                viewer.at_file_end() && viewer.bottom() == viewer.end(),
+                "{screen}"
+            );
+            assert_eq!(viewer.bar().unwrap().position().0, first);
+        }
+        assert!(viewer.release_bar());
+        draw(&mut viewer, 7, 7);
+        assert_eq!(viewer.bar().unwrap().position().0, text.len());
+    }
+
+    #[test]
+    fn a_drag_to_the_last_page_keeps_the_same_scale_over_shorter_lines() {
+        let text = format!("{}\n{}", "x".repeat(209), "y\n".repeat(45));
+        let read = |want| crate::part_of_lines(text.as_bytes(), want);
+        let mut viewer = Viewer::new("diff".into(), SMALL);
+        feed_with(&mut viewer, read);
+        draw(&mut viewer, 7, 7);
+        viewer.handle(Command::ToggleWrap);
+        feed_with(&mut viewer, read);
+        for _ in 0..4 {
+            draw(&mut viewer, 7, 7);
+            let bar = viewer.bar().unwrap();
+            viewer.handle(Command::Bar(bar.dragged(0, 4)));
+            feed_with(&mut viewer, read);
+            assert!(viewer.at_file_end() && viewer.bottom() == viewer.end());
+        }
+        let thumb = |viewer: &mut Viewer| {
+            draw(viewer, 7, 7);
+            let bar = viewer.bar().unwrap();
+            bar.part(ratatui::layout::Position::new(6, 4))
+        };
+        assert_eq!(thumb(&mut viewer), Some(scrollbar::Part::Thumb(0)));
+        viewer.handle(Command::Scroll(Motion::Up));
+        assert_eq!(thumb(&mut viewer), Some(scrollbar::Part::PageUp));
+    }
+
+    #[test]
+    fn dragging_to_the_bottom_reaches_the_last_lines_even_when_their_lengths_differ() {
+        let mut text = short_lines(1..=20);
+        text.extend_from_slice(&[b'x'; 299]);
+        text.push(b'\n');
+        text.extend_from_slice(&b"y\n".repeat(5));
+        let read = |want| crate::part_of_lines(&text, want);
+        let mut viewer = Viewer::new("diff".into(), SMALL);
+        feed_with(&mut viewer, read);
+        draw(&mut viewer, 7, 7);
+        viewer.handle(Command::Bar(viewer.bar().unwrap().dragged(0, 5)));
+        feed_with(&mut viewer, read);
+        let screen = draw(&mut viewer, 7, 7);
+        assert_eq!(screen.matches('y').count(), 5, "{screen}");
+        assert_eq!(
+            viewer
+                .bar()
+                .unwrap()
+                .part(ratatui::layout::Position::new(6, 5)),
+            Some(scrollbar::Part::Thumb(0)),
+            "{screen}"
+        );
+    }
+
+    #[test]
+    fn a_jump_near_the_end_fills_the_screen_with_whole_unwrapped_lines() {
+        let text = format!("{}\n", "x".repeat(59)).repeat(10);
+        let read = |want| crate::part_of_lines(text.as_bytes(), want);
+        for command in [
+            Command::Scroll(Motion::End),
+            Command::Bar(542),
+            Command::Bar(482),
+        ] {
+            let mut viewer = Viewer::new("diff".into(), SMALL);
+            feed_with(&mut viewer, read);
+            draw(&mut viewer, 20, 6);
+            viewer.handle(Command::ToggleWrap);
+            feed_with(&mut viewer, read);
+            assert_ne!(viewer.bottom(), viewer.end(), "the next lines fit now");
+            viewer.handle(command);
+            feed_with(&mut viewer, read);
+            let screen = draw(&mut viewer, 20, 6);
+            assert_eq!(
+                viewer.parts.byte_at(viewer.top.0),
+                360,
+                "{command:?}: {screen}"
+            );
+        }
+    }
+
+    #[test]
+    fn jumps_and_reads_back_meet_at_the_start_of_a_long_painted_line() {
+        let mut text = short_lines(1..=8);
+        // The ninth line takes bytes 40..100. The last part starts at 110.
+        text.extend_from_slice(format!("\x1b[31m{}\n", "a".repeat(54)).as_bytes());
+        text.extend(short_lines(10..=19));
+        let read = |want| crate::part_of_painted(&text, want);
+        let mut viewer = Viewer::new("diff".into(), SMALL);
+        feed_with(&mut viewer, read);
+        draw(&mut viewer, 20, 6);
+        viewer.handle(Command::Scroll(Motion::End));
+        feed_with(&mut viewer, read);
+        assert_eq!(viewer.parts.apart_start(), Some(110));
+        viewer.handle(Command::Bar(90));
+        feed_with(&mut viewer, read);
+        assert_eq!(viewer.line(), Some(8));
+        assert_eq!(viewer.lines()[viewer.top.0], "a".repeat(54));
+        viewer.handle(Command::Bar(105));
+        feed_with(&mut viewer, read);
+        assert_eq!(viewer.line(), Some(10));
+        assert_eq!(viewer.parts.lines(), Some(19));
+
+        viewer.handle(Command::ToggleWrap);
+        viewer.handle(Command::Top(7));
+        feed_with(&mut viewer, read);
+        viewer.reload_keeping_top();
+        feed_with(&mut viewer, read);
+        assert_eq!(viewer.line(), Some(7));
+        assert!(draw(&mut viewer, 20, 6).contains("l011"));
+
+        let mut viewer = Viewer::new("diff".into(), SMALL);
+        feed_with(&mut viewer, read);
+        draw(&mut viewer, 20, 6);
+        viewer.handle(Command::Scroll(Motion::End));
+        feed_with(&mut viewer, read);
+        for _ in 0..5 {
+            viewer.handle(Command::Scroll(Motion::Up));
+            feed_with(&mut viewer, read);
+        }
+        assert_eq!(viewer.lines()[viewer.top.0], "l011");
+        viewer.reload();
+        feed_with(&mut viewer, read);
+        assert_eq!(viewer.lines()[viewer.top.0], "l011");
+        for _ in 0..2 {
+            viewer.handle(Command::Scroll(Motion::Up));
+            feed_with(&mut viewer, read);
+        }
+        assert_eq!(viewer.line(), Some(8));
+        assert_eq!(viewer.lines()[viewer.top.0], "a".repeat(54));
+    }
+
+    #[test]
     fn painted_lines_keep_their_colors_as_parts_come_and_go() {
         use std::fmt::Write as _;
 
@@ -3506,12 +4114,7 @@ mod tests {
         fn checked(viewer: &mut Viewer, text: &[u8]) -> usize {
             let mut terminal = Terminal::new(TestBackend::new(20, 6)).unwrap();
             for _ in 0..3 {
-                for _ in 0..100 {
-                    let Some(want) = viewer.want() else {
-                        break;
-                    };
-                    viewer.take(crate::read::part_of_painted(text, want));
-                }
+                feed_with(viewer, |want| crate::part_of_painted(text, want));
                 terminal
                     .draw(|frame| viewer.render(frame, frame.area(), &STYLES, '*', &bytes, &pair))
                     .unwrap();

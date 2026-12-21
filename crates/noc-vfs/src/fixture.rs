@@ -232,7 +232,7 @@ pub(crate) async fn check_attributes<V: Vfs>(vfs: &V, root: &Path, path: impl Fn
     let time = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
     let before = SystemTime::now() - Duration::from_secs(1);
 
-    let mut writer = vfs.create_file(&path("file"), false).await.unwrap();
+    let mut writer = vfs.create_file(&path("file"), None).await.unwrap();
     writer.write(b"data".to_vec()).await.unwrap();
     writer
         .set_attributes(Some(0o100_604), Some(time))
@@ -351,7 +351,7 @@ pub(crate) async fn check_files<V: Vfs>(vfs: &V, root: &Path, path: impl Fn(&str
     for size in [0, 1, 32 * 1024 + 1, 3 * 1024 * 1024 + 17] {
         let name = format!("file-{size}");
         let data = pattern(size);
-        let mut writer = vfs.create_file(&path(&name), false).await.unwrap();
+        let mut writer = vfs.create_file(&path(&name), None).await.unwrap();
         let mut given = 0;
         for part in data.chunks(100_000) {
             writer.write(part.to_vec()).await.unwrap();
@@ -376,9 +376,18 @@ pub(crate) async fn check_files<V: Vfs>(vfs: &V, root: &Path, path: impl Fn(&str
     }
 
     fs::write(on_disk("taken"), "old and long").unwrap();
-    let err = vfs.create_file(&path("taken"), false).await.unwrap_err();
+    let err = vfs.create_file(&path("taken"), None).await.unwrap_err();
     assert_matches!(err, VfsError::AlreadyExists(..));
-    let mut writer = vfs.create_file(&path("taken"), true).await.unwrap();
+    let original = vfs.symlink_metadata(&path("taken")).await.unwrap();
+    fs::write(on_disk("taken"), "other").unwrap();
+    let err = vfs
+        .create_file(&path("taken"), Some(&original))
+        .await
+        .unwrap_err();
+    assert_matches!(err, VfsError::Changed(_));
+    assert_eq!(fs::read_to_string(on_disk("taken")).unwrap(), "other");
+    let there = vfs.symlink_metadata(&path("taken")).await.unwrap();
+    let mut writer = vfs.create_file(&path("taken"), Some(&there)).await.unwrap();
     writer.write(b"new".to_vec()).await.unwrap();
     writer.finish().await.unwrap();
     assert_eq!(
@@ -390,7 +399,7 @@ pub(crate) async fn check_files<V: Vfs>(vfs: &V, root: &Path, path: impl Fn(&str
     let err = read_all(vfs, &path("missing")).await.unwrap_err();
     assert_matches!(err, VfsError::NotFound(..));
     let err = vfs
-        .create_file(&path("missing/new"), false)
+        .create_file(&path("missing/new"), None)
         .await
         .unwrap_err();
     assert_matches!(err, VfsError::NotFound(..));

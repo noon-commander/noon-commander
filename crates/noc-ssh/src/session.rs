@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -19,15 +20,18 @@ use tracing::Instrument as _;
 
 use crate::askpass::AskpassEnv;
 use crate::command::{
-    MARKER_PREFIX, Role, SshSettings, Target, command_command, control_command, exec_command,
-    remote_command, session_command,
+    MARKER_PREFIX, Role, SshSettings, Target, command_command, exec_command, remote_command,
+    session_command,
 };
 use crate::error::SshError;
-use crate::runtime::{self, CONTROL_PREFIX, MAX_CONTROL_PATH_LEN};
+use crate::runtime::{self, CONTROL_PREFIX, MAX_CONTROL_PATH_LEN, Socket};
 
 /// How often to check whether the master has created its control socket.
 const READY_POLL: Duration = Duration::from_millis(50);
-/// How long a process gets to exit after SIGTERM or `-O exit` before it is killed.
+/// The request and the master's exit share this second. `debug ls` allows five seconds in all,
+/// including SIGTERM, the last of stderr and removal of the socket.
+const CONTROL_GRACE: Duration = Duration::from_secs(1);
+/// How long a process gets to exit after SIGTERM or closing an SFTP channel.
 const EXIT_GRACE: Duration = Duration::from_secs(3);
 /// How long to wait for the rest of stderr after a process exited.
 const STDERR_GRACE: Duration = Duration::from_millis(500);
@@ -216,12 +220,12 @@ pub struct Session {
 
 #[derive(Debug)]
 struct Master {
-    control_path: PathBuf,
+    socket: Socket,
     stderr: StderrTail,
     shutdown: CancellationToken,
     exited: CancellationToken,
     status: Arc<Mutex<Option<ExitStatus>>>,
-    task: Option<JoinHandle<()>>,
+    task: JoinHandle<()>,
 }
 
 impl Session {
@@ -306,7 +310,7 @@ impl Session {
                 });
             }
             Some(master) => Role::MuxSftp {
-                control_path: &master.control_path,
+                control_path: &master.socket.path,
             },
             None => Role::DirectSftp,
         };
@@ -407,34 +411,27 @@ impl Session {
             Some(master) if master.exited.is_cancelled() => Err(SshError::Disconnected {
                 stderr: master.stderr.text(),
             }),
-            Some(master) => Ok(Some(master.control_path.as_path())),
+            Some(master) => Ok(Some(master.socket.path.as_path())),
             None => Ok(None),
         }
     }
 
     /// Shuts the master connection down gracefully (`ssh -O exit`), killing it if needed.
     pub async fn close(mut self) {
-        let Some(mut master) = self.master.take() else {
+        // Keep the master here so Drop still signals the monitor if this wait is cut short.
+        let Some(master) = &mut self.master else {
             return;
         };
         if !master.exited.is_cancelled() {
-            let mut command = control_command(&self.settings, &master.control_path, "exit");
-            if let Ok(child) = noc_process::spawn(&mut command) {
-                let _ =
-                    tokio::time::timeout(Duration::from_secs(5), child.wait_with_output()).await;
-            }
-            if tokio::time::timeout(EXIT_GRACE, master.exited.cancelled())
-                .await
-                .is_err()
-            {
-                master.shutdown.cancel();
-            }
+            let _ = tokio::time::timeout(CONTROL_GRACE, async {
+                if master.socket.request_exit(&self.settings).await {
+                    master.exited.cancelled().await;
+                }
+            })
+            .await;
         }
         master.shutdown.cancel();
-        if let Some(task) = master.task.take() {
-            let _ = task.await;
-        }
-        let _ = tokio::fs::remove_file(&master.control_path).await;
+        let _ = (&mut master.task).await;
     }
 }
 
@@ -447,7 +444,7 @@ impl Drop for Session {
 }
 
 fn missing_pipe() -> SshError {
-    SshError::Io(std::io::Error::other("ssh pipe is not available"))
+    SshError::Io(io::Error::other("ssh pipe is not available"))
 }
 
 /// Reads through the exact marker, or returns `false` at EOF so the caller can check ssh's status.
@@ -537,6 +534,12 @@ async fn start_master(
             max: MAX_CONTROL_PATH_LEN,
         });
     }
+    // An existing socket would look like successful authentication before ssh even starts.
+    match tokio::fs::symlink_metadata(&control_path).await {
+        Ok(_) => return Err(io::Error::from(io::ErrorKind::AlreadyExists).into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
     let role = Role::Master {
         control_path: &control_path,
     };
@@ -569,12 +572,9 @@ async fn wait_for_master(
         None => (StderrTail::default(), None),
     };
     let mut poll = tokio::time::interval(READY_POLL);
-    loop {
+    let metadata = loop {
         tokio::select! {
-            () = cancel.cancelled() => {
-                terminate(&mut child).await;
-                return Err(SshError::Cancelled);
-            }
+            () = cancel.cancelled() => {}
             status = child.wait() => {
                 let status = status?;
                 if let Some(drain) = drain {
@@ -582,23 +582,40 @@ async fn wait_for_master(
                 }
                 return Err(SshError::Exited { status, stderr: stderr.text() });
             }
-            _ = poll.tick() => {
-                // ssh creates the control socket once it has authenticated.
-                if tokio::fs::symlink_metadata(&control_path).await.is_ok() {
-                    break;
+            _ = poll.tick() => {}
+        }
+        // Even on cancellation, ssh may have bound the socket since the last poll.
+        match tokio::fs::symlink_metadata(&control_path).await {
+            Ok(metadata) => break metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !cancel.is_cancelled() => {}
+            Err(error) => {
+                terminate(&mut child).await;
+                if cancel.is_cancelled() {
+                    return Err(SshError::Cancelled);
                 }
+                return Err(error.into());
             }
         }
+    };
+    let socket = match Socket::new(control_path, &metadata) {
+        Ok(socket) => socket,
+        Err(error) => {
+            force_kill(&mut child).await;
+            return Err(error.into());
+        }
+    };
+    if !cancel.is_cancelled() {
+        tracing::debug!("ssh master is ready");
+        // ssh wrote it before it made the socket, so all of it is in the pipe by now.
+        stderr.forget().await;
     }
-    tracing::debug!("ssh master is ready");
-    // ssh wrote it before it made the socket, so all of it is in the pipe by now.
-    stderr.forget().await;
     let shutdown = CancellationToken::new();
     let exited = CancellationToken::new();
     let status = Arc::new(Mutex::new(None));
     let task = tokio::spawn(
         monitor(
             child,
+            socket.clone(),
             drain,
             shutdown.clone(),
             exited.clone(),
@@ -606,18 +623,24 @@ async fn wait_for_master(
         )
         .in_current_span(),
     );
+    if cancel.is_cancelled() {
+        shutdown.cancel();
+        let _ = task.await;
+        return Err(SshError::Cancelled);
+    }
     Ok(Master {
-        control_path,
+        socket,
         stderr,
         shutdown,
         exited,
         status,
-        task: Some(task),
+        task,
     })
 }
 
 async fn monitor(
     mut child: Child,
+    socket: Socket,
     drain: Option<JoinHandle<()>>,
     shutdown: CancellationToken,
     exited: CancellationToken,
@@ -625,7 +648,14 @@ async fn monitor(
 ) {
     let status = tokio::select! {
         status = child.wait() => status.ok(),
-        () = shutdown.cancelled() => terminate(&mut child).await,
+        () = shutdown.cancelled() => {
+            // On SIGTERM ssh unlinks the original control path, even if it now names another file.
+            if matches!(socket.still_here().await, Ok(false)) {
+                force_kill(&mut child).await
+            } else {
+                terminate(&mut child).await
+            }
+        }
     };
     // ssh's last words, which say why it ended, may still be in the pipe.
     if let Some(drain) = drain {
@@ -633,20 +663,30 @@ async fn monitor(
     }
     *slot.lock().unwrap_or_else(PoisonError::into_inner) = status;
     exited.cancel();
+    socket.remove_if_unused().await;
 }
 
-/// SIGTERM lets ssh remove its control socket and stop its `ProxyCommand`. If it does not exit
-/// in time, SIGKILL goes to its whole process group, which `setsid` made separate from ours.
-async fn terminate(child: &mut Child) -> Option<ExitStatus> {
-    let pid = child
+fn child_pid(child: &Child) -> Option<Pid> {
+    child
         .id()
         .and_then(|id| i32::try_from(id).ok())
-        .and_then(Pid::from_raw);
-    if let Some(pid) = pid {
+        .and_then(Pid::from_raw)
+}
+
+/// SIGTERM lets ssh remove its control socket and stop its `ProxyCommand`.
+async fn terminate(child: &mut Child) -> Option<ExitStatus> {
+    if let Some(pid) = child_pid(child) {
         let _ = kill_process(pid, Signal::TERM);
         if let Ok(Ok(status)) = tokio::time::timeout(EXIT_GRACE, child.wait()).await {
             return Some(status);
         }
+    }
+    force_kill(child).await
+}
+
+/// SIGKILL goes to the whole process group, which `setsid` made separate from ours.
+async fn force_kill(child: &mut Child) -> Option<ExitStatus> {
+    if let Some(pid) = child_pid(child) {
         let _ = kill_process_group(pid, Signal::KILL);
     }
     let _ = child.kill().await;
@@ -705,6 +745,37 @@ mod tests {
     use super::*;
 
     const MARKER: &[u8] = b"noc-0123456789abcdef\n";
+
+    #[tokio::test]
+    async fn cancellation_after_bind_before_the_first_ready_poll_removes_the_socket() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let path = dir
+            .path()
+            .join(runtime::socket_name(CONTROL_PREFIX).unwrap());
+        let settings = SshSettings {
+            program: Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/fake-ssh"),
+            ..SshSettings::default()
+        };
+        let role = Role::Master {
+            control_path: &path,
+        };
+        let mut command = session_command(&settings, &Target::new("web"), role, None);
+        let child = noc_process::spawn(&mut command).unwrap();
+        timeout(Duration::from_secs(10), async {
+            while !path.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        assert_matches!(
+            wait_for_master(child, path.clone(), &cancel).await,
+            Err(SshError::Cancelled)
+        );
+        assert!(!path.exists());
+    }
 
     #[tokio::test]
     async fn a_partial_marker_before_the_real_one_can_split_it_at_any_byte() {

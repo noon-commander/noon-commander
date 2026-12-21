@@ -17,6 +17,7 @@ use crate::tui::read_volumes;
 
 /// Exit code after Ctrl+c, as shells report a process killed by SIGINT.
 const INTERRUPTED: u8 = 130;
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) async fn run(context: &Context, location: Option<&str>) -> Result<ExitCode> {
     let Some(location) = location else {
@@ -64,7 +65,7 @@ async fn remote(context: &Context, host: &str, path: RemotePath) -> Result<ExitC
         _ = tokio::signal::ctrl_c() => {
             cancel.cancel();
             // Give ssh the chance to shut down cleanly.
-            let _ = tokio::time::timeout(Duration::from_secs(5), work).await;
+            let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, work).await;
             Ok(None)
         }
     };
@@ -105,21 +106,24 @@ async fn list_remote(
             stdout,
             process,
         } = session.open_sftp()?;
-        let fs = SftpFs::from_pipes(stdin, stdout)
-            .await
-            .wrap_err("cannot start the SFTP session")?;
-        let path = if path.as_bytes().is_empty() {
-            fs.home().await?
-        } else {
-            path
-        };
-        let entries = fs
-            .list_dir(&path)
-            .await
-            .wrap_err_with(|| format!("cannot list {host}:{path}"))?;
-        fs.close().await?;
+        let result = async {
+            let fs = SftpFs::from_pipes(stdin, stdout)
+                .await
+                .wrap_err("cannot start the SFTP session")?;
+            match read_directory(&fs, host, path).await {
+                Ok(entries) => {
+                    fs.close().await?;
+                    Ok(entries)
+                }
+                Err(error) => {
+                    let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, fs.close()).await;
+                    Err(error)
+                }
+            }
+        }
+        .await;
         process.finish().await;
-        Ok((path, entries))
+        result
     };
     let result = tokio::select! {
         result = listing => result,
@@ -127,6 +131,23 @@ async fn list_remote(
     };
     session.close().await;
     result
+}
+
+async fn read_directory(
+    fs: &SftpFs,
+    host: &str,
+    path: RemotePath,
+) -> Result<(RemotePath, Vec<DirEntry>)> {
+    let path = if path.as_bytes().is_empty() {
+        fs.home().await?
+    } else {
+        path
+    };
+    let entries = fs
+        .list_dir(&path)
+        .await
+        .wrap_err_with(|| format!("cannot list {host}:{path}"))?;
+    Ok((path, entries))
 }
 
 fn print_entries(mut entries: Vec<DirEntry>) {

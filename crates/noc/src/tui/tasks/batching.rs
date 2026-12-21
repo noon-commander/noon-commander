@@ -221,8 +221,11 @@ fn failure(
         path,
         step,
         retry: !matches!(
-            error,
-            VfsError::SameFile(_) | VfsError::IntoItself(_) | VfsError::Unsupported(_)
+            (step, error),
+            (
+                _,
+                VfsError::SameFile(_) | VfsError::IntoItself(_) | VfsError::Unsupported(_)
+            ) | (noc_ops::Step::Remove, VfsError::Changed(_))
         ),
         reason: describe::vfs_reason(error),
         reply,

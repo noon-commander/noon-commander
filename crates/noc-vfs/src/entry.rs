@@ -63,6 +63,12 @@ impl Metadata {
         matches!((self.inode, other.inode), (Some(this), Some(that)) if this == that)
     }
 
+    /// The minimum needed to check a file again. SFTP provides no inode and a match of size
+    /// and time alone cannot rule out every replacement.
+    pub fn can_check_file(&self) -> bool {
+        self.inode.is_some() || (self.size.is_some() && self.modified.is_some())
+    }
+
     /// Whether `self` and `other` tell the same of their objects, but for the device and inode
     /// numbers.
     pub fn same_attributes(&self, other: &Self) -> bool {

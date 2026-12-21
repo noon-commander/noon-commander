@@ -34,6 +34,7 @@ const IN_FLIGHT: u32 = 64 * CHUNK;
 /// A remote file open for reading, with several reads in flight.
 pub struct SftpReader {
     pipeline: ReadPipeline,
+    metadata: Option<Metadata>,
 }
 
 impl std::fmt::Debug for SftpReader {
@@ -48,7 +49,7 @@ impl FileReader for SftpReader {
     }
 
     fn metadata(&self) -> Option<&Metadata> {
-        None
+        self.metadata.as_ref()
     }
 }
 
@@ -101,6 +102,14 @@ impl SftpWriter {
 }
 
 impl FileWriter for SftpWriter {
+    async fn metadata(&mut self) -> Result<Metadata, VfsError> {
+        self.file
+            .metadata()
+            .await
+            .map(convert)
+            .map_err(|error| VfsError::remote(error, &self.path))
+    }
+
     async fn write(&mut self, data: Vec<u8>) -> Result<(), VfsError> {
         let data = Bytes::from(data);
         let mut start = 0;
@@ -271,46 +280,94 @@ impl SftpFs {
         VfsError::remote(err, path)
     }
 
-    /// Gives `from` the name `to` unless something has it, where a rename would replace it: a
-    /// file is linked to its new name, which fails if that is taken, and loses its old one.
-    /// `false` if the name is free and `from` is still to rename.
-    async fn link_new(&self, from: &RemotePath, to: &RemotePath) -> Result<bool, VfsError> {
-        if self.sftp.support_hardlink() && self.symlink_metadata(from).await?.kind == FileKind::File
+    /// A failed removal may have reached the server. Never roll back the last name of a file.
+    async fn unlink_checked(
+        &self,
+        remove: &RemotePath,
+        keep: &RemotePath,
+        file: &Metadata,
+    ) -> Result<(), VfsError> {
+        // A symlink in place of a parent can make both paths lead to the only remaining name.
+        let (kept, removed, kept_path, removed_path) = future::try_join4(
+            self.symlink_metadata(keep),
+            self.symlink_metadata(remove),
+            self.canonicalize(keep),
+            self.canonicalize(remove),
+        )
+        .await?;
+        if kept != *file {
+            return Err(VfsError::Changed(keep.display().into_owned()));
+        }
+        if removed != *file || kept_path == removed_path {
+            return Err(VfsError::Changed(remove.display().into_owned()));
+        }
+        self.remove_file(remove).await
+    }
+
+    /// Link a file to a free name. `Some` identifies the two names for cleanup, `None` means
+    /// the name was free but a rename is still needed.
+    async fn link_new(
+        &self,
+        from: &RemotePath,
+        to: &RemotePath,
+    ) -> Result<Option<Metadata>, VfsError> {
+        if self.sftp.support_hardlink()
+            && let file @ Metadata {
+                kind: FileKind::File,
+                ..
+            } = self.symlink_metadata(from).await?
         {
-            let linked = self
-                .sftp
-                .fs()
-                .hard_link(wire_path(from), wire_path(to))
-                .await;
-            // shortcut: a file put at `from` after the link, or at `to` before a failed removal,
-            // goes in its place, as SFTP tells no inodes; send the protocol's rename once the
-            // client can.
-            match linked {
-                Ok(()) => {
-                    let removed = self.remove_file(from).await;
-                    if removed.is_err() {
-                        // Else the file keeps both names.
-                        let _ = self.remove_file(to).await;
-                    }
-                    return removed.map(|()| true);
-                }
-                Err(err) => match self.naming_error(err, to).await {
-                    error @ VfsError::AlreadyExists(..) => return Err(error),
-                    // Nothing has the name, which `naming_error` looked at.
-                    VfsError::Sftp(Error::SftpError(SftpErrorKind::Failure, _)) => {
-                        return Ok(false);
-                    }
-                    // A file system without links, or one that gives them only to the owner.
-                    _ => {}
-                },
+            if !file.can_check_file() {
+                self.check_free(to).await?;
+                return Err(VfsError::Changed(from.display().into_owned()));
+            }
+            // shortcut: SFTP has no inode or conditional unlink. Use the protocol's rename
+            // once the client can send it even where the server offers posix-rename.
+            match self.hard_link(from, to).await {
+                Ok(()) => return Ok(Some(file)),
+                Err(error @ VfsError::AlreadyExists(..)) => return Err(error),
+                // A file system without links, or one that gives them only to the owner.
+                Err(_) => {}
             }
         }
         // shortcut: a directory replaces only an empty one, but a symlink, or a file the server
         // does not link, replaces what takes the name in between; make symlinks anew if it matters.
+        self.check_free(to).await?;
+        Ok(None)
+    }
+
+    async fn check_free(&self, to: &RemotePath) -> Result<(), VfsError> {
         match self.symlink_metadata(to).await {
             Ok(_) => Err(VfsError::AlreadyExists(to.display().into_owned(), None)),
-            Err(VfsError::NotFound(..)) => Ok(false),
+            Err(VfsError::NotFound(..)) => Ok(()),
             Err(error) => Err(error),
+        }
+    }
+
+    /// The client uses posix-rename wherever available, which replaces an existing name.
+    /// A link instead leaves the old name to remove after the new one is confirmed.
+    async fn rename_or_link(
+        &self,
+        from: &RemotePath,
+        to: &RemotePath,
+        replace: bool,
+    ) -> Result<Option<Metadata>, VfsError> {
+        if !replace
+            && self.sftp.support_posix_rename()
+            && let Some(file) = self.link_new(from, to).await?
+        {
+            return Ok(Some(file));
+        }
+        let result = self.sftp.fs().rename(wire_path(from), wire_path(to)).await;
+        match result {
+            Ok(()) => Ok(None),
+            // A plain failure of posix-rename with replacement can mean another file system.
+            Err(err @ Error::SftpError(SftpErrorKind::Failure, _))
+                if !(replace && self.sftp.support_posix_rename()) =>
+            {
+                Err(self.naming_error(err, to).await)
+            }
+            Err(err) => Err(VfsError::remote(err, from)),
         }
     }
 }
@@ -478,13 +535,13 @@ impl Vfs for SftpFs {
         _dir: &RemotePath,
         path: &RemotePath,
     ) -> Result<SftpReader, VfsError> {
-        self.open_file(path).await
+        self.open_regular_file(path).await
     }
 
     async fn open_regular_file(&self, path: &RemotePath) -> Result<SftpReader, VfsError> {
         // shortcut: OpenSSH's server opens a FIFO that took the name with a blocking open(2), and
         // serves nothing else until a writer comes; look at the name first if that matters.
-        self.open_file(path).await
+        self.reader(path, 0..u64::MAX, true).await
     }
 
     async fn set_dir_attributes(
@@ -529,23 +586,33 @@ impl Vfs for SftpFs {
         to: &RemotePath,
         replace: bool,
     ) -> Result<(), VfsError> {
-        // The client sends posix-rename where the server has it, which replaces; else a
-        // rename, which does not.
-        if !replace && self.sftp.support_posix_rename() && self.link_new(from, to).await? {
+        let Some(file) = self.rename_or_link(from, to, replace).await? else {
             return Ok(());
+        };
+        let removed = self.unlink_checked(from, to, &file).await;
+        if let Err(error) = &removed
+            && !matches!(error, VfsError::Changed(_) | VfsError::NotFound(..))
+            && let Err(error) = self.unlink_checked(to, from, &file).await
+        {
+            tracing::warn!(path = %to.display(), ?error, "cannot roll back hard link");
         }
-        let result = self.sftp.fs().rename(wire_path(from), wire_path(to)).await;
-        match result {
-            Ok(()) => Ok(()),
-            // Not of posix-rename, which replaces: its failure is no taken name, and may be
-            // another file system, so what is there stays for a copy to replace.
-            Err(err @ Error::SftpError(SftpErrorKind::Failure, _))
-                if !(replace && self.sftp.support_posix_rename()) =>
-            {
-                Err(self.naming_error(err, to).await)
-            }
-            Err(err) => Err(VfsError::remote(err, from)),
+        removed
+    }
+
+    async fn publish_file(
+        &self,
+        from: &RemotePath,
+        to: &RemotePath,
+        published: impl FnOnce() + Send,
+    ) -> Result<(), VfsError> {
+        let linked = self.rename_or_link(from, to, false).await?;
+        published();
+        if let Some(file) = linked
+            && let Err(error) = self.unlink_checked(from, to, &file).await
+        {
+            tracing::warn!(path = %from.display(), ?error, "cannot remove temporary name");
         }
+        Ok(())
     }
 
     async fn read_link(&self, path: &RemotePath) -> Result<Vec<u8>, VfsError> {
@@ -591,11 +658,126 @@ impl Vfs for SftpFs {
         offset: u64,
         length: u64,
     ) -> Result<SftpReader, VfsError> {
+        self.reader(path, offset..offset.saturating_add(length), false)
+            .await
+    }
+
+    async fn create_file(
+        &self,
+        path: &RemotePath,
+        replace: Option<&Metadata>,
+    ) -> Result<SftpWriter, VfsError> {
+        let mut options = self.sftp.options();
+        // The client requires read access for FSTAT, even on a handle opened for writing.
+        options.read(true).write(true).create_new(replace.is_none());
+        let mut file = match open(options, path).await {
+            Ok(file) => file,
+            Err(error) if replace.is_some() => return Err(VfsError::remote(error, path)),
+            Err(err) => return Err(self.naming_error(err, path).await),
+        };
+        if let Some(expected) = replace {
+            let error = |error| VfsError::remote(error, path);
+            let opened = convert(file.metadata().await.map_err(error)?);
+            if opened.kind != FileKind::File
+                || opened != *expected
+                || self.symlink_metadata(path).await? != opened
+            {
+                return Err(VfsError::Changed(path.display().into_owned()));
+            }
+            file.set_len(0).await.map_err(error)?;
+        }
+        Ok(SftpWriter {
+            file,
+            path: path.clone(),
+            offset: 0,
+            pending: FuturesUnordered::new(),
+            in_flight: 0,
+            written: 0,
+        })
+    }
+
+    async fn create_temporary(
+        &self,
+        path: &RemotePath,
+        private: bool,
+    ) -> Result<(SftpWriter, RemotePath), VfsError> {
+        if !private {
+            return Ok((self.create_file(path, None).await?, path.clone()));
+        }
+        // The client's OPEN sends no mode. Tightening it after OPEN would leave a readable handle.
+        let created = self
+            .sftp
+            .fs()
+            .dir_builder()
+            .permissions(permission_bits(0o700))
+            .create(wire_path(path))
+            .await;
+        if let Err(error) = created {
+            return Err(self.naming_error(error, path).await);
+        }
+        let dir = self.symlink_metadata(path).await?;
+        if dir.kind != FileKind::Dir || dir.permissions.is_none_or(|mode| mode & 0o077 != 0) {
+            return Err(VfsError::Changed(path.display().into_owned()));
+        }
+        let file = path.join(b"data");
+        let mut writer = match self.create_file(&file, None).await {
+            Ok(writer) => writer,
+            Err(VfsError::AlreadyExists(..)) => {
+                return Err(VfsError::Changed(file.display().into_owned()));
+            }
+            Err(error) => {
+                if self
+                    .symlink_metadata(path)
+                    .await
+                    .is_ok_and(|now| now == dir)
+                    && let Err(error) = self.remove_dir(path).await
+                {
+                    tracing::warn!(path = %path.display(), ?error, "cannot remove directory");
+                }
+                return Err(error);
+            }
+        };
+        // OPEN follows directory links. Recheck the directory and its child before sending data.
+        let now = self.symlink_metadata(path).await?;
+        let opened = writer.metadata().await?;
+        if now.kind != FileKind::Dir
+            || now.permissions != dir.permissions
+            || now.uid != dir.uid
+            || now.gid != dir.gid
+            || opened.uid != dir.uid
+            || self.symlink_metadata(&file).await? != opened
+        {
+            return Err(VfsError::Changed(file.display().into_owned()));
+        }
+        Ok((writer, file))
+    }
+}
+
+impl SftpFs {
+    async fn reader(
+        &self,
+        path: &RemotePath,
+        range: std::ops::Range<u64>,
+        regular: bool,
+    ) -> Result<SftpReader, VfsError> {
         let mut options = self.sftp.options();
         options.read(true);
-        let file = open(options, path)
+        let mut file = open(options, path)
             .await
             .map_err(|err| VfsError::remote(err, path))?;
+        let metadata = if regular {
+            let opened = convert(
+                file.metadata()
+                    .await
+                    .map_err(|err| VfsError::remote(err, path))?,
+            );
+            if opened.kind != FileKind::File {
+                return Err(VfsError::Changed(path.display().into_owned()));
+            }
+            Some(opened)
+        } else {
+            None
+        };
         let fetch: Fetch = Box::new(move |offset, length| {
             let mut file = file.clone();
             Box::pin(async move {
@@ -610,31 +792,9 @@ impl Vfs for SftpFs {
             })
         });
         let depth = usize::try_from(IN_FLIGHT / CHUNK).unwrap_or(1);
-        let range = offset..offset.saturating_add(length);
         Ok(SftpReader {
             pipeline: ReadPipeline::new(fetch, range, CHUNK, depth),
-        })
-    }
-
-    async fn create_file(&self, path: &RemotePath, replace: bool) -> Result<SftpWriter, VfsError> {
-        let mut options = self.sftp.options();
-        options.write(true);
-        if replace {
-            options.create(true).truncate(true);
-        } else {
-            options.create_new(true);
-        }
-        let file = match open(options, path).await {
-            Ok(file) => file,
-            Err(err) => return Err(self.naming_error(err, path).await),
-        };
-        Ok(SftpWriter {
-            file,
-            path: path.clone(),
-            offset: 0,
-            pending: FuturesUnordered::new(),
-            in_flight: 0,
-            written: 0,
+            metadata,
         })
     }
 }
@@ -964,14 +1124,95 @@ mod tests {
         std::fs::write(dir.path().join("file"), "data").unwrap();
         std::fs::create_dir(dir.path().join("dir")).unwrap();
         let (file, moved) = (RemotePath::from("file"), RemotePath::from("moved"));
-        assert!(server.fs.link_new(&file, &moved).await.unwrap(), "linked");
+        server.fs.rename(&file, &moved, false).await.unwrap();
         assert!(!dir.path().join("file").exists());
         let moved = std::fs::read_to_string(dir.path().join("moved")).unwrap();
         assert_eq!(moved, "data");
         // A directory takes no link: it is still to rename.
         let (sub, other) = (RemotePath::from("dir"), RemotePath::from("other"));
-        assert!(!server.fs.link_new(&sub, &other).await.unwrap());
+        assert!(server.fs.link_new(&sub, &other).await.unwrap().is_none());
         assert!(dir.path().join("dir").is_dir());
+        server.stop().await;
+    }
+
+    #[tokio::test]
+    async fn publication_confirms_the_new_name_before_removing_the_old_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(server) = Server::start(dir.path()).await else {
+            return;
+        };
+        let old = dir.path().join("old");
+        let new = dir.path().join("new");
+        std::fs::write(&old, "edit").unwrap();
+        let published = || {
+            assert_eq!(std::fs::read(&new).unwrap(), b"edit");
+            std::fs::remove_file(&old).unwrap();
+            std::fs::write(&old, "another").unwrap();
+        };
+        server
+            .fs
+            .publish_file(&"old".into(), &"new".into(), published)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&old).unwrap(), b"another");
+        assert_eq!(std::fs::read(&new).unwrap(), b"edit");
+        server.stop().await;
+    }
+
+    #[tokio::test]
+    async fn cleanup_of_a_link_checks_both_names_even_on_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(server) = Server::start(dir.path()).await else {
+            return;
+        };
+        let old = RemotePath::from("old");
+        let new = RemotePath::from("new");
+        let path = |name: &RemotePath| dir.path().join(name.as_path());
+        std::fs::write(path(&old), "original").unwrap();
+        let file = server.fs.symlink_metadata(&old).await.unwrap();
+        std::fs::hard_link(path(&old), path(&new)).unwrap();
+        // The server removed the old name, but the client did not get the reply.
+        std::fs::remove_file(path(&old)).unwrap();
+        assert_matches!(
+            server.fs.unlink_checked(&new, &old, &file).await,
+            Err(VfsError::NotFound(..))
+        );
+        std::fs::write(path(&old), "other").unwrap();
+        for (remove, keep) in [(&new, &old), (&old, &new)] {
+            assert_matches!(
+                server.fs.unlink_checked(remove, keep, &file).await,
+                Err(VfsError::Changed(_))
+            );
+        }
+        assert_eq!(std::fs::read(path(&new)).unwrap(), b"original");
+        assert_eq!(std::fs::read(path(&old)).unwrap(), b"other");
+        server.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_replaced_parent_cannot_turn_link_cleanup_into_removing_the_last_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(server) = Server::start(dir.path()).await else {
+            return;
+        };
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::create_dir(&dst).unwrap();
+        std::fs::write(src.join("file"), "original").unwrap();
+        let old = RemotePath::from("src/file");
+        let new = RemotePath::from("dst/file");
+        let file = server.fs.link_new(&old, &new).await.unwrap().unwrap();
+        std::fs::remove_file(dst.join("file")).unwrap();
+        std::fs::remove_dir(&dst).unwrap();
+        std::os::unix::fs::symlink(&src, &dst).unwrap();
+        for (remove, keep) in [(&old, &new), (&new, &old)] {
+            assert_matches!(
+                server.fs.unlink_checked(remove, keep, &file).await,
+                Err(VfsError::Changed(_))
+            );
+        }
+        assert_eq!(std::fs::read(src.join("file")).unwrap(), b"original");
         server.stop().await;
     }
 
@@ -991,7 +1232,7 @@ mod tests {
         };
         if let Some(server) = server {
             let from = RemotePath::from("src/file");
-            let err = server.fs.link_new(&from, &"moved".into()).await;
+            let err = server.fs.rename(&from, &"moved".into(), false).await;
             assert_matches!(err, Err(VfsError::PermissionDenied(..)));
             assert_eq!(std::fs::read_to_string(src.join("file")).unwrap(), "data");
             assert!(!dir.path().join("moved").exists());
@@ -1085,7 +1326,7 @@ mod tests {
             return;
         };
         let name = RemotePath::from("new");
-        let mut writer = server.fs.create_file(&name, false).await.unwrap();
+        let mut writer = server.fs.create_file(&name, None).await.unwrap();
         // Far less than the writes kept in flight, so nothing waits for room: they go out all
         // the same, with nothing more asked of the writer.
         writer.write(vec![7; 100_000]).await.unwrap();
@@ -1111,7 +1352,7 @@ mod tests {
             return;
         };
         let name = RemotePath::from("new");
-        let mut writer = server.fs.create_file(&name, false).await.unwrap();
+        let mut writer = server.fs.create_file(&name, None).await.unwrap();
         writer.write(vec![7; 300_000]).await.unwrap();
         // Writes beyond 64 KiB, or 32 in some shells, fail, and those before do not.
         let mut refused = 0;
@@ -1149,7 +1390,7 @@ mod tests {
             assert!(reader.read().await.unwrap().is_some());
             drop(reader);
             let name = RemotePath::from(format!("new-{round}").as_str());
-            let mut writer = server.fs.create_file(&name, false).await.unwrap();
+            let mut writer = server.fs.create_file(&name, None).await.unwrap();
             writer.write(vec![1; 1024 * 1024]).await.unwrap();
             drop(writer);
         }
@@ -1176,7 +1417,7 @@ mod tests {
         fixture::check_attributes(&server.fs, dir.path(), |name: &str| RemotePath::from(name))
             .await;
         let before_1970 = SystemTime::UNIX_EPOCH - Duration::from_secs(1);
-        let mut writer = server.fs.create_file(&"old".into(), false).await.unwrap();
+        let mut writer = server.fs.create_file(&"old".into(), None).await.unwrap();
         let err = writer
             .set_attributes(None, Some(before_1970))
             .await

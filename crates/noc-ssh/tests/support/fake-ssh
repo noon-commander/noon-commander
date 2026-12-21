@@ -10,14 +10,17 @@
 #   FAKE_SSH_HANG         never finish authentication
 #   FAKE_SSH_GREETING     write this to stderr while connecting, as VisualHostKey does
 #   FAKE_SSH_LAST_WORDS   write this to stderr when the master is told to end
+#   FAKE_SSH_EXIT         hang, fail or acknowledge `-O exit` without stopping the master
+#   FAKE_SSH_UNLINK       unlink the original control path on graceful exit or SIGTERM, as ssh does
+#   FAKE_SSH_SFTP_HANG    read SFTP requests without replying until stdin closes
 #   FAKE_SSH_USER, FAKE_SSH_HOSTNAME, FAKE_SSH_PORT   values printed by `ssh -G`
 #   FAKE_SSH_ROOT         start directory of sftp-server and of remote commands (default: $HOME)
 #   FAKE_SSH_REFUSE       serve SFTP alone: print this for a remote command and run none, as nologin
 #   FAKE_SSH_PREAMBLE     print this on stdout before running a remote command, as a shell rc file
 #   FAKE_SSH_SFTP_SERVER  sftp-server binary (default: /usr/libexec/sftp-server)
 #
-# Like a real master, `ssh -M` creates its control socket only after authentication; here it
-# is a regular file holding the master's pid, renamed into place with the pid in it.
+# Like a real master, `ssh -M` creates a Unix socket only after authentication. By default leave
+# its name behind on exit to exercise cleanup even when the master shuts down on request.
 #
 # Every invocation must come without a controlling terminal (ADR 0003), except a remote command
 # without `-o RequestTTY=no`: a command of the command line, which gets the terminal (ADR 0019).
@@ -111,22 +114,26 @@ authenticate() {
 }
 
 case ${control} in
-check)
-    if [ -e "${sock}" ]; then
-        echo "Master running (pid=$(cat "${sock}" || :))" >&2
-        exit 0
+check | exit)
+    if [ "${control}" = exit ]; then
+        case ${FAKE_SSH_EXIT:-} in
+        hang) exec sleep 600 ;;
+        fail) exit 255 ;;
+        acknowledge) exit 0 ;;
+        *) ;;
+        esac
     fi
-    echo "Control socket connect(${sock}): No such file or directory" >&2
-    exit 255
-    ;;
-exit)
-    if [ -e "${sock}" ]; then
-        kill "$(cat "${sock}")" 2>/dev/null || true
-        echo "Exit request sent." >&2
-        exit 0
-    fi
-    echo "Control socket connect(${sock}): No such file or directory" >&2
-    exit 255
+    exec perl -MIO::Socket::UNIX - "${sock}" "${control}" <<'PERL'
+my ($path, $command) = @ARGV;
+my $socket = IO::Socket::UNIX->new(Peer => $path);
+if (!$socket) {
+    print STDERR "Control socket connect($path): $!\n";
+    exit 255;
+}
+print $socket "$command\n";
+my $answer = <$socket> // exit 255;
+print STDERR $answer;
+PERL
     ;;
 *) ;;
 esac
@@ -139,34 +146,54 @@ resolve)
     ;;
 master)
     authenticate
-    # shellcheck disable=SC2154
-    trap 'rm -f "$sock" "$sock.new"; [ -z "${FAKE_SSH_LAST_WORDS:-}" ] || printf "%s\n" "${FAKE_SSH_LAST_WORDS}" >&2; exit 0' TERM INT
-    # Whole once it is there, as a socket ssh binds: whoever sees it can read the pid.
-    echo $$ >"${sock}.new"
-    mv -f "${sock}.new" "${sock}"
-    while :; do
-        sleep 1 &
-        wait $! || true
-    done
+    exec perl -MIO::Socket::UNIX -MIO::Select - "${sock}" <<'PERL'
+sub finish {
+    unlink $ARGV[0] if $ENV{FAKE_SSH_UNLINK};
+    print STDERR "$ENV{FAKE_SSH_LAST_WORDS}\n" if length $ENV{FAKE_SSH_LAST_WORDS};
+    exit 0;
+}
+$SIG{TERM} = $SIG{INT} = \&finish;
+my ($owner) = $ARGV[0] =~ m{(?:^|/)cm-([1-9][0-9]*)-[0-9a-f]{8}\z} or die "missing owner pid";
+my $master = IO::Socket::UNIX->new(Local => $ARGV[0], Listen => 8) or die "$!";
+# An interrupted demo can lose noc even before this process starts.
+my $ready = IO::Select->new($master);
+while (getppid() == $owner) {
+    next unless $ready->can_read(1);
+    my $client = $master->accept or next;
+    next unless IO::Select->new($client)->can_read(1);
+    sysread($client, my $command, 16) or next;
+    if ($command eq "exit\n") {
+        close $master;
+        print $client "Exit request sent.\n";
+        finish();
+    }
+    print $client "Master running (pid=$$)\n";
+}
+finish();
+PERL
     ;;
 *) ;;
 esac
 
 if [ "${subsystem}" = yes ] && [ "${2:-}" = sftp ]; then
     if [ -n "${sock}" ]; then
-        if [ ! -e "${sock}" ]; then
+        if [ ! -S "${sock}" ]; then
             echo "Control socket connect(${sock}): No such file or directory" >&2
             exit 255
         fi
     else
         authenticate
     fi
+    if [ -n "${FAKE_SSH_SFTP_HANG:-}" ]; then
+        # Keep the response pipe open until the caller closes its end of the request pipe.
+        exec perl -e 'my $buf; 1 while sysread(STDIN, $buf, 8192);'
+    fi
     exec "${FAKE_SSH_SFTP_SERVER:-/usr/libexec/sftp-server}" -d "${FAKE_SSH_ROOT:-${HOME}}"
 fi
 
 if [ "${subsystem}" = no ] && [ $# -ge 2 ]; then
     if [ -n "${sock}" ]; then
-        if [ ! -e "${sock}" ]; then
+        if [ ! -S "${sock}" ]; then
             echo "Control socket connect(${sock}): No such file or directory" >&2
             exit 255
         fi

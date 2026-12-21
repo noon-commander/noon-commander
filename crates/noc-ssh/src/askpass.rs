@@ -23,7 +23,7 @@ use tokio::task::JoinHandle;
 use tracing::Instrument as _;
 use zeroize::Zeroizing;
 
-use crate::runtime::{self, ASKPASS_PREFIX, MAX_SOCKET_PATH_LEN};
+use crate::runtime::{self, ASKPASS_PREFIX, MAX_SOCKET_PATH_LEN, Socket};
 
 const ENV_SOCKET: &str = "NOC_ASKPASS_SOCKET";
 const ENV_TOKEN: &str = "NOC_ASKPASS_TOKEN";
@@ -166,7 +166,7 @@ impl fmt::Debug for AskpassEnv {
 /// Dropping the server stops it and removes the socket.
 #[derive(Debug)]
 pub struct AskpassServer {
-    socket_path: PathBuf,
+    socket: Socket,
     program: PathBuf,
     token: String,
     task: JoinHandle<()>,
@@ -195,12 +195,14 @@ impl AskpassServer {
                 ),
             ));
         }
-        let listener = UnixListener::bind(&socket_path)?;
         let token = runtime::random_hex(16)?;
+        let listener = UnixListener::bind(&socket_path)?;
+        let metadata = std::fs::symlink_metadata(&socket_path)?;
+        let socket = Socket::new(socket_path, &metadata)?;
         let (events, receiver) = mpsc::channel(16);
         let task = tokio::spawn(serve(listener, Arc::from(token.as_str()), events));
         let server = Self {
-            socket_path,
+            socket,
             program,
             token,
             task,
@@ -212,21 +214,21 @@ impl AskpassServer {
     pub fn env(&self, context: &str) -> AskpassEnv {
         AskpassEnv {
             program: self.program.clone(),
-            socket: self.socket_path.clone(),
+            socket: self.socket.path.clone(),
             token: self.token.clone(),
             context: context.to_owned(),
         }
     }
 
     pub fn socket_path(&self) -> &Path {
-        &self.socket_path
+        &self.socket.path
     }
 }
 
 impl Drop for AskpassServer {
     fn drop(&mut self) {
         self.task.abort();
-        let _ = std::fs::remove_file(&self.socket_path);
+        self.socket.remove();
     }
 }
 
@@ -498,6 +500,21 @@ mod tests {
             Some(AskpassEvent::Prompt(prompt)) => prompt,
             other => panic!("expected a prompt, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn drop_removes_only_the_socket_we_bound() {
+        let (_dir, bridge, _events) = server();
+        let path = bridge.socket_path().to_owned();
+        drop(bridge);
+        assert!(!path.exists());
+
+        let (_dir, bridge, _events) = server();
+        let path = bridge.socket_path().to_owned();
+        std::fs::remove_file(&path).unwrap();
+        let _other = UnixListener::bind(&path).unwrap();
+        drop(bridge);
+        assert!(path.exists());
     }
 
     #[tokio::test]

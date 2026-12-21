@@ -166,9 +166,10 @@ pub(crate) enum Effect {
         location: Location,
         host: Option<HostHandle>,
     },
-    /// Remove a copy that F4 made, if it is there, and then its directory, which is its own,
-    /// if nothing else is left in it.
+    /// Release a copy that F4 made, removing it only if unchanged or safely sent back.
     Discard(PathBuf),
+    /// Leave an unsent copy in place and release its handles.
+    Keep(PathBuf),
     /// Remove the temporary directories and their contents after a comparison.
     RemoveCopies(Vec<PathBuf>),
     /// Resolve the symlink at `location` through `host` for comparison `id` and pass the result
@@ -181,12 +182,21 @@ pub(crate) enum Effect {
     },
     /// Walk and compare both directories, reporting complete differences as they arrive.
     CompareDirs(Box<TreeRequest>),
-    /// Fetch regular files only, even when the selection has changed since the listing.
-    CopyForDiff {
+    /// Fetch a regular file for F4 or a comparison, rechecking it after the listing.
+    Download {
         id: u64,
         source: Location,
         host: HostLink,
         copy: PathBuf,
+        cancel: CancellationToken,
+        pause: watch::Receiver<bool>,
+    },
+    /// Return a single edited regular file to its host through a temporary name.
+    SendBack {
+        id: u64,
+        copy: PathBuf,
+        host: HostLink,
+        target: Location,
         cancel: CancellationToken,
         pause: watch::Receiver<bool>,
     },
@@ -363,8 +373,7 @@ pub(crate) struct ReadRequest {
 
 /// The copy job `id` of `sources`, all local or all on one host, to `target`, or the move job
 /// if the options remove sources; `hosts` lead to the hosts of the sources and of the target,
-/// if they are remote, `cancel` stops it, and `pause` holds it. `make_dir` is a local directory
-/// to make first, closed to group and others: the one of the copy F4 edits.
+/// if they are remote, `cancel` stops it, and `pause` holds it.
 #[derive(Debug)]
 pub(crate) struct CopyRequest {
     pub(crate) id: u64,
@@ -372,7 +381,6 @@ pub(crate) struct CopyRequest {
     pub(crate) target: Location,
     pub(crate) hosts: (Option<HostLink>, Option<HostLink>),
     pub(crate) options: CopyOptions,
-    pub(crate) make_dir: Option<PathBuf>,
     pub(crate) cancel: CancellationToken,
     pub(crate) pause: watch::Receiver<bool>,
 }
@@ -430,8 +438,12 @@ pub(crate) struct PollRequest {
 /// What the event loop hands the terminal to, with the panels hidden.
 #[derive(Debug)]
 pub(crate) enum Handover {
-    /// The editor of F4, on a local file, at `line` if there is one.
-    Edit { file: PathBuf, line: Option<u64> },
+    /// The editor of F4, on a local file or a private `copy` of a remote one.
+    Edit {
+        file: PathBuf,
+        line: Option<u64>,
+        copy: bool,
+    },
     /// A shell command of the command line.
     Run(Run),
     /// Nothing: the terminal's own screen shows, with the output of commands, until `g <`;
@@ -628,6 +640,7 @@ enum Purpose {
     /// A failure in the job `job`, which waits for `reply`.
     Failure {
         job: u64,
+        retry: bool,
         reply: oneshot::Sender<Resolution>,
     },
     /// A taken name (ADR 0060): a new file was to go to `target`, where a file is, and `free`
@@ -1044,10 +1057,10 @@ impl JobKind {
 }
 
 /// What follows a job of F4 or `f c` on a host.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 enum Then {
     /// The copy for the editor is there: open it.
-    Edit,
+    Edit(Editing),
     /// One side of comparison `id` is at `copy`: copy the other side or start comparing.
     Diff { id: u64, copy: PathBuf },
     /// The edited `copy` went back to `remote`, whose directory `dir` panels read again: remove
@@ -1191,9 +1204,8 @@ struct Job {
     /// Hosts it works on. It waits while one is lost, and goes on once the host connects
     /// again; it ends when the user gives the host up (ADR 0064).
     hosts: Vec<String>,
-    /// The answer to the failure it asked about while a host it works on was away, which
-    /// Retry gives once the host connects again.
-    held: Option<oneshot::Sender<Resolution>>,
+    /// A failure waiting for a lost host. Only a question offering Retry can resume on its own.
+    held: Option<Box<Open>>,
     /// F5, F6, Shift+F5, or a link of one entry, by its kind, to its target, from the dialog
     /// typed in, until the job first reports: a failure that the target is the source or in it,
     /// which comes before, goes back to that dialog, as where the path shows it.
@@ -1404,13 +1416,30 @@ impl Viewing {
         self.viewer.title().to_owned()
     }
 
-    /// The file as F4 edits it, once its start is read: where it is, what its start and its
-    /// size tell, and the line on top, from 1, if the lines have numbers. Not text that the app
-    /// holds.
-    fn to_edit(&self) -> Option<(Location, Sniffed, Option<u64>)> {
+    /// The file the viewer can hand to an editor or a desktop program.
+    fn to_open(&self, jobs: &[Job]) -> Option<&Location> {
         let Source::File(location) = &self.source else {
             return None;
         };
+        if self.previous.is_some() {
+            return None;
+        }
+        // A save by rename would invalidate the copy pinned by the waiting upload.
+        if let (Location::Local(path), Some(question)) = (location, &self.question)
+            && jobs.iter().any(|job| {
+                question.asks_for(job.id)
+                    && matches!(&job.then, Some(Then::Discard { copy, .. }) if copy == path)
+            })
+        {
+            return None;
+        }
+        Some(location)
+    }
+
+    /// The file as F4 edits it, once its start is read: where it is, what its start and its
+    /// size tell, and the line on top, from 1, if the lines have numbers.
+    fn to_edit(&self, jobs: &[Job]) -> Option<(Location, Sniffed, Option<u64>)> {
+        let location = self.to_open(jobs)?;
         if self.viewer.loading() {
             return None;
         }

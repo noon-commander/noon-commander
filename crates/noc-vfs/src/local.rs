@@ -43,8 +43,7 @@ impl LocalDir {
             // mkdirat returns no handle. Take the first identity without yielding to the runtime.
             rustix::fs::mkdirat(&parent.0, name, Mode::RWXU)?;
             let created = rustix::fs::statat(&parent.0, name, AtFlags::SYMLINK_NOFOLLOW)?;
-            let fd = open_dir_at(&parent.0, name)?;
-            Ok::<_, Errno>(same_object(&created, &fd)?.then_some(fd))
+            parent.finish_create(name, &created, open_dir_at(&parent.0, name))
         })
         .await
         .map_err(VfsError::task_failed)?
@@ -52,6 +51,26 @@ impl LocalDir {
         opened
             .map(|fd| Self(Arc::new(fd)))
             .ok_or_else(|| VfsError::Changed(path.display().to_string()))
+    }
+
+    fn finish_create(
+        &self,
+        name: &OsStr,
+        created: &rustix::fs::Stat,
+        opened: Result<OwnedFd, Errno>,
+    ) -> Result<Option<OwnedFd>, Errno> {
+        let result = opened.and_then(|fd| {
+            let stat = rustix::fs::fstat(&fd)?;
+            Ok(same_object(created, &stat).then_some(fd))
+        });
+        // Even without a spare descriptor we can check the name and remove an empty directory.
+        if result.is_err()
+            && let Ok(now) = rustix::fs::statat(&self.0, name, AtFlags::SYMLINK_NOFOLLOW)
+            && same_object(created, &now)
+        {
+            let _ = rustix::fs::unlinkat(&self.0, name, AtFlags::REMOVEDIR);
+        }
+        result
     }
 
     /// A temporary file to create under the last component of `path` in this directory.
@@ -68,7 +87,7 @@ impl LocalDir {
     /// # Errors
     /// Returns [`VfsError::Changed`] for a replacement, or the error inspecting or removing it.
     pub async fn remove_empty_in(&self, parent: &Self, path: &Path) -> Result<(), VfsError> {
-        remove_opened(parent, path, &self.0, AtFlags::REMOVEDIR).await
+        remove_opened(parent, path, &self.0, AtFlags::REMOVEDIR, None).await
     }
 }
 
@@ -116,22 +135,61 @@ impl LocalTempFile {
     ///
     /// # Errors
     /// Returns [`VfsError::Changed`] for an uncreated file or a replacement, or the error
-    /// inspecting the entries.
+    /// inspecting or opening the entries.
     pub async fn check(&self) -> Result<(), VfsError> {
+        self.open_owned().await.map(drop)
+    }
+
+    /// Open the copy for a blocking reader, without following a replacement even for one read.
+    ///
+    /// # Errors
+    /// Returns [`VfsError::Changed`] for a replacement, or the error inspecting or opening it.
+    pub async fn open_owned(&self) -> Result<fs::File, VfsError> {
+        self.reopen(false).await
+    }
+
+    /// Accept a save by rename after the editor exits. Only the single regular file at the
+    /// original name becomes ours; a backup the editor made of the old inode stays untouched.
+    ///
+    /// # Errors
+    /// Returns [`VfsError::Changed`] for a replacement we cannot adopt, or an I/O error.
+    pub async fn accept_edit(&mut self) -> Result<(), VfsError> {
+        let file = self.reopen(true).await?;
+        self.opened = Some(Arc::new(file.into()));
+        Ok(())
+    }
+
+    async fn reopen(&self, saved: bool) -> Result<fs::File, VfsError> {
         let changed = || VfsError::Changed(self.path.display().to_string());
-        let file = self.opened.clone().ok_or_else(changed)?;
+        let previous = self.opened.clone().ok_or_else(changed)?;
+        let reader = LocalFs.open_file_in(&self.dir, &self.path).await?;
+        let file = reader.file.into_std().await;
         let (dir, path) = (self.dir.clone(), self.path.clone());
-        let same = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             let parent = path.parent().ok_or(Errno::INVAL)?;
-            if !matches_handle(CWD, parent.as_os_str(), &dir.0)? {
-                return Ok(false);
+            let fd = OwnedFd::from(file);
+            let stat = rustix::fs::fstat(&fd)?;
+            if !matches_handle(CWD, parent.as_os_str(), &dir.0)?
+                || !matches_handle(&dir.0, name_of(&path)?, &fd)?
+                || (!saved && !same_object(&stat, &rustix::fs::fstat(&previous)?))
+                || stat.st_uid != rustix::process::geteuid().as_raw()
+                || stat.st_nlink != 1
+            {
+                return Ok(None);
             }
-            matches_handle(&dir.0, name_of(&path)?, &file)
+            let private = Mode::RUSR | Mode::WUSR;
+            if Mode::from_raw_mode(stat.st_mode) != private {
+                if !saved {
+                    return Ok(None);
+                }
+                rustix::fs::fchmod(&fd, private)?;
+            }
+            Ok::<_, Errno>(Some(fs::File::from(fd)))
         })
         .await
         .map_err(VfsError::task_failed)?
-        .map_err(|err| VfsError::local(err.into(), &self.path))?;
-        same.then_some(()).ok_or_else(changed)
+        .map_err(|err| VfsError::local(err.into(), &self.path))?
+        .ok_or_else(changed)
     }
 
     /// Remove the file if created and still present. A retry can reuse a removed name.
@@ -139,8 +197,27 @@ impl LocalTempFile {
     /// # Errors
     /// Returns [`VfsError::Changed`] for a replacement, or the error inspecting or removing it.
     pub async fn remove(&mut self) -> Result<(), VfsError> {
+        self.remove_checked(None).await
+    }
+
+    /// Remove an editor copy only if its metadata and change time still match the last read.
+    ///
+    /// # Errors
+    /// Returns [`VfsError::Changed`] for a replacement or a later edit, or an I/O error.
+    pub async fn remove_unchanged(
+        &mut self,
+        expected: Metadata,
+        changed: (i64, i64),
+    ) -> Result<(), VfsError> {
+        self.remove_checked(Some((expected, changed))).await
+    }
+
+    async fn remove_checked(
+        &mut self,
+        expected: Option<(Metadata, (i64, i64))>,
+    ) -> Result<(), VfsError> {
         if let Some(file) = &self.opened {
-            remove_opened(&self.dir, &self.path, file, AtFlags::empty()).await?;
+            remove_opened(&self.dir, &self.path, file, AtFlags::empty(), expected).await?;
             self.opened = None;
         }
         Ok(())
@@ -152,14 +229,14 @@ fn open_dir_at(parent: impl AsFd, name: &OsStr) -> Result<OwnedFd, Errno> {
     rustix::fs::openat(parent, name, flags, Mode::empty())
 }
 
-fn same_object(named: &rustix::fs::Stat, fd: &OwnedFd) -> Result<bool, Errno> {
-    let opened = rustix::fs::fstat(fd)?;
-    Ok((named.st_dev, named.st_ino) == (opened.st_dev, opened.st_ino))
+fn same_object(first: &rustix::fs::Stat, second: &rustix::fs::Stat) -> bool {
+    (first.st_dev, first.st_ino) == (second.st_dev, second.st_ino)
 }
 
 fn matches_handle(parent: impl AsFd, name: &OsStr, fd: &OwnedFd) -> Result<bool, Errno> {
+    let opened = rustix::fs::fstat(fd)?;
     let named = rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
-    same_object(&named, fd)
+    Ok(same_object(&named, &opened))
 }
 
 /// Compare through the open handle immediately before unlinking, without following a replacement
@@ -169,11 +246,21 @@ async fn remove_opened(
     path: &Path,
     opened: &Arc<OwnedFd>,
     flags: AtFlags,
+    expected: Option<(Metadata, (i64, i64))>,
 ) -> Result<(), VfsError> {
     let (parent, file, target) = (parent.clone(), Arc::clone(opened), path.to_owned());
     let removed = tokio::task::spawn_blocking(move || {
         let name = name_of(&target)?;
-        if !matches_handle(&parent.0, name, &file)? {
+        let opened = rustix::fs::fstat(&file)?;
+        let named = rustix::fs::statat(&parent.0, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        if !same_object(&named, &opened) {
+            return Ok(false);
+        }
+        if let Some((metadata, (secs, nanos))) = expected
+            && (convert_stat(&named) != metadata
+                || named.st_ctime != secs
+                || i128::from(named.st_ctime_nsec) != i128::from(nanos))
+        {
             return Ok(false);
         }
         rustix::fs::unlinkat(&parent.0, name, flags)?;
@@ -233,6 +320,18 @@ pub struct LocalWriter {
 }
 
 impl FileWriter for LocalWriter {
+    async fn metadata(&mut self) -> Result<Metadata, VfsError> {
+        self.file
+            .metadata()
+            .await
+            .map(|meta| Metadata::from(&meta))
+            .map_err(|error| VfsError::local(error, &self.path))
+    }
+
+    fn local_file(&mut self) -> Option<&mut tokio::fs::File> {
+        Some(&mut self.file)
+    }
+
     async fn write(&mut self, data: Vec<u8>) -> Result<(), VfsError> {
         self.file
             .write_all(&data)
@@ -302,14 +401,14 @@ impl Vfs for LocalFs {
         let metadata = tokio::fs::metadata(os_path(path))
             .await
             .map_err(|err| VfsError::local(err, path))?;
-        Ok(convert(&metadata))
+        Ok(Metadata::from(&metadata))
     }
 
     async fn symlink_metadata(&self, path: &PathBuf) -> Result<Metadata, VfsError> {
         let metadata = tokio::fs::symlink_metadata(os_path(path))
             .await
             .map_err(|err| VfsError::local(err, path))?;
-        Ok(convert(&metadata))
+        Ok(Metadata::from(&metadata))
     }
 
     async fn space(&self, path: &PathBuf) -> Result<Option<Space>, VfsError> {
@@ -479,7 +578,7 @@ impl Vfs for LocalFs {
         let opened = tokio::task::spawn_blocking(move || {
             let file = fs::File::open(target)?;
             let metadata = file.metadata()?;
-            Ok::<_, io::Error>((file, convert(&metadata)))
+            Ok::<_, io::Error>((file, Metadata::from(&metadata)))
         })
         .await
         .map_err(VfsError::task_failed)?
@@ -499,24 +598,55 @@ impl Vfs for LocalFs {
         })
     }
 
-    async fn create_file(&self, path: &PathBuf, replace: bool) -> Result<LocalWriter, VfsError> {
-        let mut options = tokio::fs::OpenOptions::new();
-        options.write(true);
-        if replace {
-            options.create(true).truncate(true);
-        } else {
-            options.create_new(true);
-        }
-        let file = options
-            .open(path)
-            .await
-            .map_err(|err| VfsError::local(err, path))?;
-        Ok(LocalWriter {
-            file,
-            path: path.clone(),
-            written: 0,
-        })
+    async fn create_file(
+        &self,
+        path: &PathBuf,
+        replace: Option<&Metadata>,
+    ) -> Result<LocalWriter, VfsError> {
+        create_file(path, replace, 0o666).await
     }
+
+    async fn create_temporary(
+        &self,
+        path: &PathBuf,
+        private: bool,
+    ) -> Result<(LocalWriter, PathBuf), VfsError> {
+        let mode = if private { 0o600 } else { 0o666 };
+        Ok((create_file(path, None, mode).await?, path.clone()))
+    }
+}
+
+async fn create_file(
+    path: &Path,
+    replace: Option<&Metadata>,
+    mode: u32,
+) -> Result<LocalWriter, VfsError> {
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).mode(mode);
+    if replace.is_some() {
+        let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
+        options.custom_flags(flags.bits().cast_signed());
+    } else {
+        options.create_new(true);
+    }
+    let file = options
+        .open(path)
+        .await
+        .map_err(|err| VfsError::local(err, path))?;
+    if let Some(expected) = replace {
+        let meta = file.metadata().await.map_err(VfsError::Io)?;
+        if !meta.is_file() || Metadata::from(&meta) != *expected {
+            return Err(VfsError::Changed(path.display().to_string()));
+        }
+        file.set_len(0)
+            .await
+            .map_err(|error| VfsError::local(error, path))?;
+    }
+    Ok(LocalWriter {
+        file,
+        path: path.to_owned(),
+        written: 0,
+    })
 }
 
 /// Opens the regular file that `path` names for reading: in `dir`, the directory it is in,
@@ -555,7 +685,7 @@ async fn open_regular(dir: Option<Arc<OwnedFd>>, path: &Path) -> Result<LocalRea
         file: tokio::fs::File::from_std(file),
         path: path.to_path_buf(),
         left: u64::MAX,
-        metadata: convert(&metadata),
+        metadata: Metadata::from(&metadata),
     })
 }
 
@@ -669,7 +799,7 @@ fn read_dir(path: &Path, resolve_links: bool) -> Result<Vec<DirEntry>, VfsError>
         let entry = entry.map_err(error)?;
         // `DirEntry::metadata` does not follow symlinks.
         let metadata = match entry.metadata() {
-            Ok(metadata) => convert(&metadata),
+            Ok(metadata) => Metadata::from(&metadata),
             // Removed after the directory was read.
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
             Err(_) => Metadata::of_kind(entry.file_type().map_or(FileKind::Unknown, kind_of)),
@@ -696,15 +826,17 @@ fn read_dir(path: &Path, resolve_links: bool) -> Result<Vec<DirEntry>, VfsError>
     Ok(entries)
 }
 
-fn convert(metadata: &fs::Metadata) -> Metadata {
-    Metadata {
-        kind: kind_of(metadata.file_type()),
-        size: Some(metadata.len()),
-        permissions: Some(metadata.mode() & 0o7777),
-        modified: metadata.modified().ok(),
-        uid: Some(metadata.uid()),
-        gid: Some(metadata.gid()),
-        inode: Some((metadata.dev(), metadata.ino())),
+impl From<&fs::Metadata> for Metadata {
+    fn from(metadata: &fs::Metadata) -> Self {
+        Self {
+            kind: kind_of(metadata.file_type()),
+            size: Some(metadata.len()),
+            permissions: Some(metadata.mode() & 0o7777),
+            modified: metadata.modified().ok(),
+            uid: Some(metadata.uid()),
+            gid: Some(metadata.gid()),
+            inode: Some((metadata.dev(), metadata.ino())),
+        }
     }
 }
 
@@ -832,7 +964,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 there,
-                convert(&fs::symlink_metadata(path(name)).unwrap()),
+                Metadata::from(&fs::symlink_metadata(path(name)).unwrap()),
                 "{name}"
             );
         }
@@ -867,7 +999,7 @@ mod tests {
         for name in ["dir", "other-dir", "other"] {
             fs::set_permissions(path(name), fs::Permissions::from_mode(0o700)).unwrap();
         }
-        let mut writer = LocalFs.create_file(&path("file"), false).await.unwrap();
+        let mut writer = LocalFs.create_file(&path("file"), None).await.unwrap();
         writer.write(b"x".to_vec()).await.unwrap();
         let dir = LocalFs.open_dir(None, &path("dir")).await.unwrap();
         // Each goes aside, and a symlink to another takes its name.
@@ -901,6 +1033,141 @@ mod tests {
         private.remove_empty_in(&parent, &path).await.unwrap();
         assert!(!created.exists());
         assert!(path.is_dir());
+    }
+
+    #[tokio::test]
+    async fn a_failed_open_removes_only_the_empty_directory_just_created() {
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = LocalFs
+            .open_dir(None, &tmp.path().to_owned())
+            .await
+            .unwrap();
+        let path = tmp.path().join("copies");
+        let name = path.file_name().unwrap();
+        fs::create_dir(&path).unwrap();
+        let created = rustix::fs::statat(&parent.0, name, AtFlags::SYMLINK_NOFOLLOW).unwrap();
+        let fail = || {
+            let result = parent.finish_create(name, &created, Err(Errno::MFILE));
+            assert_matches!(result, Err(Errno::MFILE));
+        };
+        let moved = tmp.path().join("moved");
+        fs::rename(&path, &moved).unwrap();
+        fs::create_dir(&path).unwrap();
+        fail();
+        assert!(path.is_dir());
+        fs::remove_dir(&path).unwrap();
+        fs::rename(moved, &path).unwrap();
+        let backup = path.join("notes~");
+        fs::write(&backup, "keep").unwrap();
+        fail();
+        assert_eq!(fs::read(&backup).unwrap(), b"keep");
+        fs::remove_file(backup).unwrap();
+        fail();
+        assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn only_an_editor_save_can_replace_a_temporary_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = LocalFs
+            .open_dir(None, &tmp.path().to_owned())
+            .await
+            .unwrap();
+        let path = tmp.path().join("notes");
+        let backup = tmp.path().join("notes~");
+        let mut copy = dir.temporary_file(path.clone());
+        copy.create().await.unwrap();
+        fs::write(&path, "original").unwrap();
+        fs::hard_link(&path, &backup).unwrap();
+        assert_matches!(copy.check().await, Err(VfsError::Changed(_)));
+        fs::remove_file(&backup).unwrap();
+        copy.check().await.unwrap();
+        fs::rename(&path, &backup).unwrap();
+        fs::write(&path, "edited").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_matches!(copy.open_owned().await, Err(VfsError::Changed(_)));
+        assert_matches!(copy.remove().await, Err(VfsError::Changed(_)));
+        copy.accept_edit().await.unwrap();
+        assert_eq!(
+            copy.open_owned().await.unwrap().metadata().unwrap().len(),
+            6
+        );
+        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+        copy.remove().await.unwrap();
+        assert!(!path.exists());
+        assert_eq!(fs::read(backup).unwrap(), b"original");
+    }
+
+    #[tokio::test]
+    async fn an_edit_after_the_last_read_prevents_removal_even_on_the_same_inode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = LocalFs
+            .open_dir(None, &tmp.path().to_owned())
+            .await
+            .unwrap();
+        let path = tmp.path().join("notes");
+        let mut copy = dir.temporary_file(path.clone());
+        copy.create().await.unwrap();
+        let file = copy.open_owned().await.unwrap();
+        let before = Metadata::from(&file.metadata().unwrap());
+        fs::write(&path, "edited").unwrap();
+        let now = file.metadata().unwrap();
+        let changed = (now.ctime(), now.ctime_nsec());
+        assert_matches!(
+            copy.remove_unchanged(before, changed).await,
+            Err(VfsError::Changed(_))
+        );
+        let mut old_time = Metadata::from(&now);
+        old_time.modified = Some(UNIX_EPOCH);
+        assert_matches!(
+            copy.remove_unchanged(old_time, changed).await,
+            Err(VfsError::Changed(_))
+        );
+        // A save can restore both the length and mtime. Only ctime then tells the revisions apart.
+        let earlier = (changed.0 - 1, changed.1);
+        assert_matches!(
+            copy.remove_unchanged(Metadata::from(&now), earlier).await,
+            Err(VfsError::Changed(_))
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"edited");
+        copy.remove_unchanged(Metadata::from(&now), changed)
+            .await
+            .unwrap();
+        assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn an_edited_copy_cannot_adopt_a_link_a_directory_or_a_file_in_a_replaced_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let runtime = LocalFs
+            .open_dir(None, &tmp.path().to_owned())
+            .await
+            .unwrap();
+        let dir = tmp.path().join("edit");
+        let private = runtime.create_private(&dir).await.unwrap();
+        let path = dir.join("notes");
+        let mut copy = private.temporary_file(path.clone());
+        copy.create().await.unwrap();
+        fs::remove_file(&path).unwrap();
+        let other = tmp.path().join("notes");
+        fs::write(&other, "outside").unwrap();
+        fs::set_permissions(&other, fs::Permissions::from_mode(0o644)).unwrap();
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        assert_matches!(copy.accept_edit().await, Err(VfsError::Changed(_)));
+        fs::remove_file(&path).unwrap();
+        fs::hard_link(&other, &path).unwrap();
+        assert_matches!(copy.accept_edit().await, Err(VfsError::Changed(_)));
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert_matches!(copy.accept_edit().await, Err(VfsError::Changed(_)));
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, "unclaimed").unwrap();
+        fs::rename(&dir, tmp.path().join("moved")).unwrap();
+        std::os::unix::fs::symlink(tmp.path(), &dir).unwrap();
+        assert_matches!(copy.accept_edit().await, Err(VfsError::Changed(_)));
+        assert_matches!(copy.remove().await, Err(VfsError::Changed(_)));
+        assert_eq!(fs::metadata(&other).unwrap().mode() & 0o777, 0o644);
+        assert_eq!(fs::read(&other).unwrap(), b"outside");
     }
 
     #[tokio::test]
@@ -1004,7 +1271,8 @@ mod tests {
             UNIX_EPOCH + std::time::Duration::new(1_600_000_000, 123_456_789),
             UNIX_EPOCH - std::time::Duration::from_millis(1_500),
         ] {
-            let mut writer = LocalFs.create_file(&file, true).await.unwrap();
+            let existing = LocalFs.symlink_metadata(&file).await.ok();
+            let mut writer = LocalFs.create_file(&file, existing.as_ref()).await.unwrap();
             writer.set_attributes(None, Some(time)).await.unwrap();
             writer.finish().await.unwrap();
             assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), time);

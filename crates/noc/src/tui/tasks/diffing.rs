@@ -18,7 +18,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    CompareFailure, Controls, DiffDir, Done, FIND_REPORTS, HostHandle, Rejoin, batching,
+    CompareFailure, Controls, CopyDir, Done, FIND_REPORTS, HostHandle, Rejoin, batching,
     compare_files, describe, jobs, share,
 };
 use crate::i18n::fl;
@@ -93,7 +93,7 @@ struct Tree<'a> {
     diff: Diff,
     delay: Duration,
     dir: PathBuf,
-    copies: Option<DiffDir>,
+    copies: Option<CopyDir>,
     cancel: CancellationToken,
     reporter: Reporter<Location>,
     done: &'a mpsc::UnboundedSender<Done>,
@@ -239,7 +239,7 @@ pub(super) async fn check_files(
     files: [&Location; 2],
     host: Option<&HostHandle>,
     copies: &[PathBuf],
-    dirs: &[DiffDir],
+    dirs: &[CopyDir],
 ) -> Result<(), Reason> {
     let Some(fs) = share(host.cloned()).await else {
         return Err(fl!("error-connection-closed").into());
@@ -252,7 +252,7 @@ pub(super) async fn check_files(
                     .parent()
                     .is_some_and(|p| copies.iter().any(|d| d == p))
                 {
-                    DiffDir::check_file(dirs, path)
+                    CopyDir::check_file(dirs, path)
                         .await
                         .map_err(|error| describe::vfs_reason(&error))?;
                     continue;
@@ -329,7 +329,7 @@ impl Side {
         }
     }
 
-    async fn check_file(&self, file: &Location, dirs: &[DiffDir]) -> Result<(), VfsError> {
+    async fn check_file(&self, file: &Location, dirs: &[CopyDir]) -> Result<(), VfsError> {
         match (&self.root, file, &self.fs) {
             (Location::Local(root), Location::Local(path), _) => LocalFs
                 .check_entry(root, path, FileKind::File)
@@ -339,7 +339,7 @@ impl Side {
                 fs.check_entry(root, path, FileKind::File).await.map(|_| ())
             }
             (Location::Remote { .. }, Location::Local(copy), _) => {
-                DiffDir::check_file(dirs, copy).await
+                CopyDir::check_file(dirs, copy).await
             }
             _ => Err(VfsError::Io(std::io::ErrorKind::NotConnected.into())),
         }
@@ -566,7 +566,7 @@ impl Tree<'_> {
         Ok(())
     }
 
-    async fn prepare(&mut self) -> Result<DiffDir, Stop> {
+    async fn prepare(&mut self) -> Result<CopyDir, Stop> {
         let (reply, answer) = oneshot::channel();
         self.done
             .send(Done::Tree {
@@ -580,7 +580,7 @@ impl Tree<'_> {
             answer = answer => answer.map_err(|_| Stop::Aborted)?,
         }
         // Do not race cancellation against creation: a late success is ours to remove.
-        Ok(DiffDir::create(self.dir.clone()).await?)
+        Ok(CopyDir::create(self.dir.clone()).await?)
     }
 
     async fn download(&mut self, index: usize, relative: &Path) -> Result<Option<Location>, Stop> {
@@ -613,7 +613,7 @@ impl Tree<'_> {
             // A write failure concerns this file's private copy, never the temporary name.
             report: &|_| side.at(relative),
         };
-        let outcome = noc_ops::copy_for_diff(
+        let outcome = noc_ops::copy_private(
             from,
             root.clone(),
             Some(path),
@@ -730,7 +730,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("copies");
         let copy = path.join("right");
-        let mut dir = DiffDir::create(path).await.unwrap();
+        let mut dir = CopyDir::create(path).await.unwrap();
         dir.file(copy.clone()).create().await.unwrap();
         std::fs::remove_file(&copy).unwrap();
         std::fs::write(&copy, b"unrelated").unwrap();

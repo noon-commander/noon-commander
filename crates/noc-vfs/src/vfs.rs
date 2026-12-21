@@ -97,6 +97,17 @@ pub trait Vfs: Send + Sync {
     /// its path.
     type Dir: Clone + fmt::Debug + Send + Sync;
 
+    /// Keep a reconnecting backend on one connection until the guard is dropped. The guard tells
+    /// whether that connection is still current, so a move can leave its source on reconnect.
+    fn hold_connection(&self) -> impl Fn() -> bool + Send + Sync {
+        || true
+    }
+
+    /// A directory counted at the start of a job cannot be identified across connections.
+    fn reconnected(&self) -> bool {
+        false
+    }
+
     /// Lists a directory without `.` and `..`, in no particular order.
     fn list_dir(
         &self,
@@ -258,6 +269,21 @@ pub trait Vfs: Send + Sync {
         replace: bool,
     ) -> impl Future<Output = Result<(), VfsError>> + Send;
 
+    /// Publish a temporary file to a free name. Once `published` runs, the new name is final,
+    /// even if taking the temporary name away takes longer than the cancellation deadline.
+    fn publish_file(
+        &self,
+        from: &Self::Path,
+        to: &Self::Path,
+        published: impl FnOnce() + Send,
+    ) -> impl Future<Output = Result<(), VfsError>> + Send {
+        async move {
+            self.rename(from, to, false).await?;
+            published();
+            Ok(())
+        }
+    }
+
     /// What the symlink at `path` points to, as stored: relative or absolute, never resolved.
     fn read_link(
         &self,
@@ -314,12 +340,27 @@ pub trait Vfs: Send + Sync {
         length: u64,
     ) -> impl Future<Output = Result<Self::Reader, VfsError>> + Send;
 
-    /// Creates the file at `path` for writing: a new one, or with `replace` an existing one
-    /// emptied (following a symlink there). Without `replace`, a taken name is
-    /// [`VfsError::AlreadyExists`].
+    /// Create a new file exclusively, or empty the regular file identified by `replace` after
+    /// checking the opened handle. Without `replace`, a taken name is [`VfsError::AlreadyExists`].
     fn create_file(
         &self,
         path: &Self::Path,
-        replace: bool,
+        replace: Option<&Metadata>,
     ) -> impl Future<Output = Result<Self::Writer, VfsError>> + Send;
+
+    /// Create exclusively at `path`, or in a new private directory there, returning the actual
+    /// file path. When `private`, keep other users out from the first open until the caller sets
+    /// the final mode. Only the caller removes a successfully returned file and its directory.
+    fn create_temporary(
+        &self,
+        path: &Self::Path,
+        private: bool,
+    ) -> impl Future<Output = Result<(Self::Writer, Self::Path), VfsError>> + Send {
+        async move {
+            if private {
+                return Err(VfsError::Unsupported(path.display()));
+            }
+            Ok((self.create_file(path, None).await?, path.clone()))
+        }
+    }
 }

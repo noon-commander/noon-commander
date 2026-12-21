@@ -507,7 +507,7 @@ mod tests {
         async fn create_file(
             &self,
             path: &PathBuf,
-            replace: bool,
+            replace: Option<&Metadata>,
         ) -> Result<LocalWriter, VfsError> {
             LocalFs.create_file(path, replace).await
         }

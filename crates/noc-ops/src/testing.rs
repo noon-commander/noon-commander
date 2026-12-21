@@ -22,6 +22,9 @@ pub(crate) type Hook = Mutex<Option<Box<dyn FnOnce() + Send>>>;
 #[derive(Default)]
 pub(crate) struct Racing {
     taken: AtomicBool,
+    pub(crate) reconnected: AtomicBool,
+    pub(crate) lose_create_reply: AtomicBool,
+    pub(crate) fail_inspection: AtomicBool,
     pub(crate) before_open_dir: Hook,
     pub(crate) after_open_dir: Hook,
     pub(crate) before_open_file: Hook,
@@ -42,6 +45,15 @@ impl Vfs for Racing {
     type Writer = LocalWriter;
     type Dir = LocalDir;
 
+    fn hold_connection(&self) -> impl Fn() -> bool + Send + Sync {
+        let current = self.reconnected();
+        move || self.reconnected() == current
+    }
+
+    fn reconnected(&self) -> bool {
+        self.reconnected.load(Ordering::Relaxed)
+    }
+
     async fn list_dir(&self, path: &PathBuf) -> Result<Vec<DirEntry>, VfsError> {
         LocalFs.list_dir(path).await
     }
@@ -49,6 +61,9 @@ impl Vfs for Racing {
         LocalFs.metadata(path).await
     }
     async fn symlink_metadata(&self, path: &PathBuf) -> Result<Metadata, VfsError> {
+        if self.fail_inspection.swap(false, Ordering::Relaxed) {
+            return Err(VfsError::Io(io::ErrorKind::Interrupted.into()));
+        }
         LocalFs.symlink_metadata(path).await
     }
     async fn space(&self, path: &PathBuf) -> Result<Option<Space>, VfsError> {
@@ -134,8 +149,24 @@ impl Vfs for Racing {
     ) -> Result<LocalReader, VfsError> {
         LocalFs.open_file_range(path, offset, length).await
     }
-    async fn create_file(&self, path: &PathBuf, replace: bool) -> Result<LocalWriter, VfsError> {
+    async fn create_file(
+        &self,
+        path: &PathBuf,
+        replace: Option<&Metadata>,
+    ) -> Result<LocalWriter, VfsError> {
         LocalFs.create_file(path, replace).await
+    }
+
+    async fn create_temporary(
+        &self,
+        path: &PathBuf,
+        private: bool,
+    ) -> Result<(LocalWriter, PathBuf), VfsError> {
+        if self.lose_create_reply.swap(false, Ordering::Relaxed) {
+            std::fs::write(path, "other").unwrap();
+            return Err(VfsError::Io(io::ErrorKind::BrokenPipe.into()));
+        }
+        LocalFs.create_temporary(path, private).await
     }
 }
 
@@ -144,8 +175,10 @@ impl Vfs for Racing {
 /// rename to a `.noc-` name, which puts a target aside, takes the next list of `fail`, if any:
 /// the renames after it fail with its errors in turn, as across file systems or with the
 /// connection lost, until it runs out.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct NoReplace {
+    pub(crate) lose_aside_reply: bool,
+    pub(crate) after_aside: Hook,
     fail: Mutex<Vec<Vec<io::ErrorKind>>>,
     failing: Mutex<Vec<io::ErrorKind>>,
 }
@@ -154,7 +187,7 @@ impl NoReplace {
     pub(crate) fn failing(fail: &[Vec<io::ErrorKind>]) -> Self {
         Self {
             fail: Mutex::new(fail.to_vec()),
-            failing: Mutex::default(),
+            ..Self::default()
         }
     }
 }
@@ -248,7 +281,14 @@ impl Vfs for NoReplace {
                 return Err(VfsError::Io(failing.remove(0).into()));
             }
         }
-        LocalFs.rename(from, to, false).await
+        LocalFs.rename(from, to, false).await?;
+        if to.to_string_lossy().contains(".noc-") {
+            run_once(&self.after_aside);
+            if self.lose_aside_reply {
+                return Err(VfsError::Io(io::ErrorKind::BrokenPipe.into()));
+            }
+        }
+        Ok(())
     }
     async fn read_link(&self, path: &PathBuf) -> Result<Vec<u8>, VfsError> {
         LocalFs.read_link(path).await
@@ -264,8 +304,20 @@ impl Vfs for NoReplace {
     ) -> Result<LocalReader, VfsError> {
         LocalFs.open_file_range(path, offset, length).await
     }
-    async fn create_file(&self, path: &PathBuf, replace: bool) -> Result<LocalWriter, VfsError> {
+    async fn create_file(
+        &self,
+        path: &PathBuf,
+        replace: Option<&Metadata>,
+    ) -> Result<LocalWriter, VfsError> {
         LocalFs.create_file(path, replace).await
+    }
+
+    async fn create_temporary(
+        &self,
+        path: &PathBuf,
+        private: bool,
+    ) -> Result<(LocalWriter, PathBuf), VfsError> {
+        LocalFs.create_temporary(path, private).await
     }
 }
 
@@ -372,6 +424,14 @@ pub(crate) struct Cut {
 }
 
 impl FileWriter for Cut {
+    async fn metadata(&mut self) -> Result<Metadata, VfsError> {
+        self.writer.metadata().await
+    }
+
+    fn local_file(&mut self) -> Option<&mut tokio::fs::File> {
+        self.writer.local_file()
+    }
+
     async fn write(&mut self, data: Vec<u8>) -> Result<(), VfsError> {
         self.writer.write(data).await?;
         match self.lost.take() {
@@ -498,12 +558,31 @@ impl Vfs for Lost {
     ) -> Result<Self::Reader, VfsError> {
         LocalFs.open_file_range(path, offset, length).await
     }
-    async fn create_file(&self, path: &PathBuf, replace: bool) -> Result<Self::Writer, VfsError> {
+    async fn create_file(
+        &self,
+        path: &PathBuf,
+        replace: Option<&Metadata>,
+    ) -> Result<Self::Writer, VfsError> {
         let writer = LocalFs.create_file(path, replace).await?;
+        Ok(self.cut(writer))
+    }
+
+    async fn create_temporary(
+        &self,
+        path: &PathBuf,
+        private: bool,
+    ) -> Result<(Cut, PathBuf), VfsError> {
+        let (writer, path) = LocalFs.create_temporary(path, private).await?;
+        Ok((self.cut(writer), path))
+    }
+}
+
+impl Lost {
+    fn cut(&self, writer: LocalWriter) -> Cut {
         let lost = !self.state.lock().unwrap().0;
-        Ok(Cut {
+        Cut {
             writer,
             lost: lost.then(|| Arc::clone(&self.state)),
-        })
+        }
     }
 }

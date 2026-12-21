@@ -2,10 +2,10 @@
 
 use std::io;
 
-use noc_vfs::{FileKind, Vfs, VfsError, VfsPath};
+use noc_vfs::{FileKind, Metadata, Vfs, VfsError, VfsPath};
 
-use crate::copy::temporary_name;
 use crate::spelling::spelled_otherwise;
+use crate::temporary::{Created, temporary_name, verify};
 
 /// Why [`rename`] did not rename, or [`write`](crate::write) did not write: all is as it was,
 /// but after [`RenameError::LeftAside`].
@@ -14,10 +14,9 @@ pub enum RenameError {
     /// Another entry, of this kind, has the new name.
     #[error("the name is taken")]
     Exists(FileKind),
-    /// The rename failed, and the file that had the new name, put aside to make way, could
-    /// not go back, as when the connection is lost: it is in the same directory under this
-    /// name.
-    #[error("the file replaced is left aside")]
+    /// The rename failed and restoring the original could not be confirmed. It may still be
+    /// in the same directory under this name.
+    #[error("the file replaced may be left aside")]
     LeftAside(#[source] VfsError, Vec<u8>),
     #[error(transparent)]
     Vfs(#[from] VfsError),
@@ -26,8 +25,8 @@ pub enum RenameError {
 impl<P: VfsPath> From<Aside<P>> for RenameError {
     fn from(aside: Aside<P>) -> Self {
         match aside {
-            Aside::Left(error, path) => {
-                Self::LeftAside(error, path.name().unwrap_or_default().to_vec())
+            Aside::Left(error, original) => {
+                Self::LeftAside(error, original.at.name().unwrap_or_default().to_vec())
             }
             other => Self::Vfs(other.into()),
         }
@@ -53,33 +52,42 @@ pub async fn rename<V: Vfs>(
     to: &V::Path,
     replace: bool,
 ) -> Result<(), RenameError> {
+    let _connection = vfs.hold_connection();
     let source = vfs.symlink_metadata(from).await?;
     let (taken, respelled) = match vfs.symlink_metadata(to).await {
         Err(VfsError::NotFound(..)) => (None, false),
         Ok(existing) if spelled_otherwise(vfs, (from, &source), (to, &existing)).await? => {
             (None, true)
         }
-        Ok(existing) => (Some(existing.kind), false),
+        Ok(existing) => (Some(existing), false),
         Err(error) => return Err(error.into()),
     };
-    match taken {
-        Some(kind) if !replace || kind == FileKind::Dir => return Err(RenameError::Exists(kind)),
+    if let Some(there) = &taken {
+        if !replace || there.kind == FileKind::Dir {
+            return Err(RenameError::Exists(there.kind));
+        }
         // No rename puts a directory in a file's place.
-        Some(_) if source.kind == FileKind::Dir => return Ok(rename_aside(vfs, from, to).await?),
-        Some(_) | None => {}
+        if source.kind == FileKind::Dir {
+            return Ok(rename_aside(vfs, from, to, there).await?);
+        }
     }
     // Spelled otherwise, the name is the entry's own.
-    match vfs.rename(from, to, taken.is_some() || respelled).await {
+    match (
+        vfs.rename(from, to, taken.is_some() || respelled).await,
+        taken,
+    ) {
         // Without posix-rename the target goes aside.
-        Err(VfsError::AlreadyExists(..)) if taken.is_some() => rename_aside(vfs, from, to).await?,
+        (Err(VfsError::AlreadyExists(..)), Some(there)) => {
+            rename_aside(vfs, from, to, &there).await?;
+        }
         // Taken since it was looked at.
-        Err(error @ VfsError::AlreadyExists(..)) if !respelled => {
+        (Err(error @ VfsError::AlreadyExists(..)), _) if !respelled => {
             return Err(match vfs.symlink_metadata(to).await {
                 Ok(existing) => RenameError::Exists(existing.kind),
                 Err(_) => error.into(),
             });
         }
-        result => result?,
+        (result, _) => result?,
     }
     Ok(())
 }
@@ -93,7 +101,22 @@ pub(crate) enum Aside<P> {
     Source(VfsError),
     /// That of `from` to the name, and that of what had it back from where it stays aside, as
     /// when the connection is lost.
-    Left(VfsError, P),
+    Left(VfsError, Box<Original<P>>),
+}
+
+/// What was at the destination before a two-step replacement.
+#[derive(Debug)]
+pub(crate) struct Original<P> {
+    at: P,
+    target: P,
+    metadata: Metadata,
+}
+
+impl<P: VfsPath> Original<P> {
+    async fn restore<V: Vfs<Path = P>>(&self, vfs: &V) -> Result<(), VfsError> {
+        verify(vfs, &self.at, &self.metadata).await?;
+        vfs.rename(&self.at, &self.target, false).await
+    }
 }
 
 impl<P> From<Aside<P>> for VfsError {
@@ -117,6 +140,31 @@ fn aside_name(name: &[u8]) -> Vec<u8> {
     temporary[start..].to_vec()
 }
 
+/// Recheck both names after the transfer and any question about the destination. Report a
+/// confirmed rename before waiting for cleanup of the original.
+pub(crate) async fn replace<V: Vfs>(
+    vfs: &V,
+    created: &Created<V::Path>,
+    to: &V::Path,
+    there: &Metadata,
+    published: impl FnOnce(),
+) -> Result<(), Aside<V::Path>> {
+    created.check(vfs).await.map_err(Aside::Source)?;
+    verify(vfs, to, there).await.map_err(Aside::Target)?;
+    match vfs.rename(&created.path, to, true).await {
+        Err(VfsError::AlreadyExists(..)) => {
+            with_aside(vfs, to, there, async {
+                created.check(vfs).await?;
+                vfs.rename(&created.path, to, false).await?;
+                published();
+                Ok(())
+            })
+            .await
+        }
+        result => result.map(|()| published()).map_err(Aside::Source),
+    }
+}
+
 /// Renames `from` to `to`, which something other than a directory has, where the backend
 /// does not replace in one step, as an SFTP server without `posix-rename`: what has the name
 /// goes aside under another, back there if the rename fails, and away once it is done. So a
@@ -126,69 +174,94 @@ pub(crate) async fn rename_aside<V: Vfs>(
     vfs: &V,
     from: &V::Path,
     to: &V::Path,
+    existing: &Metadata,
+) -> Result<(), Aside<V::Path>> {
+    with_aside(vfs, to, existing, vfs.rename(from, to, false)).await
+}
+
+/// Poll the second rename only once the original has moved out of the way.
+async fn with_aside<V: Vfs>(
+    vfs: &V,
+    to: &V::Path,
+    existing: &Metadata,
+    rename: impl Future<Output = Result<(), VfsError>>,
 ) -> Result<(), Aside<V::Path>> {
     let (Some(dir), Some(name)) = (to.parent(), to.name()) else {
         return Err(Aside::Target(VfsError::Io(
             io::ErrorKind::InvalidInput.into(),
         )));
     };
-    let existing = vfs.symlink_metadata(to).await.map_err(Aside::Target)?;
     if existing.kind == FileKind::Dir {
         return Err(Aside::Target(VfsError::AlreadyExists(to.display(), None)));
     }
-    let aside = dir.join_name(&aside_name(name));
-    let mut midway = Midway(Some(aside.display()));
-    let result = async {
-        vfs.rename(to, &aside, false).await.map_err(Aside::Target)?;
-        match vfs.rename(from, to, false).await {
-            Ok(()) => {
-                if let Err(error) = vfs.remove_file(&aside).await {
-                    tracing::warn!(
-                        path = %aside.display(),
-                        ?error,
-                        "cannot remove what a rename replaced"
-                    );
-                }
-                Ok(())
+    verify(vfs, to, existing).await.map_err(Aside::Target)?;
+    let original = Original {
+        at: dir.join_name(&aside_name(name)),
+        target: to.clone(),
+        metadata: existing.clone(),
+    };
+    let mut midway = Midway(Some(original.at.display()));
+    let failed = match vfs.rename(to, &original.at, false).await {
+        Err(error) => {
+            // A lost reply can mean the server moved the original. Never restore a collision.
+            if matches!(error, VfsError::AlreadyExists(..))
+                || verify(vfs, to, existing).await.is_ok()
+            {
+                midway.0 = None;
+                return Err(Aside::Target(error));
             }
-            Err(renaming) => match vfs.rename(&aside, to, false).await {
-                Ok(()) => Err(Aside::Source(renaming)),
-                // A job puts it back once the failure is answered; Shift+F6 tells where it is.
-                Err(error) => {
-                    tracing::warn!(
-                        path = %aside.display(),
-                        target = %to.display(),
-                        ?error,
-                        "cannot put back what a failed rename was to replace"
-                    );
-                    Err(Aside::Left(renaming, aside.clone()))
-                }
-            },
+            Aside::Target(error)
         }
-    }
-    .await;
+        Ok(()) => match rename.await {
+            Ok(()) => {
+                let removed = async {
+                    verify(vfs, &original.at, existing).await?;
+                    vfs.remove_file(&original.at).await
+                }
+                .await;
+                if let Err(error) = removed {
+                    tracing::warn!(path = %original.at.display(), ?error, "cannot remove original");
+                }
+                midway.0 = None;
+                return Ok(());
+            }
+            Err(error) => Aside::Source(error),
+        },
+    };
+    let restored = original.restore(vfs).await;
     midway.0 = None;
-    result
+    if let Err(error) = restored {
+        tracing::warn!(
+            path = %original.at.display(),
+            target = %to.display(),
+            ?error,
+            "cannot confirm restoration of the original after a failed rename"
+        );
+        return Err(Aside::Left(failed.into(), Box::new(original)));
+    }
+    Err(failed)
 }
 
 /// Puts back `aside`, what a rename put aside under a name beside its own, with that name, as
 /// [`Aside::Left`] tells, once its failure is answered. If that fails too, it stays in `aside`
 /// for the next answer, unless it is gone or its name is taken, which the log tells.
-pub(crate) async fn put_back<V: Vfs>(vfs: &V, aside: &mut Option<(V::Path, V::Path)>) {
-    let Some((at, name)) = aside.take() else {
-        return;
-    };
-    match vfs.rename(&at, &name, false).await {
-        Ok(()) => {}
-        Err(error @ (VfsError::NotFound(..) | VfsError::AlreadyExists(..))) => {
+pub(crate) async fn put_back<V: Vfs>(vfs: &V, aside: &mut Vec<Original<V::Path>>) {
+    for original in std::mem::take(aside) {
+        let _connection = vfs.hold_connection();
+        if let Err(error) = original.restore(vfs).await {
             tracing::warn!(
-                path = %at.display(),
-                target = %name.display(),
+                path = %original.at.display(),
+                target = %original.target.display(),
                 ?error,
                 "cannot put back what a failed rename was to replace"
             );
+            if !matches!(
+                error,
+                VfsError::NotFound(..) | VfsError::AlreadyExists(..) | VfsError::Changed(_)
+            ) {
+                aside.push(original);
+            }
         }
-        Err(_) => *aside = Some((at, name)),
     }
 }
 
@@ -324,12 +397,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_lost_reply_to_the_first_rename_recovers_only_the_original() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        fs::write(&a, "new").unwrap();
+        fs::write(&b, "old").unwrap();
+        let existing = LocalFs.symlink_metadata(&b).await.unwrap();
+        let mut vfs = testing::NoReplace::default();
+        vfs.lose_aside_reply = true;
+        let failed = rename_aside(&vfs, &a, &b, &existing).await;
+        assert_matches!(failed, Err(Aside::Target(VfsError::Io(_))));
+        assert_eq!(fs::read_to_string(&b).unwrap(), "old");
+        assert_eq!(names(dir), ["a", "b"]);
+
+        let mut vfs = testing::NoReplace::failing(&[vec![io::ErrorKind::BrokenPipe]]);
+        vfs.lose_aside_reply = true;
+        let Err(Aside::Left(_, original)) = rename_aside(&vfs, &a, &b, &existing).await else {
+            panic!("the lost reply must keep the recovery name");
+        };
+        fs::rename(&original.at, dir.join("saved")).unwrap();
+        fs::write(&original.at, "other").unwrap();
+        let path = original.at.clone();
+        put_back(&vfs, &mut vec![*original]).await;
+        assert!(!b.exists());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "other");
+        assert_eq!(fs::read_to_string(dir.join("saved")).unwrap(), "old");
+    }
+
+    #[tokio::test]
     async fn a_directory_does_not_go_aside() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path();
         fs::write(dir.join("a"), "a").unwrap();
         fs::create_dir(dir.join("d")).unwrap();
-        let refused = rename_aside(&LocalFs, &dir.join("a"), &dir.join("d")).await;
+        let there = LocalFs.symlink_metadata(&dir.join("d")).await.unwrap();
+        let refused = rename_aside(&LocalFs, &dir.join("a"), &dir.join("d"), &there).await;
         assert_matches!(refused, Err(Aside::Target(VfsError::AlreadyExists(..))));
         assert_eq!(names(dir), ["a", "d"]);
     }
@@ -393,7 +496,8 @@ mod tests {
         assert_eq!(fs::read_to_string(root.path().join("b")).unwrap(), "a");
         // As without posix-rename: `b` goes aside, and away once `a` has its name.
         fs::write(root.path().join("a"), "new").unwrap();
-        rename_aside(&sftp, &a, &b).await.unwrap();
+        let there = sftp.symlink_metadata(&b).await.unwrap();
+        rename_aside(&sftp, &a, &b, &there).await.unwrap();
         assert_eq!(names(root.path()), ["b"]);
         assert_eq!(fs::read_to_string(root.path().join("b")).unwrap(), "new");
 

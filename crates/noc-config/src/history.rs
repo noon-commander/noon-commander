@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ConfigError;
 use crate::hosts::read;
-use crate::write::{PRIVATE, lock, write_atomic};
+use crate::write::{Locked, PRIVATE, lock, missing_parent};
 
 /// The top of `history.toml`, before the commands.
 const HEADER: &str = "\
@@ -97,15 +97,15 @@ impl History {
 /// [`ConfigError::Read`] if the file cannot be read, [`ConfigError::Parse`] if it is not valid,
 /// [`ConfigError::Write`] if it cannot be written.
 pub fn add_command(path: &Path, entry: &HistoryEntry, size: usize) -> Result<History, ConfigError> {
-    let _lock = lock(path);
-    let mut history = History::load(path)?;
+    let file = lock(path)?;
+    let mut history = file.load(History::from_toml)?;
     history
         .commands
         .retain(|kept| !kept.is(entry.host.as_deref(), &entry.command));
     history.commands.push(entry.clone());
     let excess = history.commands.len().saturating_sub(size);
     history.commands.drain(..excess);
-    write(path, &history)?;
+    write(&file, &history)?;
     Ok(history)
 }
 
@@ -123,22 +123,25 @@ pub fn remove_command(
     host: Option<&str>,
     command: &str,
 ) -> Result<History, ConfigError> {
-    let _lock = lock(path);
-    let mut history = History::load(path)?;
+    if missing_parent(path)? {
+        return Ok(History::default());
+    }
+    let file = lock(path)?;
+    let mut history = file.load(History::from_toml)?;
     let count = history.commands.len();
     history.commands.retain(|kept| !kept.is(host, command));
     if history.commands.len() != count {
-        write(path, &history)?;
+        write(&file, &history)?;
     }
     Ok(history)
 }
 
-fn write(path: &Path, history: &History) -> Result<(), ConfigError> {
+fn write(file: &Locked, history: &History) -> Result<(), ConfigError> {
     let text = history.to_text().map_err(|error| ConfigError::Write {
-        path: path.to_path_buf(),
+        path: file.path().to_path_buf(),
         source: io::Error::other(error),
     })?;
-    write_atomic(path, text.as_bytes(), PRIVATE)
+    file.write_atomic(&text, PRIVATE)
 }
 
 #[cfg(test)]
@@ -209,7 +212,12 @@ mod tests {
     #[test]
     fn removes_a_command_of_one_host() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("history.toml");
+        let path = dir.path().join("state/history.toml");
+        assert_eq!(
+            remove_command(&path, None, "make").unwrap(),
+            History::default()
+        );
+        assert!(!dir.path().join("state").exists());
         add_command(&path, &entry("make", None, 1), 10).unwrap();
         add_command(&path, &entry("make", Some("web"), 2), 10).unwrap();
         let history = remove_command(&path, Some("web"), "make").unwrap();
@@ -220,7 +228,7 @@ mod tests {
     #[test]
     fn two_writers_at_once_keep_the_commands_of_both() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("history.toml");
+        let path = dir.path().join("state/history.toml");
         std::thread::scope(|scope| {
             for writer in ["a", "b"] {
                 let path = &path;

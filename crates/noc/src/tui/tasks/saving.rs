@@ -4,17 +4,15 @@
 //! the senders are gone. While quitting, the reports are read only once the waits are over, so
 //! failures go to the log too.
 
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use noc_config::{
     Config, ConfigError, History, HostConfig, Recent, Workspaces, add_command, remove_command,
     remove_workspace, rename_workspace, save_config, save_host, save_workspace,
 };
-use noc_vfs::{LocalDir, LocalFs, LocalTempFile, Vfs as _, VfsError, VfsPath as _};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
-use tokio_util::sync::CancellationToken;
 
 use crate::context::Context;
 use crate::tui::app::{HistoryChange, RecentChange, WorkspaceChange};
@@ -193,127 +191,4 @@ pub(super) fn change_recent(
         }
     });
     sender
-}
-
-/// Removes `copy`, a copy that F4 made, in a task of its own: see [`remove_copy`].
-pub(super) fn discard(copy: PathBuf) {
-    tokio::spawn(async move { remove_copy(&copy).await });
-}
-
-/// Removes `copy`, if it is there, and then its directory, if nothing else is left in it: a
-/// backup the editor left keeps it.
-pub(super) async fn remove_copy(copy: &Path) {
-    if let Err(error) = tokio::fs::remove_file(copy).await {
-        tracing::debug!(path = %copy.display(), %error, "cannot remove");
-    }
-    let Some(dir) = copy.parent() else {
-        return;
-    };
-    if let Err(error) = tokio::fs::remove_dir(dir).await {
-        tracing::debug!(path = %dir.display(), %error, "cannot remove");
-    }
-}
-
-/// Only remove known copies in the directory we created, even if a link takes its place.
-pub(super) struct DiffDir {
-    path: PathBuf,
-    parent: LocalDir,
-    opened: LocalDir,
-    files: Vec<LocalTempFile>,
-}
-
-impl DiffDir {
-    pub(super) async fn create(path: PathBuf) -> Result<Self, VfsError> {
-        let runtime = path
-            .parent()
-            .ok_or_else(|| VfsError::Io(std::io::ErrorKind::InvalidInput.into()))?;
-        let parent = LocalFs.open_dir(None, &runtime).await?;
-        let opened = parent.create_private(&path).await?;
-        Ok(Self {
-            path,
-            parent,
-            opened,
-            files: Vec::new(),
-        })
-    }
-
-    pub(super) fn file(&mut self, copy: PathBuf) -> &mut LocalTempFile {
-        self.files.push_mut(self.opened.temporary_file(copy))
-    }
-
-    pub(super) async fn check_file(dirs: &[Self], path: &Path) -> Result<(), VfsError> {
-        let file = dirs
-            .iter()
-            .flat_map(|dir| &dir.files)
-            .find(|file| file.path() == path)
-            .ok_or_else(|| VfsError::Changed(path.display().to_string()))?;
-        file.check().await
-    }
-
-    /// An incomplete transfer may already have removed its file. Try both even if one fails.
-    pub(super) async fn clear(&mut self) -> Result<(), VfsError> {
-        let mut result = Ok(());
-        for file in &mut self.files {
-            if let Err(error) = file.remove().await {
-                result = Err(error);
-            }
-        }
-        result?;
-        self.files.clear();
-        Ok(())
-    }
-
-    pub(super) async fn remove(mut self) -> Result<(), VfsError> {
-        self.clear().await?;
-        self.opened.remove_empty_in(&self.parent, &self.path).await
-    }
-}
-
-/// A download may finish before the app takes its last report, even as the event loop ends.
-#[derive(Default)]
-pub(super) struct DiffCopies {
-    pending: Mutex<Vec<DiffDir>>,
-    pub(super) quit: CancellationToken,
-}
-
-impl DiffCopies {
-    fn pending(&self) -> MutexGuard<'_, Vec<DiffDir>> {
-        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    pub(super) async fn keep(&self, dir: DiffDir) {
-        {
-            let mut pending = self.pending();
-            if !self.quit.is_cancelled() {
-                pending.push(dir);
-                return;
-            }
-        }
-        remove_copies(vec![dir]).await;
-    }
-
-    pub(super) fn take(&self, paths: &[PathBuf]) -> Vec<DiffDir> {
-        self.pending()
-            .extract_if(.., |dir| paths.contains(&dir.path))
-            .collect()
-    }
-
-    pub(super) fn stop(&self) -> Vec<DiffDir> {
-        self.quit.cancel();
-        std::mem::take(&mut *self.pending())
-    }
-}
-
-pub(super) async fn remove_copies(dirs: Vec<DiffDir>) {
-    for dir in dirs {
-        let path = dir.path.clone();
-        if let Err(error) = dir.remove().await {
-            tracing::warn!(path = %path.display(), %error, "cannot remove");
-        }
-    }
-}
-
-/// Never put an edit in a directory left over from an earlier run.
-pub(super) async fn make_private_dir(dir: &Path) -> std::io::Result<()> {
-    tokio::fs::DirBuilder::new().mode(0o700).create(dir).await
 }

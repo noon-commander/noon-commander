@@ -1653,7 +1653,7 @@ rename-dir-exists = A directory has that name
 # way, it could not go back, as when the connection is lost. Then, on lines of its own, why the
 # rename failed, which its code follows.
 rename-left-aside =
-    The file that had the name is now "{ $name }"
+    The original file may be under "{ $name }"
     { $reason }
 # The new name of a rename that quitting waited for, which a file has: with no one to ask what
 # to do, it is a failure, under rename-error and the path of the entry renamed.
@@ -1798,6 +1798,12 @@ diff-ask-remember = { $count ->
 
 # Over the path and why, each on a line of its own.
 edit-error = Cannot edit
+edit-copy-path = Local copy: { $copy }
+edit-copy-kept = Could not safely remove the edited copy
+edit-copy-unsent = The local changes may not have reached the host.
+edit-copy-unchecked = The upload succeeded. Verification of the local copy was cancelled.
+edit-copy-changed = The local copy changed while it was being sent back.
+edit-exited = The editor exited with { $status }
 # The edited copy of a remote file could not go back; it stays where the user can find it. Over
 # the remote file, then why and where the copy is, under a line.
 edit-kept = The changes did not go back to

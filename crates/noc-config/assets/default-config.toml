@@ -118,11 +118,9 @@ changes = true
 
 [transfer]
 # Write each copy, and each file saved, under a hidden temporary name next to its target and
-# rename it when it is complete, so that the target never holds part of a file. When off, they
-# are written to their targets directly; a copy that does not finish is still removed. A copy
-# that replaces a file that may be its source under another name goes through a temporary name
-# all the same: between hosts, and between a host and this machine where the two files agree
-# in size and time.
+# rename it when complete. When off, a failed direct overwrite can leave a partial file. F4,
+# saves over existing files, copies needing restricted access, replacements of special files
+# or links, and copies that may overwrite their own source still use a temporary name.
 atomic_upload = true
 
 # How many jobs (copying, moving, deleting) run at once; later ones wait their turn. Editing

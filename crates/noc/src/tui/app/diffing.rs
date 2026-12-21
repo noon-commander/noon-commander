@@ -20,7 +20,6 @@ use crate::tui::label;
 use crate::tui::panel::{child, place_text, short_size};
 use crate::tui::spinner::Wait;
 use crate::tui::tasks::{HostHandle, JobEvent, TreeEvent, TreeProgress, TreeStage};
-use crate::tui::transfer;
 use crate::tui::window::{Callout, Tone};
 
 use super::editing::copy_path;
@@ -522,36 +521,17 @@ impl App {
         let Location::Remote { host, .. } = &location else {
             return Vec::new();
         };
-        let host = host.clone();
         let Ok(Some(handle)) = self.link_for(&location) else {
             return self.diff_failed(id, location, fl!("error-connection-closed").into());
         };
         self.last_job += 1;
-        let job_id = self.last_job;
         let name = name.unwrap_or_else(|| host.as_bytes().to_vec());
-        let copy = copy_path(&self.runtime_dir, ("diff", job_id), &host, &name);
-        let cancel = CancellationToken::new();
-        let kind = JobKind::Transfer {
-            kind: transfer::Kind::Copy,
-            from: location.parent().unwrap_or_else(|| location.clone()),
-            to: Location::Local(copy.clone()),
-        };
+        let copy = copy_path(&self.runtime_dir, ("diff", self.last_job), host, &name);
         let then = Then::Diff {
             id,
             copy: copy.clone(),
         };
-        let mut job = Job::new(job_id, kind, Vec::new(), cancel.clone(), &self.home).then(then);
-        job.hosts.push(host);
-        let pause = job.pause.subscribe();
-        self.jobs.push(job);
-        vec![Effect::CopyForDiff {
-            id: job_id,
-            source: location,
-            host: handle,
-            copy,
-            cancel,
-            pause,
-        }]
+        self.download(location, handle, copy, then)
     }
 
     /// The job failed before acquiring its own directory. Do not remove someone else's.
@@ -571,8 +551,7 @@ impl App {
                     effects.extend(self.diff_failed(id, location, reason));
                 }
             }
-            Some(Then::Edit) => {
-                self.editing = None;
+            Some(Then::Edit(_)) if !cancelled => {
                 self.show_problem(&Problem::new(fl!("edit-error"), reason.sanitized()));
             }
             _ => {}

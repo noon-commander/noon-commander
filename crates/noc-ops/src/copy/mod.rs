@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::PathBuf;
 use std::time::SystemTime;
 
 use noc_vfs::{
@@ -15,8 +15,9 @@ use crate::job::{
     Choice, Conflict, Decision, Event, Outcome, Progress, Reporter, Rest, Step, Tally, file_size,
 };
 use crate::open_dirs::{Held, OpenDirs};
-use crate::rename::{Aside, put_back, rename_aside};
+use crate::rename::{self, Aside, Original, put_back, rename_aside};
 use crate::spelling::{alike_names, spelled_otherwise};
+use crate::temporary::{self, Created, Unfinished, temporary_name};
 
 /// How to copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,7 +30,7 @@ pub struct CopyOptions {
     pub preserve: bool,
     /// Write each file under a temporary name next to its target, then rename it to the
     /// target, so that the target never holds part of a file. Off, a file that replaces one
-    /// that may be its source still goes so.
+    /// that may be its source or needs restricted access still goes so.
     pub atomic: bool,
     /// Remove each source once all of it is copied, which moves it.
     pub remove_sources: bool,
@@ -42,9 +43,6 @@ pub struct Endpoint<'a, V: Vfs, L> {
     pub vfs: &'a V,
     pub report: &'a (dyn Fn(&V::Path) -> L + Send + Sync),
 }
-
-/// Names temporary files apart within this process.
-static TEMPORARY: AtomicU64 = AtomicU64::new(0);
 
 /// An entry to copy, found while counting.
 struct Item<P> {
@@ -339,7 +337,7 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
                 Err(Stop::Aborted) => return Err(Aborted),
                 Err(Stop::Failed(path, step, error)) => {
                     let decision = self.reporter.ask(path, step, error).await;
-                    self.put_back().await;
+                    self.recover().await;
                     match decision {
                         Decision::Retry => {}
                         Decision::Skip => return Ok(Renamed::Skipped { dir: false }),
@@ -360,6 +358,7 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
         respelled: bool,
     ) -> Result<Renamed<V::Path>, Stop<L>> {
         let vfs = self.to.vfs;
+        let _connection = vfs.hold_connection();
         if respelled {
             vfs.rename(source, target, true)
                 .await
@@ -395,8 +394,8 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
                 Ok(existing) => dir && existing.kind == FileKind::Dir,
                 Err(_) => false,
             };
-            let replace = match there {
-                Err(VfsError::NotFound(..)) => false,
+            let existing = match there {
+                Err(VfsError::NotFound(..)) => None,
                 // A hard link, or a directory on the way spelled otherwise: a rename would do
                 // nothing.
                 Ok(existing) if existing.same_object(&item.metadata) => {
@@ -408,26 +407,36 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
                 Ok(_) if into_dir => {
                     let answered = Answered {
                         target,
-                        replace: false,
+                        replace: None,
                     };
                     return Ok(Renamed::Copy(Some(answered)));
                 }
                 Ok(_) => match self.plan(&item, &mut target).await? {
-                    Plan::New => false,
+                    Plan::New => None,
                     Plan::Skip => return Ok(Renamed::Skipped { dir }),
-                    Plan::Replace(_) => true,
+                    Plan::Replace(existing) => Some(existing),
                 },
                 Err(error) => return Err(self.at_target(&target, Step::Inspect, error)),
             };
-            let renamed = if replace && dir {
+            let renamed = if let Some(there) = &existing {
+                temporary::verify(vfs, &target, there)
+                    .await
+                    .map_err(|error| self.at_target(&target, Step::Inspect, error))?;
                 // No rename puts a directory in a file's place.
-                rename_aside(vfs, source, &target).await
+                if dir {
+                    rename_aside(vfs, source, &target, there).await
+                } else {
+                    match vfs.rename(source, &target, true).await {
+                        Err(VfsError::AlreadyExists(..)) => {
+                            rename_aside(vfs, source, &target, there).await
+                        }
+                        renamed => renamed.map_err(Aside::Source),
+                    }
+                }
             } else {
-                match vfs.rename(source, &target, replace).await {
+                match vfs.rename(source, &target, false).await {
                     // Taken since it was looked at, which asks about it.
-                    Err(VfsError::AlreadyExists(..)) if !replace => continue,
-                    // Without posix-rename.
-                    Err(VfsError::AlreadyExists(..)) => rename_aside(vfs, source, &target).await,
+                    Err(VfsError::AlreadyExists(..)) => continue,
                     renamed => renamed.map_err(Aside::Source),
                 }
             };
@@ -438,13 +447,18 @@ impl<V: Vfs, L> Job<'_, '_, V, V, L> {
                 }
                 // Not for a directory in the place of something else, where a copy could only
                 // fail, or on a host go into what a symlink there leads to: maybe the source.
-                Err(Aside::Source(error)) if error.is_cross_device() && !(replace && dir) => {
-                    let answered = Answered { target, replace };
+                Err(Aside::Source(error))
+                    if error.is_cross_device() && !(existing.is_some() && dir) =>
+                {
+                    let answered = Answered {
+                        target,
+                        replace: existing,
+                    };
                     Ok(Renamed::Copy(Some(answered)))
                 }
                 Err(Aside::Source(error)) => Err(self.at_source(source, Step::Rename, error)),
                 Err(Aside::Left(error, aside)) => {
-                    self.aside = Some((aside, target));
+                    self.aside.push(*aside);
                     Err(self.at_source(source, Step::Rename, error))
                 }
                 Err(Aside::Target(error)) => Err(self.at_target(&target, Step::Rename, error)),
@@ -619,6 +633,15 @@ enum Plan {
     Skip,
 }
 
+impl Plan {
+    fn existing(&self) -> Option<&Metadata> {
+        match self {
+            Self::Replace(there) => Some(there),
+            _ => None,
+        }
+    }
+}
+
 /// What every later taken name gets, after an answer for all of them.
 #[derive(Debug, Clone)]
 enum Policy<Q> {
@@ -667,8 +690,8 @@ struct Aborted;
 /// several make it a directory to go into. Directories are copied with everything in them,
 /// into a directory of the same name if there is one; symlinks are copied as symlinks, and
 /// other special files fail. The job counts entries and bytes first, so that progress has
-/// totals. When something fails, or a name is taken, it asks `reporter` what to do; a file it
-/// leaves half written is removed.
+/// totals. When something fails, or a name is taken, it asks `reporter` what to do. Cleanup
+/// removes only files the job can identify. A direct overwrite can leave a partial file.
 pub async fn copy<A: Vfs, B: Vfs, L>(
     from: Endpoint<'_, A, L>,
     sources: Vec<A::Path>,
@@ -685,10 +708,39 @@ pub async fn copy<A: Vfs, B: Vfs, L>(
     job.outcome
 }
 
-/// Copies one regular file for a comparison to a new `target` in a private local directory. With
+/// Sends one edited regular file back to its exact name. Check it against the revision read
+/// through the private copy's handle. Keep the host's mode, or 0600 for a new file.
+pub async fn copy_edited<B: Vfs, L>(
+    from: Endpoint<'_, LocalFs, L>,
+    source: PathBuf,
+    expected: &Metadata,
+    to: Endpoint<'_, B, L>,
+    target: B::Path,
+    reporter: &mut Reporter<L>,
+) -> Outcome {
+    let options = CopyOptions {
+        preserve: false,
+        atomic: true,
+        remove_sources: false,
+        overwrite: false,
+    };
+    let cancel = reporter.cancel.clone();
+    let mut job = Job::new(from, to, options, reporter);
+    job.edited = Some(expected);
+    // Keep the result outside the cancellation deadline. Only cleanup can still be waiting
+    // after the host confirmed the rename, and offering to upload again could lose later edits.
+    let result = crate::in_time(&cancel, Box::pin(job.run(vec![source], target, 1))).await;
+    if !matches!(result, Some(Ok(()))) {
+        job.outcome.done = u64::from(job.published);
+        job.outcome.aborted = !job.published;
+    }
+    job.outcome
+}
+
+/// Copies one regular file for editing or comparison to a new `target` in a private directory. With
 /// `item`, `source` is the selected root and `item` is the file found below it. Without it,
 /// `source` is the selected file with any link already resolved. A taken name is a failure.
-pub async fn copy_for_diff<A: Vfs, L>(
+pub async fn copy_private<A: Vfs, L>(
     from: Endpoint<'_, A, L>,
     source: A::Path,
     item: Option<A::Path>,
@@ -705,7 +757,7 @@ pub async fn copy_for_diff<A: Vfs, L>(
     let mut job = Job::new(from, to, options, reporter);
     job.items_total = 1;
     while !job.reporter.cancelled().await {
-        let Err(failure) = job.copy_diff_file(&source, item.as_ref(), target).await else {
+        let Err(failure) = job.download(&source, item.as_ref(), target).await else {
             job.outcome.done = 1;
             return job.outcome;
         };
@@ -800,12 +852,11 @@ enum Renamed<Q> {
     Copy(Option<Answered<Q>>),
 }
 
-/// Where a source goes after the question about its taken name, which its copy does not ask
-/// again: `target`, the name it had or a new one, over what is there if `replace`.
+/// Where a source goes after a failed rename, and which entry the user agreed to replace.
 #[derive(Debug, Clone)]
 struct Answered<Q> {
     target: Q,
-    replace: bool,
+    replace: Option<Metadata>,
 }
 
 struct Job<'a, 'r, A: Vfs, B: Vfs, L> {
@@ -813,6 +864,10 @@ struct Job<'a, 'r, A: Vfs, B: Vfs, L> {
     to: Endpoint<'a, B, L>,
     options: CopyOptions,
     reporter: &'r mut Reporter<L>,
+    /// A private working copy has the edited time but not the permissions to publish.
+    edited: Option<&'a Metadata>,
+    /// Whether the upload reached its name, even if cleanup has yet to finish.
+    published: bool,
     outcome: Outcome,
     items_total: u64,
     /// The directories among the entries, those a move renamed or left among them.
@@ -842,14 +897,12 @@ struct Job<'a, 'r, A: Vfs, B: Vfs, L> {
     /// two entries.
     apart: Vec<(B::Path, Vec<u8>, Vec<u8>)>,
     /// The target that the entry being copied may replace without asking, as answered.
-    granted: Option<B::Path>,
-    /// What a copy of a file that failed left behind, as it could not remove it either, as on
-    /// a host whose connection was lost: the next copy of a file replaces it if it is its
-    /// target, else removes it first.
-    leftover: Option<B::Path>,
+    granted: Option<(B::Path, Metadata)>,
+    /// Only files still held open can be identified on retry.
+    leftovers: Vec<Unfinished>,
     /// What a rename that failed put aside and could not put back, and the name it goes back
     /// to once the failure is answered.
-    aside: Option<(B::Path, B::Path)>,
+    aside: Vec<Original<B::Path>>,
     /// The directories within the sources, open to read and remove in.
     open: OpenDirs<A>,
     /// What the file read last was as it opened, which a move removes only while its name
@@ -869,6 +922,8 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             to,
             options,
             reporter,
+            edited: None,
+            published: false,
             outcome: Outcome::default(),
             items_total: 0,
             dirs: Tally::default(),
@@ -884,8 +939,8 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             source_dirs: HashMap::new(),
             apart: Vec::new(),
             granted: None,
-            leftover: None,
-            aside: None,
+            leftovers: Vec::new(),
+            aside: Vec::new(),
             open: OpenDirs::new(),
             read: None,
         }
@@ -926,16 +981,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             if self.reporter.cancelled().await {
                 return Err(Aborted);
             }
-            self.granted = None;
-            let target = match item.parent {
-                Some(parent) => targets[parent]
-                    .as_ref()
-                    .map(|dir| dir.join_name(&item.name)),
-                None => Some(
-                    self.answered_target(item)
-                        .unwrap_or_else(|| destination.path(&item.name)),
-                ),
-            };
+            let target = self.item_target(item, destination, &targets);
             let size = file_size(&item.metadata);
             let dir = item.metadata.kind == FileKind::Dir;
             // An entry within a source is read in its directory, held open (ADR 0136).
@@ -959,6 +1005,8 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             self.progress(&item.source, &target, data(item, 0));
             let (before, total) = (self.bytes_done, self.bytes_total);
             let placed = loop {
+                // Only the connection that supplied the bytes may remove a move's source.
+                let connection = self.from.vfs.hold_connection();
                 let attempt = match item.metadata.kind {
                     FileKind::Dir => {
                         self.copy_dir(items, index, &target, (&mut made, &mut kept))
@@ -978,12 +1026,13 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                     )),
                 };
                 match attempt {
-                    Ok(placed) => break placed,
+                    Ok(placed) => break placed.map(|path| (path, connection)),
                     Err(Stop::Aborted) => return Err(Aborted),
                     Err(Stop::Failed(path, step, error)) => {
+                        drop(connection);
                         (self.bytes_done, self.bytes_total) = (before, total);
                         let decision = self.reporter.ask(path, step, error).await;
-                        self.put_back().await;
+                        self.recover().await;
                         match decision {
                             Decision::Retry => {}
                             Decision::Skip => break None,
@@ -993,14 +1042,14 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                 }
             };
             self.dirs.done += u64::from(dir);
-            if let Some(target) = placed {
+            if let Some((target, connection)) = placed {
                 self.outcome.done += 1;
                 // A file that shrank since it was counted held less than the total said; one
                 // that grew has added to it as its bytes arrived.
                 let moved = self.bytes_done - before;
                 self.bytes_total -= size.saturating_sub(moved);
                 if self.options.remove_sources && !dir {
-                    if !self.remove_source(items, index).await? {
+                    if !self.remove_source(items, index, connection).await? {
                         keep(&mut kept, items, index);
                     } else if item.parent.is_none() {
                         self.placed(&item.source, &target);
@@ -1021,15 +1070,32 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         Ok(())
     }
 
-    /// Where a source that a move could not rename goes, as the question about its taken name
-    /// said; the target it may then replace without asking again.
-    fn answered_target(&mut self, item: &Item<A::Path>) -> Option<B::Path> {
-        let index = self
+    /// Children follow their parent. A move that could not rename a source keeps the answer
+    /// about its taken name, including which file it may replace without asking again.
+    fn item_target(
+        &mut self,
+        item: &Item<A::Path>,
+        destination: &Destination<B::Path>,
+        targets: &[Option<B::Path>],
+    ) -> Option<B::Path> {
+        self.granted = None;
+        if let Some(parent) = item.parent {
+            return targets[parent]
+                .as_ref()
+                .map(|dir| dir.join_name(&item.name));
+        }
+        let Some(index) = self
             .answered
             .iter()
-            .position(|(source, _)| *source == item.source)?;
+            .position(|(source, _)| *source == item.source)
+        else {
+            return Some(destination.path(&item.name));
+        };
         let (_, answered) = self.answered.swap_remove(index);
-        self.granted = answered.replace.then(|| answered.target.clone());
+        self.granted = answered
+            .replace
+            .filter(Metadata::can_check_file)
+            .map(|entry| (answered.target.clone(), entry));
         Some(answered.target)
     }
 
@@ -1060,7 +1126,8 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                 self.attributes(target, &item.metadata).await?;
             }
             if self.options.remove_sources && !kept[at] {
-                if !self.remove_source(items, at).await? {
+                let connection = self.from.vfs.hold_connection();
+                if !self.remove_source(items, at, connection).await? {
                     keep(kept, items, at);
                 } else if item.parent.is_none()
                     && let Some(target) = &targets[at]
@@ -1100,13 +1167,13 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         &mut self,
         items: &[Item<A::Path>],
         index: usize,
+        current: impl Fn() -> bool + Send,
     ) -> Result<bool, Aborted> {
         let (from, item) = (self.from.vfs, &items[index]);
         let dir = item.metadata.kind == FileKind::Dir;
         let copied = match item.metadata.kind {
-            FileKind::Dir => None,
             FileKind::File | FileKind::Unknown => self.read.take(),
-            _ => Some(item.metadata.clone()).filter(|counted| counted.inode.is_some()),
+            _ => Some(item.metadata.clone()),
         };
         let within = if let Some(parent) = item.parent {
             match self.source_dir(items, parent).await? {
@@ -1119,8 +1186,12 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
             None
         };
         loop {
-            let result = match leads_to(from, within.as_ref(), &item.source, copied.as_ref()).await
-            {
+            let unchanged = if current() && !(dir && from.reconnected()) {
+                leads_to(from, within.as_ref(), &item.source, copied.as_ref()).await
+            } else {
+                Ok(false)
+            };
+            let result = match unchanged {
                 Ok(true) => match &within {
                     Some(within) => from.remove_in(within, &item.source, dir).await,
                     None if dir => from.remove_dir(&item.source).await,
@@ -1151,6 +1222,9 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         let to = self.to.vfs;
         loop {
             let (step, error) = match to.metadata(&target).await {
+                Ok(metadata) if self.edited.is_some() && metadata.kind != FileKind::File => {
+                    (Step::Inspect, VfsError::Changed(target.display()))
+                }
                 Ok(metadata) if metadata.kind == FileKind::Dir => {
                     return Ok(Some(Destination::Into(target)));
                 }
@@ -1199,7 +1273,16 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                 if self.reporter.cancelled().await {
                     return Err(Aborted);
                 }
-                match from.symlink_metadata(&source).await {
+                let inspected = from.symlink_metadata(&source).await.and_then(|metadata| {
+                    if let Some(expected) = self.edited
+                        && (metadata.kind != FileKind::File || *expected != metadata)
+                    {
+                        Err(VfsError::Changed(source.display()))
+                    } else {
+                        Ok(metadata)
+                    }
+                });
+                match inspected {
                     Ok(metadata) => break Some(metadata),
                     Err(error) => {
                         let path = (self.from.report)(&source);
@@ -1399,14 +1482,16 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         target: &B::Path,
     ) -> Result<bool, Stop<L>> {
         let (from, to) = (self.from.vfs, self.to.vfs);
+        let _connections = (from.hold_connection(), to.hold_connection());
         let name = target.name().unwrap_or_default();
         let probe = temporary_name(name);
         let there = target.join_name(&probe);
         let (seen, removed) = match to.create_dir(&there).await {
             Ok(()) => {
+                let made = to.symlink_metadata(&there).await;
                 let seen = shows(from.symlink_metadata(&item.source.join_name(&probe)).await);
                 let seen = seen.map_err(|error| self.at_source(&item.source, Step::Inspect, error));
-                let removed = to.remove_dir(&there).await;
+                let removed = temporary::remove_probe(to, &there, made).await;
                 (seen, removed.map_err(|error| (there.display(), error)))
             }
             Err(refused) => {
@@ -1423,17 +1508,19 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                     );
                     return Ok(false);
                 }
+                let made = from.symlink_metadata(&here).await;
                 let seen = shows(to.symlink_metadata(&there).await);
                 let seen = seen.map_err(|error| self.at_target(target, Step::Inspect, error));
-                let removed = from.remove_dir(&here).await;
+                let removed = temporary::remove_probe(from, &here, made).await;
                 (seen, removed.map_err(|error| (here.display(), error)))
             }
         };
+        let confirmed = removed.is_ok();
         if let Err((path, error)) = removed {
             tracing::warn!(path, ?error, "cannot remove a directory made to look");
         }
         if !seen? {
-            return Ok(true);
+            return Ok(confirmed);
         }
         let error = VfsError::SameFile(target.display());
         Err(self.at_target(target, Step::Create, error))
@@ -1545,11 +1632,22 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
                 let error = VfsError::SameFile(target.display());
                 return Err(self.at_target(target, Step::Create, error));
             }
+            if self.edited.is_some() && existing.kind != FileKind::File {
+                return Err(self.at_target(
+                    target,
+                    Step::Inspect,
+                    VfsError::Changed(target.display()),
+                ));
+            }
             if existing.kind == FileKind::Dir {
                 let error = VfsError::AlreadyExists(target.display(), None);
                 return Err(self.at_target(target, Step::Create, error));
             }
-            if self.granted.as_ref() == Some(&*target) {
+            if self
+                .granted
+                .as_ref()
+                .is_some_and(|(path, meta)| path == target && meta == &existing)
+            {
                 return Ok(Plan::Replace(existing));
             }
             let next = match self.policy.clone() {
@@ -1661,8 +1759,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
     }
 
     /// Copies a symlink, as a symlink; where it went, or `None` if the name is taken and stays.
-    /// What it replaces stays until the link is read, and if the copy is atomic until a link
-    /// made under a temporary name takes its place.
+    /// What it replaces stays until a link made under a temporary name takes its place.
     async fn copy_link(
         &mut self,
         item: &Item<A::Path>,
@@ -1670,6 +1767,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         within: Option<&Held<A::Dir>>,
     ) -> Result<Option<B::Path>, Stop<L>> {
         let (from, to) = (self.from.vfs, self.to.vfs);
+        let _connection = to.hold_connection();
         let mut target = target.clone();
         let plan = self.plan(item, &mut target).await?;
         if matches!(plan, Plan::Skip) {
@@ -1683,19 +1781,10 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         let link = read.map_err(|error| self.at_source(&item.source, Step::Read, error))?;
         // A move removes its source once the link is made: made under a temporary name first, it
         // shows whether the target is that source, where no inode tells.
-        match &plan {
-            Plan::Replace(there)
-                if self.options.atomic || self.options.remove_sources && unsure(item, there) =>
-            {
-                return self
-                    .link_over((item, open(within)), there, &link, target)
-                    .await;
-            }
-            Plan::Replace(_) => to
-                .remove_file(&target)
-                .await
-                .map_err(|error| self.at_target(&target, Step::Remove, error))?,
-            Plan::New | Plan::Skip => {}
+        if let Plan::Replace(there) = &plan {
+            return self
+                .link_over((item, open(within)), there, &link, target)
+                .await;
         }
         to.create_symlink(&link, &target)
             .await
@@ -1704,7 +1793,7 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
     }
 
     /// Makes a symlink to `link` under a temporary name beside `target`, and renames it over
-    /// `there`, what is there, as [`Self::rename_over`] does a file, unless that is the source;
+    /// `there`, what is there, as [`Self::replace`] does a file, unless that is the source;
     /// where it went, or `None` if skipped.
     async fn link_over(
         &mut self,
@@ -1714,43 +1803,34 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         target: B::Path,
     ) -> Result<Option<B::Path>, Stop<L>> {
         let to = self.to.vfs;
-        let (Some(dir), Some(name)) = (target.parent(), target.name()) else {
-            let error = VfsError::Io(io::ErrorKind::InvalidInput.into());
-            return Err(self.at_target(&target, Step::Create, error));
-        };
-        let temporary = loop {
-            let temporary = dir.join_name(&temporary_name(name));
-            match to.create_symlink(link, &temporary).await {
-                Ok(()) => break temporary,
-                Err(VfsError::AlreadyExists(..)) => {}
-                Err(error) => return Err(self.at_target(&target, Step::Create, error)),
-            }
-        };
+        let temporary = temporary::link(to, &target, temporary::Link::Symbolic(link))
+            .await
+            .map_err(|error| self.at_target(&target, Step::Create, error))?;
         let result = match self
-            .not_itself((item, within), there, &temporary, &target)
+            .not_itself((item, within), there, &temporary.path, &target)
             .await
         {
-            Ok(()) => self.rename_over(item, &temporary, target, true).await,
+            Ok(()) => self.replace(&temporary, &target, there).await,
             Err(stop) => Err(stop),
         };
-        if !matches!(result, Ok(Some(_))) {
-            // A link left over holds no data, and an error here would hide the first.
-            let _ = to.remove_file(&temporary).await;
+        if result.is_err() {
+            temporary.discard(to).await;
         }
-        result
+        result.map(|()| Some(target))
     }
 }
 
 impl<A: Vfs, L> Job<'_, '_, A, LocalFs, L> {
     /// Recheck the file and every directory below the selected root on each attempt. Only the
     /// selected root itself may be a symlink.
-    async fn copy_diff_file(
+    async fn download(
         &mut self,
         source: &A::Path,
         item: Option<&A::Path>,
         target: &mut LocalTempFile,
     ) -> Result<(), Stop<L>> {
         let from = self.from.vfs;
+        let _connection = from.hold_connection();
         let path = item.unwrap_or(source);
         let inspect = async {
             match item {
@@ -1758,7 +1838,7 @@ impl<A: Vfs, L> Job<'_, '_, A, LocalFs, L> {
                 None => from.symlink_metadata(source).await,
             }
         };
-        let mut metadata = self
+        let metadata = self
             .reporter
             .unless_cancelled(inspect)
             .await
@@ -1767,8 +1847,6 @@ impl<A: Vfs, L> Job<'_, '_, A, LocalFs, L> {
         if metadata.kind != FileKind::File {
             return Err(self.at_source(path, Step::Inspect, VfsError::Changed(path.display())));
         }
-        // Group-only access on the host would leave our own private copy unreadable.
-        metadata.permissions = Some(0o600);
         let item = Item {
             source: path.clone(),
             parent: None,
@@ -1785,14 +1863,35 @@ impl<A: Vfs, L> Job<'_, '_, A, LocalFs, L> {
             .await
             .ok_or(Stop::Aborted)?
             .map_err(|error| self.at_source(path, Step::Read, error))?;
-        self.named(path, reader.metadata()).await?;
+        if reader
+            .metadata()
+            .is_some_and(|opened| *opened != item.metadata)
+        {
+            return Err(self.at_source(path, Step::Read, VfsError::Changed(path.display())));
+        }
+        let unchanged = || temporary::verify(from, path, &item.metadata);
+        self.reporter
+            .unless_cancelled(unchanged())
+            .await
+            .ok_or(Stop::Aborted)?
+            .map_err(|error| self.at_source(path, Step::Inspect, error))?;
         // Wait for creation even on cancellation: the owner must know whether it has a file.
-        let writer = target
+        let mut writer = target
             .create()
             .await
             .map_err(|error| self.at_target(target.path(), Step::Create, error))?;
-        self.transfer(&item, &mut reader, writer, target.path())
+        self.transfer(&item, &mut reader, &mut writer, target.path(), Some(0o600))
+            .await?;
+        self.reporter
+            .unless_cancelled(writer.finish())
             .await
+            .ok_or(Stop::Aborted)?
+            .map_err(|error| self.at_target(target.path(), Step::Write, error))?;
+        self.reporter
+            .unless_cancelled(unchanged())
+            .await
+            .ok_or(Stop::Aborted)?
+            .map_err(|error| self.at_source(path, Step::Inspect, error))
     }
 }
 
@@ -1806,140 +1905,142 @@ impl<A: Vfs, B: Vfs, L> Job<'_, '_, A, B, L> {
         target: &B::Path,
         within: Option<&Held<A::Dir>>,
     ) -> Result<Option<B::Path>, Stop<L>> {
-        let (from, to) = (self.from.vfs, self.to.vfs);
+        let _connection = self.to.vfs.hold_connection();
         let mut target = target.clone();
-        if let Some(leftover) = self.leftover.take() {
-            if leftover == target {
-                self.granted = Some(leftover);
-            } else {
-                let _ = to.remove_file(&leftover).await;
+        let mut plan = self.plan(item, &mut target).await?;
+        let before = (self.bytes_done, self.bytes_total);
+        while !matches!(plan, Plan::Skip) {
+            let (mut reader, opened) = self.open_source(item, within).await?;
+            if let Plan::Replace(there) = &plan
+                && opened.same_object(there)
+            {
+                return Err(self.at_target(
+                    &target,
+                    Step::Create,
+                    VfsError::SameFile(target.display()),
+                ));
             }
+            let existing = plan.existing();
+            let mode = if self.options.preserve {
+                opened.permissions
+            } else if self.edited.is_some() {
+                Some(
+                    existing
+                        .and_then(temporary::replacement_mode)
+                        .unwrap_or(0o600),
+                )
+            } else {
+                existing.and_then(temporary::replacement_mode)
+            };
+            let (mut writer, mut created, atomic) =
+                self.open_copy(&opened, &target, existing, mode).await?;
+            self.read = Some(opened);
+            let moved = async {
+                if atomic && let Plan::Replace(there) = &plan {
+                    self.not_itself((item, open(within)), there, &created.probe, &target)
+                        .await?;
+                }
+                let set_mode = mode.filter(|_| atomic || self.options.preserve);
+                self.transfer(item, &mut reader, &mut writer, &target, set_mode)
+                    .await
+            }
+            .await;
+            let result = async {
+                let recorded = created
+                    .record(&mut writer, moved.is_ok())
+                    .await
+                    .map_err(|error| self.at_target(&target, Step::Inspect, error));
+                moved.and(recorded)?;
+                self.reporter
+                    .unless_cancelled(writer.finish())
+                    .await
+                    .ok_or(Stop::Aborted)?
+                    .map_err(|error| self.at_target(&target, Step::Write, error))?;
+                if !atomic {
+                    created
+                        .check(self.to.vfs)
+                        .await
+                        .map_err(|error| self.at_target(&target, Step::Inspect, error))?;
+                    return Ok(None);
+                }
+                if let Some(expected) = self.edited {
+                    temporary::verify(self.from.vfs, &item.source, expected)
+                        .await
+                        .map_err(|error| self.at_source(&item.source, Step::Inspect, error))?;
+                }
+                self.publish((item, open(within)), &created, &mut target, &plan)
+                    .await
+            }
+            .await;
+            if matches!(result, Ok(None)) {
+                created.remove_dir(self.to.vfs).await;
+                return Ok(Some(target));
+            }
+            if atomic || matches!(plan, Plan::New) {
+                self.leftovers.extend(created.discard(self.to.vfs).await);
+            }
+            let Some(next) = result? else { break };
+            plan = next;
+            (self.bytes_done, self.bytes_total) = before;
         }
-        let plan = self.plan(item, &mut target).await?;
-        if matches!(plan, Plan::Skip) {
-            return Ok(None);
-        }
+        Ok(None)
+    }
+
+    async fn open_source(
+        &self,
+        item: &Item<A::Path>,
+        within: Option<&Held<A::Dir>>,
+    ) -> Result<(A::Reader, Metadata), Stop<L>> {
+        let from = self.from.vfs;
         let opened = match within {
             None => from.open_regular_file(&item.source).await,
             Some(Held::Open(dir)) => from.open_file_in(dir, &item.source).await,
             Some(Held::Gone | Held::Kept) => Err(VfsError::NotFound(item.source.display(), None)),
         };
-        let mut reader = opened.map_err(|error| self.at_source(&item.source, Step::Read, error))?;
-        if within.is_none() {
-            self.named(&item.source, reader.metadata()).await?;
-        }
-        self.read = reader.metadata().cloned();
-        let within = open(within);
-        let atomic = self.options.atomic
-            || match &plan {
-                Plan::Replace(there) => self.may_be_source((item, within), there, &target).await?,
-                Plan::New | Plan::Skip => false,
-            };
-        let replace = match &plan {
-            Plan::New | Plan::Skip => false,
-            // Written directly, a file would go through a symlink to whatever it points to, wait
-            // for a reader of a FIFO, or go into a device.
-            Plan::Replace(there)
-                if !atomic && !matches!(there.kind, FileKind::File | FileKind::Unknown) =>
-            {
-                to.remove_file(&target)
-                    .await
-                    .map_err(|error| self.at_target(&target, Step::Remove, error))?;
-                false
-            }
-            Plan::Replace(_) => true,
-        };
-        let (mut writer, written) = self.create(&target, replace, atomic).await?;
-        let ready = match &plan {
-            Plan::Replace(there) if atomic => {
-                let item = (item, within);
-                self.ready(item, there, (&mut writer, &written), &target)
-                    .await
-            }
-            _ => Ok(()),
-        };
-        let result = match ready {
-            Ok(()) => self.transfer(item, &mut reader, writer, &target).await,
-            Err(stop) => Err(stop),
-        };
-        let result = match result {
-            Ok(()) if atomic => self.rename_over(item, &written, target, replace).await,
-            other => other.map(|()| Some(target)),
-        };
-        if !matches!(result, Ok(Some(_))) && to.remove_file(&written).await.is_err() {
-            // What is left of it is no use, and an error here would hide the first.
-            self.leftover = Some(written);
-        }
-        result
-    }
-
-    /// Whether `there`, what a copy of `item` replaces at `target`, may be its source, which
-    /// writing into it would empty before it is read: a file that no inode tells apart from it.
-    /// Between hosts it always may be, as a hard link of the source, or the file itself through
-    /// another alias of its host; between a host and the local file system, which may reach the
-    /// host's files, as on this machine or through NFS or sshfs, where the two agree in size and
-    /// time now.
-    // shortcut: a file written to between the two looks, or whose attributes NFS or sshfs keep
-    // from before, shows another size or time and is written into; go through a temporary name
-    // wherever a side tells no inodes if that matters.
-    async fn may_be_source(
-        &self,
-        (item, within): (&Item<A::Path>, Option<&A::Dir>),
-        there: &Metadata,
-        target: &B::Path,
-    ) -> Result<bool, Stop<L>> {
-        if !unsure(item, there) || !matches!(there.kind, FileKind::File | FileKind::Unknown) {
-            return Ok(false);
-        }
-        if there.inode.is_none() && item.metadata.inode.is_none() {
-            return Ok(true);
-        }
-        let here = match &self.read {
-            Some(read) => read.clone(),
-            None => look(self.from.vfs, within, &item.source)
+        let reader = opened.map_err(|error| self.at_source(&item.source, Step::Read, error))?;
+        let opened = match reader.metadata() {
+            Some(opened) => opened.clone(),
+            None => look(from, open(within), &item.source)
                 .await
                 .map_err(|error| self.at_source(&item.source, Step::Inspect, error))?,
         };
-        match self.to.vfs.symlink_metadata(target).await {
-            Ok(there) => Ok(alike(&here, &there)),
-            Err(VfsError::NotFound(..)) => Ok(false),
-            Err(error) => Err(self.at_target(target, Step::Inspect, error)),
+        if self.edited.is_some_and(|expected| opened != *expected) {
+            return Err(self.at_source(
+                &item.source,
+                Step::Read,
+                VfsError::Changed(item.source.display()),
+            ));
         }
+        if within.is_none() || opened.inode.is_none() {
+            temporary::verify(from, &item.source, &opened)
+                .await
+                .map_err(|error| self.at_source(&item.source, Step::Read, error))?;
+        }
+        Ok((reader, opened))
     }
 
-    /// Readies `writer`, which writes a copy of `item` at `written`, a temporary name beside
-    /// `target`, to take the place of `there`: a failure if that is the source itself, and with
-    /// the permission bits of a file it replaces, but setuid, setgid, and sticky, before any byte
-    /// goes in, unless the copy preserves those of its source. A server that refuses to set them
-    /// leaves the default ones, as copies had before, which the log tells.
-    async fn ready(
+    async fn open_copy(
         &self,
-        item: (&Item<A::Path>, Option<&A::Dir>),
-        there: &Metadata,
-        (writer, written): (&mut B::Writer, &B::Path),
+        opened: &Metadata,
         target: &B::Path,
-    ) -> Result<(), Stop<L>> {
-        self.not_itself(item, there, written, target).await?;
-        let kept = there
-            .permissions
-            .filter(|_| there.kind == FileKind::File && !self.options.preserve);
-        let Some(mode) = kept else {
-            return Ok(());
-        };
-        let set = self
-            .reporter
-            .unless_cancelled(writer.set_attributes(Some(mode & 0o777), None))
-            .await
-            .ok_or(Stop::Aborted)?;
-        if let Err(error) = set {
-            let path = target.display();
-            tracing::warn!(
-                path,
-                ?error,
-                "cannot give a copy the mode of the file it replaces"
-            );
+        existing: Option<&Metadata>,
+        mode: Option<u32>,
+    ) -> Result<(B::Writer, Created<B::Path>, bool), Stop<L>> {
+        let to = self.to.vfs;
+        let atomic = self.options.atomic
+            || mode.is_some_and(|mode| mode & 0o044 != 0o044)
+            || existing
+                .is_some_and(|there| there.kind != FileKind::File || may_be_source(opened, there));
+        if atomic {
+            let (writer, created) = temporary::file(to, target, mode.is_some())
+                .await
+                .map_err(|error| self.at_target(target, Step::Create, error))?;
+            return Ok((writer, created, true));
         }
-        Ok(())
+        let (writer, created) = temporary::direct(to, target, existing)
+            .await
+            .map_err(|error| self.at_target(target, Step::Create, error))?;
+        Ok((writer, created, false))
     }
 
     /// Fails if `there`, at `target`, which a copy of `item` is to replace by `temporary`, made
@@ -1986,55 +2087,79 @@ impl<A: Vfs, B: Vfs, L> Job<'_, '_, A, B, L> {
         Err(self.at_target(target, Step::Create, error))
     }
 
-    /// Fails if `source`, a file the user named and the copy opened by its path, which follows a
-    /// symlink, is now another object than the one `opened` there, as when a symlink took its
-    /// name; where the backend tells inodes.
-    async fn named(&self, source: &A::Path, opened: Option<&Metadata>) -> Result<(), Stop<L>> {
-        let Some(opened) = opened.filter(|opened| opened.inode.is_some()) else {
-            return Ok(());
-        };
-        let there = self.from.vfs.symlink_metadata(source).await;
-        let there = there.map_err(|error| self.at_source(source, Step::Read, error))?;
-        if there.same_object(opened) {
-            return Ok(());
+    /// A late conflict may change the directory or the permissions needed from the first byte.
+    /// In either case return the new plan to start over with a suitable temporary file.
+    async fn publish(
+        &mut self,
+        (item, within): (&Item<A::Path>, Option<&A::Dir>),
+        created: &Created<B::Path>,
+        target: &mut B::Path,
+        plan: &Plan,
+    ) -> Result<Option<Plan>, Stop<L>> {
+        let to = self.to.vfs;
+        if let Plan::Replace(there) = plan {
+            self.replace(created, target, there).await?;
+            return Ok(None);
         }
-        Err(self.at_source(source, Step::Read, VfsError::Changed(source.display())))
+        loop {
+            created
+                .check(to)
+                .await
+                .map_err(|error| self.at_target(target, Step::Inspect, error))?;
+            let renamed = if self.edited.is_some() {
+                to.publish_file(&created.path, target, || self.published = true)
+                    .await
+            } else {
+                to.rename(&created.path, target, false).await
+            };
+            match renamed {
+                Ok(()) => return Ok(None),
+                Err(VfsError::AlreadyExists(..)) => {}
+                Err(error) => return Err(self.at_target(target, Step::Rename, error)),
+            }
+            let next = self.plan(item, target).await?;
+            if target.parent() != created.probe.parent() {
+                return Ok(Some(next));
+            }
+            match &next {
+                Plan::New => {}
+                Plan::Replace(there) if self.options.preserve => {
+                    if self
+                        .read
+                        .as_ref()
+                        .is_some_and(|opened| opened.same_object(there))
+                    {
+                        return Err(self.at_target(
+                            target,
+                            Step::Create,
+                            VfsError::SameFile(target.display()),
+                        ));
+                    }
+                    self.not_itself((item, within), there, &created.probe, target)
+                        .await?;
+                    self.replace(created, target, there).await?;
+                    return Ok(None);
+                }
+                Plan::Replace(_) | Plan::Skip => return Ok(Some(next)),
+            }
+        }
     }
 
-    /// Gives the copy of `item` written at `written` its name `target`, replacing what is
-    /// there if `replace`; where it went, or `None` if it is skipped. A name taken since it was
-    /// looked at is asked about, the copy kept. Servers without `posix-rename` refuse to
-    /// rename over a file, so then the target goes aside until the copy has its name.
-    async fn rename_over(
+    async fn replace(
         &mut self,
-        item: &Item<A::Path>,
-        written: &B::Path,
-        mut target: B::Path,
-        mut replace: bool,
-    ) -> Result<Option<B::Path>, Stop<L>> {
-        let to = self.to.vfs;
-        loop {
-            match to.rename(written, &target, replace).await {
-                Ok(()) => return Ok(Some(target)),
-                Err(VfsError::AlreadyExists(..)) if replace => break,
-                Err(VfsError::AlreadyExists(..)) => {
-                    replace = match self.plan(item, &mut target).await? {
-                        Plan::New => false,
-                        Plan::Skip => return Ok(None),
-                        Plan::Replace(_) => true,
-                    };
-                }
-                Err(error) => return Err(self.at_target(&target, Step::Rename, error)),
-            }
-        }
-        match rename_aside(to, written, &target).await {
-            Ok(()) => Ok(Some(target)),
+        created: &Created<B::Path>,
+        target: &B::Path,
+        there: &Metadata,
+    ) -> Result<(), Stop<L>> {
+        let published = || self.published = true;
+        match rename::replace(self.to.vfs, created, target, there, published).await {
+            Ok(()) => Ok(()),
             Err(Aside::Left(error, aside)) => {
-                let stop = self.at_target(&target, Step::Rename, error);
-                self.aside = Some((aside, target));
+                let stop = self.at_target(target, Step::Rename, error);
+                self.aside.push(*aside);
                 Err(stop)
             }
-            Err(error) => Err(self.at_target(&target, Step::Rename, error.into())),
+            Err(error) => Err(self.at_target(target, Step::Rename, error.into())),
         }
     }
 
@@ -2042,46 +2167,9 @@ impl<A: Vfs, B: Vfs, L> Job<'_, '_, A, B, L> {
     /// was lost, once its failure is answered: a retry finds it where it was, and a skip leaves
     /// it so. If that fails too, it stays aside for the next answer, unless it is gone or its
     /// name is taken.
-    async fn put_back(&mut self) {
+    async fn recover(&mut self) {
         put_back(self.to.vfs, &mut self.aside).await;
-    }
-
-    /// Opens the file to write for `target`: a temporary name next to it if `atomic`, or the
-    /// target itself, emptied if `replace`.
-    async fn create(
-        &self,
-        target: &B::Path,
-        replace: bool,
-        atomic: bool,
-    ) -> Result<(B::Writer, B::Path), Stop<L>> {
-        let to = self.to.vfs;
-        if !atomic {
-            return match to.create_file(target, replace).await {
-                Ok(writer) => Ok((writer, target.clone())),
-                Err(error) => Err(self.at_target(target, Step::Create, error)),
-            };
-        }
-        let (Some(dir), Some(name)) = (target.parent(), target.name()) else {
-            let error = VfsError::Io(io::ErrorKind::InvalidInput.into());
-            return Err(self.at_target(target, Step::Create, error));
-        };
-        loop {
-            let temporary = dir.join_name(&temporary_name(name));
-            let created = self
-                .reporter
-                .unless_cancelled(to.create_file(&temporary, false))
-                .await;
-            match created {
-                // On a host the file is still made once asked for, so it goes again after.
-                None => {
-                    let _ = to.remove_file(&temporary).await;
-                    return Err(Stop::Aborted);
-                }
-                Some(Ok(writer)) => return Ok((writer, temporary)),
-                Some(Err(VfsError::AlreadyExists(..))) => {}
-                Some(Err(error)) => return Err(self.at_target(target, Step::Create, error)),
-            }
-        }
+        temporary::retry(self.to.vfs, &mut self.leftovers).await;
     }
 
     /// Moves the data of `item` from `reader` to `writer`, which writes for `target`, and gives
@@ -2092,8 +2180,9 @@ impl<A: Vfs, B: Vfs, L> Job<'_, '_, A, B, L> {
         &mut self,
         item: &Item<A::Path>,
         reader: &mut A::Reader,
-        mut writer: B::Writer,
+        writer: &mut B::Writer,
         target: &B::Path,
+        permissions: Option<u32>,
     ) -> Result<(), Stop<L>> {
         let mut counted = 0;
         loop {
@@ -2109,14 +2198,14 @@ impl<A: Vfs, B: Vfs, L> Job<'_, '_, A, B, L> {
             let Some(chunk) = chunk else { break };
             let wrote = self.reporter.unless_cancelled(writer.write(chunk)).await;
             // What the server took before a write it refused still counts.
-            self.arrived((item, target), &writer, &mut counted);
+            self.arrived((item, target), writer, &mut counted);
             wrote
                 .ok_or(Stop::Aborted)?
                 .map_err(|error| self.at_target(target, Step::Write, error))?;
         }
         loop {
             let more = self.reporter.unless_cancelled(writer.settle()).await;
-            self.arrived((item, target), &writer, &mut counted);
+            self.arrived((item, target), writer, &mut counted);
             let more = more
                 .ok_or(Stop::Aborted)?
                 .map_err(|error| self.at_target(target, Step::Write, error))?;
@@ -2128,19 +2217,19 @@ impl<A: Vfs, B: Vfs, L> Job<'_, '_, A, B, L> {
             }
         }
         // Through the file open, which another program cannot swap for a symlink to its own.
-        if self.options.preserve {
-            let (permissions, modified) = (item.metadata.permissions, item.metadata.modified);
+        let modified = reader
+            .metadata()
+            .unwrap_or(&item.metadata)
+            .modified
+            .filter(|_| self.options.preserve || self.edited.is_some());
+        if permissions.is_some() || modified.is_some() {
             self.reporter
                 .unless_cancelled(writer.set_attributes(permissions, modified))
                 .await
                 .ok_or(Stop::Aborted)?
                 .map_err(|error| self.at_target(target, Step::SetAttributes, error))?;
         }
-        self.reporter
-            .unless_cancelled(writer.finish())
-            .await
-            .ok_or(Stop::Aborted)?
-            .map_err(|error| self.at_target(target, Step::Write, error))
+        Ok(())
     }
 
     /// Counts what has arrived through `writer` beyond the `counted` bytes of `item`, and
@@ -2194,8 +2283,7 @@ impl<A: Vfs, B: Vfs, L> Job<'_, '_, A, B, L> {
 }
 
 /// Whether `path`, in `within` if given, else from where it is named, still leads to the object
-/// `copied`, as it was then: by device and inode, kind, size, mode, time, and owner; `true` where
-/// that is not known.
+/// `copied`, as it was then. A directory changes as its children leave.
 // shortcut: the name can still change between this look and the removal, a step apart, and a
 // write in place of the same size within the tick of the clock that stamped the last one shows
 // no change; remove by handle, and compare the change time too, if that matters.
@@ -2206,10 +2294,17 @@ async fn leads_to<V: Vfs>(
     copied: Option<&Metadata>,
 ) -> Result<bool, VfsError> {
     let Some(copied) = copied else {
-        return Ok(true);
+        return Ok(false);
     };
+    if copied.kind == FileKind::Dir {
+        let now = look(vfs, within, path).await?;
+        return Ok(now.kind == FileKind::Dir && now.inode == copied.inode);
+    }
+    if !copied.can_check_file() {
+        return Ok(false);
+    }
     let now = look(vfs, within, path).await?;
-    Ok(now.same_object(copied) && now.same_attributes(copied))
+    Ok(now == *copied)
 }
 
 /// The metadata of `path`, in `within` if given, else from where it is named, without following
@@ -2238,6 +2333,15 @@ fn unsure<P>(item: &Item<P>, there: &Metadata) -> bool {
     item.metadata.inode.is_none() || there.inode.is_none()
 }
 
+/// Two hosts may alias one another. A host and a local disk may share a file through NFS.
+fn may_be_source(opened: &Metadata, there: &Metadata) -> bool {
+    match (opened.inode, there.inode) {
+        (None, None) => true,
+        (Some(_), Some(_)) => false,
+        _ => alike(opened, there),
+    }
+}
+
 /// Whether `seen`, a look at a name, found something there.
 fn shows(seen: Result<Metadata, VfsError>) -> Result<bool, VfsError> {
     match seen {
@@ -2256,19 +2360,6 @@ fn alike(a: &Metadata, b: &Metadata) -> bool {
     };
     let agree = |a: Option<u64>, b: Option<u64>| a.zip(b).is_none_or(|(a, b)| a == b);
     agree(a.size, b.size) && agree(seconds(a.modified), seconds(b.modified))
-}
-
-/// A hidden name for writing a copy of `name` before it gets its real one.
-pub(crate) fn temporary_name(name: &[u8]) -> Vec<u8> {
-    let number = TEMPORARY.fetch_add(1, Ordering::Relaxed);
-    let suffix = format!(".noc-{}-{number}", std::process::id());
-    // Long names would leave no room for the suffix in a file system's limit of 255 bytes.
-    let mut temporary = b".".to_vec();
-    if name.len() + suffix.len() < 250 {
-        temporary.extend_from_slice(name);
-    }
-    temporary.extend_from_slice(suffix.as_bytes());
-    temporary
 }
 
 #[cfg(test)]

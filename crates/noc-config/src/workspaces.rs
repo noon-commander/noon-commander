@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ConfigError;
 use crate::hosts::read;
-use crate::write::{BY_UMASK, lock, write_atomic};
+use crate::write::{BY_UMASK, Locked, lock, missing_parent};
 
 /// The top of `workspaces.toml`, before the workspaces.
 const HEADER: &str = "\
@@ -261,8 +261,8 @@ impl Workspaces {
 /// TOML or does not match the schema, [`ConfigError::InvalidWorkspace`] if it or `workspace`
 /// breaks a rule the schema cannot express, [`ConfigError::Write`] if it cannot be written.
 pub fn save_workspace(path: &Path, workspace: &Workspace) -> Result<Workspaces, ConfigError> {
-    let _lock = lock(path);
-    let mut workspaces = Workspaces::load(path)?;
+    let file = lock(path)?;
+    let mut workspaces = file.load(Workspaces::from_toml)?;
     match workspaces
         .workspaces
         .iter_mut()
@@ -271,7 +271,7 @@ pub fn save_workspace(path: &Path, workspace: &Workspace) -> Result<Workspaces, 
         Some(saved) => saved.clone_from(workspace),
         None => workspaces.workspaces.push(workspace.clone()),
     }
-    write(path, &workspaces)?;
+    write(&file, &workspaces)?;
     Ok(workspaces)
 }
 
@@ -286,14 +286,17 @@ pub fn save_workspace(path: &Path, workspace: &Workspace) -> Result<Workspaces, 
 /// TOML or does not match the schema, [`ConfigError::InvalidWorkspace`] if a workspace in it
 /// breaks a rule the schema cannot express, [`ConfigError::Write`] if it cannot be written.
 pub fn remove_workspace(path: &Path, name: &str) -> Result<Workspaces, ConfigError> {
-    let _lock = lock(path);
-    let mut workspaces = Workspaces::load(path)?;
+    if missing_parent(path)? {
+        return Ok(Workspaces::default());
+    }
+    let file = lock(path)?;
+    let mut workspaces = file.load(Workspaces::from_toml)?;
     let count = workspaces.workspaces.len();
     workspaces
         .workspaces
         .retain(|workspace| workspace.name != name);
     if workspaces.workspaces.len() != count {
-        write(path, &workspaces)?;
+        write(&file, &workspaces)?;
     }
     Ok(workspaces)
 }
@@ -311,8 +314,11 @@ pub fn remove_workspace(path: &Path, name: &str) -> Result<Workspaces, ConfigErr
 /// breaks a rule the schema cannot express or `to` is blank, [`ConfigError::Write`] if it cannot
 /// be written.
 pub fn rename_workspace(path: &Path, from: &str, to: &str) -> Result<Workspaces, ConfigError> {
-    let _lock = lock(path);
-    let mut workspaces = Workspaces::load(path)?;
+    if missing_parent(path)? {
+        return Ok(Workspaces::default());
+    }
+    let file = lock(path)?;
+    let mut workspaces = file.load(Workspaces::from_toml)?;
     if from == to || workspaces.get(from).is_none() {
         return Ok(workspaces);
     }
@@ -324,18 +330,18 @@ pub fn rename_workspace(path: &Path, from: &str, to: &str) -> Result<Workspaces,
             to.clone_into(&mut workspace.name);
         }
     }
-    write(path, &workspaces)?;
+    write(&file, &workspaces)?;
     Ok(workspaces)
 }
 
-/// Checks `workspaces` and writes them to the file at `path`.
-fn write(path: &Path, workspaces: &Workspaces) -> Result<(), ConfigError> {
-    workspaces.check(path)?;
+/// Checks `workspaces` and writes them to the locked file.
+fn write(file: &Locked, workspaces: &Workspaces) -> Result<(), ConfigError> {
+    workspaces.check(file.path())?;
     let text = workspaces.to_text().map_err(|error| ConfigError::Write {
-        path: path.to_path_buf(),
+        path: file.path().to_path_buf(),
         source: io::Error::other(error),
     })?;
-    write_atomic(path, text.as_bytes(), BY_UMASK)
+    file.write_atomic(&text, BY_UMASK)
 }
 
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
@@ -727,9 +733,13 @@ location = \"/\"
     #[test]
     fn removing() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("workspaces.toml");
+        let path = tmp.path().join("data/workspaces.toml");
         assert_eq!(remove_workspace(&path, "a").unwrap(), Workspaces::default());
-        assert!(!path.exists(), "nothing to remove writes nothing");
+        assert_eq!(
+            rename_workspace(&path, "a", "b").unwrap(),
+            Workspaces::default()
+        );
+        assert!(!tmp.path().join("data").exists());
         for name in ["a", "b", "c"] {
             save_workspace(&path, &named(name)).unwrap();
         }

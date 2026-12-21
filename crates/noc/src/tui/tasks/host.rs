@@ -118,21 +118,30 @@ impl Relink {
 #[derive(Debug)]
 pub(super) struct Rejoin {
     link: HostLink,
+    /// Shared by nested operations of one job. A retry can rejoin once the last guard goes.
+    held: std::sync::Mutex<std::sync::Weak<HostHandle>>,
     /// The connection whose session it has, and that session.
     joined: std::sync::Mutex<Option<(HostHandle, Arc<SftpFs>)>>,
 }
 
 impl Rejoin {
-    pub(super) fn new(link: HostLink) -> Self {
+    pub(super) fn new(mut link: HostLink) -> Self {
+        // A job can wait in the queue through a reconnect before it reads any sources.
+        link.0.mark_unchanged();
         Self {
             link,
+            held: std::sync::Mutex::default(),
             joined: std::sync::Mutex::default(),
         }
     }
 
     /// A comparison may start another command after the host reconnected.
     pub(super) fn handle(&self) -> HostHandle {
-        self.link.0.borrow().clone()
+        self.held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .upgrade()
+            .map_or_else(|| self.link.0.borrow().clone(), |held| (*held).clone())
     }
 
     /// The session of the connection the host has now, from its task the first time.
@@ -165,6 +174,24 @@ impl Vfs for Rejoin {
     type Reader = SftpReader;
     type Writer = SftpWriter;
     type Dir = RemotePath;
+
+    fn hold_connection(&self) -> impl Fn() -> bool + Send + Sync {
+        let mut held = self
+            .held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current = held.upgrade().unwrap_or_else(|| {
+            let handle = Arc::new(self.link.0.borrow().clone());
+            *held = Arc::downgrade(&handle);
+            handle
+        });
+        move || current.0.same_channel(&self.link.0.borrow().0)
+    }
+
+    fn reconnected(&self) -> bool {
+        // Reading with borrow() leaves the version at the start of the job intact.
+        self.link.0.borrow().has_changed()
+    }
 
     async fn list_dir(&self, path: &RemotePath) -> Result<Vec<DirEntry>, VfsError> {
         self.fs().await?.list_dir(path).await
@@ -264,6 +291,15 @@ impl Vfs for Rejoin {
         self.fs().await?.rename(from, to, replace).await
     }
 
+    async fn publish_file(
+        &self,
+        from: &RemotePath,
+        to: &RemotePath,
+        published: impl FnOnce() + Send,
+    ) -> Result<(), VfsError> {
+        self.fs().await?.publish_file(from, to, published).await
+    }
+
     async fn read_link(&self, path: &RemotePath) -> Result<Vec<u8>, VfsError> {
         self.fs().await?.read_link(path).await
     }
@@ -285,8 +321,20 @@ impl Vfs for Rejoin {
         self.fs().await?.open_file_range(path, offset, length).await
     }
 
-    async fn create_file(&self, path: &RemotePath, replace: bool) -> Result<SftpWriter, VfsError> {
+    async fn create_file(
+        &self,
+        path: &RemotePath,
+        replace: Option<&Metadata>,
+    ) -> Result<SftpWriter, VfsError> {
         self.fs().await?.create_file(path, replace).await
+    }
+
+    async fn create_temporary(
+        &self,
+        path: &RemotePath,
+        private: bool,
+    ) -> Result<(SftpWriter, RemotePath), VfsError> {
+        self.fs().await?.create_temporary(path, private).await
     }
 }
 

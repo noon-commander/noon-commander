@@ -15,13 +15,20 @@ pub trait FileReader: Send + fmt::Debug {
     /// The next part of the file, in order; `None` at its end.
     fn read(&mut self) -> impl Future<Output = Result<Option<Vec<u8>>, VfsError>> + Send;
 
-    /// Metadata of the file it reads, as it was when it opened; `None` over SFTP, which would
-    /// take a request more.
+    /// Metadata of the file as it opened. Range reads can omit it to save a round trip.
     fn metadata(&self) -> Option<&Metadata>;
 }
 
 /// A file open for writing, from its start.
 pub trait FileWriter: Send + fmt::Debug {
+    /// Inspect the file through the open handle, even if its name was taken by another file.
+    fn metadata(&mut self) -> impl Future<Output = Result<Metadata, VfsError>> + Send;
+
+    /// The open local file, if available. A duplicate pins its identity through close and cleanup.
+    fn local_file(&mut self) -> Option<&mut tokio::fs::File> {
+        None
+    }
+
     /// Writes all of `data` after what was written before. Writes may still be on their way
     /// when this returns: [`FileWriter::written`] tells how much has arrived, and
     /// [`FileWriter::settle`] and [`FileWriter::finish`] wait for the rest.

@@ -21,7 +21,8 @@ pub(crate) async fn run(cli: Cli) -> Result<ExitCode> {
     let config_path = cli.config.unwrap_or_else(|| paths.config_file());
     match cli.command {
         None => {
-            let context = Context::load(paths, &config_path)?;
+            let (context, start) =
+                tokio::task::spawn_blocking(move || tui_context(paths, &config_path)).await??;
             crate::tui::check_terminal()?;
             // Only the TUI logs: the subcommands have the terminal to say what they do.
             let (paths, config) = (context.paths.clone(), context.config());
@@ -29,7 +30,6 @@ pub(crate) async fn run(cli: Cli) -> Result<ExitCode> {
                 tokio::task::spawn_blocking(move || crate::logging::start(&paths, &config.log))
                     .await?;
             crate::i18n::select(&context.config().ui.language);
-            let start = std::env::current_dir().wrap_err("cannot read the current directory")?;
             let ran = Box::pin(crate::tui::run(
                 context,
                 start,
@@ -52,10 +52,20 @@ pub(crate) async fn run(cli: Cli) -> Result<ExitCode> {
             let _ = tokio::task::spawn_blocking(move || drop(log)).await;
             ran
         }
-        Some(Command::Config(ConfigCommand::Init { force })) => config::init(&config_path, force),
+        Some(Command::Config(ConfigCommand::Init { force })) => {
+            tokio::task::spawn_blocking(move || config::init(&config_path, force)).await?
+        }
         Some(Command::Config(ConfigCommand::Paths)) => Ok(config::paths(&paths, &config_path)),
         Some(Command::Debug(command)) => debug::run(command, paths, &config_path).await,
     }
+}
+
+fn tui_context(paths: Paths, config_path: &Path) -> Result<(Context, PathBuf)> {
+    let start = std::env::current_dir().wrap_err("cannot read the current directory")?;
+    // The working directory follows the active panel. Keep hosts.toml beside the link the user
+    // named even when the config file itself lives elsewhere.
+    let context = Context::load(paths, &start.join(config_path))?;
+    Ok((context, start))
 }
 
 /// The directories of whoever runs Noon Commander. Root goes by its own: `sudo` may leave it
@@ -116,7 +126,31 @@ mod tests {
 
     use noc_config::Paths;
 
-    use super::{owner, root_paths};
+    use super::{owner, root_paths, tui_context};
+
+    #[test]
+    fn a_relative_config_keeps_both_paths_at_start_and_hosts_beside_the_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::resolve(tmp.path(), 501, &|_| None);
+        let dotfiles = tmp.path().join("dotfiles");
+        fs::create_dir(&dotfiles).unwrap();
+        fs::write(dotfiles.join("settings"), "[ui]\nicons = false\n").unwrap();
+        let link = tmp.path().join("local.toml");
+        std::os::unix::fs::symlink("dotfiles/settings", &link).unwrap();
+        fs::write(tmp.path().join("hosts.toml"), "[web]\ntype = 'sftp'\n").unwrap();
+
+        // Reach the sandbox by a relative path without changing the test process's directory.
+        let cwd = std::env::current_dir().unwrap();
+        let root: PathBuf = cwd.ancestors().skip(1).map(|_| "..").collect();
+        let relative = root.join(link.strip_prefix("/").unwrap());
+        let (context, start) = tui_context(paths, &relative).unwrap();
+        assert_eq!(start, cwd);
+        let config = start.join(relative);
+        assert_eq!(context.config_file, config);
+        assert_eq!(context.hosts_file, config.with_file_name("hosts.toml"));
+        assert!(!context.config().ui.icons);
+        assert!(context.hosts().get("web").is_some());
+    }
 
     /// `/home/u` and `/run/user/1000` are the user's, uid 1000; `/mnt/closed` cannot be read; the
     /// rest is root's.

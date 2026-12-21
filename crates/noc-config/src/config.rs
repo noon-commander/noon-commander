@@ -1,10 +1,9 @@
-use std::fs;
-use std::io;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::hosts::read;
 use crate::write::write_new;
 use crate::{ConfigError, Run};
 
@@ -260,7 +259,7 @@ impl Default for ZoxideConfig {
 pub struct TransferConfig {
     /// Whether a copy, or a file saved, is written under a hidden temporary name next to its
     /// target and renamed when complete, so that the target never holds part of a file;
-    /// otherwise the target is written directly. Default: `true`.
+    /// otherwise write directly where safe. Default: `true`.
     pub atomic_upload: bool,
     /// How many jobs run at once; later ones wait their turn. Editing (F4) never waits.
     /// Default: `2`.
@@ -593,15 +592,8 @@ impl Config {
     /// `[hosts]` table, [`ConfigError::Parse`] if it is not valid TOML or does not match the
     /// schema.
     pub fn load(path: &Path, home: &Path) -> Result<Self, ConfigError> {
-        let text = match fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(source) => {
-                return Err(ConfigError::Read {
-                    path: path.to_path_buf(),
-                    source,
-                });
-            }
+        let Some(text) = read(path)? else {
+            return Ok(Self::default());
         };
         let mut config = Self::from_toml(&text, path)?;
         config.expand_tilde(home);

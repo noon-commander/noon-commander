@@ -4,58 +4,106 @@
 # made-up hosts, and a fake ssh that serves each host from a local directory through the local
 # sftp-server, with no network and no real ssh.
 #
-#   docs/demo/setup.sh [DIR]
+#   docs/demo/setup.sh [DIR | --render]
 #
-# DIR (default /tmp/noc-demo) is removed and built again; it must be absent or made by this
-# script. Keep its path short: the control sockets live in it, and their paths may have at most
-# 104 bytes on macOS. Then DIR/bin/noc starts noc in that world. It runs NOC_BIN, a debug build
-# for its `--host-name` and `--space`, by default that of this checkout (`cargo build -p noc`).
+# DIR must be a new name in a trusted directory. By default mktemp picks one under /tmp: the
+# control sockets need short paths, and macOS's TMPDIR is long. Keep DIR for manual use and
+# remove it when finished. --render takes the screenshots and removes its own demo on exit.
+# Set SFTP_SERVER if the local sftp-server is outside the usual macOS and Linux paths.
 #
-# The local panel shows the real path of DIR.
+# DIR/bin/noc runs NOC_BIN, a debug build for its `--host-name` and `--space`, by default that of
+# this checkout (`just build`). The remote panel shows the real path of DIR.
 set -eu
 # Times of the made-up files are written and shown in UTC, wherever the screenshots are taken.
 TZ=UTC
 export TZ
 
-repo=$(cd "$(dirname "$0")/../.." && pwd -P)
-dir=${1:-/tmp/noc-demo}
+if [ "$#" -gt 1 ]; then
+    printf 'usage: %s [DIR | --render]\n' "$0" >&2
+    exit 2
+fi
+repo=$(CDPATH='' cd "$(dirname "$0")/../.." && pwd -P)
 noc_bin=${NOC_BIN:-${repo}/target/debug/noc}
 fake_ssh=${repo}/crates/noc-ssh/tests/support/fake-ssh
-marker=.noc-demo
-
-case ${dir} in
-/*) ;;
-*) dir=$(pwd -P)/${dir} ;;
-esac
-if [ -e "${dir}" ]; then
-    if [ ! -e "${dir}/${marker}" ]; then
-        echo "setup.sh: ${dir} exists and is not a demo directory; not touching it" >&2
-        exit 1
-    fi
-    # Masters of an earlier run that did not quit: the fake ssh keeps its pid in the socket.
-    for socket in "${dir}"/run/noc/*; do
-        if [ -f "${socket}" ]; then
-            kill "$(cat "${socket}")" 2>/dev/null || true
+server=${SFTP_SERVER:-${FAKE_SSH_SFTP_SERVER:-}}
+case ${server} in
+'')
+    for candidate in /usr/libexec/sftp-server /usr/lib/openssh/sftp-server \
+        /usr/libexec/openssh/sftp-server /usr/lib/ssh/sftp-server; do
+        if [ -f "${candidate}" ] && [ -x "${candidate}" ]; then
+            server=${candidate}
+            break
         fi
     done
-    chmod -R u+w "${dir}"
-    rm -rf "${dir}"
+    ;;
+/*) ;;
+*) server=${PWD}/${server} ;;
+esac
+if [ "${1-}" = --render ] && { [ ! -f "${server}" ] || [ ! -x "${server}" ]; }; then
+    printf 'setup.sh: set SFTP_SERVER to an executable sftp-server for screenshots\n' >&2
+    exit 1
 fi
-mkdir -p "${dir}"
-dir=$(cd "${dir}" && pwd -P)
+
+case ${1-} in
+-h | --help)
+    printf 'usage: %s [DIR | --render]\n' "$0"
+    exit 0
+    ;;
+'' | --render) created=$(mktemp -d /tmp/noc-demo.XXXXXXXX) || exit 1 ;;
+-*)
+    printf 'setup.sh: unknown option: %s\n' "$1" >&2
+    exit 2
+    ;;
+*)
+    case $1 in
+    /*) created=$1 ;;
+    *) created=${PWD}/$1 ;;
+    esac
+    # Only the process that creates the directory can install the cleanup trap.
+    mkdir -m 700 -- "${created}" || exit 1
+    ;;
+esac
+
+cleanup() {
+    status=$?
+    # Keep recursive deletion relative to the directory we entered, even if its name changes.
+    if [ ! -L "${created}" ] && [ "${created}" -ef . ]; then
+        find . -mindepth 1 -delete
+        if [ "${created}" -ef . ]; then
+            rmdir -- "${created}"
+        fi
+    fi
+    exit "${status}"
+}
+
+enter_created() {
+    [ ! -L "${created}" ] || exit 1
+    cd -P "${created}" || exit 1
+    trap cleanup EXIT
+    trap 'exit 1' HUP INT TERM
+}
+
+enter_created
+dir=${PWD}
+# These paths go into single-quoted shell and TOML strings.
+case ${dir}${noc_bin}${fake_ssh}${server} in
+*"'"* | *[[:cntrl:]]*)
+    printf 'setup.sh: paths cannot contain single quotes or control characters\n' >&2
+    exit 1
+    ;;
+*) ;;
+esac
 # On macOS, files take the group of their directory, which is wheel in /tmp; this one's is the
 # user's own, as in a home directory.
 group=$(id -g)
-chgrp "${group}" "${dir}"
-: >"${dir}/${marker}"
+chgrp "${group}" .
 
-home=${dir}/home
-mkdir -p "${dir}/bin" "${home}/.config/noc" "${home}/.local/share" "${home}/.local/state" \
-    "${home}/.cache" "${dir}/zoxide"
+home=./home
+mkdir -p bin "${home}/.config/noc" "${home}/.local/share" "${home}/.local/state" "${home}/.cache" \
+    zoxide
 # The runtime directory holds the control sockets; noc wants its parent to exist and itself
 # private.
-mkdir -p "${dir}/run"
-chmod 700 "${dir}/run"
+mkdir -m 700 run
 
 # file PATH TIME [KIB]: a file of KIB KiB of zeros, or of the text on stdin, dated TIME
 # ([[CC]YY]MMDDhhmm, as touch -t).
@@ -81,7 +129,7 @@ nas backup nas.home.arpa 2222'
         printf '\nHost %s\n    HostName %s\n    User %s\n' "${alias}" "${address}" "${user}"
         [ "${port}" = 22 ] || printf '    Port %s\n' "${port}"
     done
-} >"${dir}/ssh_config"
+} >ssh_config
 
 # settings THEME: the settings of the demo with the colors THEME.
 settings() {
@@ -89,8 +137,8 @@ settings() {
 # Settings of the Noon Commander demo, written by docs/demo/setup.sh.
 
 [ssh]
-program = "${dir}/bin/ssh"
-config_file = "${dir}/ssh_config"
+program = '${dir}/bin/ssh'
+config_file = '${dir}/ssh_config'
 
 [volumes]
 hide = ["/Volumes/*", "/System/Volumes/*"]
@@ -107,39 +155,45 @@ EOF
 settings noon-dark >"${home}/.config/noc/config.toml"
 settings mc-classic >"${home}/.config/noc/mc-classic.toml"
 
-# The $ in single quotes is for the written script.
-# shellcheck disable=SC2016
 {
-    echo '#!/bin/sh'
-    echo '# Fake ssh of the Noon Commander demo: each host is served from its own directory.'
-    echo 'dest= after='
-    echo 'for arg in "$@"; do'
-    echo '    if [ -n "$after" ]; then dest=$arg; break; fi'
-    echo '    [ "$arg" = -- ] && after=1'
-    echo 'done'
-    echo 'case $dest in'
+    cat <<'EOF'
+#!/bin/sh
+set -eu
+# Each host is served from its own directory by the test suite's fake ssh.
+dest='' after=''
+for arg in "$@"; do
+    if [ -n "${after}" ]; then
+        dest=${arg}
+        break
+    fi
+    [ "${arg}" = -- ] && after=1
+done
+case ${dest} in
+EOF
     echo "${hosts}" | while read -r alias user address port; do
         printf '    %s) FAKE_SSH_USER=%s FAKE_SSH_HOSTNAME=%s FAKE_SSH_PORT=%s ;;\n' \
             "${alias}" "${user}" "${address}" "${port}"
     done
-    echo 'esac'
-    printf 'FAKE_SSH_ROOT=%s/hosts/$dest\n' "${dir}"
+    printf '    *) ;;\nesac\n'
+    printf "FAKE_SSH_ROOT='%s'/hosts/\${dest}\n" "${dir}"
     echo 'export FAKE_SSH_USER FAKE_SSH_HOSTNAME FAKE_SSH_PORT FAKE_SSH_ROOT'
-    printf 'exec %s "$@"\n' "${fake_ssh}"
-} >"${dir}/bin/ssh"
+    printf "export FAKE_SSH_SFTP_SERVER='%s'\n" "${server}"
+    printf "exec '%s' \"\$@\"\n" "${fake_ssh}"
+} >bin/ssh
 
-cat >"${dir}/bin/noc" <<EOF
+cat >bin/noc <<EOF
 #!/bin/sh
 # Starts noc in the world of the Noon Commander demo, in the site project.
-export HOME=${home}
-export XDG_CONFIG_HOME=${home}/.config XDG_DATA_HOME=${home}/.local/share
-export XDG_STATE_HOME=${home}/.local/state XDG_CACHE_HOME=${home}/.cache
-export XDG_RUNTIME_DIR=${dir}/run _ZO_DATA_DIR=${dir}/zoxide
+set -eu
+export HOME='${dir}/home'
+export XDG_CONFIG_HOME="\${HOME}/.config" XDG_DATA_HOME="\${HOME}/.local/share"
+export XDG_STATE_HOME="\${HOME}/.local/state" XDG_CACHE_HOME="\${HOME}/.cache"
+export XDG_RUNTIME_DIR='${dir}/run' _ZO_DATA_DIR='${dir}/zoxide'
 export COLORTERM=truecolor TZ=UTC
-cd "\$HOME/projects/site"
-exec ${noc_bin} --host-name laptop --space 442381631488/994284929024 "\$@"
+cd "\${HOME}/projects/site"
+exec '${noc_bin}' --host-name laptop --space 442381631488/994284929024 "\$@"
 EOF
-chmod +x "${dir}/bin/ssh" "${dir}/bin/noc"
+chmod +x bin/ssh bin/noc
 
 # --- The local home directory -------------------------------------------------------------------
 
@@ -211,7 +265,7 @@ file "${home}/Pictures/screenshot.png" 202609261133 412
 
 # --- The hosts ----------------------------------------------------------------------------------
 
-web=${dir}/hosts/prod-web
+web=hosts/prod-web
 for release in 2026-09-24 2026-09-30; do
     file "${web}/releases/${release}/index.html" "$(echo "${release}" | tr -d - || :)1002" 14
     file "${web}/releases/${release}/assets/style.css" 202609281012 18
@@ -222,24 +276,48 @@ file "${web}/logs/access.log" 202610031759 2210
 file "${web}/logs/error.log" 202610031244 37
 file "${web}/.profile" 202603020800 1
 
-stage=${dir}/hosts/staging
+stage=hosts/staging
 file "${stage}/site/index.html" 202610021511 14
 file "${stage}/site/assets/style.css" 202610021511 19
 file "${stage}/notes.txt" 202610021520 <<'EOF'
 Staging runs the next release. Copy it to prod-web after review.
 EOF
 
-nas=${dir}/hosts/nas
+nas=hosts/nas
 file "${nas}/backups/site-2026-09-30.tar.gz" 202609302300 4096
 file "${nas}/backups/site-2026-10-01.tar.gz" 202610012300 4100
 file "${nas}/backups/site-2026-10-02.tar.gz" 202610022300 4112
 file "${nas}/media/talk.mp4" 202607181930 8192
 
 # Directories got the time of the run; give them fixed ones, so that screenshots do not change.
-find "${home}" "${dir}/hosts" -type d -exec touch -t 202609301003 {} +
+find "${home}" hosts -type d -exec touch -t 202609301003 {} +
 touch -t 202609291655 "${site}/content" "${site}/content/blog"
 touch -t 202609281012 "${site}/assets" "${site}/templates"
 touch -t 202605140903 "${home}/.config" "${home}/.local" "${home}/.cache"
 touch -h -t 202609301004 "${web}/current"
 
-echo "Demo ready: ${dir}/bin/noc"
+if [ -L "${created}" ] || [ ! "${created}" -ef . ]; then
+    printf 'setup.sh: demo directory moved during setup: %s\n' "${created}" >&2
+    exit 1
+fi
+if [ "${1-}" = --render ]; then
+    mkdir screenshots
+    cp "${repo}"/docs/demo/*.tape .
+    for tape in ./*.tape; do
+        vhs "${tape}"
+    done
+    # Publish complete images even when two renders finish together.
+    output=${repo}/assets/screenshots
+    mkdir -p "${output}"
+    (
+        created=$(mktemp -d "${output}/.render.XXXXXXXX") || exit 1
+        enter_created
+        for png in "${dir}"/screenshots/*.png; do
+            ffmpeg -v error -i "${png}" -vf crop=in_w-25:in_h-10:12:5 "./${png##*/}"
+        done
+        mv -f ./*.png "${output}/"
+    )
+else
+    printf 'Demo ready: %s/bin/noc\n' "${dir}"
+    trap - EXIT
+fi

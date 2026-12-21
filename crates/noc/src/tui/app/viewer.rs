@@ -661,7 +661,8 @@ impl App {
     /// as F4 in the panels does, which tells where a symlink leads. The viewer stays, and reads
     /// the file again once the editor changed it.
     fn edit_viewed(&mut self) -> Vec<Effect> {
-        let Some((location, sniffed, line)) = self.viewing.as_ref().and_then(Viewing::to_edit)
+        let Some((location, sniffed, line)) =
+            self.viewing.as_ref().and_then(|v| v.to_edit(&self.jobs))
         else {
             return Vec::new();
         };
@@ -677,12 +678,7 @@ impl App {
     /// Opens the file of the viewer with the programs of the desktop, as `g x` does in the
     /// panels; on a host, the line of the mode says that only local files open so.
     fn open_viewed(&mut self) -> Vec<Effect> {
-        let Some(Viewing {
-            source: Source::File(location),
-            previous: None,
-            ..
-        }) = &self.viewing
-        else {
+        let Some(location) = self.viewing.as_ref().and_then(|v| v.to_open(&self.jobs)) else {
             return Vec::new();
         };
         match location {

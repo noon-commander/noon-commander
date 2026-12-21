@@ -10,7 +10,8 @@ use std::assert_matches;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::Write as _;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::net::UnixListener;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
@@ -541,9 +542,7 @@ async fn spawns_a_program_with_a_connection_of_its_own_without_multiplexing() {
 /// A session whose master has gone away.
 async fn session_after_close(fake: &Fake) -> Session {
     let session = fake.connect(&fake.settings).await.unwrap();
-    for pid in fake.pids() {
-        let _ = kill_process(pid, Signal::TERM);
-    }
+    kill_process(master_pid(fake), Signal::TERM).unwrap();
     tokio::time::timeout(Duration::from_secs(10), session.closed())
         .await
         .unwrap();
@@ -614,6 +613,29 @@ async fn cancels_a_pending_connection() {
 }
 
 #[tokio::test]
+async fn a_symlink_to_a_socket_does_not_make_the_master_ready() {
+    let fake = Fake::new(&[("FAKE_SSH_HANG", "1")]);
+    let other = fake.runtime.path().join("other");
+    let _listener = UnixListener::bind(&other).unwrap();
+    let link = async {
+        while fake.pids().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let path = PathBuf::from(value_after(&fake.invocations()[0], "-S").unwrap());
+        symlink(other, &path).unwrap();
+        path
+    };
+    let (result, path) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(fake.connect(&fake.settings), link)
+    })
+    .await
+    .unwrap();
+    assert_matches!(result, Err(SshError::Io(_)));
+    assert!(is_gone(master_pid(&fake)));
+    assert!(path.is_symlink());
+}
+
+#[tokio::test]
 async fn notices_when_the_master_goes_away() {
     if sftp_server().is_none() {
         return;
@@ -631,14 +653,58 @@ async fn notices_when_the_master_goes_away() {
     session.close().await;
 }
 
+/// Called just after connecting, before the first channel or control command.
 fn master_pid(fake: &Fake) -> Pid {
-    let control_path = &fake.runtime_entries()[0];
-    let pid: i32 = std::fs::read_to_string(control_path)
-        .unwrap()
-        .trim()
-        .parse()
+    *fake.pids().last().unwrap()
+}
+
+#[tokio::test]
+async fn dropping_close_while_exit_hangs_stops_the_master_and_removes_its_socket() {
+    let fake = Fake::new(&[("FAKE_SSH_EXIT", "hang")]);
+    let session = fake.connect(&fake.settings).await.unwrap();
+    let pid = master_pid(&fake);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::select! {
+            () = session.close() => panic!("the exit request should still be pending"),
+            () = async {
+                while fake.pids().len() < 2 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            } => {}
+        }
+        while !is_gone(pid) || !fake.runtime_entries().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn an_acknowledged_exit_still_waits_for_the_master_to_stop() {
+    let fake = Fake::new(&[("FAKE_SSH_EXIT", "acknowledge")]);
+    let session = fake.connect(&fake.settings).await.unwrap();
+    let pid = master_pid(&fake);
+    tokio::time::timeout(Duration::from_secs(10), session.close())
+        .await
         .unwrap();
-    Pid::from_raw(pid).unwrap()
+    assert!(is_gone(pid));
+    assert_eq!(fake.runtime_entries(), [] as [PathBuf; 0]);
+}
+
+#[tokio::test]
+async fn close_neither_talks_to_nor_removes_a_replacement() {
+    let fake = Fake::new(&[("FAKE_SSH_UNLINK", "1")]);
+    let session = fake.connect(&fake.settings).await.unwrap();
+    let pid = master_pid(&fake);
+    let path = &fake.runtime_entries()[0];
+    let moved = path.with_extension("moved");
+    std::fs::rename(path, &moved).unwrap();
+    symlink(&moved, path).unwrap();
+    session.close().await;
+    assert!(is_gone(pid));
+    assert_eq!(fake.invocations().len(), 1);
+    assert!(path.is_symlink());
 }
 
 #[tokio::test]
@@ -738,20 +804,89 @@ async fn passes_prompts_to_the_askpass_program() {
 async fn cleans_up_after_dead_instances_only() {
     let fake = Fake::new(&[]);
     let stale = fake.runtime.path().join("cm-999999999-0badf00d");
+    let temporary = stale.with_extension("aBcDeF0123456789");
     let live = fake
         .runtime
         .path()
         .join(format!("cm-{}-0badf00d", std::process::id()));
-    for path in [&stale, &live] {
-        std::fs::write(path, b"").unwrap();
+    let creating = live.with_extension("aBcDeF0123456789");
+    let file = fake.runtime.path().join("cm-999999999-abcdef12");
+    let link = fake.runtime.path().join("cm-999999999-abcdef13");
+    for path in [&stale, &temporary, &live, &creating] {
+        drop(UnixListener::bind(path).unwrap());
     }
+    std::fs::write(&file, "keep").unwrap();
+    symlink(&live, &link).unwrap();
     cleanup_stale(fake.runtime.path(), &fake.settings).await;
     assert!(!stale.exists());
+    assert!(!temporary.exists());
     assert!(live.exists());
+    assert!(creating.exists());
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "keep");
+    assert!(link.is_symlink());
     let invocations = fake.invocations();
-    assert_eq!(invocations.len(), 1);
-    assert!(contains_pair(&invocations[0], "-O", "exit"));
-    assert_eq!(value_after(&invocations[0], "-S"), stale.to_str());
+    assert_eq!(invocations.len(), 2);
+    for path in [&stale, &temporary] {
+        assert!(invocations.iter().any(|args| {
+            contains_pair(args, "-O", "exit") && value_after(args, "-S") == path.to_str()
+        }));
+    }
+}
+
+#[tokio::test]
+async fn cleanup_stops_an_orphaned_master_through_its_socket() {
+    let fake = Fake::new(&[]);
+    let session = fake.connect(&fake.settings).await.unwrap();
+    let orphan = fake.runtime.path().join("cm-999999999-0badf00d");
+    std::fs::rename(&fake.runtime_entries()[0], &orphan).unwrap();
+    cleanup_stale(fake.runtime.path(), &fake.settings).await;
+    tokio::time::timeout(Duration::from_secs(5), session.closed())
+        .await
+        .unwrap();
+    assert!(!orphan.exists());
+    session.close().await;
+}
+
+#[tokio::test]
+async fn cleanup_keeps_a_listening_socket_whatever_the_exit_reply() {
+    for reply in ["fail", "acknowledge"] {
+        let fake = Fake::new(&[("FAKE_SSH_EXIT", reply)]);
+        let path = fake.runtime.path().join("cm-999999999-0badf00d");
+        let _listener = UnixListener::bind(&path).unwrap();
+        cleanup_stale(fake.runtime.path(), &fake.settings).await;
+        assert!(path.exists(), "{reply}");
+        assert_eq!(fake.invocations().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn cleanup_leaves_a_socket_replaced_during_the_exit_request() {
+    let fake = Fake::new(&[]);
+    let path = fake.runtime.path().join("cm-999999999-0badf00d");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let replace = async {
+        let _client = listener.accept().await.unwrap();
+        std::fs::rename(&path, path.with_extension("old")).unwrap();
+        drop(UnixListener::bind(&path).unwrap());
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(cleanup_stale(fake.runtime.path(), &fake.settings), replace)
+    })
+    .await
+    .unwrap();
+    assert!(path.exists());
+}
+
+#[tokio::test]
+async fn cleanup_does_not_stop_a_live_master_through_another_name() {
+    let fake = Fake::new(&[]);
+    let session = fake.connect(&fake.settings).await.unwrap();
+    let alias = fake.runtime.path().join("cm-999999999-0badf00d");
+    std::fs::hard_link(&fake.runtime_entries()[0], &alias).unwrap();
+    cleanup_stale(fake.runtime.path(), &fake.settings).await;
+    assert_eq!(fake.invocations().len(), 1);
+    assert!(alias.exists());
+    session.close().await;
 }
 
 #[test]

@@ -1,12 +1,11 @@
 //! Changes to `config.toml` from the TUI, which keep the user's comments and formatting.
 
-use std::fs;
-use std::io;
 use std::path::Path;
 
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value};
 
-use crate::write::{BY_UMASK, lock, write_atomic};
+use crate::hosts::parse_document;
+use crate::write::{BY_UMASK, lock, missing_parent};
 use crate::{Config, ConfigError};
 
 /// Writes to the file at `path` the settings that differ between `old`, what the TUI showed,
@@ -26,24 +25,23 @@ use crate::{Config, ConfigError};
 /// TOML; [`ConfigError::HostsMoved`] or [`ConfigError::Parse`] if the changed file would not be
 /// a valid configuration; [`ConfigError::Write`] if it cannot be written.
 pub fn save_config(path: &Path, old: &Config, new: &Config) -> Result<(), ConfigError> {
-    let _lock = lock(path);
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(source) => {
-            return Err(ConfigError::Read {
-                path: path.to_path_buf(),
-                source,
-            });
-        }
-    };
-    let mut document: DocumentMut = text.parse().map_err(|source| ConfigError::Edit {
-        path: path.to_path_buf(),
-        source: Box::new(source),
-    })?;
-    let [old, new, default] = [old, new, &Config::default()].map(table_of);
+    let settings = [old, new, &Config::default()].map(table_of);
+    if missing_parent(path)? && !apply(&mut DocumentMut::new(), &settings) {
+        return Ok(());
+    }
+    let file = lock(path)?;
+    let mut document = file.load(parse_document)?;
+    if !apply(&mut document, &settings) {
+        return Ok(());
+    }
+    let text = document.to_string();
+    Config::from_toml(&text, path)?;
+    file.write_atomic(&text, BY_UMASK)
+}
+
+fn apply(document: &mut DocumentMut, [old, new, default]: &[toml::Table; 3]) -> bool {
     let mut changed = false;
-    for (section, new_section) in &new {
+    for (section, new_section) in new {
         let Some(new_section) = new_section.as_table() else {
             continue;
         };
@@ -63,15 +61,10 @@ pub fn save_config(path: &Path, old: &Config, new: &Config) -> Result<(), Config
                 continue;
             }
             let is_default = value == default_section.and_then(|default| default.get(key));
-            changed |= set(&mut document, section, key, value, is_default);
+            changed |= set(document, section, key, value, is_default);
         }
     }
-    if !changed {
-        return Ok(());
-    }
-    let text = document.to_string();
-    Config::from_toml(&text, path)?;
-    write_atomic(path, text.as_bytes(), BY_UMASK)
+    changed
 }
 
 /// The settings as a TOML table of sections.
@@ -217,9 +210,13 @@ mod tests {
     #[test]
     fn nothing_changed_writes_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
+        let path = dir.path().join("noc/config.toml");
         save_config(&path, &Config::default(), &Config::default()).unwrap();
-        assert!(!path.exists());
+        let new = changed(|config| config.ui.theme = "terminal".to_owned());
+        let mut old = new.clone();
+        old.ui.icons = false;
+        save_config(&path, &old, &new).unwrap();
+        assert!(!dir.path().join("noc").exists());
     }
 
     #[test]

@@ -19,8 +19,8 @@ use crate::tui::window::Tone;
 
 use super::editing::as_it_came;
 use super::{
-    Again, App, Effect, Handover, Host, Job, JobKind, Open, Purpose, Shown, Sight, Then, Way,
-    below, files_and_dirs, within,
+    Again, App, Effect, Host, Job, JobKind, Open, Purpose, Shown, Sight, Then, Way, below,
+    files_and_dirs, within,
 };
 
 impl App {
@@ -376,6 +376,8 @@ impl App {
                         .working(place_text(&current, &self.home), target, counts, at);
                 }
             }
+            JobEvent::Exists { .. } | JobEvent::Failed { .. }
+                if job.cancel.is_cancelled() && matches!(job.then, Some(Then::Discard { .. })) => {}
             JobEvent::Exists { at, taken } => match &job.then {
                 // The edited copy goes over the file it came from, unless that changed meanwhile;
                 // another name, as one Rename… gave it, is asked about as any.
@@ -408,11 +410,6 @@ impl App {
                 reply,
             } => {
                 job.view.failed(at);
-                if let Some(host) = away_of(&self.hosts, &job.hosts) {
-                    job.view.away(Some(cells::sanitize(host.as_bytes())));
-                    job.held = Some(reply);
-                    return Vec::new();
-                }
                 // Before any work: Change… takes another target, as where the path shows it.
                 if !retry
                     && !job.cancel.is_cancelled()
@@ -424,22 +421,34 @@ impl App {
                     self.show_problem_way(&problem, Way::Change(typed));
                     return Vec::new();
                 }
-                let title = if job.kind == JobKind::Compare
-                    && matches!(step, Step::Create | Step::Write | Step::SetAttributes)
-                {
-                    fl!("diff-copy-error")
-                } else {
-                    step_text(step)
-                };
+                let title = step_text(&job.kind, step);
                 let problem =
                     Problem::new(title, reason.sanitized()).at(place_text(&path, &self.home));
                 let (single, more) = (job.view.single(), job.view.more());
-                self.ask_failure(id, &problem, (retry, single, more), reply);
+                let question = Self::failure_question(id, &problem, (retry, single, more), reply);
+                if let Some(host) = away_of(&self.hosts, &job.hosts) {
+                    job.view.away(Some(cells::sanitize(host.as_bytes())));
+                    job.held = Some(Box::new(question));
+                } else {
+                    self.dialogs.push_back(question);
+                }
             }
             JobEvent::Sums(sums) => {
                 if let Some(hashing) = &mut job.hashing {
                     hashing.sums = Some(sums);
                 }
+            }
+            JobEvent::EditFailed(reason) => {
+                if let Some(Then::Discard {
+                    copy,
+                    remote,
+                    dir,
+                    was,
+                }) = job.then.take()
+                {
+                    self.keep_edit(copy, remote, dir, was, &reason.sanitized().with_code());
+                }
+                return self.job_finished(id, false);
             }
             JobEvent::Finished { complete } => return self.job_finished(id, complete),
         }
@@ -453,8 +462,9 @@ impl App {
         if let Some(hashing) = job.hashing {
             self.show_sums(id, hashing);
         }
-        // A completed download may already be queued when Abort is confirmed.
-        let aborted = matches!(job.then, Some(Then::Diff { .. })) && job.cancel.is_cancelled();
+        // Abort can still stop the editor or comparison, but cannot undo a committed upload.
+        let aborted = matches!(job.then, Some(Then::Edit(_) | Then::Diff { .. }))
+            && job.cancel.is_cancelled();
         let mut effects = job
             .then
             .map_or_else(Vec::new, |then| self.follow_up(then, complete && !aborted));
@@ -493,7 +503,7 @@ impl App {
     }
 
     /// Lets the jobs on `host`, whose connection is lost, wait for its next one: a failure one
-    /// of them asks about meanwhile, or asked about already, waits too, for Retry then.
+    /// of them asks about meanwhile, or asked about already, waits too.
     pub(super) fn hold_jobs(&mut self, host: &str) {
         let shown = cells::sanitize(host.as_bytes());
         for job in &mut self.jobs {
@@ -505,12 +515,8 @@ impl App {
             let asked = self.dialogs.iter().position(
                 |open| matches!(&open.purpose, Purpose::Failure { job, .. } if *job == id),
             );
-            if let Some(Open {
-                purpose: Purpose::Failure { reply, .. },
-                ..
-            }) = asked.and_then(|index| self.dialogs.remove(index))
-            {
-                job.held = Some(reply);
+            if let Some(open) = asked.and_then(|index| self.dialogs.remove(index)) {
+                job.held = Some(Box::new(open));
             }
         }
     }
@@ -532,15 +538,23 @@ impl App {
                 continue;
             }
             job.view.away(None);
-            if let Some(reply) = job.held.take() {
+            let Some(open) = job.held.take() else {
+                continue;
+            };
+            if let Purpose::Failure {
+                retry: true, reply, ..
+            } = open.purpose
+            {
                 job.view.answered(now);
                 let _ = reply.send(Resolution::once(Decision::Retry));
+            } else {
+                self.dialogs.push_back(*open);
             }
         }
     }
 
-    /// Ends the jobs on `host`, which the user gave up or disconnected: they stop, and what
-    /// follows a job of F4 hears that it did not end.
+    /// Stops the jobs on `host`, which the user gave up or disconnected. Only the worker can
+    /// tell whether an upload was already confirmed or a comparison created its directory.
     pub(super) fn end_jobs_on(&mut self, host: &str) -> Vec<Effect> {
         let lost: Vec<u64> = self
             .jobs
@@ -554,15 +568,19 @@ impl App {
                 effects.extend(stopped);
                 continue;
             }
-            // Until the worker replies we cannot know whether it created its directory.
-            // Closing the viewer cancels the job; only its completion may remove the copy.
-            if let Some(Then::Diff { id: comparison, .. }) = self
-                .jobs
-                .iter()
-                .find(|job| job.id == id)
-                .and_then(|job| job.then.as_ref())
-            {
-                effects.extend(self.close_diff(*comparison));
+            let Some(job) = self.jobs.iter_mut().find(|job| job.id == id) else {
+                continue;
+            };
+            if matches!(job.then, Some(Then::Discard { .. })) {
+                // Reloading a panel would reconnect the host the user just disconnected.
+                job.changes.clear();
+                job.held = None;
+                self.dialogs.retain(|open| !open.asks_for(id));
+                self.abort_job(id);
+                continue;
+            }
+            if let Some(Then::Diff { id: comparison, .. }) = job.then {
+                effects.extend(self.close_diff(comparison));
                 self.abort_job(id);
                 continue;
             }
@@ -585,25 +603,20 @@ impl App {
     fn follow_up(&mut self, then: Then, complete: bool) -> Vec<Effect> {
         match (then, complete) {
             (Then::Diff { id, copy }, complete) => self.copied_for_diff(id, copy, complete),
-            (Then::Edit, true) => {
-                self.handover = self.editing.as_ref().map(|editing| Handover::Edit {
-                    file: editing.file.clone(),
-                    line: editing.line,
-                });
+            (Then::Edit(editing), true) => {
+                self.open_editor(editing);
                 Vec::new()
             }
-            (Then::Edit, false) => self
-                .editing
-                .take()
-                .map(|editing| Effect::Discard(editing.file))
-                .into_iter()
-                .collect(),
+            (Then::Edit(editing), false) => vec![Effect::Discard(editing.file)],
             (
                 Then::Discard {
                     copy, remote, dir, ..
                 },
                 true,
             ) => {
+                if self.handle_for(&remote).is_err() {
+                    return vec![Effect::Discard(copy)];
+                }
                 let mut effects = self.reread_edited(&copy, &remote, &dir);
                 effects.insert(0, Effect::Discard(copy));
                 effects
@@ -698,8 +711,11 @@ fn abort_question(job: &Job) -> Dialog {
 }
 
 /// What a job could not do, over the path it could not do it to.
-fn step_text(step: Step) -> String {
+fn step_text(kind: &JobKind, step: Step) -> String {
     match step {
+        Step::Create | Step::Write | Step::SetAttributes if *kind == JobKind::Compare => {
+            fl!("diff-copy-error")
+        }
         Step::Inspect => fl!("step-inspect"),
         Step::List => fl!("step-list"),
         Step::Read => fl!("step-read"),
@@ -711,8 +727,6 @@ fn step_text(step: Step) -> String {
     }
 }
 
-/// What a job does after a failure, `dialog`, closed by `event`: about this one by the button
-/// pressed, about the later ones by its combo box, if it has one.
 /// The first of `on`, the hosts of a job, that is not connected among `hosts`.
 fn away_of<'a>(hosts: &HashMap<String, Host>, on: &'a [String]) -> Option<&'a String> {
     on.iter()

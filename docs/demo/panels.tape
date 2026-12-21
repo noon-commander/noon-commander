@@ -15,7 +15,7 @@ Set Padding 0
 Set TypingSpeed 60ms
 
 Hide
-Type "exec /tmp/noc-demo/bin/noc"
+Type "exec ./bin/noc"
 Enter
 Sleep 2s
 Show
@@ -38,7 +38,7 @@ Down
 Down
 Down
 Sleep 500ms
-Screenshot "/tmp/noc-demo/screenshots/panels.png"
+Screenshot "screenshots/panels.png"
 
 # Quit with Z Z, so that noc closes its connection to prod-web: there is no F10 to quit with.
 Hide

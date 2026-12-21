@@ -87,14 +87,27 @@ async fn a_job_takes_the_session_of_the_next_connection_once_one_is_lost() {
     let within = |work| tokio::time::timeout(Duration::from_secs(10), work);
 
     let relink = Relink::new(sharing(first));
+    let queued = relink.link();
     let fs = Rejoin::new(relink.link());
+    assert!(!fs.reconnected());
     assert!(within(fs.metadata(&path)).await.unwrap().is_ok());
+    let writing = fs.hold_connection();
+    let publishing = fs.hold_connection();
+    assert!(writing() && publishing());
     // The connection is lost: what the job tries fails, until the host is back.
     first_server.kill().await.unwrap();
     assert!(within(fs.metadata(&path)).await.unwrap().is_err());
     assert!(within(fs.metadata(&path)).await.unwrap().is_err());
     relink.connected(sharing(second));
+    assert!(!writing() && !publishing());
+    drop(publishing);
+    assert!(fs.remove_file(&path).await.is_err());
+    assert_eq!(std::fs::read(root.join("a")).unwrap(), b"a");
+    drop(writing);
     assert!(within(fs.metadata(&path)).await.unwrap().is_ok());
+    assert!(fs.reconnected());
+    assert!(!Rejoin::new(queued).reconnected());
+    assert!(!Rejoin::new(relink.link()).reconnected());
 
     // A host whose task is gone has no session to give.
     let (gone, requests) = HostHandle::channel();
@@ -1116,7 +1129,7 @@ fn quitting_tells_of_a_change_not_saved_but_not_of_a_read_or_the_recent_places()
         from: Location::Local(PathBuf::from("/srv/new")),
         to: Location::Local(PathBuf::from("/srv/old")),
         result: Err(Refused::Failed(
-            "The file that had the name is now \"old.noc-1-1\"\nConnection lost"
+            "The original file may be under \"old.noc-1-1\"\nConnection lost"
                 .to_owned()
                 .into(),
         )),
@@ -1124,7 +1137,7 @@ fn quitting_tells_of_a_change_not_saved_but_not_of_a_read_or_the_recent_places()
     assert_eq!(
         unsaved(left_aside).as_deref(),
         Some(
-            "Cannot rename\n  /srv/new\n  The file that had the name is now \"old.noc-1-1\"\n  \
+            "Cannot rename\n  /srv/new\n  The original file may be under \"old.noc-1-1\"\n  \
              Connection lost"
         ),
         "with where the file replaced went"
@@ -1691,31 +1704,140 @@ async fn a_checksum_job_reports_its_sums_then_its_end() {
     }
 }
 
-#[tokio::test]
-async fn the_copy_of_f4_has_a_private_directory_that_goes_with_it_once_empty() {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().join("edit-1-2-web");
-    make_private_dir(&dir).await.unwrap();
-    let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o700);
-    let copy = dir.join("notes");
-    std::fs::write(&copy, b"a").unwrap();
-    saving::remove_copy(&copy).await;
-    assert!(!dir.exists());
-
-    // A backup the editor left stays, and so does the directory.
-    make_private_dir(&dir).await.unwrap();
-    std::fs::write(&copy, b"a").unwrap();
-    std::fs::write(dir.join("notes~"), b"a").unwrap();
-    saving::remove_copy(&copy).await;
-    assert!(!copy.exists());
-    assert!(dir.join("notes~").exists());
+fn file_mode(path: &Path) -> u32 {
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
 
-fn download_for_diff(id: u64, host: HostLink, dir: &Path, cancel: CancellationToken) -> Effect {
-    Effect::CopyForDiff {
+async fn owned_edit(tasks: &mut Tasks, copy: &Path) -> EditHandle {
+    let mut dir = CopyDir::create(copy.parent().unwrap().to_owned())
+        .await
+        .unwrap();
+    dir.file(copy.to_owned()).create().await.unwrap();
+    std::fs::write(copy, b"one").unwrap();
+    tasks.copies.keep(dir, &CancellationToken::new()).await;
+    tasks.edit_copy(copy).unwrap()
+}
+
+#[tokio::test]
+async fn f4_only_removes_verified_copies_and_leaves_editor_backups() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (context, _runtime) = context_under(tmp.path());
+    let (done, _reports) = mpsc::unbounded_channel();
+    let mut tasks = Tasks::start(context, done).await;
+    for backup in [false, true] {
+        let dir = tmp.path().join("edit-1-2-web");
+        let copy = dir.join("notes");
+        let edit = owned_edit(&mut tasks, &copy).await;
+        assert_eq!((file_mode(&dir), file_mode(&copy)), (0o700, 0o600));
+        edit.lock().await.before().await.unwrap();
+        if backup {
+            std::fs::rename(&copy, dir.join("notes~")).unwrap();
+            std::fs::write(&copy, "two").unwrap();
+            let mut edit = edit.lock().await;
+            assert!(edit.after(true).await.unwrap().is_some());
+            let sent = edit.sending().await.unwrap();
+            edit.sent(sent, &CancellationToken::new()).await.unwrap();
+        } else {
+            assert_eq!(edit.lock().await.after(false).await.unwrap(), None);
+        }
+        tasks.run(vec![Effect::Discard(copy.clone())]);
+        wait_for_job(&mut tasks).await;
+        assert!(!copy.exists());
+        assert_eq!(dir.exists(), backup);
+        if backup {
+            assert_eq!(std::fs::read(dir.join("notes~")).unwrap(), b"one");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_editor_retry_uses_the_original_content_and_stamp_even_when_the_time_is_restored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (context, _runtime) = context_under(tmp.path());
+    let (done, _reports) = mpsc::unbounded_channel();
+    let mut tasks = Tasks::start(context, done).await;
+    let copy = tmp.path().join("edit/notes");
+    let edit = owned_edit(&mut tasks, &copy).await;
+    let modified = std::fs::metadata(&copy).unwrap().modified().unwrap();
+    let original = Stamp {
+        size: Some(3),
+        modified: Some(modified),
+    };
+    edit.lock().await.before().await.unwrap();
+    std::fs::write(&copy, b"two").unwrap();
+    std::fs::File::open(&copy)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert_eq!(edit.lock().await.after(true).await.unwrap(), Some(original));
+    let retry = tasks.edit_copy(&copy).unwrap();
+    retry.lock().await.before().await.unwrap();
+    assert_eq!(
+        retry.lock().await.after(true).await.unwrap(),
+        Some(original)
+    );
+    // Cancel following an editor error must preserve the changes even on quit.
+    tasks.run(vec![Effect::Discard(copy.clone())]);
+    assert!(tasks.finish_jobs(Vec::new()).await);
+    assert_eq!(std::fs::read(copy).unwrap(), b"two");
+}
+
+#[tokio::test]
+async fn quitting_keeps_uncertain_edits_and_rechecks_those_waiting_for_removal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (context, _runtime) = context_under(tmp.path());
+    let (done, mut reports) = mpsc::unbounded_channel();
+    let mut tasks = Tasks::start(context, done).await;
+    let running = tmp.path().join("running/notes");
+    let waiting = tmp.path().join("waiting/notes");
+    let unchanged = tmp.path().join("unchanged/notes");
+    let unsafe_copy = tmp.path().join("unsafe/notes");
+    let dirty = tmp.path().join("dirty/notes");
+    let kept = tmp.path().join("kept/notes");
+    for path in [&running, &waiting, &unchanged, &unsafe_copy, &dirty, &kept] {
+        let edit = owned_edit(&mut tasks, path).await;
+        edit.lock().await.before().await.unwrap();
+        if path == &unsafe_copy {
+            std::fs::rename(path, path.with_extension("bak")).unwrap();
+            std::os::unix::fs::symlink(&unchanged, path).unwrap();
+            assert!(edit.lock().await.after(true).await.is_err());
+            assert!(edit.lock().await.before().await.is_err());
+        } else if path == &dirty || path == &kept {
+            std::fs::write(path, b"two").unwrap();
+            assert!(edit.lock().await.after(true).await.unwrap().is_some());
+        } else if path != &running {
+            assert_eq!(edit.lock().await.after(true).await.unwrap(), None);
+        }
+    }
+    tasks.run(vec![Effect::Keep(kept.clone())]);
+    std::fs::write(&waiting, b"two").unwrap();
+    assert!(tasks.finish_jobs(Vec::new()).await);
+    assert_eq!(std::fs::read(&running).unwrap(), b"one");
+    assert_eq!(std::fs::read(&waiting).unwrap(), b"two");
+    assert_eq!(std::fs::read(&dirty).unwrap(), b"two");
+    assert_eq!(std::fs::read(&kept).unwrap(), b"two");
+    assert!(!unchanged.parent().unwrap().exists());
+    assert!(unsafe_copy.is_symlink());
+    assert_eq!(
+        std::fs::read(unsafe_copy.with_extension("bak")).unwrap(),
+        b"one"
+    );
+    let mut reported = BTreeSet::new();
+    while let Ok(report) = reports.try_recv() {
+        if let Done::CopyKept { ref path, .. } = report {
+            let path = path.clone();
+            assert!(unsaved(report).unwrap().contains(&*path.to_string_lossy()));
+            assert!(reported.insert(path));
+        }
+    }
+    assert_eq!(
+        reported,
+        BTreeSet::from([running, waiting, unsafe_copy, dirty])
+    );
+}
+
+fn download(id: u64, host: HostLink, dir: &Path, cancel: CancellationToken) -> Effect {
+    Effect::Download {
         id,
         source: Location::parse("web:notes"),
         host,
@@ -1731,6 +1853,199 @@ async fn wait_for_job(tasks: &mut Tasks) {
         .expect("job did not end")
         .expect("no job running")
         .unwrap();
+}
+
+#[tokio::test]
+async fn abort_before_an_upload_stops_the_read_and_keeps_the_edit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (context, _runtime) = context_under(tmp.path());
+    let (done, mut reports) = mpsc::unbounded_channel();
+    let mut tasks = Tasks::start(context, done.clone()).await;
+    let copy = tmp.path().join("edit/notes");
+    let edit = owned_edit(&mut tasks, &copy).await;
+    edit.lock().await.before().await.unwrap();
+    std::fs::write(&copy, b"two").unwrap();
+    let (host, requests) = HostHandle::channel();
+    let cancel = CancellationToken::new();
+    {
+        let mut edit = edit.lock().await;
+        let mut send = pin!(controls(cancel.clone()).send_back(
+            1,
+            &done,
+            &mut edit,
+            Relink::new(host).link(),
+            Location::parse("web:notes"),
+        ));
+        assert!(futures_util::poll!(&mut send).is_pending());
+        cancel.cancel();
+        assert_matches!(
+            send.now_or_never(),
+            Some(Done::Job {
+                event: JobEvent::Finished { complete: false },
+                ..
+            })
+        );
+    }
+    assert!(requests.is_empty());
+    assert!(tasks.finish_jobs(Vec::new()).await);
+    assert_matches!(reports.try_recv(), Ok(Done::CopyKept { path, .. }) if path == copy);
+    assert_eq!(std::fs::read(copy).unwrap(), b"two");
+}
+
+#[tokio::test]
+async fn aborting_the_check_after_upload_keeps_the_copy_and_reports_it_once_even_on_quit() {
+    for quitting in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (context, _runtime) = context_under(tmp.path());
+        let (done, mut reports) = mpsc::unbounded_channel();
+        let mut tasks = Tasks::start(context, done).await;
+        let copy = tmp.path().join("edit/notes");
+        let edit = owned_edit(&mut tasks, &copy).await;
+        {
+            let mut edit = edit.lock().await;
+            let before = edit.sending().await.unwrap();
+            let cancel = CancellationToken::new();
+            let mut check = pin!(edit.sent(before, &cancel));
+            assert!(futures_util::poll!(&mut check).is_pending());
+            cancel.cancel();
+            assert_matches!(check.now_or_never(), Some(Ok(())));
+        }
+        if !quitting {
+            tasks.run(vec![Effect::Discard(copy.clone())]);
+        }
+        assert!(tasks.finish_jobs(Vec::new()).await);
+        assert_eq!(std::fs::read(&copy).unwrap(), b"one");
+        let report = reports.try_recv().unwrap();
+        assert_matches!(&report, Done::CopyKept { path, .. } if path == &copy);
+        let message = unsaved(report).unwrap();
+        assert!(message.contains(&fl!("edit-copy-unchecked")));
+        assert!(message.contains(&*copy.to_string_lossy()));
+        assert!(reports.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn f4_returns_only_a_verified_regular_file_and_keeps_an_edit_made_during_upload() {
+    use std::fs;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(tmp.path()).unwrap();
+    let Some((_server, fs)) = local_sftp(&root).await else {
+        return;
+    };
+    let host = Relink::new(sharing(fs)).link();
+    let original = root.join("notes");
+    for changed in [false, true] {
+        let (context, _runtime) = context_under(&root);
+        let (done, mut reports) = mpsc::unbounded_channel();
+        let mut tasks = Tasks::start(context, done).await;
+        fs::write(&original, b"one").unwrap();
+        fs::set_permissions(&original, fs::Permissions::from_mode(0o640)).unwrap();
+        let dir = root.join("edit");
+        let copy = dir.join("notes");
+        tasks.run(vec![download(
+            1,
+            host.clone(),
+            &dir,
+            CancellationToken::new(),
+        )]);
+        next(&mut reports, |done| match done {
+            Done::Job {
+                id: 1,
+                event: JobEvent::Finished { complete: true },
+            } => Some(()),
+            Done::Job { id: 1, event } if !event.is_progress() => panic!("{event:?}"),
+            _ => None,
+        })
+        .await;
+        assert_eq!((file_mode(&dir), file_mode(&copy)), (0o700, 0o600));
+        assert_eq!(fs::read(&copy).unwrap(), b"one");
+        let edit = tasks.edit_copy(&copy).unwrap();
+        edit.lock().await.before().await.unwrap();
+        fs::write(&copy, b"two").unwrap();
+        assert!(edit.lock().await.after(true).await.unwrap().is_some());
+        tasks.run(vec![Effect::SendBack {
+            id: 2,
+            copy: copy.clone(),
+            host: host.clone(),
+            target: Location::parse("web:notes"),
+            cancel: CancellationToken::new(),
+            pause: watch::channel(false).1,
+        }]);
+        let event = next(&mut reports, |done| match done {
+            Done::Job { id: 2, event } if !event.is_progress() => Some(event),
+            _ => None,
+        })
+        .await;
+        let JobEvent::Exists { taken, .. } = event else {
+            panic!("expected an overwrite question, got {event:?}");
+        };
+        if changed {
+            let modified = fs::metadata(&copy).unwrap().modified().unwrap();
+            fs::write(&copy, b"new").unwrap();
+            fs::File::open(&copy)
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+        }
+        taken
+            .reply
+            .send(Conflict::once(noc_ops::Choice::Overwrite))
+            .unwrap();
+        let event = next(&mut reports, |done| match done {
+            Done::Job { id: 2, event } if !event.is_progress() => Some(event),
+            _ => None,
+        })
+        .await;
+        if changed {
+            assert_matches!(event, JobEvent::EditFailed(_));
+        } else {
+            assert_matches!(event, JobEvent::Finished { complete: true });
+            assert_eq!(fs::read(&original).unwrap(), b"two");
+            assert_eq!(file_mode(&original), 0o640);
+        }
+        // Quit before the event loop acts on the terminal report.
+        assert!(tasks.finish_jobs(Vec::new()).await);
+        if changed {
+            assert_eq!(fs::read(copy).unwrap(), b"new");
+        } else {
+            assert!(!dir.exists());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_disconnected_download_cleans_up_whichever_side_of_its_last_report_was_cancelled() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (context, _runtime) = context_under(tmp.path());
+    let (done, _reports) = mpsc::unbounded_channel();
+    let mut tasks = Tasks::start(context, done).await;
+    for registered in [false, true] {
+        let dir = tmp.path().join("edit");
+        let path = dir.join("notes");
+        let mut owned = CopyDir::create(dir.clone()).await.unwrap();
+        owned.file(path.clone()).create().await.unwrap();
+        let cancel = CancellationToken::new();
+        if registered {
+            tasks.copies.keep(owned, &cancel).await;
+            cancel.cancel();
+            tasks.run(vec![Effect::Discard(path)]);
+            wait_for_job(&mut tasks).await;
+        } else {
+            cancel.cancel();
+            tasks.run(vec![Effect::Discard(path)]);
+            tasks.copies.keep(owned, &cancel).await;
+        }
+        assert!(!dir.exists());
+    }
+    let old = tmp.path().join("edit");
+    std::fs::create_dir(&old).unwrap();
+    let other = old.join("notes");
+    std::fs::write(&other, "earlier run").unwrap();
+    assert!(tasks.edit_copy(&other).is_err());
+    tasks.run(vec![Effect::Discard(other.clone())]);
+    assert!(tasks.finish_jobs(Vec::new()).await);
+    assert_eq!(std::fs::read(other).unwrap(), b"earlier run");
 }
 
 #[cfg(debug_assertions)]
@@ -1749,7 +2064,7 @@ async fn quitting_removes_diff_downloads_at_each_handoff() {
         let mut tasks = Tasks::start(context, done).await;
         let first = root.join(stage);
         let second = root.join("second-copy");
-        tasks.run(vec![download_for_diff(
+        tasks.run(vec![download(
             1,
             host.clone(),
             &first,
@@ -1773,7 +2088,7 @@ async fn quitting_removes_diff_downloads_at_each_handoff() {
         match stage {
             "second" => {
                 let (silent, mut requests) = HostHandle::channel();
-                tasks.run(vec![download_for_diff(
+                tasks.run(vec![download(
                     2,
                     Relink::new(silent).link(),
                     &second,
@@ -1827,7 +2142,7 @@ async fn quitting_does_not_remove_a_diff_directory_that_was_already_there() {
     let (done, mut reports) = mpsc::unbounded_channel();
     let mut tasks = Tasks::start(context, done).await;
     let (handle, _requests) = HostHandle::channel();
-    tasks.run(vec![download_for_diff(
+    tasks.run(vec![download(
         2,
         Relink::new(handle).link(),
         &dir,
@@ -1851,13 +2166,13 @@ async fn diff_removes_the_copies_it_compared_once_it_ends_or_stops() {
     let (done, mut reports) = mpsc::unbounded_channel();
     let mut tasks = Tasks::start(context, done).await;
     let copies = root.join("diff-1-2-web");
-    let downloads = Arc::clone(&tasks.diff_copies);
+    let downloads = Arc::clone(&tasks.copies);
     let request = async |cancel: CancellationToken| {
         let copy = copies.join("a");
-        let mut dir = DiffDir::create(copies.clone()).await.unwrap();
+        let mut dir = CopyDir::create(copies.clone()).await.unwrap();
         dir.file(copy.clone()).create().await.unwrap();
         std::fs::write(&copy, "one\n").unwrap();
-        downloads.keep(dir).await;
+        downloads.keep(dir, &CancellationToken::new()).await;
         Effect::Diff(Box::new(DiffRequest {
             id: 7,
             left: Location::Local(copy),
@@ -1975,7 +2290,7 @@ async fn reloading_a_selected_remote_file_never_downloads_a_replacement_link_or_
         let files = Location::parse("web:notes");
         let mut target = dir.temporary_file(copy.clone());
         let work =
-            controls(CancellationToken::new()).for_diff(7, &done, files, host.clone(), &mut target);
+            controls(CancellationToken::new()).download(7, &done, files, host.clone(), &mut target);
         if pass == 0 {
             assert_matches!(
                 work.await,
@@ -2754,7 +3069,7 @@ async fn removing_diff_copies_leaves_other_entries_and_link_targets_alone() {
     let tmp = tempfile::tempdir().unwrap();
     let copies = tmp.path().join("diff-1-2-web");
     let copy = copies.join("notes");
-    let mut dir = DiffDir::create(copies.clone()).await.unwrap();
+    let mut dir = CopyDir::create(copies.clone()).await.unwrap();
     dir.file(copy.clone()).create().await.unwrap();
     std::fs::remove_file(&copy).unwrap();
     let outside = tmp.path().join("outside");
@@ -2772,7 +3087,7 @@ async fn a_link_in_place_of_the_diff_directory_cannot_redirect_comparison_or_cle
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("diff-1-2-web");
     let copy = path.join("notes");
-    let mut dir = DiffDir::create(path.clone()).await.unwrap();
+    let mut dir = CopyDir::create(path.clone()).await.unwrap();
     let moved = tmp.path().join("moved");
     std::fs::rename(&path, &moved).unwrap();
     std::fs::write(tmp.path().join("notes"), b"original").unwrap();
@@ -2795,7 +3110,7 @@ async fn a_link_in_place_of_the_diff_directory_cannot_redirect_comparison_or_cle
 async fn a_different_empty_directory_at_the_same_path_survives_diff_cleanup() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("diff-1-2-web");
-    let dir = DiffDir::create(path.clone()).await.unwrap();
+    let dir = CopyDir::create(path.clone()).await.unwrap();
     std::fs::rename(&path, tmp.path().join("moved")).unwrap();
     std::fs::create_dir(&path).unwrap();
     assert_matches!(dir.remove().await, Err(VfsError::Changed(_)));
@@ -2803,17 +3118,17 @@ async fn a_different_empty_directory_at_the_same_path_survives_diff_cleanup() {
 }
 
 #[tokio::test]
-async fn a_save_removes_what_one_before_left_and_asks_about_a_taken_name() {
+async fn a_save_leaves_unowned_names_alone_and_asks_about_a_taken_name() {
     let tmp = tempfile::tempdir().unwrap();
     let leftover = tmp.path().join(".SUMS.noc-1-1");
     std::fs::write(&leftover, b"part").unwrap();
-    let mut left = vec![b".SUMS.noc-1-1".to_vec()];
+    let mut left = Vec::new();
     let at = Location::Local(tmp.path().join("SUMS"));
     write_file(&at, b"x".to_vec(), (false, true), None, &mut left)
         .await
         .unwrap();
-    assert!(!leftover.exists());
-    assert_eq!(left, Vec::<Vec<u8>>::new());
+    assert_eq!(std::fs::read(leftover).unwrap(), b"part");
+    assert!(left.is_empty());
     assert_eq!(std::fs::read(tmp.path().join("SUMS")).unwrap(), b"x");
     for atomic in [true, false] {
         let taken = write_file(&at, b"y".to_vec(), (false, atomic), None, &mut left).await;
@@ -2928,6 +3243,30 @@ async fn tree_downloads_only_show_a_total_when_the_host_told_the_size() {
         let stage = shown.borrow().stage;
         assert_matches!(stage, TreeStage::Downloading { done: 200, total } if total == size);
     }
+}
+
+#[tokio::test]
+async fn a_changed_move_source_cannot_be_removed_on_retry() {
+    let (events, incoming) = mpsc::unbounded_channel();
+    let (reply, _decision) = oneshot::channel();
+    events
+        .send(Event::Failed {
+            path: PathBuf::from("source"),
+            step: Step::Remove,
+            error: VfsError::Changed("source".into()),
+            reply,
+        })
+        .unwrap();
+    drop(events);
+    let (done, mut forwarded) = mpsc::unbounded_channel();
+    forward(incoming, 7, &done, Location::Local).await;
+    assert_matches!(
+        forwarded.try_recv(),
+        Ok(Done::Job {
+            event: JobEvent::Failed { retry: false, .. },
+            ..
+        })
+    );
 }
 
 #[tokio::test]

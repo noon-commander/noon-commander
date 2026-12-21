@@ -1,14 +1,12 @@
 //! Making links to entries: symlinks, by absolute or relative paths, and hard links.
 
-use std::io;
-
 use noc_vfs::{FileKind, Metadata, Vfs, VfsError, VfsPath};
 
-use crate::copy::temporary_name;
 use crate::free_name::{free_name, numbered};
 use crate::job::{Choice, Conflict, Decision, Event, Outcome, Progress, Reporter, Rest, Step};
-use crate::rename::{RenameError, put_back, rename};
+use crate::rename::{self, Aside, Original, RenameError, put_back};
 use crate::spelling::spelled_otherwise;
+use crate::temporary::{self, Link};
 
 /// What a link job makes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,7 +68,7 @@ pub async fn link<V: Vfs>(
         reporter,
         rest: None,
         resolved: Vec::new(),
-        aside: None,
+        aside: Vec::new(),
         outcome: Outcome::default(),
     };
     if job.run(sources, target).await.is_err() {
@@ -80,32 +78,24 @@ pub async fn link<V: Vfs>(
 }
 
 /// Makes the symlink at `path` hold `text`, as stored: a new one, made under a temporary name
-/// beside it, takes its place in one step, as [`rename`] gives it, so that the name never goes.
+/// beside it, takes its place in one step where the server can replace files.
 ///
 /// # Errors
 ///
-/// [`VfsError::Changed`] if `path` is no symlink; what [`rename`] fails with, and what `vfs`
+/// [`VfsError::Changed`] if `path` is no symlink; what [`crate::rename`] fails with, and what `vfs`
 /// fails with as it looks at `path` and makes the new symlink.
 pub async fn retarget<V: Vfs>(vfs: &V, path: &V::Path, text: &[u8]) -> Result<(), RenameError> {
-    if vfs.symlink_metadata(path).await?.kind != FileKind::Symlink {
+    let _connection = vfs.hold_connection();
+    let there = vfs.symlink_metadata(path).await?;
+    if there.kind != FileKind::Symlink {
         return Err(VfsError::Changed(path.display()).into());
     }
-    let (Some(dir), Some(name)) = (path.parent(), path.name()) else {
-        return Err(VfsError::Io(io::ErrorKind::InvalidInput.into()).into());
-    };
-    let temporary = loop {
-        let temporary = dir.join_name(&temporary_name(name));
-        match vfs.create_symlink(text, &temporary).await {
-            Ok(()) => break temporary,
-            Err(VfsError::AlreadyExists(..)) => {}
-            Err(error) => return Err(error.into()),
-        }
-    };
-    let renamed = rename(vfs, &temporary, path, true).await;
+    let temporary = temporary::link(vfs, path, Link::Symbolic(text)).await?;
+    let renamed = rename::replace(vfs, &temporary, path, &there, || {}).await;
     if renamed.is_err() {
-        discard(vfs, &temporary).await;
+        temporary.discard(vfs).await;
     }
-    renamed
+    renamed.map_err(Into::into)
 }
 
 struct Linker<'a, V: Vfs> {
@@ -117,7 +107,7 @@ struct Linker<'a, V: Vfs> {
     /// Directories resolved for relative symlinks, each with where it leads.
     resolved: Vec<(V::Path, V::Path)>,
     /// What a rename put aside to make way and could not put back, and its name.
-    aside: Option<(V::Path, V::Path)>,
+    aside: Vec<Original<V::Path>>,
     outcome: Outcome,
 }
 
@@ -195,6 +185,7 @@ impl<V: Vfs> Linker<'_, V> {
         path: &mut V::Path,
     ) -> Result<bool, Stop<V::Path>> {
         let vfs = self.vfs;
+        let _connection = vfs.hold_connection();
         let metadata = (vfs.symlink_metadata(source).await)
             .map_err(|error| failed(source, Step::Inspect, error))?;
         loop {
@@ -378,28 +369,31 @@ impl<V: Vfs> Linker<'_, V> {
         text: Option<&[u8]>,
         path: &V::Path,
     ) -> Result<(), Stop<V::Path>> {
-        let (Some(dir), Some(name)) = (path.parent(), path.name()) else {
-            let error = VfsError::Io(io::ErrorKind::InvalidInput.into());
-            return Err(failed(path, Step::Create, error));
-        };
-        let temporary = loop {
-            let temporary = dir.join_name(&temporary_name(name));
-            match self.make(source, text, &temporary).await {
-                Ok(()) => break temporary,
-                Err(VfsError::AlreadyExists(..)) => {}
-                Err(error) => return Err(failed(path, Step::Create, error)),
-            }
-        };
+        let link = text.map_or(Link::Hard(source, metadata), Link::Symbolic);
+        let temporary = temporary::link(self.vfs, path, link)
+            .await
+            .map_err(|error| failed(path, Step::Create, error))?;
         let result = match self
-            .not_itself((source, metadata), there, &temporary, path)
+            .not_itself((source, metadata), there, &temporary.path, path)
             .await
         {
-            Ok(()) => self.rename_over(&temporary, path).await,
+            Ok(()) => rename::replace(self.vfs, &temporary, path, there, || {})
+                .await
+                .map_err(|error| {
+                    let error = match error {
+                        Aside::Left(error, original) => {
+                            self.aside.push(*original);
+                            error
+                        }
+                        error => error.into(),
+                    };
+                    failed(path, Step::Rename, error)
+                }),
             Err(stop) => Err(stop),
         };
         // A rename of a hard link over another name of its file does nothing, and leaves it.
         if result.is_err() || self.kind == LinkKind::HardLink {
-            discard(self.vfs, &temporary).await;
+            temporary.discard(self.vfs).await;
         }
         result
     }
@@ -446,46 +440,10 @@ impl<V: Vfs> Linker<'_, V> {
         }
         Ok(())
     }
-
-    /// Gives `temporary` the name `path`, replacing what has it. Where the backend does not
-    /// replace in one step, what has it goes aside and back if that fails; should it not go
-    /// back, it does once the failure is answered.
-    async fn rename_over(
-        &mut self,
-        temporary: &V::Path,
-        path: &V::Path,
-    ) -> Result<(), Stop<V::Path>> {
-        let error = match rename(self.vfs, temporary, path, true).await {
-            Ok(()) => return Ok(()),
-            Err(RenameError::LeftAside(error, name)) => {
-                if let Some(dir) = path.parent() {
-                    self.aside = Some((dir.join_name(&name), path.clone()));
-                }
-                error
-            }
-            // A directory took the name since it was looked at.
-            Err(RenameError::Exists(_)) => VfsError::AlreadyExists(path.display(), None),
-            Err(RenameError::Vfs(error)) => error,
-        };
-        Err(failed(path, Step::Rename, error))
-    }
 }
 
 fn failed<P: Clone>(path: &P, step: Step, error: VfsError) -> Stop<P> {
     Stop::Failed(path.clone(), step, error)
-}
-
-/// Removes `temporary`, a link made under a temporary name that is not to take a name, if it is
-/// there; a failure goes to the log alone, as it would hide the one that left it.
-async fn discard<V: Vfs>(vfs: &V, temporary: &V::Path) {
-    match vfs.remove_file(temporary).await {
-        Ok(()) | Err(VfsError::NotFound(..)) => {}
-        Err(error) => tracing::warn!(
-            path = %temporary.display(),
-            ?error,
-            "cannot remove a link made under a temporary name"
-        ),
-    }
 }
 
 /// The path from the directory `from` to `to`, both absolute and without `.` or `..`.
@@ -509,6 +467,7 @@ fn relative(from: &[u8], to: &[u8]) -> Vec<u8> {
 mod tests {
     use std::assert_matches;
     use std::fs;
+    use std::io;
     use std::os::unix::fs::{MetadataExt as _, symlink};
     use std::path::{Path, PathBuf};
 

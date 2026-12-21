@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use crate::ConfigError;
 use crate::hosts::read;
-use crate::write::{BY_UMASK, write_atomic};
+use crate::write::{BY_UMASK, lock};
 
 /// The top of `recent.toml`, before the lists.
 const HEADER: &str = "\
@@ -62,7 +62,7 @@ impl Recent {
             path: path.to_path_buf(),
             source: io::Error::other(error),
         })?;
-        write_atomic(path, text.as_bytes(), BY_UMASK)
+        lock(path)?.write_atomic(&text, BY_UMASK)
     }
 
     /// Makes the host `alias` the most recent. Returns whether the list changed: not if it

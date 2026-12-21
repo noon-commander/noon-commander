@@ -85,7 +85,7 @@ use help::{About, Files};
 use keymap::{KeyState, Keyboard, Keymap, Mode};
 use mouse::{Clicks, Press};
 use parked::Parked;
-use tasks::{Done, Tasks};
+use tasks::{Done, EditHandle, Tasks};
 use told::Told;
 
 use crate::about::{self, Build, Report, System, Tool};
@@ -242,6 +242,7 @@ fn take_done(app: &mut App, tasks: &mut Tasks, done: Done) -> bool {
         Done::LinkResolved { id, result } => tasks.run(app.link_resolved(id, result)),
         Done::Tree { id, event } => tasks.run(app.tree_event(id, event)),
         Done::CopyDirFailed { id, reason } => tasks.run(app.copy_dir_failed(id, reason)),
+        Done::CopyKept { path, reason } => app.copy_kept(&path, reason),
         Done::Diffed { id, result } => tasks.run(app.diffed(id, result)),
         Done::NoDiffOnHost { id } => tasks.run(app.no_diff_on_host(id)),
         // The listing it leads to draws.
@@ -644,13 +645,46 @@ fn start_app(
 
 /// Runs the editor of `context` on `file`, at `line` if there is one, with the terminal handed
 /// over, as a job that asks what next when Ctrl+z stops it, as a command of the command line
-/// does; and tells how the file was before, if it changed (its size or time), or why the editor
-/// could not run.
+/// does. For a remote copy, compare with the download even after a failed editor and Retry.
 async fn edit(
     (file, line): (&Path, Option<u64>),
+    copy: Option<EditHandle>,
     context: Arc<Context>,
     (keymap, told): (&Keymap, &mut Told),
 ) -> Result<Option<Stamp>, Reason> {
+    let editor = tokio::task::spawn_blocking(move || context.editor())
+        .await
+        .map_err(|error| describe::reason(&error))?;
+    let cannot_run = |error: ToolError| describe::cannot_run(editor.program(), &error);
+    if let Some(copy) = copy {
+        let mut copy = copy.lock().await;
+        tokio::select! {
+            biased;
+            _ = told.came() => return Ok(None),
+            ready = copy.before() => ready?,
+        }
+        let status = match editor.start(file, line) {
+            Ok(mut running) => {
+                let Some(status) = output::finish(&mut running, (keymap, told), cannot_run).await?
+                else {
+                    // The editor outlived the terminal and may still save the file.
+                    return Ok(None);
+                };
+                Ok(status)
+            }
+            Err(error) => Err(cannot_run(error)),
+        };
+        let changed = tokio::select! {
+            biased;
+            _ = told.came() => return Ok(None),
+            changed = copy.after(status.is_ok()) => changed?,
+        };
+        let status = status?;
+        if !status.success() {
+            return Err(fl!("edit-exited", status = status.to_string()).into());
+        }
+        return Ok(changed);
+    }
     let stamp = |metadata: std::fs::Metadata| Stamp {
         size: Some(metadata.len()),
         modified: metadata.modified().ok(),
@@ -659,10 +693,6 @@ async fn edit(
         .await
         .map(stamp)
         .map_err(|error| describe::reason(&error))?;
-    let editor = tokio::task::spawn_blocking(move || context.editor())
-        .await
-        .map_err(|error| describe::reason(&error))?;
-    let cannot_run = |error: ToolError| describe::cannot_run(editor.program(), &error);
     let mut running = editor.start(file, line).map_err(cannot_run)?;
     output::finish(&mut running, (keymap, told), cannot_run).await?;
     let after = tokio::fs::metadata(file)
@@ -696,6 +726,12 @@ async fn hand_over(
     drop(events);
     let suspended = suspend(terminal, asked).map_err(|error| error.to_string());
     let (keymap, context) = (app.keymap().clone(), tasks.context());
+    let copy = match &handover {
+        Handover::Edit {
+            file, copy: true, ..
+        } if suspended.is_ok() => tasks.edit_copy(file).map(Some),
+        _ => Ok(None),
+    };
     let mut held = Vec::new();
     let mut take = |result: Done| match result {
         Done::Job { id, event } if event.is_progress() => {
@@ -710,13 +746,14 @@ async fn hand_over(
         other => Some(other),
     };
     let (events, effects) = match handover {
-        Handover::Edit { file, line } => {
-            let result = match suspended {
-                Ok(()) => {
-                    let editor = pin!(edit((&file, line), context, (&keymap, told)));
+        Handover::Edit { file, line, .. } => {
+            let result = match (suspended, copy) {
+                (Ok(()), Ok(copy)) => {
+                    let editor = pin!(edit((&file, line), copy, context, (&keymap, told)));
                     meanwhile(editor, done, &mut held, &mut take).await
                 }
-                Err(error) => Err(error.into()),
+                (_, Err(reason)) => Err(reason),
+                (Err(error), _) => Err(error.into()),
             };
             (told.events()?, app.edited(result))
         }

@@ -386,7 +386,8 @@ fn f3_on_a_host_views_its_ssh_config_in_front_of_the_menu() {
     assert!(keys(&mut app, &["e"]).is_empty());
     assert_matches!(
         app.take_handover(),
-        Some(Handover::Edit { file, line: Some(3) }) if file == Path::new("/home/me/.ssh/conf.d/worker"),
+        Some(Handover::Edit { file, line: Some(3), .. })
+            if file == Path::new("/home/me/.ssh/conf.d/worker"),
     );
     app.handle(action(Action::Quit));
     assert_eq!(

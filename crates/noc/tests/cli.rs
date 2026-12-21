@@ -11,9 +11,12 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 use noc_ssh::askpass::{AskpassEvent, AskpassServer};
+use rustix::process::{Pid, Signal, kill_process};
 use secrecy::SecretString;
+use tokio::time::{sleep, timeout};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_noc");
 const FAKE_SSH: &str = concat!(
@@ -646,6 +649,69 @@ fn debug_ls_lists_a_remote_directory_over_sftp() {
         "leftover sockets: {:?}",
         sandbox.runtime_entries()
     );
+}
+
+/// Wait for SFTP startup so the master is ready and `debug ls` is handling Ctrl+c.
+async fn blocked_debug_ls(sandbox: &Sandbox) -> tokio::process::Child {
+    let log = sandbox.path("ssh.log");
+    let mut child = tokio::process::Command::from(sandbox.command())
+        .args(["debug", "ls", "web:"])
+        .env("FAKE_SSH_LOG", &log)
+        .env("FAKE_SSH_SFTP_HANG", "1")
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    timeout(Duration::from_secs(10), async {
+        while !std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("\n-s\n")
+        {
+            assert!(child.try_wait().unwrap().is_none());
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    child
+}
+
+#[tokio::test]
+async fn debug_ls_interrupt_cleans_up_even_when_the_exit_request_hangs() {
+    let sandbox = Sandbox::new(&[("FAKE_SSH_EXIT", "hang")]);
+    let child = blocked_debug_ls(&sandbox).await;
+    let pid = Pid::from_raw(i32::try_from(child.id().unwrap()).unwrap()).unwrap();
+    kill_process(pid, Signal::INT).unwrap();
+    let output = timeout(Duration::from_secs(5), child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(130), "{}", stderr(&output));
+    let log = std::fs::read_to_string(sandbox.path("ssh.log")).unwrap();
+    assert!(log.contains("\n-O\nexit\n"), "{log}");
+    assert_eq!(sandbox.runtime_entries(), [] as [String; 0]);
+}
+
+#[tokio::test]
+async fn the_fake_master_exits_when_debug_ls_is_killed() {
+    let sandbox = Sandbox::new(&[("FAKE_SSH_UNLINK", "1")]);
+    let mut child = blocked_debug_ls(&sandbox).await;
+    let name = sandbox
+        .runtime_entries()
+        .into_iter()
+        .find(|name| name.starts_with("cm-"))
+        .unwrap();
+    // An idle client must not keep the master from noticing its parent's exit.
+    let path = sandbox.runtime.path().join("noc").join(&name);
+    let _idle = tokio::net::UnixStream::connect(path).await.unwrap();
+    child.kill().await.unwrap();
+    timeout(Duration::from_secs(5), async {
+        while sandbox.runtime_entries().contains(&name) {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[test]

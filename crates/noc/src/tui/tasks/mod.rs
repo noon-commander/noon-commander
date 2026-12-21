@@ -52,6 +52,7 @@ use crate::context::Context;
 use crate::i18n::fl;
 
 mod batching;
+mod copies;
 mod diffing;
 mod host;
 mod jobs;
@@ -63,14 +64,13 @@ mod watching;
 mod tests;
 
 use batching::forward;
+pub(super) use copies::EditHandle;
+use copies::{Copies, CopyDir, remove_copies};
 pub(crate) use diffing::{TreeEvent, TreeProgress, TreeStage};
 pub(crate) use host::{HostHandle, HostLink, HostRequest, Relink};
 use host::{HostTask, Rejoin, prepare_ssh, resolve_address, share};
 use jobs::{Controls, CopyJob, rename, retarget, run_checksum, run_delete, run_link, write_file};
-use saving::{
-    DiffCopies, DiffDir, change_history, change_recent, change_workspaces, discard,
-    make_private_dir, remove_copies, save_configs, save_hosts,
-};
+use saving::{change_history, change_recent, change_workspaces, save_configs, save_hosts};
 use searching::{Batches, FIND_REPORTS, Named, Searched, remote_spawn};
 pub(crate) use watching::{Wanted, Watched};
 
@@ -234,6 +234,8 @@ pub(crate) enum Done {
     Tree { id: u64, event: TreeEvent },
     /// The copy job owns no directory to clean up.
     CopyDirFailed { id: u64, reason: Reason },
+    /// The edited file could no longer be safely removed.
+    CopyKept { path: PathBuf, reason: Reason },
     /// What `diff` printed for [`Effect::Diff`] or [`Effect::ShowDiff`], laid out, or why it
     /// could not compare.
     Diffed {
@@ -346,6 +348,8 @@ pub(crate) enum JobEvent {
     Placed { source: Location, target: Location },
     /// The checksums of a checksum job that was not aborted, just before it is over.
     Sums(Vec<Sum<Location>>),
+    /// The edited file could not be verified before or after sending it back. The job is over.
+    EditFailed(Reason),
     /// The job is over; `complete` if it did all it was asked, without skipping or aborting.
     Finished { complete: bool },
 }
@@ -415,8 +419,10 @@ pub(crate) struct Tasks {
     hosts: JoinSet<()>,
     /// Jobs that run here, not in the task of a host.
     jobs: JoinSet<()>,
-    /// Downloads waiting for the app to start a comparison or discard them.
-    diff_copies: Arc<DiffCopies>,
+    /// Downloads waiting for the app to start a comparison, edit or discard them.
+    copies: Arc<Copies>,
+    /// Copies handed to an editor, kept across retries and conflicts.
+    edits: HashMap<PathBuf, EditHandle>,
     /// The writes of [`Effect::WriteFile`], which quitting waits for.
     files: JoinSet<()>,
     /// The end of the last write to each file, which the saves that wait for it start after
@@ -426,7 +432,7 @@ pub(crate) struct Tasks {
     renames: JoinSet<()>,
     /// The names of what failed writes of files left beside them, as they could not remove it,
     /// for the next write there to remove.
-    unsaved: Arc<Mutex<HashMap<Location, Vec<Vec<u8>>>>>,
+    unsaved: Arc<Mutex<HashMap<Location, Vec<noc_ops::Unfinished>>>>,
     /// Changes to the config file, which one task writes in turn, so that a change never
     /// overtakes the one before it.
     config_saves: mpsc::UnboundedSender<(Config, Config)>,
@@ -498,7 +504,8 @@ impl Tasks {
             askpass,
             hosts: JoinSet::new(),
             jobs: JoinSet::new(),
-            diff_copies: Arc::default(),
+            copies: Arc::default(),
+            edits: HashMap::new(),
             files: JoinSet::new(),
             ends: HashMap::new(),
             renames: JoinSet::new(),
@@ -611,10 +618,13 @@ impl Tasks {
                     replace,
                     host,
                 } => self.rename(panel, from, to, replace, host),
-                Effect::Discard(path) => discard(path),
+                Effect::Discard(path) => self.discard(path),
+                Effect::Keep(path) => {
+                    self.edits.remove(&path);
+                }
                 Effect::RemoveCopies(dirs) => {
                     self.reap_jobs();
-                    self.jobs.spawn(remove_copies(self.diff_copies.take(&dirs)));
+                    self.jobs.spawn(remove_copies(self.copies.take(&dirs)));
                 }
                 Effect::ResolveLink {
                     id,
@@ -637,7 +647,7 @@ impl Tasks {
                             .instrument(tracing::info_span!("job", id, kind = "diff")),
                     );
                 }
-                Effect::CopyForDiff {
+                Effect::Download {
                     id,
                     source,
                     host,
@@ -646,24 +656,56 @@ impl Tasks {
                     pause,
                 } => {
                     let done = self.done.clone();
-                    let controls = self.controls(cancel, pause);
-                    let copies = Arc::clone(&self.diff_copies);
+                    let controls = self.controls(cancel.clone(), pause);
+                    let copies = Arc::clone(&self.copies);
                     self.reap_jobs();
                     self.jobs.spawn(
                         async move {
                             let path = copy.parent().unwrap_or_default();
-                            let result = match DiffDir::create(path).await {
+                            let result = match CopyDir::create(path).await {
                                 Ok(mut dir) => {
                                     let target = dir.file(copy);
                                     let result =
-                                        controls.for_diff(id, &done, source, host, target).await;
-                                    copies.keep(dir).await;
+                                        controls.download(id, &done, source, host, target).await;
+                                    copies.keep(dir, &cancel).await;
                                     result
                                 }
                                 Err(error) => Done::CopyDirFailed {
                                     id,
                                     reason: describe::vfs_reason(&error),
                                 },
+                            };
+                            let _ = done.send(result);
+                        }
+                        .instrument(tracing::info_span!(
+                            "job",
+                            id,
+                            kind = "copy"
+                        )),
+                    );
+                }
+                Effect::SendBack {
+                    id,
+                    copy,
+                    host,
+                    target,
+                    cancel,
+                    pause,
+                } => {
+                    let done = self.done.clone();
+                    let controls = self.controls(cancel, pause);
+                    let edit = self.edits.get(&copy).cloned();
+                    self.reap_jobs();
+                    self.jobs.spawn(
+                        async move {
+                            let result = match edit {
+                                Some(edit) => {
+                                    let mut edit = edit.lock().await;
+                                    let send =
+                                        controls.send_back(id, &done, &mut edit, host, target);
+                                    Box::pin(send).await
+                                }
+                                None => finished(id, None),
                             };
                             let _ = done.send(result);
                         }
@@ -759,7 +801,7 @@ impl Tasks {
         }
     }
 
-    /// Runs the copy or move job of `request` in a task of its own, once it made its directory.
+    /// Runs the copy or move job of `request` in a task of its own.
     fn copy(&mut self, request: CopyRequest) {
         let CopyRequest {
             id,
@@ -767,7 +809,6 @@ impl Tasks {
             target,
             hosts,
             options,
-            make_dir,
             cancel,
             pause,
         } = request;
@@ -782,15 +823,6 @@ impl Tasks {
         let span = tracing::info_span!("job", id, kind);
         self.jobs.spawn(
             async move {
-                if let Some(dir) = make_dir
-                    && let Err(error) = make_private_dir(&dir).await
-                {
-                    let _ = done.send(Done::CopyDirFailed {
-                        id,
-                        reason: describe::reason(&error),
-                    });
-                    return;
-                }
                 let job = CopyJob {
                     id,
                     options,
@@ -922,8 +954,8 @@ impl Tasks {
         let (done, diff) = (self.done.clone(), self.context.diff());
         #[cfg(debug_assertions)]
         let held = self.slow_tool();
-        let dirs = self.diff_copies.take(&copies);
-        let quit = self.diff_copies.quit.clone();
+        let dirs = self.copies.take(&copies);
+        let quit = self.copies.quit.clone();
         self.reap_jobs();
         self.jobs.spawn(async move {
             let compare = async {
@@ -1515,10 +1547,13 @@ impl Tasks {
     /// too. Returns whether all of it ended in time.
     pub(crate) async fn finish_jobs(&mut self, mut queued: Vec<VecDeque<Effect>>) -> bool {
         let deadline = tokio::time::Instant::now() + SHUTDOWN_TIMEOUT;
-        // A file comparison no longer has a job in the app once both sides are ready.
-        let copies = self.diff_copies.stop();
+        // A finished download may still be waiting for its editor or comparison.
+        let copies = self.copies.stop();
         if !copies.is_empty() {
             self.jobs.spawn(remove_copies(copies));
+        }
+        for path in self.edits.keys().cloned().collect::<Vec<_>>() {
+            self.discard(path);
         }
         let (jobs, files, renaming) = (&mut self.jobs, &mut self.files, &mut self.renames);
         let (done, unsaved) = (&self.done, &*self.unsaved);
@@ -1644,7 +1679,7 @@ async fn save_file(
     bytes: Vec<u8>,
     flags: (bool, bool),
     host: Option<HostHandle>,
-    unsaved: &Mutex<HashMap<Location, Vec<Vec<u8>>>>,
+    unsaved: &Mutex<HashMap<Location, Vec<noc_ops::Unfinished>>>,
     done: &mpsc::UnboundedSender<Done>,
 ) {
     let lock = || unsaved.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1670,6 +1705,10 @@ fn unsaved(report: Done) -> Option<String> {
         (head + "\n  " + &location_text(location), reason)
     };
     let (head, reason) = match report {
+        Done::CopyKept { path, reason } => (
+            fl!("edit-copy-kept") + "\n  " + &location_text(&Location::Local(path)),
+            reason,
+        ),
         Done::Written {
             location,
             result: Err(refused),

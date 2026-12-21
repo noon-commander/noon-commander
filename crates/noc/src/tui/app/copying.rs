@@ -228,7 +228,6 @@ impl App {
                 target,
                 hosts: (from, to),
                 options,
-                make_dir: None,
                 cancel,
                 pause,
             }),
@@ -478,7 +477,9 @@ impl App {
                     copy, remote, dir, ..
                 }) = kept
                 {
-                    return self.reread_edited(&copy, &remote, &dir);
+                    let mut effects = self.reread_edited(&copy, &remote, &dir);
+                    effects.push(Effect::Keep(copy));
+                    return effects;
                 }
             }
             Answer::Rename { panel, from } if overwrite => {
@@ -528,13 +529,12 @@ impl App {
     /// Retry, the default, unless it would fail again, as `retry` says; Skip, unless the entry
     /// is the `single` one, where it would do what Abort does; and Abort. Where `more` entries
     /// come after it, a combo box asks about the failures after it too.
-    pub(super) fn ask_failure(
-        &mut self,
+    pub(super) fn failure_question(
         id: u64,
         problem: &Problem,
         (retry, single, more): (bool, bool, bool),
         reply: oneshot::Sender<Resolution>,
-    ) {
+    ) -> Open {
         let mut buttons = Vec::new();
         if retry {
             buttons.push(Button::Retry);
@@ -553,10 +553,14 @@ impl App {
                 .with_line()
                 .with_combo_box(&fl!("copy-exists-rest"), &rests, 0);
         }
-        self.dialogs.push_back(Open {
+        Open {
             dialog: dialog.with_focus_on_default(),
-            purpose: Purpose::Failure { job: id, reply },
-        });
+            purpose: Purpose::Failure {
+                job: id,
+                retry,
+                reply,
+            },
+        }
     }
 }
 

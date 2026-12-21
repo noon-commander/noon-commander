@@ -621,6 +621,26 @@ fn answer_sniff(app: &mut App, effects: Vec<Effect>, sniffed: Sniffed) -> Vec<Ef
     app.sniffed(id, Ok(sniffed))
 }
 
+fn selected_copy(effects: Vec<Effect>) -> (u64, Location, PathBuf) {
+    let Effect::Download {
+        id, source, copy, ..
+    } = one(effects)
+    else {
+        panic!("expected a regular file download");
+    };
+    (id, source, copy)
+}
+
+fn sent_copy(effects: Vec<Effect>) -> (u64, PathBuf, Location) {
+    let Effect::SendBack {
+        id, copy, target, ..
+    } = one(effects)
+    else {
+        panic!("expected an edited file upload");
+    };
+    (id, copy, target)
+}
+
 /// The only effect, which must start copying: the job, its sources, its target, whether
 /// its ends are remote, and its options.
 fn copy_job(effects: Vec<Effect>) -> (u64, Vec<Location>, Location, (bool, bool), CopyOptions) {

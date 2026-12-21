@@ -8,8 +8,7 @@ use noc_ops::{
     Algorithm, Checksum, CopyOptions, Endpoint, Event, Files, LinkKind, RenameError, Reporter,
 };
 use noc_vfs::{
-    FileKind, FileWriter as _, LocalFs, LocalTempFile, Location, RemotePath, Vfs, VfsError,
-    VfsPath as _,
+    FileKind, LocalFs, LocalTempFile, Location, RemotePath, Vfs, VfsError, VfsPath as _,
 };
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
@@ -17,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 use crate::i18n::fl;
 use crate::tui::describe::{self, Reason};
 
+use super::copies::EditCopy;
 use super::{
     Done, HostHandle, HostLink, JobEvent, Refused, Rejoin, TakenFile, finished, forward, share,
 };
@@ -77,7 +77,7 @@ pub(super) async fn run_link<V: Vfs>(
         let mut reporter = reporter;
         noc_ops::link(vfs, sources, target, kind, &mut reporter).await
     };
-    let work = noc_ops::in_time(&controls.cancel, work);
+    let work = noc_ops::in_time(&controls.cancel, Box::pin(work));
     let (outcome, ()) = tokio::join!(work, forward(incoming, id, done, location));
     finished(id, outcome)
 }
@@ -190,14 +190,13 @@ pub(super) fn remote_location(host: String) -> impl Fn(&RemotePath) -> Location 
 }
 
 /// Writes `bytes` to the file at `location`, over a file there only if `replace`: under a
-/// temporary name beside it first if `atomic`, where `left` are the names of what earlier
-/// writes there could not remove ([`noc_ops::write`]).
+/// temporary name first if `atomic` or replacing. `left` pins local files for a checked retry.
 pub(super) async fn write_file(
     location: &Location,
     bytes: Vec<u8>,
     (replace, atomic): (bool, bool),
     host: Option<HostHandle>,
-    left: &mut Vec<Vec<u8>>,
+    left: &mut Vec<noc_ops::Unfinished>,
 ) -> Result<(), Refused> {
     match (location, share(host).await) {
         (Location::Local(path), _) => {
@@ -215,23 +214,11 @@ pub(super) async fn write_all<V: Vfs>(
     path: &V::Path,
     bytes: Vec<u8>,
     (replace, atomic): (bool, bool),
-    left: &mut Vec<Vec<u8>>,
+    left: &mut Vec<noc_ops::Unfinished>,
 ) -> Result<(), Refused> {
-    if atomic {
-        return match noc_ops::write(vfs, path, bytes, replace, left).await {
-            Ok(()) => Ok(()),
-            Err(error) => Err(refused(vfs, None, path, error).await),
-        };
-    }
-    let written = async {
-        let mut writer = vfs.create_file(path, replace).await?;
-        writer.write(bytes).await?;
-        writer.finish().await
-    };
-    match written.await {
+    match noc_ops::write(vfs, path, bytes, (replace, atomic), left).await {
         Ok(()) => Ok(()),
-        Err(VfsError::AlreadyExists(..)) => Err(taken(vfs, None, path).await),
-        Err(error) => Err(Refused::Failed(describe::vfs_reason(&error))),
+        Err(error) => Err(refused(vfs, None, path, error).await),
     }
 }
 
@@ -353,8 +340,8 @@ pub(super) struct CopyJob<'a> {
 }
 
 impl Controls {
-    /// A file selected directly in a panel.
-    pub(super) async fn for_diff(
+    /// Fetch one regular file for F4 or a comparison.
+    pub(super) async fn download(
         self,
         id: u64,
         done: &mpsc::UnboundedSender<Done>,
@@ -379,9 +366,57 @@ impl Controls {
         let reporter = self.reporter(events);
         let work = async move {
             let mut reporter = reporter;
-            noc_ops::copy_for_diff(from, path, None, to, copy, &mut reporter).await
+            noc_ops::copy_private(from, path, None, to, copy, &mut reporter).await
         };
         let (outcome, ()) = tokio::join!(work, forward(incoming, id, done, |path| path));
+        finished(id, Some(outcome))
+    }
+
+    pub(super) async fn send_back(
+        self,
+        id: u64,
+        done: &mpsc::UnboundedSender<Done>,
+        edit: &mut EditCopy,
+        host: HostLink,
+        target: Location,
+    ) -> Done {
+        let Location::Remote { host: name, path } = target else {
+            return finished(id, None);
+        };
+        let failed = |reason| Done::Job {
+            id,
+            event: JobEvent::EditFailed(reason),
+        };
+        let before = match self.cancel.run_until_cancelled(edit.sending()).await {
+            Some(Ok(before)) => before,
+            Some(Err(error)) => return failed(error),
+            None => return finished(id, None),
+        };
+        let fs = Rejoin::new(host);
+        let there = remote_location(name);
+        let from = Endpoint {
+            vfs: &LocalFs,
+            report: &|path: &PathBuf| Location::Local(path.clone()),
+        };
+        let to = Endpoint {
+            vfs: &fs,
+            report: &there,
+        };
+        let (events, incoming) = mpsc::unbounded_channel();
+        let reporter = self.reporter(events);
+        let source = edit.path().clone();
+        let expected = &before.metadata;
+        let work = async move {
+            let mut reporter = reporter;
+            noc_ops::copy_edited(from, source, expected, to, path, &mut reporter).await
+        };
+        let (outcome, ()) = tokio::join!(work, forward(incoming, id, done, |path| path));
+        if !outcome.aborted
+            && outcome.skipped == 0
+            && let Err(error) = edit.sent(before, &self.cancel).await
+        {
+            return failed(error);
+        }
         finished(id, Some(outcome))
     }
 }
@@ -465,7 +500,7 @@ impl CopyJob<'_> {
                 noc_ops::copy_within(side, sources, target, options, &mut reporter).await
             }
         };
-        let work = noc_ops::in_time(&self.controls.cancel, work);
+        let work = noc_ops::in_time(&self.controls.cancel, Box::pin(work));
         let (outcome, ()) = tokio::join!(work, forward(incoming, self.id, self.done, |path| path));
         finished(self.id, outcome)
     }
@@ -490,7 +525,7 @@ impl CopyJob<'_> {
             };
             noc_ops::copy(from, sources, to, target, options, &mut reporter).await
         };
-        let work = noc_ops::in_time(&self.controls.cancel, work);
+        let work = noc_ops::in_time(&self.controls.cancel, Box::pin(work));
         let (outcome, ()) = tokio::join!(work, forward(incoming, self.id, self.done, |path| path));
         finished(self.id, outcome)
     }

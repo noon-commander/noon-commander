@@ -61,6 +61,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Text wrapping, tab stops, clipped names and cursor positions now account for whole graphemes. In fields and on the command line, moving, selecting, deleting and replacing keep a letter with its accents and an emoji with its modifiers. Renaming and completing a path preserve its original spelling ([ADR 0179](docs/adr/0179-graphemes-in-terminal-text.md)).
 - The viewer's title, the windows of jobs and checksums, the question about a taken name, and error dialogs and messages, those about `config.toml`, `hosts.toml`, and the other state files too, show a local path under the home directory with `~`, as the panels' titles do.
 
+### Security
+
+- F4 and `f c` download regular files into private directories. F4 detects edits even when size and modification time stay the same, keeps unsent changes and editor backups, and preserves the host file's access permissions on upload. Cancelling cleanup after a confirmed upload no longer offers to send the same edit again.
+- Copies, moves, links and saves check temporary entries before using or removing them. Restricted transfers start in private storage and fail if the required permissions cannot be set. A late name conflict checks the new destination again. A lost connection can leave a temporary entry on the host. F6 keeps a source it can no longer identify after reconnecting ([ADR 0189](docs/adr/0189-check-temporary-files-before-cleanup.md)).
+- Configuration writes and `noc config init` protect existing files on a failed or concurrent write. A relative `--config` stays relative to the starting directory when the active panel moves.
+- SSH cleanup checks socket type, owner and identity and leaves live listeners alone. Screenshot runs use separate private directories.
+
 ## [0.4.0] - 2026-12-11
 
 ### Added

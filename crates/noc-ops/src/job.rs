@@ -246,7 +246,7 @@ pub struct Outcome {
 #[derive(Debug)]
 pub struct Reporter<P> {
     events: mpsc::UnboundedSender<Event<P>>,
-    cancel: CancellationToken,
+    pub(crate) cancel: CancellationToken,
     /// While it holds `true`, the job waits between operations.
     pause: Option<watch::Receiver<bool>>,
     /// Debug builds only: how long the job waits before each operation.

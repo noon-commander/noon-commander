@@ -186,7 +186,8 @@ fn f3_views_a_file_found_at_its_line_and_f4_edits_it_there() {
     answer_sniff(&mut app, effects, TEXT);
     assert_matches!(
         app.take_handover(),
-        Some(Handover::Edit { file, line: Some(3) }) if file == Path::new("/srv/src/run/main.rs"),
+        Some(Handover::Edit { file, line: Some(3), .. })
+            if file == Path::new("/srv/src/run/main.rs"),
     );
 }
 
@@ -254,7 +255,7 @@ fn bracket_f_in_the_viewer_goes_through_the_files_found_with_the_cursor() {
     answer_sniff(&mut app, effects, TEXT);
     assert_matches!(
         app.take_handover(),
-        Some(Handover::Edit { file, line: Some(5) }) if file == Path::new("/srv/src/b.rs"),
+        Some(Handover::Edit { file, line: Some(5), .. }) if file == Path::new("/srv/src/b.rs"),
     );
 }
 
@@ -283,7 +284,8 @@ fn g_f_and_e_view_and_edit_a_file_found_as_f3_and_f4_do() {
     answer_sniff(&mut app, effects, TEXT);
     assert_matches!(
         app.take_handover(),
-        Some(Handover::Edit { file, line: Some(3) }) if file == Path::new("/srv/src/run/main.rs"),
+        Some(Handover::Edit { file, line: Some(3), .. })
+            if file == Path::new("/srv/src/run/main.rs"),
     );
 }
 

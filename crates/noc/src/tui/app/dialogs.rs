@@ -337,7 +337,7 @@ impl App {
                     return self.start_transfer(kind, dir, &names, target, typed);
                 }
             }
-            Purpose::Failure { job, reply } => {
+            Purpose::Failure { job, reply, .. } => {
                 self.answered(job);
                 let _ = reply.send(resolution_of(event, dialog));
             }
@@ -558,6 +558,7 @@ impl App {
     fn cancel_again(&mut self, again: Again) -> Vec<Effect> {
         match again {
             Again::Edit(editing) => self.finish_edit(editing, None),
+            Again::SendBack { copy, .. } => vec![Effect::Keep(copy)],
             Again::Read { id, .. } => self.answer_read(id, false),
             Again::Diff { id, .. } => self.close_diff(id),
             _ => Vec::new(),
@@ -613,11 +614,7 @@ impl App {
             Again::Read { id, .. } => self.answer_read(id, true),
             Again::Diff { id, .. } => self.diff_on(id),
             Again::Edit(editing) => {
-                self.handover = Some(Handover::Edit {
-                    file: editing.file.clone(),
-                    line: editing.line,
-                });
-                self.editing = Some(editing);
+                self.open_editor(editing);
                 Vec::new()
             }
             Again::SendBack {
@@ -667,6 +664,8 @@ impl App {
     }
 }
 
+/// What a job does after a failure, `dialog`, closed by `event`: about this one by the button
+/// pressed, about the later ones by its combo box, if it has one.
 fn resolution_of(event: DialogEvent, dialog: &Dialog) -> Resolution {
     const LATER: [Later; 3] = [Later::Ask, Later::SkipAll, Later::SkipSame];
     let this = match event {

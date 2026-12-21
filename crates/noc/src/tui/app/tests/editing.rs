@@ -8,7 +8,7 @@ fn a_file_edited_at_a_line_hands_the_line_to_the_editor() {
     app.edit_file(local("/srv"), b"a1", Some(7), None);
     assert_matches!(
         app.take_handover(),
-        Some(Handover::Edit { file, line: Some(7) }) if file == Path::new("/srv/a1"),
+        Some(Handover::Edit { file, line: Some(7), copy: false }) if file == Path::new("/srv/a1"),
     );
 }
 
@@ -115,25 +115,14 @@ fn g_x_on_a_host_says_that_only_local_files_open_externally() {
 #[test]
 fn f4_edits_a_copy_of_a_remote_file_and_sends_it_back() {
     let (mut app, _) = on_a_host();
-    let effects = f4(&mut app);
-    let made = match &effects[..] {
-        [Effect::Copy(request)] => request.make_dir.clone(),
-        other => panic!("expected a copy job, got {other:?}"),
-    };
-    let (id, sources, target, ends, options) = copy_job(effects);
-    assert_eq!(sources, [remote("web", "/home/deploy/notes")]);
-    let Location::Local(copy) = target else {
-        panic!("expected a local copy, got {target:?}");
-    };
+    let (id, source, copy) = selected_copy(f4(&mut app));
+    assert_eq!(source, remote("web", "/home/deploy/notes"));
     let own = format!("/run/noc/edit-{}-{id}-web/notes", std::process::id());
     assert_eq!(
         copy,
         Path::new(&own),
         "its own name, in a directory for the host"
     );
-    assert_eq!(made.as_deref(), copy.parent(), "made first");
-    assert_eq!(ends, (true, false));
-    assert!(options.overwrite && options.preserve);
     assert_eq!(app.take_edit(), None, "not before the copy is there");
     let text = screen_of(&mut app, 12);
     assert!(
@@ -142,17 +131,13 @@ fn f4_edits_a_copy_of_a_remote_file_and_sends_it_back() {
     );
 
     app.job_event(id, JobEvent::Finished { complete: true });
-    assert_eq!(app.take_edit(), Some(copy.clone()));
-    let (id, sources, target, ends, options) = copy_job(app.edited(Ok(Some(before_edit()))));
-    assert_eq!(
-        (sources, target),
-        (
-            vec![Location::Local(copy.clone())],
-            remote("web", "/home/deploy/notes")
-        )
+    assert_matches!(
+        app.take_handover(),
+        Some(Handover::Edit { file, copy: true, .. }) if file == copy
     );
-    assert_eq!(ends, (false, true));
-    assert!(!options.overwrite, "the original is looked at first");
+    let (id, source, target) = sent_copy(app.edited(Ok(Some(before_edit()))));
+    assert_eq!(source, copy);
+    assert_eq!(target, remote("web", "/home/deploy/notes"));
     // It is as the copy came: the copy goes over it without a question.
     let mut answer = back_over(&mut app, id, &copy, file("notes", 12).metadata);
     assert_eq!(answer.try_recv(), Ok(Conflict::once(Choice::Overwrite)));
@@ -169,11 +154,83 @@ fn f4_edits_a_copy_of_a_remote_file_and_sends_it_back() {
 /// An app that sends the edited copy of `web:/home/deploy/notes` back: the copy, and the job.
 fn sending_back() -> (App, PathBuf, u64) {
     let (mut app, _) = on_a_host();
-    let (id, ..) = copy_job(f4(&mut app));
+    let (id, ..) = selected_copy(f4(&mut app));
     app.job_event(id, JobEvent::Finished { complete: true });
     let copy = app.take_edit().unwrap();
-    let (id, ..) = copy_job(app.edited(Ok(Some(before_edit()))));
+    let (id, ..) = sent_copy(app.edited(Ok(Some(before_edit()))));
     (app, copy, id)
+}
+
+#[test]
+fn aborting_f4_never_opens_a_download_whose_success_was_already_queued() {
+    let (mut app, _) = on_a_host();
+    let (id, _, copy) = selected_copy(f4(&mut app));
+    app.abort_job(id);
+    let effects = app.job_event(id, JobEvent::Finished { complete: true });
+    assert_matches!(&effects[..], [Effect::Discard(path)] if *path == copy);
+    assert_eq!(app.take_edit(), None);
+    assert!(app.jobs.is_empty());
+}
+
+#[test]
+fn abort_after_a_committed_upload_does_not_offer_to_send_the_copy_again() {
+    let (mut app, copy, id) = sending_back();
+    app.abort_job(id);
+    let effects = app.job_event(id, JobEvent::Finished { complete: true });
+    assert_matches!(&effects[..], [Effect::Discard(path), ..] if *path == copy);
+    assert!(app.jobs.is_empty());
+    assert!(app.dialogs.is_empty());
+    app.copy_kept(&copy, fl!("edit-copy-unchecked").into());
+    let text = screen_of(&mut app, 16);
+    assert!(text.contains(&*copy.to_string_lossy()), "{text}");
+    assert!(!text.contains("Retry"), "{text}");
+    assert!(app.handle(action(Action::Confirm)).is_empty());
+}
+
+#[test]
+fn only_the_edited_copy_is_read_only_in_the_upload_question() {
+    let (mut app, copy, id) = sending_back();
+    let mut answer = back_over(&mut app, id, &copy, file("notes", 40).metadata);
+    for (key, editable) in [('e', false), ('h', true)] {
+        let Effect::Read(read) = one(app.handle(Resolved::Hotkey(key))) else {
+            panic!("expected a preview");
+        };
+        assert_eq!(read.location == Location::Local(copy.clone()), !editable);
+        app.read(read.id, Ok(whole("text")));
+        assert_eq!(app.supports(Action::Edit), editable);
+        assert_eq!(app.supports(Action::SystemOpen), editable);
+        if !editable {
+            assert!(keys(&mut app, &["f4", "e"]).is_empty());
+            assert!(keys(&mut app, &["g", "x"]).is_empty());
+            assert!(app.take_handover().is_none());
+        }
+        app.handle(action(Action::Cancel));
+    }
+    app.handle(Resolved::Hotkey('o'));
+    assert_eq!(answer.try_recv(), Ok(Conflict::once(Choice::Overwrite)));
+}
+
+#[test]
+fn an_editor_failure_names_the_copy_and_retry_reopens_it_under_the_same_guard() {
+    let (mut app, _) = on_a_host();
+    let (id, _, copy) = selected_copy(f4(&mut app));
+    app.job_event(id, JobEvent::Finished { complete: true });
+    app.take_edit().unwrap();
+    app.edited(Err("editor failed".to_owned().into()));
+    let text = screen_of(&mut app, 20);
+    assert!(text.contains(&*copy.to_string_lossy()), "{text}");
+    assert!(app.handle(action(Action::Confirm)).is_empty());
+    assert_matches!(
+        app.take_handover(),
+        Some(Handover::Edit { file, copy: true, .. }) if file == copy
+    );
+    let (job, ..) = sent_copy(app.edited(Ok(Some(before_edit()))));
+    let reason = fl!("edit-copy-changed");
+    app.job_event(job, JobEvent::EditFailed(reason.clone().into()));
+    let text = screen_of(&mut app, 20);
+    assert!(text.contains(&reason), "{text}");
+    let effects = app.handle(action(Action::Cancel));
+    assert_matches!(&effects[..], [Effect::Keep(path)] if *path == copy);
 }
 
 #[test]
@@ -215,7 +272,8 @@ fn an_edited_copy_asks_before_it_goes_over_a_file_changed_meanwhile() {
         );
 
         // Cancel leaves the copy where the question said, with no other word of it.
-        app.handle(action(Action::Confirm));
+        let kept = app.handle(action(Action::Confirm));
+        assert_matches!(&kept[..], [Effect::Keep(path)] if *path == copy);
         assert_eq!(answer.try_recv(), Ok(Conflict::once(Choice::Abort)));
         let effects = app.job_event(id, JobEvent::Finished { complete: false });
         assert!(
@@ -256,10 +314,10 @@ fn the_question_shows_where_the_copy_stays_whole_in_a_long_runtime_directory() {
     let (mut app, _) = on_a_host();
     let runtime = "/var/folders/z6/pv5bztbx7mgc767y8yrs55940000gn/T/noc-501";
     app.set_runtime_dir(PathBuf::from(runtime));
-    let (id, ..) = copy_job(f4(&mut app));
+    let (id, ..) = selected_copy(f4(&mut app));
     app.job_event(id, JobEvent::Finished { complete: true });
     let copy = app.take_edit().unwrap();
-    let (job, ..) = copy_job(app.edited(Ok(Some(before_edit()))));
+    let (job, ..) = sent_copy(app.edited(Ok(Some(before_edit()))));
     let _answer = back_over(&mut app, job, &copy, file("notes", 40).metadata);
     let text = screen_of(&mut app, 30);
     // What the dialog's rows say, one after another.
@@ -311,15 +369,12 @@ fn f4_on_a_symlink_on_a_host_edits_the_file_it_leads_to() {
         ..TEXT
     };
     let effects = app.handle(action(Action::Edit));
-    let (id, sources, target, ..) = copy_job(answer_sniff(&mut app, effects, sniffed));
-    assert_eq!(sources, std::slice::from_ref(&real), "what it leads to");
-    let Location::Local(copy) = target else {
-        panic!("expected a local copy, got {target:?}");
-    };
+    let (id, source, copy) = selected_copy(answer_sniff(&mut app, effects, sniffed));
+    assert_eq!(source, real, "what it leads to");
     assert_eq!(copy.file_name().unwrap(), "notes", "by the symlink's name");
     app.job_event(id, JobEvent::Finished { complete: true });
     app.take_edit().unwrap();
-    let (id, _, target, ..) = copy_job(app.edited(Ok(Some(before_edit()))));
+    let (id, _, target) = sent_copy(app.edited(Ok(Some(before_edit()))));
     assert_eq!(target, real, "back to it, and the symlink stays");
     let path = "/srv/dotfiles/notes.txt";
     let mut answer = back_to(&mut app, id, &copy, path, file("notes", 12).metadata);
@@ -387,6 +442,8 @@ fn a_copy_s_directory_names_its_host_within_the_longest_name() {
     let path = copy_path(Path::new("/run/noc"), ("edit", 3), "a/b", b".bashrc");
     let own = format!("/run/noc/edit-{pid}-3-a_b/.bashrc");
     assert_eq!(path, Path::new(&own));
+    let escaped = copy_path(Path::new("/run/noc"), ("edit", 3), "a/b", b"/etc/.bashrc");
+    assert_eq!(escaped, path);
 
     let host = "é".repeat(200);
     let path = copy_path(Path::new("/run/noc"), ("edit", 3), &host, b"notes");
@@ -404,18 +461,18 @@ fn a_copy_s_directory_names_its_host_within_the_longest_name() {
 #[test]
 fn an_unchanged_copy_goes_and_one_that_cannot_go_back_stays() {
     let (mut app, connection) = on_a_host();
-    let (id, _, target, _, _) = copy_job(f4(&mut app));
+    let (id, _, target) = selected_copy(f4(&mut app));
     app.job_event(id, JobEvent::Finished { complete: true });
     let copy = app.take_edit().unwrap();
-    assert_eq!(Location::Local(copy.clone()), target);
+    assert_eq!(copy, target);
     let effects = app.edited(Ok(None));
     assert_matches!(&effects[..], [Effect::Discard(path)] if *path == copy);
 
     // The upload fails: the copy stays, and the user hears where it is.
-    let (id, _, _, _, _) = copy_job(f4(&mut app));
+    let (id, ..) = selected_copy(f4(&mut app));
     app.job_event(id, JobEvent::Finished { complete: true });
     let copy = app.take_edit().unwrap();
-    let (id, _, _, _, _) = copy_job(app.edited(Ok(Some(before_edit()))));
+    let (id, ..) = sent_copy(app.edited(Ok(Some(before_edit()))));
     let effects = app.job_event(id, JobEvent::Finished { complete: false });
     assert!(
         !effects
@@ -435,14 +492,9 @@ fn an_unchanged_copy_goes_and_one_that_cannot_go_back_stays() {
     assert!(text.contains(&*copy.to_string_lossy()), "{text}");
     assert!(text.contains("{ Retry } [ Cancel ]"), "{text}");
     // Retry sends it again, and it goes once it went back.
-    let (id, sources, target, _, _) = copy_job(app.handle(action(Action::Confirm)));
-    assert_eq!(
-        (sources, target),
-        (
-            vec![Location::Local(copy.clone())],
-            remote("web", "/home/deploy/notes")
-        )
-    );
+    let (id, source, target) = sent_copy(app.handle(action(Action::Confirm)));
+    assert_eq!(source, copy);
+    assert_eq!(target, remote("web", "/home/deploy/notes"));
     let effects = app.job_event(id, JobEvent::Finished { complete: true });
     assert!(
         effects
@@ -452,7 +504,7 @@ fn an_unchanged_copy_goes_and_one_that_cannot_go_back_stays() {
     );
 
     // So does one whose host is gone by then.
-    let (id, _, _, _, _) = copy_job(f4(&mut app));
+    let (id, ..) = selected_copy(f4(&mut app));
     app.job_event(id, JobEvent::Finished { complete: true });
     app.take_edit().unwrap();
     app.closed("web", connection, Some("Broken pipe"));
@@ -470,8 +522,8 @@ fn an_unchanged_copy_goes_and_one_that_cannot_go_back_stays() {
     let (handle, _requests) = HostHandle::channel();
     let effects = app.connected("web", connection, handle);
     let copied = effects.iter().any(|effect| {
-        matches!(effect, Effect::Copy(request)
-            if request.target == remote("web", "/home/deploy/notes"))
+        matches!(effect, Effect::SendBack { target, .. }
+            if *target == remote("web", "/home/deploy/notes"))
     });
     assert!(copied, "{effects:?}");
 }
@@ -480,16 +532,13 @@ fn an_unchanged_copy_goes_and_one_that_cannot_go_back_stays() {
 fn a_host_given_up_ends_the_jobs_of_f4() {
     // While the copy comes: the partial copy goes, and there is nothing to edit.
     let (mut app, connection) = on_a_host();
-    let (_, _, target, _, _) = copy_job(f4(&mut app));
+    let (_, _, copy) = selected_copy(f4(&mut app));
     assert!(
         app.closed("web", connection, Some("Broken pipe"))
             .is_empty()
     );
     app.handle(action(Action::Cancel));
     let effects = app.handle(Resolved::Hotkey('y'));
-    let Location::Local(copy) = target else {
-        panic!("expected a local copy");
-    };
     assert!(
         effects
             .iter()
@@ -501,10 +550,10 @@ fn a_host_given_up_ends_the_jobs_of_f4() {
 
     // While the edited copy goes back: it stays, and the user hears where.
     let (mut app, connection) = on_a_host();
-    let (id, _, _, _, _) = copy_job(f4(&mut app));
+    let (id, ..) = selected_copy(f4(&mut app));
     app.job_event(id, JobEvent::Finished { complete: true });
     let copy = app.take_edit().unwrap();
-    copy_job(app.edited(Ok(Some(before_edit()))));
+    let (id, ..) = sent_copy(app.edited(Ok(Some(before_edit()))));
     app.closed("web", connection, Some("Broken pipe"));
     app.handle(action(Action::Cancel));
     let effects = app.handle(Resolved::Hotkey('y'));
@@ -513,7 +562,29 @@ fn a_host_given_up_ends_the_jobs_of_f4() {
             .iter()
             .any(|effect| matches!(effect, Effect::Discard(_)))
     );
+    assert!(app.jobs[0].cancel.is_cancelled());
+    let mut late = back_over(&mut app, id, &copy, file("notes", 40).metadata);
+    assert_matches!(late.try_recv(), Err(oneshot::error::TryRecvError::Closed));
+    assert!(app.dialogs.is_empty());
+    assert!(
+        app.job_event(id, JobEvent::Finished { complete: false })
+            .is_empty()
+    );
+    assert!(app.jobs.is_empty());
     let text = screen_of(&mut app, 16);
     assert!(text.contains("did not go back"), "{text}");
     assert!(text.contains(&*copy.to_string_lossy()), "{text}");
+}
+
+#[test]
+fn disconnect_waits_for_a_confirmed_upload_without_retrying_or_reconnecting() {
+    let (mut app, copy, id) = sending_back();
+    assert!(app.disconnect("web").is_empty());
+    assert!(app.jobs[0].cancel.is_cancelled());
+    assert!(app.dialogs.is_empty());
+    let effects = app.job_event(id, JobEvent::Finished { complete: true });
+    assert_matches!(&effects[..], [Effect::Discard(path)] if *path == copy);
+    assert!(app.jobs.is_empty());
+    assert!(app.dialogs.is_empty());
+    assert!(!app.hosts.contains_key("web"));
 }

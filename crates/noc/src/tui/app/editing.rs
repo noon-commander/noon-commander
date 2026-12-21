@@ -4,8 +4,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use noc_ops::CopyOptions;
-use noc_vfs::{Location, Metadata};
+use noc_vfs::{FileKind, Location, Metadata};
 use noc_viewer::Stamp;
 use tokio_util::sync::CancellationToken;
 
@@ -14,12 +13,13 @@ use crate::tui::cells::{self};
 use crate::tui::describe::Reason;
 use crate::tui::dialog::{Button, Dialog, Problem};
 use crate::tui::panel::{child, home_text, place_text, short_size};
+use crate::tui::tasks::HostLink;
 use crate::tui::transfer::{self};
 use crate::tui::window::Tone;
 
 use super::{
-    Again, App, CopyRequest, Editing, Effect, Handover, Job, JobKind, Message, Open, Purpose,
-    Sniffed, Sniffing, Then, Way,
+    Again, App, Editing, Effect, Handover, Job, JobKind, Message, Open, Purpose, Sniffed, Sniffing,
+    Then, Way,
 };
 
 impl App {
@@ -151,18 +151,16 @@ impl App {
         let Location::Remote { host, .. } = &location else {
             if let Location::Local(path) = location {
                 let noted = self.note(&dir);
-                self.editing = Some(Editing {
-                    file: path.clone(),
+                self.open_editor(Editing {
+                    file: path,
                     remote: None,
                     dir,
                     line,
                 });
-                self.handover = Some(Handover::Edit { file: path, line });
                 return noted;
             }
             return Vec::new();
         };
-        let on = host.clone();
         let Ok(Some(handle)) = self.link_for(&location) else {
             let again = Again::EditFile {
                 dir: dir.clone(),
@@ -173,40 +171,54 @@ impl App {
             return Vec::new();
         };
         self.last_job += 1;
-        let id = self.last_job;
-        let file = copy_path(&self.runtime_dir, ("edit", id), host, name);
-        let cancel = CancellationToken::new();
-        let kind = JobKind::Transfer {
-            kind: transfer::Kind::Copy,
-            from: location.parent().unwrap_or_else(|| dir.clone()),
-            to: Location::Local(file.clone()),
-        };
-        let mut job = Job::new(id, kind, Vec::new(), cancel.clone(), &self.home).then(Then::Edit);
-        job.hosts.push(on);
-        let pause = job.pause.subscribe();
-        self.jobs.push(job);
-        self.editing = Some(Editing {
+        let file = copy_path(&self.runtime_dir, ("edit", self.last_job), host, name);
+        let then = Then::Edit(Editing {
             file: file.clone(),
             remote: Some(location.clone()),
             dir,
             line,
         });
-        let make_dir = file.parent().map(Path::to_path_buf);
-        vec![Effect::Copy(CopyRequest {
+        self.download(location, handle, file, then)
+    }
+
+    /// Fetch one private copy for the editor or a comparison, keeping its job in front.
+    pub(super) fn download(
+        &mut self,
+        source: Location,
+        host: HostLink,
+        copy: PathBuf,
+        then: Then,
+    ) -> Vec<Effect> {
+        let id = self.last_job;
+        let cancel = CancellationToken::new();
+        let kind = JobKind::Transfer {
+            kind: transfer::Kind::Copy,
+            from: source.parent().unwrap_or_else(|| source.clone()),
+            to: Location::Local(copy.clone()),
+        };
+        let mut job = Job::new(id, kind, Vec::new(), cancel.clone(), &self.home).then(then);
+        if let Location::Remote { host, .. } = &source {
+            job.hosts.push(host.clone());
+        }
+        let pause = job.pause.subscribe();
+        self.jobs.push(job);
+        vec![Effect::Download {
             id,
-            sources: vec![location],
-            target: Location::Local(file),
-            hosts: (Some(handle), None),
-            options: CopyOptions {
-                preserve: true,
-                atomic: false,
-                remove_sources: false,
-                overwrite: true,
-            },
-            make_dir,
+            source,
+            host,
+            copy,
             cancel,
             pause,
-        })]
+        }]
+    }
+
+    pub(super) fn open_editor(&mut self, editing: Editing) {
+        self.handover = Some(Handover::Edit {
+            file: editing.file.clone(),
+            line: editing.line,
+            copy: editing.remote.is_some(),
+        });
+        self.editing = Some(editing);
     }
 
     /// Opens the marked entries of the active panel, or the one under the cursor, or on `..` its
@@ -250,11 +262,22 @@ impl App {
                     || home_text(&editing.file, &self.home),
                     |remote| place_text(remote, &self.home),
                 );
-                let problem = Problem::new(fl!("edit-error"), reason.sanitized()).at(path);
+                let mut reason = reason.sanitized();
+                if editing.remote.is_some() {
+                    let copy = home_text(&editing.file, &self.home);
+                    reason.text.push('\n');
+                    reason.text.push_str(&fl!("edit-copy-path", copy = copy));
+                }
+                let problem = Problem::new(fl!("edit-error"), reason).at(path);
                 self.show_problem_way(&problem, Way::Again(Again::Edit(editing)));
                 Vec::new()
             }
         }
+    }
+
+    pub(crate) fn copy_kept(&mut self, path: &Path, reason: Reason) {
+        let path = home_text(path, &self.home);
+        self.show_problem(&Problem::new(fl!("edit-copy-kept"), reason.sanitized()).at(path));
     }
 
     /// Ends the edit of `editing`: panels on a local file's directory read it again, and so
@@ -308,21 +331,14 @@ impl App {
         let job = Job::new(id, kind, changes, cancel.clone(), &self.home).then(then);
         let pause = job.pause.subscribe();
         self.jobs.push(job);
-        vec![Effect::Copy(CopyRequest {
+        vec![Effect::SendBack {
             id,
-            sources: vec![Location::Local(copy)],
+            copy,
             target: remote,
-            hosts: (None, Some(handle)),
-            options: CopyOptions {
-                preserve: true,
-                atomic: self.copy_choices.atomic,
-                remove_sources: false,
-                overwrite: false,
-            },
-            make_dir: None,
+            host: handle,
             cancel,
             pause,
-        })]
+        }]
     }
 
     /// Says that `copy`, the edited copy of `remote`, which `was` so before the editor, could
@@ -374,8 +390,10 @@ pub(super) fn as_it_came(was: Stamp, there: &Metadata) -> bool {
         let since = time.and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok());
         since.map(|since| since.as_secs())
     };
-    let known = was.size.is_some() && was.modified.is_some();
-    known && was.size == there.size && seconds(was.modified) == seconds(there.modified)
+    there.kind == FileKind::File
+        && was.size.is_some()
+        && was.size == there.size
+        && seconds(was.modified).is_some_and(|time| Some(time) == seconds(there.modified))
 }
 
 /// Where F4, or `f c`, by `purpose`, copies the file `name` of `host` for job `id`:
@@ -394,9 +412,11 @@ pub(super) fn copy_path(
         end -= 1;
     }
     dir.push_str(&host[..end]);
-    runtime_dir
-        .join(dir)
-        .join(std::ffi::OsStr::from_bytes(name))
+    let name = std::ffi::OsStr::from_bytes(name);
+    let name = Path::new(name)
+        .file_name()
+        .unwrap_or_else(|| "copy".as_ref());
+    runtime_dir.join(dir).join(name)
 }
 
 /// The longest name of a file, in bytes, on the file systems of macOS and Linux.

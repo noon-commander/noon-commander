@@ -810,7 +810,7 @@ fn a_host_given_up_makes_room_and_f4_never_waits() {
     app.handle(action(Action::Delete));
     delete_job(app.handle(action(Action::Confirm)));
     app.handle(action(Action::Confirm));
-    let (id, _, _, _, _) = copy_job(f4(&mut app));
+    let (id, ..) = selected_copy(f4(&mut app));
     app.job_event(id, JobEvent::Finished { complete: false });
 
     // A local job waits behind the one on the host, and starts when the host goes.
@@ -927,6 +927,49 @@ fn a_job_on_a_lost_host_waits_for_it_and_goes_on() {
     assert!(app.jobs.is_empty());
     assert!(cancel.is_cancelled());
     assert!(app.dialogs.is_empty());
+}
+
+#[test]
+fn reconnect_never_retries_removing_a_changed_source() {
+    for offline in [false, true] {
+        let (mut app, connection) = on_a_host();
+        app.handle(action(Action::Move));
+        let (id, sources, ..) = copy_job(app.handle(action(Action::Confirm)));
+        let path = sources[0].clone();
+        let counts = Counts {
+            total: 1,
+            ..Counts::default()
+        };
+        app.job_event(id, report(path.clone(), counts));
+        if offline {
+            app.closed("web", connection, Some("Broken pipe"));
+        }
+        let (reply, mut decision) = oneshot::channel();
+        let changed = JobEvent::Failed {
+            at: Instant::now(),
+            path,
+            step: Step::Remove,
+            reason: "Changed".to_owned().into(),
+            retry: false,
+            reply,
+        };
+        app.job_event(id, changed);
+        if !offline {
+            app.closed("web", connection, Some("Broken pipe"));
+        }
+        let Effect::Connect { connection, .. } = one(app.handle(action(Action::Confirm))) else {
+            panic!("expected a connection");
+        };
+        let (handle, _requests) = HostHandle::channel();
+        app.connected("web", connection, handle);
+        let text = screen_of(&mut app, 16);
+        assert!(
+            text.contains("Changed") && !text.contains("Retry"),
+            "{text}"
+        );
+        app.handle(action(Action::Confirm));
+        assert_eq!(decision.try_recv(), Ok(Resolution::once(Decision::Abort)));
+    }
 }
 
 #[test]

@@ -7,7 +7,7 @@ use noc_vars::Template;
 use serde::{Deserialize, Serialize};
 use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
 
-use crate::write::{BY_UMASK, lock, write_atomic, write_new};
+use crate::write::{BY_UMASK, lock, missing_parent, write_new};
 use crate::{ConfigError, Run};
 
 /// Commented template of `hosts.toml` written by `noc config init`; it holds no hosts.
@@ -159,15 +159,17 @@ impl Hosts {
 /// [`ConfigError::Read`] if the file cannot be read, [`ConfigError::Edit`] if it is not valid
 /// TOML, [`ConfigError::Write`] if it cannot be written.
 pub fn save_host(path: &Path, name: &str, host: Option<&HostConfig>) -> Result<(), ConfigError> {
-    let _lock = lock(path);
-    let text = read(path)?.unwrap_or_default();
-    let mut document: DocumentMut = text.parse().map_err(|source| ConfigError::Edit {
-        path: path.to_path_buf(),
-        source: Box::new(source),
-    })?;
-    match host.filter(|host| !host.is_default()) {
+    let host = host.filter(|host| !host.is_default());
+    if host.is_none() && missing_parent(path)? {
+        return Ok(());
+    }
+    let file = lock(path)?;
+    let mut document = file.load(parse_document)?;
+    match host {
         None => {
-            document.remove(name);
+            if document.remove(name).is_none() {
+                return Ok(());
+            }
         }
         Some(host) => {
             let present = document.get(name).is_some_and(Item::is_table_like);
@@ -188,7 +190,7 @@ pub fn save_host(path: &Path, name: &str, host: Option<&HostConfig>) -> Result<(
             }
         }
     }
-    write_atomic(path, document.to_string().as_bytes(), BY_UMASK)
+    file.write_atomic(&document.to_string(), BY_UMASK)
 }
 
 /// Sets the keys of `host` in `table`: changed values keep the comments around them, and
@@ -235,6 +237,14 @@ fn set(table: &mut dyn TableLike, key: &str, value: Option<Value>) {
         *value.decor_mut() = old.decor().clone();
     }
     table.insert(key, Item::Value(value));
+}
+
+/// The editable settings or host tables.
+pub(crate) fn parse_document(text: &str, path: &Path) -> Result<DocumentMut, ConfigError> {
+    text.parse().map_err(|source| ConfigError::Edit {
+        path: path.to_path_buf(),
+        source: Box::new(source),
+    })
 }
 
 /// The text of the file at `path`, or `None` if there is none.
@@ -464,6 +474,18 @@ mod tests {
             saved(text, "web", Some(&start_only)),
             "[db]\ntype = \"sftp\"\n\n[web]\ntype = \"sftp\"\nstart_dir = \"/srv\"\n"
         );
+    }
+
+    #[test]
+    fn removing_an_absent_host_creates_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("noc/hosts.toml");
+        save_host(&path, "web", None).unwrap();
+        save_host(&path, "web", Some(&sftp(SftpHost::default()))).unwrap();
+        assert!(!tmp.path().join("noc").exists());
+        fs::create_dir(tmp.path().join("noc")).unwrap();
+        save_host(&path, "web", None).unwrap();
+        assert!(!path.exists());
     }
 
     #[test]

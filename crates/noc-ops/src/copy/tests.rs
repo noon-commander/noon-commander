@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::fs;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -770,6 +771,32 @@ async fn a_move_that_copies_across_devices_asks_once() {
 }
 
 #[tokio::test]
+async fn a_move_across_devices_asks_again_if_it_cannot_identify_the_approved_target() {
+    for changed in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let (src, dst) = both_sides(root.path(), &[("a", "new", "old")]);
+        let device = OtherDevice {
+            change_target: changed,
+            incomplete: (!changed).then(|| dst.join("a")),
+            ..OtherDevice::default()
+        };
+        let script = Script {
+            conflicts: &[
+                Conflict::once(Choice::Overwrite),
+                Conflict::once(Choice::Skip),
+            ],
+            ..Script::default()
+        };
+        let (outcome, seen) = run_move(&device, vec![src.join("a")], dst.clone(), script).await;
+        assert_eq!(seen.exists.len(), 2);
+        assert_eq!(outcome.skipped, 1);
+        let expected = if changed { "another" } else { "old" };
+        assert_eq!(fs::read_to_string(dst.join("a")).unwrap(), expected);
+        assert_eq!(fs::read_to_string(src.join("a")).unwrap(), "new");
+    }
+}
+
+#[tokio::test]
 async fn rename_copies_to_another_name_on_a_host() {
     let root = tempfile::tempdir().unwrap();
     let (src, dst) = both_sides(root.path(), &[("My Report.pdf", "new", "old")]);
@@ -1062,7 +1089,7 @@ async fn what_a_host_took_before_it_refused_counts() {
     let Some((_server, sftp)) = testing::sftp_server_with_file_limit(&remote, 64).await else {
         return;
     };
-    let mut probe = sftp.create_file(&"probe".into(), false).await.unwrap();
+    let mut probe = sftp.create_file(&"probe".into(), None).await.unwrap();
     probe.write(vec![7; 300_000]).await.unwrap();
     while probe.settle().await.unwrap_or(true) {}
     drop(probe);
@@ -1086,6 +1113,108 @@ fn diff_side() -> Endpoint<'static, LocalFs, String> {
     Endpoint {
         vfs: &LocalFs,
         report: &report::<PathBuf>,
+    }
+}
+
+#[tokio::test]
+async fn sending_an_edit_keeps_the_host_mode_and_never_copies_a_link_or_tree() {
+    let root = tempfile::tempdir().unwrap();
+    let (src, dst) = both_sides(root.path(), &[("a", "new", "old")]);
+    let Some((_server, sftp)) = testing::sftp_server(&dst).await else {
+        return;
+    };
+    let file = src.join("a");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    set_modified(&file, at(4567));
+    fs::set_permissions(dst.join("a"), fs::Permissions::from_mode(0o750)).unwrap();
+    let expected = LocalFs.symlink_metadata(&file).await.unwrap();
+    let upload = async |source: &Path, name: &str| {
+        let (events, incoming) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let mut reporter = Reporter::new(events, cancel.clone());
+        let script = Script {
+            conflicts: &[Conflict::once(Choice::Overwrite)],
+            failures: &[Decision::Skip],
+            ..Script::default()
+        };
+        let work = async {
+            let host = Endpoint {
+                vfs: &sftp,
+                report: &report::<RemotePath>,
+            };
+            let target = RemotePath::from(name);
+            let sent = copy_edited(
+                diff_side(),
+                source.to_owned(),
+                &expected,
+                host,
+                target,
+                &mut reporter,
+            )
+            .await;
+            drop(reporter);
+            sent
+        };
+        tokio::join!(work, listen(incoming, &cancel, script))
+    };
+    for (name, permissions) in [("a", 0o750), ("new", 0o600)] {
+        let (sent, seen) = upload(&file, name).await;
+        assert_eq!(sent.done, 1, "{seen:?}");
+        assert_eq!(fs::read_to_string(dst.join(name)).unwrap(), "new");
+        assert_eq!(modified(&dst.join(name)), at(4567));
+        assert_eq!(mode(&dst.join(name)), permissions);
+    }
+    fs::create_dir(dst.join("dir")).unwrap();
+    symlink("a", src.join("link")).unwrap();
+    symlink("a", dst.join("link")).unwrap();
+    for (source, target) in [
+        (&file, "dir"),
+        (&file, "link"),
+        (&src, "a"),
+        (&src.join("link"), "a"),
+    ] {
+        let (sent, seen) = upload(source, target).await;
+        assert_eq!((sent.done, sent.skipped), (0, 1));
+        assert_eq!(seen.steps, [Step::Inspect]);
+    }
+    assert_eq!(names(&dst), ["a", "dir", "link", "new"]);
+    fs::rename(&file, src.join("saved")).unwrap();
+    fs::write(&file, "bad").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    set_modified(&file, at(4567));
+    let (sent, _) = upload(&file, "a").await;
+    assert_eq!(sent.done, 0);
+    assert_eq!(fs::read_to_string(dst.join("a")).unwrap(), "new");
+    assert!(dst.join("link").is_symlink());
+    assert_eq!(names(&dst.join("dir")), Vec::<String>::new());
+    sftp.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn restricted_copies_fail_closed_when_the_host_refuses_privacy_or_the_mode() {
+    let root = tempfile::tempdir().unwrap();
+    let (src, dst) = both_sides(root.path(), &[("a", "new", "old")]);
+    fs::set_permissions(dst.join("a"), fs::Permissions::from_mode(0o600)).unwrap();
+    for (request, step) in [
+        ("mkdir", Step::Create),
+        ("open", Step::Create),
+        ("fsetstat", Step::SetAttributes),
+    ] {
+        let Some((_server, sftp)) = testing::sftp_server_refusing(&dst, request).await else {
+            return;
+        };
+        let options = CopyOptions {
+            overwrite: true,
+            ..PLAIN
+        };
+        let from = (&LocalFs, vec![src.join("a")]);
+        let to = (&sftp, RemotePath::from("a"));
+        let (outcome, seen) = run(from, to, options, &[Decision::Skip], false).await;
+        assert_eq!(seen.steps, [step]);
+        assert_eq!(outcome.done, 0);
+        assert_eq!(fs::read_to_string(dst.join("a")).unwrap(), "old");
+        assert_eq!(names(&dst), ["a"]);
+        sftp.close().await.unwrap();
     }
 }
 
@@ -1114,7 +1243,7 @@ async fn a_comparison_reuses_the_private_path_for_one_file_at_a_time() {
             (root, Some(path), "0123456789", at(1_234)),
             (src.join("file"), None, "f", at(3_000)),
         ] {
-            let outcome = copy_for_diff(
+            let outcome = copy_private(
                 diff_side(),
                 source,
                 item,
@@ -1153,7 +1282,7 @@ async fn a_comparison_checks_the_file_and_each_directory_again_on_retry() {
     let (events, mut incoming) = mpsc::unbounded_channel();
     let job = async {
         let mut reporter = Reporter::new(events, CancellationToken::new());
-        copy_for_diff(
+        copy_private(
             diff_side(),
             root.clone(),
             Some(path.clone()),
@@ -1211,7 +1340,7 @@ async fn a_comparison_refuses_a_changed_selection_and_a_taken_target() {
             (src.join("file"), &dir),
         ] {
             let mut copy = diff_target(to).await;
-            let outcome = copy_for_diff(
+            let outcome = copy_private(
                 diff_side(),
                 source,
                 None,
@@ -1250,7 +1379,7 @@ async fn cancelling_a_diff_download_removes_the_partial_file_in_the_original_dir
     let cancel = CancellationToken::new();
     let job = async {
         let mut reporter = Reporter::new(events, cancel.clone()).paced_by(Duration::from_secs(1));
-        copy_for_diff(
+        copy_private(
             diff_side(),
             source,
             None,
@@ -1276,6 +1405,35 @@ async fn cancelling_a_diff_download_removes_the_partial_file_in_the_original_dir
     assert!(outcome.aborted);
     assert!(!moved.join("notes").exists());
     assert_eq!(fs::read_to_string(outside).unwrap(), "keep");
+}
+
+#[tokio::test]
+async fn cancelling_the_last_download_check_removes_the_finished_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("file");
+    let target = tmp.path().join("copy");
+    fs::write(&source, "bytes").unwrap();
+    let cancel = CancellationToken::new();
+    let host = OtherDevice {
+        stall: Some(Stall {
+            at: Stage::Inspect,
+            cancel: cancel.clone(),
+        }),
+        ..OtherDevice::default()
+    };
+    let from = Endpoint {
+        vfs: &host,
+        report: &report::<PathBuf>,
+    };
+    let (events, _incoming) = mpsc::unbounded_channel();
+    let mut reporter = Reporter::new(events, cancel);
+    let mut file = diff_target(&target).await;
+    let download = copy_private(from, source, None, diff_side(), &mut file, &mut reporter);
+    let result = tokio::time::timeout(Duration::from_secs(5), download)
+        .await
+        .unwrap();
+    assert!(result.aborted);
+    assert!(!target.exists());
 }
 
 #[tokio::test]
@@ -1490,6 +1648,51 @@ async fn a_move_reads_and_removes_in_the_directory_it_opened_whatever_takes_its_
 }
 
 #[tokio::test]
+async fn the_opened_source_decides_identity_and_permissions_after_counting() {
+    let root = tempfile::tempdir().unwrap();
+    let (src, dst) = both_sides(root.path(), &[("a", "public", "original")]);
+    let file = src.join("a");
+    let target = dst.join("a");
+    let racing = testing::Racing::default();
+    let (from, to) = (file.clone(), target.clone());
+    *racing.before_open_file.lock().unwrap() = Some(Box::new(move || {
+        fs::remove_file(&from).unwrap();
+        fs::hard_link(to, from).unwrap();
+    }));
+    let options = CopyOptions {
+        overwrite: true,
+        ..PLAIN
+    };
+    let from = (&racing, vec![file.clone()]);
+    let (_, seen) = run(
+        from,
+        (&LocalFs, dst.clone()),
+        options,
+        &[Decision::Skip],
+        false,
+    )
+    .await;
+    assert_eq!(seen.steps, [Step::Create]);
+    assert_eq!(fs::read_to_string(&target).unwrap(), "original");
+    fs::remove_file(&file).unwrap();
+    fs::remove_file(&target).unwrap();
+
+    fs::write(&file, "public").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    let secret = src.join("secret");
+    fs::write(&secret, "private").unwrap();
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).unwrap();
+    let from = (&racing, vec![file.clone()]);
+    *racing.before_open_file.lock().unwrap() = Some(Box::new(move || {
+        fs::rename(secret, file).unwrap();
+    }));
+    let (outcome, _) = run(from, (&LocalFs, dst), BOTH, &[], false).await;
+    assert_eq!(outcome.done, 1);
+    assert_eq!(mode(&target), 0o600);
+    assert_eq!(fs::read_to_string(target).unwrap(), "private");
+}
+
+#[tokio::test]
 async fn a_copy_takes_no_file_a_symlink_or_a_fifo_took_the_place_of() {
     for fifo in [false, true] {
         let root = tempfile::tempdir().unwrap();
@@ -1619,6 +1822,43 @@ async fn a_move_takes_a_file_saved_anew_before_it_was_read() {
 }
 
 #[tokio::test]
+async fn a_move_keeps_a_source_directory_replaced_or_reconnected_while_finishing() {
+    for reconnect in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("source");
+        let target = tmp.path().join("target");
+        fs::create_dir(&source).unwrap();
+        let from = std::sync::Arc::new(testing::Racing::default());
+        let to = testing::Racing::default();
+        let (host, path) = (from.clone(), source.clone());
+        *to.after_open_dir.lock().unwrap() = Some(Box::new(move || {
+            if reconnect {
+                host.reconnected
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            } else {
+                fs::rename(&path, path.with_file_name("original")).unwrap();
+                fs::create_dir(path).unwrap();
+            }
+        }));
+        let options = CopyOptions {
+            remove_sources: true,
+            ..BOTH
+        };
+        let (_, seen) = run(
+            (from.as_ref(), vec![source.clone()]),
+            (&to, target.clone()),
+            options,
+            &[Decision::Skip],
+            false,
+        )
+        .await;
+        assert_eq!(seen.steps, [Step::Remove]);
+        assert_eq!(seen.placed, Vec::<(String, String)>::new());
+        assert!(source.is_dir() && target.is_dir());
+    }
+}
+
+#[tokio::test]
 async fn a_move_from_a_host_removes_its_sources() {
     let root = tempfile::tempdir().unwrap();
     let src = sources(root.path());
@@ -1708,8 +1948,10 @@ async fn moving_asks_about_taken_names_and_merges_directories() {
 #[derive(Default)]
 struct OtherDevice {
     stall: Option<Stall>,
+    incomplete: Option<PathBuf>,
     literal: bool,
     refuse_dirs: bool,
+    change_target: bool,
 }
 
 /// Where a host stops answering, and the job it cancels as it does.
@@ -1722,6 +1964,11 @@ struct Stall {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Create,
+    Unconfirmed,
+    RemoveLink,
+    RemoveOriginal,
+    RemoveDirectory,
+    Inspect,
     Read,
     Write,
     Settle,
@@ -1746,6 +1993,22 @@ struct Late {
 }
 
 impl noc_vfs::FileWriter for Late {
+    async fn metadata(&mut self) -> Result<Metadata, VfsError> {
+        self.writer.metadata().await
+    }
+
+    fn local_file(&mut self) -> Option<&mut tokio::fs::File> {
+        if self
+            .stall
+            .as_ref()
+            .is_some_and(|s| s.at == Stage::RemoveDirectory)
+        {
+            None
+        } else {
+            self.writer.local_file()
+        }
+    }
+
     async fn write(&mut self, data: Vec<u8>) -> Result<(), VfsError> {
         if self.writer.written() > 0 {
             stall_at(self.stall.as_ref(), Stage::Write).await;
@@ -1816,7 +2079,15 @@ impl Vfs for OtherDevice {
         LocalFs.metadata(path).await
     }
     async fn symlink_metadata(&self, path: &PathBuf) -> Result<Metadata, VfsError> {
-        LocalFs.symlink_metadata(path).await
+        if self.stall.is_some() && path.with_file_name("copy").exists() {
+            stall_at(self.stall.as_ref(), Stage::Inspect).await;
+        }
+        let mut metadata = LocalFs.symlink_metadata(path).await?;
+        if self.incomplete.as_ref() == Some(path) {
+            metadata.inode = None;
+            metadata.modified = None;
+        }
+        Ok(metadata)
     }
     async fn space(&self, path: &PathBuf) -> Result<Option<noc_vfs::Space>, VfsError> {
         LocalFs.space(path).await
@@ -1835,9 +2106,11 @@ impl Vfs for OtherDevice {
         LocalFs.create_dir(path).await
     }
     async fn remove_file(&self, path: &PathBuf) -> Result<(), VfsError> {
+        stall_at(self.stall.as_ref(), Stage::RemoveOriginal).await;
         LocalFs.remove_file(path).await
     }
     async fn remove_dir(&self, path: &PathBuf) -> Result<(), VfsError> {
+        stall_at(self.stall.as_ref(), Stage::RemoveDirectory).await;
         LocalFs.remove_dir(path).await
     }
     async fn open_dir(
@@ -1892,11 +2165,32 @@ impl Vfs for OtherDevice {
         LocalFs.symlink_metadata_in(dir, path).await
     }
     async fn rename(&self, from: &PathBuf, to: &PathBuf, replace: bool) -> Result<(), VfsError> {
+        if self
+            .stall
+            .as_ref()
+            .is_some_and(|s| s.at == Stage::RemoveOriginal)
+        {
+            return LocalFs.rename(from, to, false).await;
+        }
         // Copies rename their temporary files, which stay on one device.
         if from.to_string_lossy().contains(".noc-") {
             return LocalFs.rename(from, to, replace).await;
         }
+        if self.change_target {
+            fs::write(to, "another").unwrap();
+        }
         Err(VfsError::Io(io::ErrorKind::CrossesDevices.into()))
+    }
+    async fn publish_file(
+        &self,
+        from: &PathBuf,
+        to: &PathBuf,
+        published: impl FnOnce() + Send,
+    ) -> Result<(), VfsError> {
+        LocalFs.hard_link(from, to).await?;
+        published();
+        stall_at(self.stall.as_ref(), Stage::RemoveLink).await;
+        LocalFs.remove_file(from).await
     }
     async fn read_link(&self, path: &PathBuf) -> Result<Vec<u8>, VfsError> {
         LocalFs.read_link(path).await
@@ -1916,15 +2210,53 @@ impl Vfs for OtherDevice {
             stall: self.stall.clone(),
         })
     }
-    async fn create_file(&self, path: &PathBuf, replace: bool) -> Result<Self::Writer, VfsError> {
-        // Made, as a host makes it once asked, whether or not its answer comes.
+    async fn create_file(
+        &self,
+        path: &PathBuf,
+        replace: Option<&Metadata>,
+    ) -> Result<Self::Writer, VfsError> {
         let writer = LocalFs.create_file(path, replace).await?;
-        stall_at(self.stall.as_ref(), Stage::Create).await;
-        Ok(Late {
+        Ok(self.late(writer))
+    }
+    async fn create_temporary(
+        &self,
+        path: &PathBuf,
+        private: bool,
+    ) -> Result<(Late, PathBuf), VfsError> {
+        if self
+            .stall
+            .as_ref()
+            .is_some_and(|s| s.at == Stage::Unconfirmed)
+        {
+            fs::write(path, "someone else").unwrap();
+            stall_at(self.stall.as_ref(), Stage::Unconfirmed).await;
+        }
+        if self
+            .stall
+            .as_ref()
+            .is_some_and(|s| s.at == Stage::RemoveDirectory)
+        {
+            fs::create_dir(path).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+            let (writer, path) = LocalFs.create_temporary(&path.join("data"), true).await?;
+            return Ok((self.late(writer), path));
+        }
+        let (writer, path) = LocalFs.create_temporary(path, private).await?;
+        if let Some(stall) = self.stall.as_ref().filter(|s| s.at == Stage::Create) {
+            stall.cancel.cancel();
+            tokio::task::yield_now().await;
+        }
+        Ok((self.late(writer), path))
+    }
+}
+
+impl OtherDevice {
+    fn late(&self, writer: noc_vfs::LocalWriter) -> Late {
+        Late {
             writer,
             arrived: 0,
             stall: self.stall.clone(),
-        })
+        }
     }
 }
 
@@ -1958,6 +2290,213 @@ async fn a_name_taken_before_a_copy_is_renamed_to_it_asks_and_keeps_the_copy() {
         }
         assert_eq!(leftovers(&dst), Vec::<PathBuf>::new(), "{name}");
     }
+}
+
+#[tokio::test]
+async fn a_move_keeps_the_source_if_the_copy_or_connection_changed_during_a_question() {
+    for reconnect in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let (src, dst) = both_sides(root.path(), &[("a", "original", "")]);
+        let source = testing::Racing::default();
+        let target = testing::Racing::default();
+        let (events, mut incoming) = mpsc::unbounded_channel();
+        let work = async {
+            let from = Endpoint {
+                vfs: &source,
+                report: &report::<PathBuf>,
+            };
+            let to = Endpoint {
+                vfs: &target,
+                report: &report::<PathBuf>,
+            };
+            let options = CopyOptions {
+                remove_sources: true,
+                ..BOTH
+            };
+            let mut reporter = Reporter::new(events, CancellationToken::new());
+            copy(
+                from,
+                vec![src.join("a")],
+                to,
+                dst.clone(),
+                options,
+                &mut reporter,
+            )
+            .await
+        };
+        let questions = async {
+            let mut failed = false;
+            while let Some(event) = incoming.recv().await {
+                match event {
+                    Event::Exists { reply, .. } => {
+                        if reconnect {
+                            source
+                                .reconnected
+                                .store(true, std::sync::atomic::Ordering::Relaxed);
+                        } else {
+                            fs::write(&leftovers(&dst)[0], "tampered with").unwrap();
+                        }
+                        reply.send(Conflict::once(Choice::Overwrite)).unwrap();
+                    }
+                    Event::Failed {
+                        step, error, reply, ..
+                    } => {
+                        assert_eq!(
+                            step,
+                            if reconnect {
+                                Step::Remove
+                            } else {
+                                Step::Rename
+                            }
+                        );
+                        assert_matches!(error, VfsError::Changed(_));
+                        reply.send(Resolution::once(Decision::Skip)).unwrap();
+                        failed = true;
+                    }
+                    _ => {}
+                }
+            }
+            assert!(failed);
+        };
+        tokio::join!(work, questions);
+        assert_eq!(fs::read_to_string(src.join("a")).unwrap(), "original");
+        let expected = if reconnect { "original" } else { "other" };
+        assert_eq!(fs::read_to_string(dst.join("a")).unwrap(), expected);
+        if !reconnect {
+            assert_eq!(
+                fs::read_to_string(&leftovers(&dst)[0]).unwrap(),
+                "tampered with"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_move_requires_size_and_time_when_there_is_no_inode() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("source");
+    fs::write(&path, "original").unwrap();
+    let mut copied = LocalFs.symlink_metadata(&path).await.unwrap();
+    copied.inode = None;
+    copied.modified = None;
+    let racing = testing::Racing::default();
+    racing
+        .fail_inspection
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    // Refuse the removal even before looking up the current attributes.
+    assert!(!leads_to(&racing, None, &path, Some(&copied)).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_late_conflict_does_not_let_a_move_remove_a_newer_remote_source() {
+    let root = tempfile::tempdir().unwrap();
+    let (src, dst) = both_sides(root.path(), &[("a", "original", "")]);
+    let Some((_server, sftp)) = testing::sftp_server(&src).await else {
+        return;
+    };
+    let racing = testing::Racing::default();
+    let (events, mut incoming) = mpsc::unbounded_channel();
+    let work = async {
+        let from = Endpoint {
+            vfs: &sftp,
+            report: &report::<RemotePath>,
+        };
+        let to = Endpoint {
+            vfs: &racing,
+            report: &report::<PathBuf>,
+        };
+        let options = CopyOptions {
+            remove_sources: true,
+            ..BOTH
+        };
+        let mut reporter = Reporter::new(events, CancellationToken::new());
+        copy(
+            from,
+            vec![RemotePath::from("a")],
+            to,
+            dst.clone(),
+            options,
+            &mut reporter,
+        )
+        .await
+    };
+    let questions = async {
+        let mut refused = false;
+        while let Some(event) = incoming.recv().await {
+            match event {
+                Event::Exists { reply, .. } => {
+                    fs::write(src.join("a"), "newer contents").unwrap();
+                    reply.send(Conflict::once(Choice::Overwrite)).unwrap();
+                }
+                Event::Failed {
+                    step, error, reply, ..
+                } => {
+                    assert_eq!(step, Step::Remove);
+                    assert_matches!(error, VfsError::Changed(_));
+                    reply.send(Resolution::once(Decision::Skip)).unwrap();
+                    refused = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(refused);
+    };
+    tokio::join!(work, questions);
+    assert_eq!(fs::read_to_string(src.join("a")).unwrap(), "newer contents");
+    assert_eq!(fs::read_to_string(dst.join("a")).unwrap(), "original");
+    sftp.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_late_rename_to_the_source_through_another_alias_never_removes_it() {
+    let root = tempfile::tempdir().unwrap();
+    let (src, dst) = both_sides(root.path(), &[("a", "original", "")]);
+    let Some((_server, sftp)) = testing::sftp_server(root.path()).await else {
+        return;
+    };
+    let options = CopyOptions {
+        remove_sources: true,
+        ..BOTH
+    };
+    let script = Script {
+        conflicts: &[rename_to(&src.join("a")), Conflict::once(Choice::Overwrite)],
+        failures: &[Decision::Skip],
+        ..Script::default()
+    };
+    let racing = testing::Racing::default();
+    let from = (&sftp, vec![RemotePath::from("src/a")]);
+    let (outcome, seen) = run_script(from, (&racing, dst.clone()), options, script).await;
+    assert_eq!(seen.steps, [Step::Create]);
+    assert_eq!((outcome.done, outcome.skipped), (0, 1));
+    assert_eq!(fs::read_to_string(src.join("a")).unwrap(), "original");
+    assert_eq!(fs::read_to_string(dst.join("a")).unwrap(), "other");
+    assert_eq!(leftovers(root.path()), Vec::<PathBuf>::new());
+    sftp.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_late_overwrite_takes_the_new_targets_permissions() {
+    let root = tempfile::tempdir().unwrap();
+    let (src, dst) = both_sides(root.path(), &[("a", "new", "")]);
+    let secret = dst.join("private");
+    fs::write(&secret, "old").unwrap();
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).unwrap();
+    let options = CopyOptions {
+        preserve: false,
+        ..BOTH
+    };
+    let script = Script {
+        conflicts: &[rename_to(&secret), Conflict::once(Choice::Overwrite)],
+        ..Script::default()
+    };
+    let racing = testing::Racing::default();
+    let from = (&LocalFs, vec![src.join("a")]);
+    let (outcome, _) = run_script(from, (&racing, dst.clone()), options, script).await;
+    assert_eq!(outcome.done, 1);
+    assert_eq!(mode(&secret), 0o600);
+    assert_eq!(fs::read_to_string(&secret).unwrap(), "new");
+    assert_eq!(fs::read_to_string(dst.join("a")).unwrap(), "other");
+    assert_eq!(leftovers(&dst), Vec::<PathBuf>::new());
 }
 
 #[tokio::test]
@@ -2312,6 +2851,101 @@ where
     ended
 }
 
+#[tokio::test(start_paused = true)]
+async fn abort_during_cleanup_keeps_a_confirmed_edit_upload_successful() {
+    for at in [
+        Stage::RemoveDirectory,
+        Stage::RemoveOriginal,
+        Stage::RemoveLink,
+        Stage::Unconfirmed,
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (src, dst) = both_sides(root.path(), &[("a", "new", "old")]);
+        let source = src.join("a");
+        let target = dst.join("a");
+        let expected = LocalFs.symlink_metadata(&source).await.unwrap();
+        let cancel = CancellationToken::new();
+        let host = OtherDevice {
+            stall: Some(Stall {
+                at,
+                cancel: cancel.clone(),
+            }),
+            ..OtherDevice::default()
+        };
+        let (events, incoming) = mpsc::unbounded_channel();
+        let mut reporter = Reporter::new(events, cancel.clone());
+        let upload = async {
+            let to = Endpoint {
+                vfs: &host,
+                report: &report::<PathBuf>,
+            };
+            let outcome = copy_edited(
+                diff_side(),
+                source,
+                &expected,
+                to,
+                target.clone(),
+                &mut reporter,
+            )
+            .await;
+            drop(reporter);
+            outcome
+        };
+        let renamed = dst.join("renamed");
+        let answer = if at == Stage::RemoveLink {
+            rename_to(&renamed)
+        } else {
+            Conflict::once(Choice::Overwrite)
+        };
+        let script = Script {
+            conflicts: &[answer],
+            ..Script::default()
+        };
+        let (sent, seen) = tokio::join!(upload, listen(incoming, &cancel, script));
+        assert!(cancel.is_cancelled(), "{at:?}: {seen:?}");
+        let published = at != Stage::Unconfirmed;
+        assert_eq!(
+            (sent.done, sent.aborted),
+            (u64::from(published), !published)
+        );
+        assert_eq!(sent.skipped, 0);
+        if at == Stage::RemoveLink {
+            assert_eq!(fs::read_to_string(&target).unwrap(), "old");
+            assert_eq!(fs::read_to_string(renamed).unwrap(), "new");
+            continue;
+        }
+        assert_eq!(
+            fs::read_to_string(target).unwrap(),
+            if published { "new" } else { "old" }
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancel_with_no_create_reply_leaves_an_unconfirmed_name_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let (src, dst) = both_sides(root.path(), &[("a", "new", "")]);
+    let cancel = CancellationToken::new();
+    let host = OtherDevice {
+        stall: Some(Stall {
+            at: Stage::Unconfirmed,
+            cancel: cancel.clone(),
+        }),
+        ..OtherDevice::default()
+    };
+    let ended = cancelled_copy(
+        (&LocalFs, src.join("a")),
+        (&host, dst.clone()),
+        BOTH,
+        &cancel,
+    )
+    .await;
+    assert!(ended.is_none());
+    let left = leftovers(&dst);
+    assert_eq!(left.len(), 1);
+    assert_eq!(fs::read_to_string(&left[0]).unwrap(), "someone else");
+}
+
 #[tokio::test]
 async fn a_cancel_stops_each_wait_on_a_host_and_takes_away_the_copy() {
     use Stage::{Attributes, Create, Finish, Read, Settle, Write};
@@ -2321,8 +2955,7 @@ async fn a_cancel_stops_each_wait_on_a_host_and_takes_away_the_copy() {
         fs::write(&src, vec![7; 600_000]).unwrap();
         let dst = root.path().join("dst");
         fs::create_dir(&dst).unwrap();
-        // The host stops answering there and the copy is cancelled: it ends in time, with
-        // no part of the file left, under its name or a temporary one.
+        // A create reply can arrive just after cancellation. Other waits never answer.
         let cancel = CancellationToken::new();
         let stall = Some(Stall {
             at,

@@ -68,9 +68,9 @@ just run              # a debug build; arguments go to noc
 The project is managed through [`just`](justfile) ([ADR 0013](docs/adr/0013-just-task-runner.md)), and CI runs the same recipes. Run `just --list` to see all of them; `just ci` must pass before a commit. The other tools they need:
 
 ```sh
-brew install rumdl taplo shellcheck shfmt actionlint zizmor cargo-shear cargo-deny \
+brew install perl rumdl taplo shellcheck shfmt actionlint zizmor cargo-shear cargo-deny \
     cargo-insta cargo-edit resvg vhs
-# or, on any platform (ShellCheck, ttyd, and ffmpeg from your package manager):
+# or, on any platform (Perl, ShellCheck, ttyd, and ffmpeg from your package manager):
 cargo install rumdl taplo-cli zizmor cargo-shear cargo-deny cargo-insta cargo-edit resvg \
     --locked
 go install github.com/rhysd/actionlint/cmd/actionlint@latest
@@ -78,7 +78,7 @@ go install mvdan.cc/sh/v3/cmd/shfmt@latest
 go install github.com/charmbracelet/vhs@latest
 ```
 
-VHS is needed only for `just render-screenshots`, with ttyd, ffmpeg, and the [Nerd Font](https://www.nerdfonts.com) SauceCodePro, whose cells the size of the screenshots is made for.
+The fake SSH master in the tests uses Perl's `IO::Socket::UNIX`. VHS is needed only for `just render-screenshots`, with ttyd, ffmpeg, and the [Nerd Font](https://www.nerdfonts.com) SauceCodePro, whose cells the size of the screenshots is made for. The recipe creates a private demo directory and removes it on exit. For a manual run, `docs/demo/setup.sh` prints the path to use; remove the directory when finished. `sh docs/demo/test-setup.sh` checks setup and cleanup without VHS.
 
 `just build-aur` builds the AUR package from the working tree with its tests, as CI does; it runs on Arch Linux only, with `base-devel`, `git`, `openssh`, and `rust`, as a user other than root ([checking an AUR package](packaging/README.md#checking-an-aur-package)).
 

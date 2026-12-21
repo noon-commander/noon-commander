@@ -29,16 +29,6 @@ fn diff_request(effects: Vec<Effect>) -> DiffRequest {
     }
 }
 
-fn selected_copy(effects: Vec<Effect>) -> (u64, Location, PathBuf) {
-    let Effect::CopyForDiff {
-        id, source, copy, ..
-    } = one(effects)
-    else {
-        panic!("expected a regular file download");
-    };
-    (id, source, copy)
-}
-
 /// Copy in the question that `effects`, none, wait for, before what is on a host is copied here.
 fn copy_first(app: &mut App, effects: &[Effect]) -> Vec<Effect> {
     assert!(effects.is_empty(), "{effects:?}");
@@ -1573,7 +1563,7 @@ fn under_the_log_it_shows_what_came() {
 fn another_comparison_aborts_the_copy_of_the_one_before() {
     let mut app = on_a_host_and_here();
     let effects = keys(&mut app, COMPARE);
-    let Effect::CopyForDiff { id, cancel, .. } = one(copy_first(&mut app, &effects)) else {
+    let Effect::Download { id, cancel, .. } = one(copy_first(&mut app, &effects)) else {
         panic!("expected a copy job");
     };
     app.diff();
@@ -2498,11 +2488,7 @@ fn a_disconnected_panel_connects_in_the_viewer_and_goes_on_copying() {
     let (handle, _requests) = HostHandle::channel();
     let effects = app.connected("web", connection, handle);
     assert!(effects.iter().any(|e| matches!(e, Effect::List { .. })));
-    assert!(
-        effects
-            .iter()
-            .any(|e| matches!(e, Effect::CopyForDiff { .. }))
-    );
+    assert!(effects.iter().any(|e| matches!(e, Effect::Download { .. })));
     assert_eq!(app.viewing.as_ref().unwrap().id, viewer);
 }
 

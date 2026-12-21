@@ -1020,7 +1020,7 @@ fn e_and_f4_in_the_viewer_edit_its_file_at_the_line_on_top_which_it_reads_again(
     assert!(keys(&mut app, &["e"]).is_empty(), "text, and small");
     assert_matches!(
         app.take_handover(),
-        Some(Handover::Edit { file, line: Some(3) }) if file == Path::new("/srv/a1"),
+        Some(Handover::Edit { file, line: Some(3), .. }) if file == Path::new("/srv/a1"),
     );
     assert_eq!(app.context(), Context::Viewer, "it stays");
     // A file the editor changed is read again, from its start up to the line on top.
@@ -1147,8 +1147,8 @@ fn a_file_that_looks_binary_or_is_large_is_edited_after_a_question() {
     let text = screen_of(&mut app, 14);
     assert!(text.contains("It is copied from web first."), "{text}");
     app.handle(action(Action::Left));
-    let (_, sources, ..) = copy_job(app.handle(action(Action::Confirm)));
-    assert_eq!(sources, [remote("web", "/home/deploy/notes")]);
+    let (_, source, ..) = selected_copy(app.handle(action(Action::Confirm)));
+    assert_eq!(source, remote("web", "/home/deploy/notes"));
 }
 
 #[test]
@@ -1160,10 +1160,10 @@ fn a_remote_file_edited_from_the_viewer_is_read_again_once_it_went_back() {
     app.read(id, Ok(whole(forty_lines())));
     screen_of(&mut app, 12);
     let effects = keys(&mut app, &["e"]);
-    let (id, ..) = copy_job(answer_sniff(&mut app, effects, TEXT));
+    let (id, ..) = selected_copy(answer_sniff(&mut app, effects, TEXT));
     app.job_event(id, JobEvent::Finished { complete: true });
     app.take_edit().unwrap();
-    let (id, ..) = copy_job(app.edited(Ok(Some(before_edit()))));
+    let (id, ..) = sent_copy(app.edited(Ok(Some(before_edit()))));
     let effects = app.job_event(id, JobEvent::Finished { complete: true });
     let read = effects.iter().any(|effect| {
         matches!(effect, Effect::Read(ReadRequest { location, want, .. })
@@ -1185,11 +1185,11 @@ fn a_symlink_on_a_host_edited_from_the_viewer_is_read_again_once_its_file_went_b
         real: Some(real.clone()),
         ..TEXT
     };
-    let (id, sources, ..) = copy_job(answer_sniff(&mut app, effects, sniffed));
-    assert_eq!(sources, [real]);
+    let (id, source, ..) = selected_copy(answer_sniff(&mut app, effects, sniffed));
+    assert_eq!(source, real);
     app.job_event(id, JobEvent::Finished { complete: true });
     app.take_edit().unwrap();
-    let (id, ..) = copy_job(app.edited(Ok(Some(before_edit()))));
+    let (id, ..) = sent_copy(app.edited(Ok(Some(before_edit()))));
     let effects = app.job_event(id, JobEvent::Finished { complete: true });
     let again = effects.iter().any(|effect| {
         matches!(effect, Effect::Read(ReadRequest { location, want, .. })
@@ -1206,10 +1206,10 @@ fn a_remote_file_kept_by_cancel_is_read_again_as_the_host_has_it() {
     };
     app.read(id, Ok(whole(forty_lines())));
     let effects = keys(&mut app, &["e"]);
-    let (id, ..) = copy_job(answer_sniff(&mut app, effects, TEXT));
+    let (id, ..) = selected_copy(answer_sniff(&mut app, effects, TEXT));
     app.job_event(id, JobEvent::Finished { complete: true });
     let copy = app.take_edit().unwrap();
-    let (id, ..) = copy_job(app.edited(Ok(Some(before_edit()))));
+    let (id, ..) = sent_copy(app.edited(Ok(Some(before_edit()))));
     let _answer = back_over(&mut app, id, &copy, file("notes", 40).metadata);
     let effects = app.handle(action(Action::Confirm));
     let read = effects.iter().any(|effect| {
@@ -1905,10 +1905,10 @@ fn a_question_s_line_views_its_file_over_the_viewer_which_comes_back() {
     app.read(id, Ok(whole(forty_lines())));
     keys(&mut app, &["j", "j"]);
     let effects = keys(&mut app, &["e"]);
-    let (id, ..) = copy_job(answer_sniff(&mut app, effects, TEXT));
+    let (id, ..) = selected_copy(answer_sniff(&mut app, effects, TEXT));
     app.job_event(id, JobEvent::Finished { complete: true });
     let copy = app.take_edit().unwrap();
-    let (job, ..) = copy_job(app.edited(Ok(Some(before_edit()))));
+    let (job, ..) = sent_copy(app.edited(Ok(Some(before_edit()))));
     let _answer = back_over(&mut app, job, &copy, file("notes", 40).metadata);
     let Effect::Read(ReadRequest { id, location, .. }) = one(app.handle(Resolved::Hotkey('h')))
     else {

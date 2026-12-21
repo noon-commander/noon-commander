@@ -116,8 +116,65 @@ impl DiffShown {
         }
     }
 
+    /// Only unified rows are in printed order: a run of additions can go back to the first
+    /// removal in linked columns.
+    fn lines(&self, raw: bool) -> usize {
+        match &self.output {
+            _ if raw => self.starts.len(),
+            Output::Unified(_) => self.starts.last().map_or(0, |row| row + 1),
+            Output::Split(rows) => rows.as_slice().len(),
+        }
+    }
+
+    pub(crate) fn top(&self, viewer: &Viewer, raw: bool) -> Option<usize> {
+        let row = viewer.line()?;
+        if raw {
+            Some(row)
+        } else if row == self.lines(false) {
+            Some(self.starts.len())
+        } else {
+            self.line_at(row)
+        }
+    }
+
+    pub(crate) fn restore(&self, viewer: &mut Viewer, raw: bool, line: Option<usize>) {
+        let lines = self.lines(raw);
+        let top = line.and_then(|line| {
+            if raw {
+                Some(line)
+            } else if line == self.starts.len() {
+                Some(lines)
+            } else {
+                self.starts.get(line).copied()
+            }
+        });
+        viewer.set_lines(lines, top, |row| self.offset(raw, row, lines));
+    }
+
+    fn offset(&self, raw: bool, row: usize, lines: usize) -> u64 {
+        let bytes = match &self.output {
+            _ if raw => &self.unified,
+            Output::Unified(bytes) => bytes,
+            Output::Split(rows) => return rows.offset(row),
+        };
+        // The two texts have different byte offsets. Count from the nearer end in lines.
+        let lengths = bytes
+            .split_inclusive(|&byte| byte == b'\n')
+            .map(<[u8]>::len);
+        let offset = if row <= lines / 2 {
+            lengths.take(row).sum()
+        } else {
+            bytes.len() - lengths.rev().take(lines - row).sum::<usize>()
+        };
+        u64::try_from(offset).unwrap_or(u64::MAX)
+    }
+
     /// The first printed line on `row`: the command before the headers or the left of a pair.
     pub(crate) fn line_at(&self, row: usize) -> Option<usize> {
+        if matches!(self.output, Output::Unified(_)) {
+            let line = self.starts.partition_point(|&start| start < row);
+            return (self.starts.get(line) == Some(&row)).then_some(line);
+        }
         self.starts.iter().position(|&start| start == row)
     }
 }

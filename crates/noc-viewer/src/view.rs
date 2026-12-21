@@ -159,7 +159,8 @@ pub enum Checked {
 
 #[derive(Debug)]
 enum State {
-    Loading,
+    /// A change of view can supply the byte and line of its first part.
+    Loading(Option<(u64, usize)>),
     Rows(Window),
     Text {
         /// The lines of the held parts: terminal-safe, tabs expanded.
@@ -210,11 +211,11 @@ enum Goal {
     End,
 }
 
-/// The way the viewer was scrolled past the held parts: it reads the next part that way.
+/// The next part to read and the screen rows still to move when it arrives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pull {
-    Forward,
-    Back,
+    Forward(usize),
+    Back(usize),
 }
 
 /// A stream can grow between drawing the bar and pressing it.
@@ -287,7 +288,7 @@ impl Viewer {
         Self {
             title,
             sizes,
-            state: State::Loading,
+            state: State::Loading(None),
             previous: None,
             parts: Parts::default(),
             stamp: None,
@@ -345,24 +346,25 @@ impl Viewer {
     fn request(&self, goal: Option<Goal>, pull: Option<Pull>) -> Option<Want> {
         let length = self.sizes.part.max(1);
         let most = length.max(AT_ONCE);
-        if matches!(self.state, State::Loading) {
+        if let State::Loading(start) = self.state {
             return Some(Want {
-                offset: 0,
+                offset: start.map_or(0, |(offset, _)| offset),
                 length,
                 most,
                 new: true,
-                after_feed: false,
+                after_feed: start.is_some(),
                 ahead: false,
             });
         }
         // While a stream has yet to reach the saved position, fill its last page first.
         let Some(goal) = goal.filter(|_| pull.is_none()) else {
             return match pull {
-                Some(Pull::Forward) => self.parts.next(length, most),
-                Some(Pull::Back) => self.parts.previous(length),
+                Some(Pull::Forward(_)) => self.parts.next(length, most),
+                Some(Pull::Back(_)) => self.parts.previous(length),
                 None => self.ahead(length, most),
             };
         };
+        let goal = self.available_goal(goal);
         let part = match goal {
             Goal::Start => self.parts.at(0),
             Goal::Line(line) | Goal::Thumb(line, _) => self.parts.part_of_line(line),
@@ -571,7 +573,7 @@ impl Viewer {
             if next && part.end && part.offset == self.parts.last_end() {
                 self.parts.ends();
             }
-            if matches!(self.state, State::Loading) {
+            if matches!(self.state, State::Loading(_)) {
                 // Stopped before a line came.
                 self.state = State::Text {
                     lines: Vec::new(),
@@ -584,13 +586,21 @@ impl Viewer {
         let Some(index) = self.parts.add(part.known(), part.want, part.end) else {
             return;
         };
+        let start = match self.state {
+            State::Loading(Some((offset, line))) if part.offset == offset => Some(line),
+            _ => None,
+        };
+        self.parts.number_apart(start);
         // Parts on the way to a line are only counted, except the last one delivered on Cancel.
-        if matches!(self.state, State::Loading)
+        if matches!(self.state, State::Loading(_))
             || jump
             || self.stopped.is_some()
             || self.serves(index)
         {
             self.place(index, part);
+            if start.is_some() {
+                self.top.1 = usize::from(self.divider_before(0));
+            }
         }
     }
 
@@ -633,7 +643,7 @@ impl Viewer {
     }
 
     fn reload_to(&mut self, keep_end: bool) {
-        if matches!(self.state, State::Loading) {
+        if matches!(self.state, State::Loading(_)) {
             return;
         }
         let next = Self {
@@ -672,11 +682,46 @@ impl Viewer {
     /// the lines on screen have no numbers, after a jump.
     pub fn line(&self) -> Option<usize> {
         let first = match &self.state {
-            State::Loading => return None,
+            State::Loading(_) => return None,
             State::Rows(window) => window.range.start,
             State::Text { .. } => self.parts.first_line()?,
         };
         Some(first + self.top.0)
+    }
+
+    /// Supply the available line count and, on a switch, the new top row. A reload already
+    /// has a target. Look up its exact offset only when the batch containing it arrives.
+    pub fn set_lines(
+        &mut self,
+        lines: usize,
+        top: Option<usize>,
+        offset: impl FnOnce(usize) -> u64,
+    ) {
+        self.parts.total = Some(lines);
+        if let Some(row) = top {
+            self.goal = Some(if row == lines {
+                Goal::End
+            } else {
+                Goal::Line(row)
+            });
+        }
+        if let Some(Goal::Line(line)) = self.goal
+            && line < lines
+            && let byte = offset(line)
+            && byte > self.near()
+        {
+            self.goal = None;
+            self.pull = None;
+            self.state = State::Loading(Some((byte, line)));
+        }
+    }
+
+    /// While waiting for a later batch, show the available end without reading the whole gap.
+    fn available_goal(&self, goal: Goal) -> Goal {
+        match goal {
+            Goal::Line(line) if self.parts.total.is_some_and(|lines| line >= lines) => Goal::End,
+            _ => goal,
+        }
     }
 
     /// Whether it follows the end of the file as the file grows.
@@ -703,7 +748,7 @@ impl Viewer {
             && self.pull.is_none()
             && (size <= self.sizes.part || self.bottom() == self.end())
         {
-            self.pull = Some(Pull::Forward);
+            self.pull = Some(Pull::Forward(0));
         }
         self.parts.grew();
         self.parts.set_size(Some(size));
@@ -828,7 +873,8 @@ impl Viewer {
         let last = self.parts.ended() && index + 1 == self.parts.len();
         let joins =
             self.parts.held().is_empty() || self.parts.follows(index) || self.parts.precedes(index);
-        match self.goal.filter(|_| self.pull.is_none()) {
+        let goal = self.goal.filter(|_| self.pull.is_none());
+        match goal.map(|goal| self.available_goal(goal)) {
             None => joins,
             Some(Goal::Start) => self.parts[index].offset == 0,
             Some(Goal::Line(line) | Goal::Thumb(line, _)) => match self.parts.part_of_line(line) {
@@ -893,6 +939,9 @@ impl Viewer {
             }
         }
         self.lines_changed(change);
+        if let Some(pull @ (Pull::Back(1..) | Pull::Forward(1..))) = self.pull {
+            self.move_rows(pull);
+        }
     }
 
     /// After a part was taken: goes to the goal if it is held now, lets go of parts beyond
@@ -905,15 +954,23 @@ impl Viewer {
             self.top = self.last_top().min(self.last_row());
         }
         self.trim();
+        self.stop_at_edge();
+    }
+
+    fn stop_at_edge(&mut self) {
         self.pull = self.pull.filter(|pull| match pull {
-            Pull::Forward => self.bottom() == self.end() && self.parts.more_after(),
-            Pull::Back => self.top == (0, 0) && self.parts.more_before(),
+            Pull::Forward(_) => self.bottom() == self.end() && self.parts.more_after(),
+            Pull::Back(_) => self.top == (0, 0) && self.parts.more_before(),
         });
     }
 
     fn reach(&mut self) {
         if let Some(goal) = self.goal {
-            self.reach_goal(goal);
+            let available = self.available_goal(goal);
+            self.reach_goal(available);
+            if self.streaming && available != goal {
+                self.goal = Some(goal);
+            }
         }
         // A diff part may hold just one line. Keep the requested position while filling the
         // screen, reading back only when the text really ends or the reader asked for its end.
@@ -922,17 +979,17 @@ impl Viewer {
         }
         if !self.at_file_end() {
             if self.pull.is_none() && self.bottom() == self.end() {
-                self.pull = Some(Pull::Forward);
+                self.pull = Some(Pull::Forward(0));
             }
-        } else if !self.streaming || self.pull == Some(Pull::Back) {
+        } else if !self.streaming {
             self.top = self.top.min(self.last_top());
             self.fill_above();
         }
     }
 
     fn fill_above(&mut self) {
-        if self.top == (0, 0) {
-            self.pull = (self.parts.more_before() && self.short()).then_some(Pull::Back);
+        if self.top == (0, 0) && !matches!(self.pull, Some(Pull::Back(1..))) {
+            self.pull = (self.parts.more_before() && self.short()).then_some(Pull::Back(0));
         }
     }
 
@@ -1009,21 +1066,21 @@ impl Viewer {
         } else if restoring && !at_end {
             // A reloaded top line may need rows from the next part to fill the screen.
             self.top = (line, row);
-            self.pull = Some(Pull::Forward);
+            self.pull = Some(Pull::Forward(0));
         } else {
             self.top = (line, row).min(self.last_top());
         }
-        self.goal = None;
         if goal == Goal::Start {
             self.column = 0;
-        } else if at_end
-            && (goal == Goal::End || (restoring && !self.streaming))
-            && self.short()
-            && self.parts.more_before()
-        {
+        } else if at_end && (goal == Goal::End || (restoring && !self.streaming)) {
             // A jump or a reload of a shorter file may leave too few lines above the end.
-            self.pull = Some(Pull::Back);
+            self.pull = (self.parts.more_before() && self.short()).then_some(Pull::Back(0));
+            // Keep the end goal until the page is full. An ordinary scroll can also read back.
+            if self.streaming && self.pull.is_some() {
+                return;
+            }
         }
+        self.goal = None;
     }
 
     /// Whether the held text and the line that ends it leave rows of the screen empty.
@@ -1044,9 +1101,9 @@ impl Viewer {
             let front = self.parts[held.start].lines;
             let back = self.parts[held.end - 1].lines;
             let bottom = self.bottom().0;
-            let change = if self.top.0 >= front && self.pull != Some(Pull::Back) {
+            let change = if self.top.0 >= front && !matches!(self.pull, Some(Pull::Back(_))) {
                 match &mut self.state {
-                    State::Loading => return,
+                    State::Loading(_) => return,
                     State::Rows(window) => window.range.start += front,
                     State::Text { lines, paint, .. } => {
                         lines.drain(..front);
@@ -1056,10 +1113,10 @@ impl Viewer {
                 self.top.0 -= front;
                 self.parts.set_held(held.start + 1..held.end);
                 Change::FirstWent(front)
-            } else if bottom + back < self.len() && self.pull != Some(Pull::Forward) {
+            } else if bottom + back < self.len() && !matches!(self.pull, Some(Pull::Forward(_))) {
                 let keep = self.len() - back;
                 match &mut self.state {
-                    State::Loading => return,
+                    State::Loading(_) => return,
                     State::Rows(window) => window.range.end -= back,
                     State::Text { lines, paint, .. } => {
                         lines.truncate(keep);
@@ -1079,7 +1136,7 @@ impl Viewer {
     fn go_to(&mut self, goal: Goal) {
         self.pull = None;
         self.goal = Some(goal);
-        if !matches!(self.state, State::Loading) {
+        if !matches!(self.state, State::Loading(_)) {
             self.reach();
         }
     }
@@ -1144,7 +1201,7 @@ impl Viewer {
         match &self.state {
             State::Text { lines, .. } => lines.len(),
             State::Rows(window) => window.range.len(),
-            State::Loading => 0,
+            State::Loading(_) => 0,
         }
     }
 
@@ -1246,7 +1303,7 @@ impl Viewer {
     fn divider_before(&self, index: usize) -> bool {
         match &self.state {
             State::Text { paint, .. } => paint.get(index).is_some_and(|line| line.divider),
-            State::Rows(_) | State::Loading => false,
+            State::Rows(_) | State::Loading(_) => false,
         }
     }
 
@@ -1379,25 +1436,49 @@ impl Viewer {
         self.after(self.top, self.page.saturating_sub(1))
     }
 
+    /// A comparison reads synchronously, so a page or wheel step can cross several parts.
+    fn move_rows(&mut self, pull: Pull) {
+        self.pull = Some(match pull {
+            Pull::Back(mut rows) => {
+                while rows > 0 && self.top != (0, 0) {
+                    self.top = self.before(self.top, 1);
+                    rows -= 1;
+                }
+                Pull::Back(if self.whole_lines() { rows } else { 0 })
+            }
+            Pull::Forward(mut rows) => {
+                let last = self.last_top();
+                while rows > 0 && self.top < last {
+                    self.top = self.after(self.top, 1);
+                    rows -= 1;
+                }
+                Pull::Forward(if self.whole_lines() { rows } else { 0 })
+            }
+        });
+    }
+
     /// Scrolls within the held parts; past them, asks for the next part that way. The start
     /// and the end are those of the file, whatever is held.
     fn scroll(&mut self, motion: Motion) {
         self.goal = None;
-        self.pull = None;
+        let pending = self.pull.take();
         match motion.step(self.page) {
             Step::Back(count) => {
-                self.top = self.before(self.top, count);
-                if self.top == (0, 0) && self.parts.more_before() {
-                    self.pull = Some(Pull::Back);
-                }
+                // A wheel step can send several motions before the next read.
+                let count = match pending {
+                    Some(Pull::Back(rows)) => count.saturating_add(rows),
+                    _ => count,
+                };
+                self.move_rows(Pull::Back(count));
+                self.stop_at_edge();
             }
             Step::On(count) => {
-                self.top = self
-                    .after(self.top, count)
-                    .min(self.last_top().max(self.top));
-                if self.bottom() == self.end() && self.parts.more_after() {
-                    self.pull = Some(Pull::Forward);
-                }
+                let count = match pending {
+                    Some(Pull::Forward(rows)) => count.saturating_add(rows),
+                    _ => count,
+                };
+                self.move_rows(Pull::Forward(count));
+                self.stop_at_edge();
             }
             Step::Start => {
                 self.column = 0;
@@ -1506,7 +1587,7 @@ impl Viewer {
 
     /// Whether it still waits for the first view of the file or its replacement.
     pub fn loading(&self) -> bool {
-        matches!(self.state, State::Loading) || self.previous.is_some()
+        matches!(self.state, State::Loading(_)) || self.previous.is_some()
     }
 
     /// A message in place of empty output needs neither a position nor an end marker.
@@ -4024,6 +4105,44 @@ mod tests {
             Some(scrollbar::Part::Thumb(0)),
             "{screen}"
         );
+    }
+
+    #[test]
+    fn a_switch_to_a_distant_header_starts_with_its_text_and_can_scroll_up_to_the_rule() {
+        let mut text = short_lines(1..=80);
+        text.extend_from_slice(b"\x1b[L--- a\n");
+        text.extend(short_lines(82..=100));
+        let mut viewer = Viewer::new("diff".into(), SMALL);
+        viewer.set_lines(100, Some(80), |_| 400);
+        feed_with(&mut viewer, |want| {
+            assert_eq!((want.offset, want.length), (400, SMALL.part));
+            crate::part_of_painted(&text, want)
+        });
+        assert_eq!((viewer.line(), viewer.top.1), (Some(80), 1));
+        viewer.handle(Command::Scroll(Motion::Up));
+        feed_with(&mut viewer, |want| crate::part_of_painted(&text, want));
+        assert_eq!((viewer.line(), viewer.top.1), (Some(80), 0));
+        viewer.handle(Command::Scroll(Motion::Up));
+        assert_eq!(viewer.line(), Some(79));
+    }
+
+    #[test]
+    fn a_jump_to_the_live_end_stops_when_the_last_page_fits_exactly() {
+        let tail = format!("{}\n", "y".repeat(19)).repeat(4);
+        let text = format!("{}\n{tail}", "x".repeat(1023));
+        let mut viewer = Viewer::new("diff".into(), SMALL);
+        viewer.set_lines(5, Some(3), |_| 1064);
+        viewer.stream(Some(text.len() as u64));
+        let read = |want| crate::part_of_lines(text.as_bytes(), want);
+        feed_with(&mut viewer, read);
+        draw(&mut viewer, 40, 6);
+        assert_eq!(viewer.line(), Some(3));
+        viewer.handle(Command::Scroll(Motion::End));
+        let want = viewer.want().unwrap();
+        assert_eq!(want.offset, 1024);
+        viewer.take(read(want));
+        assert_eq!(viewer.line(), Some(1));
+        assert_eq!(viewer.want(), None, "the long first line is off screen");
     }
 
     #[test]

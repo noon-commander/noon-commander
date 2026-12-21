@@ -92,6 +92,7 @@ impl DiffView {
             chunk.extend(viewer, &mut shown.output, &mut shown.starts);
             chunk.extend(viewer, output, starts);
             viewer.stream(Some(shown.size(self.raw)));
+            shown.restore(viewer, self.raw, None);
         } else {
             let (shown, other) = chunk.first(self.split);
             self.other = Some(other);
@@ -116,12 +117,7 @@ impl DiffView {
             return None;
         }
         let mut shown = self.shown.take()?;
-        let line = if self.raw {
-            viewer.line()
-        } else {
-            viewer.line().and_then(|row| shown.line_at(row))
-        };
-        self.change = Some(Change::Switch(line));
+        self.change = Some(Change::Switch(shown.top(viewer, self.raw)));
         let mut next = Viewer::new(viewer.title().to_owned(), sizes);
         if next.wraps() != viewer.wraps() {
             next.handle(Command::ToggleWrap);
@@ -169,18 +165,13 @@ impl DiffView {
         true
     }
 
-    /// Accept the current request's result, restoring the logical row after a switch.
+    /// Accept the current request's result. A reload can change every byte before the top row.
     pub fn take(&mut self, viewer: &mut Viewer, shown: DiffShown) {
-        if let Some(Change::Switch(Some(line))) = self.change.take() {
-            let row = if self.raw {
-                Some(line)
-            } else {
-                shown.starts.get(line).copied()
-            };
-            if let Some(row) = row {
-                viewer.handle(Command::Top(row));
-            }
-        }
+        let line = match self.change.take() {
+            Some(Change::Switch(line)) => line,
+            _ => None,
+        };
+        shown.restore(viewer, self.raw, line);
         if self.other.is_some() {
             viewer.stream(Some(shown.size(self.raw)));
         }

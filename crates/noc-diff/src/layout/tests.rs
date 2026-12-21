@@ -643,6 +643,116 @@ fn streamed_groups_positions_and_numbers_match_a_single_layout() {
 }
 
 #[test]
+fn switching_with_only_the_end_marker_on_screen_keeps_it_there() {
+    let mut view = DiffView::new(false);
+    let mut viewer = Viewer::new(String::new(), SIZES);
+    view.take(&mut viewer, laid_with(TWO_FILES, layout(false)));
+    viewer.handle(Command::Top(9));
+    read_more(&view, &mut viewer);
+    assert_eq!(viewer.line(), Some(9));
+    for line in [10, 9] {
+        assert_eq!(view.switch(Toggle::Raw, &mut viewer, SIZES), None);
+        read_more(&view, &mut viewer);
+        assert_eq!(viewer.line(), Some(line));
+    }
+}
+
+#[test]
+fn switching_far_from_the_start_reads_at_the_mapped_line_in_each_view() {
+    let sizes = Sizes {
+        part: 32,
+        window: 64,
+        ahead: 0,
+    };
+    let mut view = DiffView::new(false);
+    let mut viewer = Viewer::new(String::new(), sizes);
+    let mut stream = StreamLayout::new(layout(false));
+    let prefix = "Only in a: file\n".repeat(80);
+    let change = "diff -r -u a b\n--- a\n+++ b\n@@ -1,3 +1,2 @@\n-A\n-B\n-C\n+X\n+Y\n";
+    let text = format!("{prefix}{change}");
+    view.append(&mut viewer, chunk(&mut stream, &text));
+    viewer.handle(Command::Top(87)); // +Y, with the command hidden.
+    read_more(&view, &mut viewer);
+    for (toggle, row) in [
+        (Toggle::Raw, 88),
+        (Toggle::Split, 83), // B and Y, followed by C on its own.
+        (Toggle::Raw, 85),   // -B, the first printed line of the pair.
+        (Toggle::Raw, 83),
+        (Toggle::Split, 84),
+    ] {
+        assert_eq!(view.switch(toggle, &mut viewer, sizes), None);
+        let shown = view.shown().unwrap();
+        let offset = match &shown.output {
+            _ if view.raw() => text.find(if row == 88 { "+Y" } else { "-B" }).unwrap(),
+            Output::Split(rows) => usize::try_from(rows.offset(row)).unwrap(),
+            Output::Unified(bytes) => {
+                let painted = std::str::from_utf8(bytes).unwrap();
+                painted.match_indices('\n').nth(row - 1).unwrap().0 + 1
+            }
+        };
+        let want = viewer.want().unwrap();
+        assert_eq!(want.offset, u64::try_from(offset).unwrap());
+        assert_eq!(want.length, sizes.part);
+        read_more(&view, &mut viewer);
+        assert_eq!(viewer.line(), Some(row));
+    }
+    view.finish_stream(&mut viewer);
+    assert!(view.reload(&mut viewer));
+    let longer = text.replace("Only in a:", "Only in a/longer:");
+    let replacement = laid_with(&longer, layout(false));
+    let Output::Unified(bytes) = &replacement.output else {
+        panic!("expected unified output");
+    };
+    let painted = std::str::from_utf8(bytes).unwrap();
+    let offset = painted.match_indices('\n').nth(83).unwrap().0 + 1;
+    view.take(&mut viewer, replacement);
+    assert_eq!(
+        viewer.want().unwrap().offset,
+        u64::try_from(offset).unwrap()
+    );
+    read_more(&view, &mut viewer);
+    assert_eq!(viewer.line(), Some(84));
+}
+
+#[test]
+fn a_streamed_reload_jumps_when_the_saved_row_arrives_unless_the_reader_moved() {
+    let sizes = Sizes {
+        part: 32,
+        window: 64,
+        ahead: 0,
+    };
+    let line = "Only in a/longer: file\n";
+    for (first, moved) in [(1, false), (84, false), (1, true)] {
+        let mut view = DiffView::new(false);
+        let mut viewer = Viewer::new(String::new(), sizes);
+        view.take(&mut viewer, laid_with(&line.repeat(100), layout(false)));
+        viewer.handle(Command::Top(84));
+        read_more(&view, &mut viewer);
+        assert!(view.reload(&mut viewer));
+        let mut stream = StreamLayout::new(layout(false));
+        view.append(&mut viewer, chunk(&mut stream, &line.repeat(first)));
+        if first == 84 {
+            let part = view.shown().unwrap().part(viewer.want().unwrap(), false);
+            assert_eq!(viewer.take(part), Taken::Read);
+            let bytes = u64::try_from(first * line.len()).unwrap();
+            assert_eq!(viewer.want().unwrap().offset, bytes - sizes.part);
+        }
+        read_more(&view, &mut viewer);
+        if moved {
+            viewer.handle(Command::Top(0));
+        }
+        view.append(&mut viewer, chunk(&mut stream, &line.repeat(100 - first)));
+        if !moved {
+            let want = viewer.want().unwrap();
+            assert_eq!(want.offset, 84 * u64::try_from(line.len()).unwrap());
+            assert_eq!(want.length, sizes.part);
+        }
+        read_more(&view, &mut viewer);
+        assert_eq!(viewer.line(), Some(if moved { 0 } else { 84 }));
+    }
+}
+
+#[test]
 fn a_live_switch_keeps_the_comparison_the_top_line_and_wrapping() {
     let mut view = DiffView::new(false);
     let mut viewer = Viewer::new(String::new(), SIZES);

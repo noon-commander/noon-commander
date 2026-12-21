@@ -59,7 +59,7 @@ fn printed(output: &[u8]) -> DiffShown {
     DiffShown {
         output: Output::Unified(output.to_vec()),
         unified: output.to_vec(),
-        starts: Vec::new(),
+        starts: (0..output.split_inclusive(|&byte| byte == b'\n').count()).collect(),
         trouble: None,
     }
 }
@@ -271,22 +271,127 @@ fn f6_shows_the_plain_output_with_original_names_and_g_s_brings_the_formatting_b
     assert_eq!(screen_of(&mut app, 12), before);
 }
 
-/// Exercise F6 with small parts and no read-ahead.
+/// Exercise distant jumps without a multi-megabyte fixture.
+const SMALL_PARTS: noc_viewer::Sizes = noc_viewer::Sizes {
+    part: 40,
+    window: 80,
+    ahead: 0,
+};
+
 fn toggle_raw(app: &mut App) {
     let viewing = app.viewing.as_mut().unwrap();
     let Source::Diff { view, .. } = &mut viewing.source else {
         panic!("expected a comparison");
     };
-    let sizes = noc_viewer::Sizes {
-        part: 40,
-        window: 80,
-        ahead: 0,
-    };
     assert_eq!(
-        view.switch(noc_diff::Toggle::Raw, &mut viewing.viewer, sizes),
+        view.switch(noc_diff::Toggle::Raw, &mut viewing.viewer, SMALL_PARTS),
         None
     );
     assert!(app.read_more().is_empty());
+}
+
+fn distant_text() -> Vec<u8> {
+    let mut text = b"diff -r -u a b\n--- a\n+++ b\n".to_vec();
+    text.extend(thirty_changed());
+    text.pop();
+    text
+}
+
+fn distant_end(raw: bool, up: usize) -> (App, usize) {
+    let mut app = on_two_files();
+    let request = diff_request(keys(&mut app, COMPARE));
+    app.diffed(request.id, Ok(laid_with(request.layout, &distant_text())));
+    toggle_raw(&mut app);
+    if !raw {
+        toggle_raw(&mut app);
+    }
+    on_top(&mut app, 80);
+    keys(&mut app, &["shift-g"]);
+    keys(&mut app, &vec!["k"; up]);
+    let [top, _] = on_top(&mut app, 80);
+    let prefix = if raw { "+new" } else { "new" };
+    let number = 23 - up; // The last page has eight lines of text and the end marker.
+    assert!(top.starts_with(&format!("{prefix} {number} ")), "{top}");
+    (app, number)
+}
+
+#[test]
+fn f6_keeps_the_line_after_a_distant_g_even_after_scrolling_back() {
+    for (raw, up) in [(true, 0), (false, 0), (true, 12), (false, 12)] {
+        let (mut app, number) = distant_end(raw, up);
+        for to_raw in [!raw, raw] {
+            toggle_raw(&mut app);
+            let prefix = if to_raw { "+new" } else { "new" };
+            let [top, _] = on_top(&mut app, 80);
+            assert!(top.starts_with(&format!("{prefix} {number} ")), "{top}");
+        }
+        keys(&mut app, &["k"]);
+        let [top, _] = on_top(&mut app, 80);
+        assert!(top.contains(&format!("new {} ", number - 1)), "{top}");
+    }
+}
+
+#[test]
+fn page_up_after_a_distant_switch_crosses_as_many_parts_as_needed() {
+    let (mut app, _) = distant_end(false, 0);
+    toggle_raw(&mut app);
+    for line in [16, 9] {
+        keys(&mut app, &["pageup"]);
+        let [top, _] = on_top(&mut app, 80);
+        assert!(top.starts_with(&format!("+new {line} ")), "{top}");
+    }
+}
+
+#[test]
+fn page_down_after_a_distant_switch_crosses_parts_and_stops_at_the_last_page() {
+    let (mut app, _) = distant_end(false, 12);
+    toggle_raw(&mut app);
+    for line in [18, 23] {
+        keys(&mut app, &["pagedown"]);
+        let [top, _] = on_top(&mut app, 80);
+        assert!(top.starts_with(&format!("+new {line} ")), "{top}");
+    }
+}
+
+#[test]
+fn a_wheel_step_after_a_distant_switch_moves_all_three_rows() {
+    let (mut app, _) = distant_end(false, 0);
+    toggle_raw(&mut app);
+    press(&mut app, Press::WheelUp, 10, 3);
+    let [top, _] = on_top(&mut app, 80);
+    assert!(top.starts_with("+new 20 "), "{top}");
+    let (mut app, _) = distant_end(false, 12);
+    toggle_raw(&mut app);
+    press(&mut app, Press::WheelDown, 10, 3);
+    let [top, _] = on_top(&mut app, 80);
+    assert!(top.starts_with("+new 14 "), "{top}");
+}
+
+#[test]
+fn a_reload_keeps_a_distant_line_number_for_the_next_switch() {
+    let (mut app, _) = distant_end(true, 12);
+    let again = diff_request(keys(&mut app, &["shift-r"]));
+    app.diffed(again.id, Ok(laid_with(again.layout, &distant_text())));
+    assert!(on_top(&mut app, 80)[0].starts_with("+new 11 "));
+    keys(&mut app, &["f6"]);
+    let [top, _] = on_top(&mut app, 80);
+    assert!(top.starts_with("new 11 "), "{top}");
+}
+
+#[test]
+fn f8_keeps_the_pair_after_a_distant_g_in_raw_or_unified_text() {
+    for (raw, up) in [(true, 0), (false, 0), (true, 12), (false, 12)] {
+        let (mut app, number) = distant_end(raw, up);
+        let effects = keys(&mut app, &["f8"]);
+        finish_layout(&mut app, effects);
+        let [top, _] = on_top(&mut app, 80);
+        assert!(top.contains(&format!("old {number} ")), "{top}");
+        assert!(top.contains(&format!("new {number} ")), "{top}");
+        let effects = keys(&mut app, &["f8"]);
+        finish_layout(&mut app, effects);
+        let [top, _] = on_top(&mut app, 80);
+        assert!(top.starts_with(&format!("old {number} ")), "{top}");
+    }
 }
 
 #[test]
@@ -601,6 +706,7 @@ fn a_partial_comparison_keeps_its_warning_above_the_text_when_scrolled_or_split(
 
     let (id, unified, ..) = shown_again(keys(&mut app, &["ctrl-w", "v"]));
     let split = DiffShown {
+        starts: vec![0; 6],
         unified,
         ..printed(b"beside\n")
     };
@@ -1847,6 +1953,56 @@ fn a_failed_tree_reload_preserves_the_last_page_under_a_wrapped_warning() {
     );
     keys(&mut app, &["esc"]);
     assert_eq!(screen_of(&mut app, 14), before);
+}
+
+#[test]
+fn one_step_up_after_pairing_a_live_diff_reveals_just_the_hunk_heading() {
+    let mut app = on_two_dirs();
+    app.config.diff.split = true;
+    let request = start_walk(&mut app, COMPARE);
+    let mut stream = StreamLayout::new(request.layout);
+    let mut text = "Only in a: extra\n".repeat(80);
+    text.push_str("--- a\n+++ b\n@@ -1,4 +1,4 @@\n-old 1\n-old 2\n-old 3\n-old 4\n");
+    text.push_str("+new 1\n+new 2\n+new 3\n+new 4\n");
+    app.tree_event(request.id, tree_chunk(&mut stream, text.as_bytes()));
+    keys(&mut app, &["enter"]);
+    toggle_raw(&mut app);
+    on_top(&mut app, 80);
+    keys(&mut app, &["shift-g"]);
+    assert!(on_top(&mut app, 80)[0].starts_with("-old 1 "));
+    toggle_raw(&mut app);
+    assert!(on_top(&mut app, 80)[0].contains("new 1 "));
+    keys(&mut app, &["k"]);
+    let [top, next] = on_top(&mut app, 80);
+    assert!(
+        top.starts_with("├─") && next.contains("new 1 "),
+        "{top}\n{next}"
+    );
+    keys(&mut app, &["shift-g"]);
+    assert!(on_top(&mut app, 80)[0].starts_with("Only in a: extra"));
+}
+
+#[test]
+fn a_growing_diff_keeps_the_line_from_before_the_next_batch_after_a_distant_g() {
+    let mut app = on_two_dirs();
+    let request = start_walk(&mut app, COMPARE);
+    let mut stream = StreamLayout::new(request.layout);
+    app.tree_event(request.id, tree_chunk(&mut stream, &thirty_changed()));
+    keys(&mut app, &["enter"]);
+    toggle_raw(&mut app);
+    on_top(&mut app, 80);
+    keys(&mut app, &["shift-g", "k"]);
+    assert!(on_top(&mut app, 80)[0].starts_with("+new 22 "));
+
+    let more = "Only in a: extra\n".repeat(40);
+    app.tree_event(request.id, tree_chunk(&mut stream, more.as_bytes()));
+    toggle_raw(&mut app);
+    assert!(on_top(&mut app, 80)[0].starts_with("new 22 "));
+    assert!(keys(&mut app, &["f8"]).is_empty());
+    assert!(on_top(&mut app, 80)[0].contains("old 22 "));
+    app.tree_event(request.id, TreeEvent::Finished(Ok(())));
+    toggle_raw(&mut app);
+    assert!(on_top(&mut app, 80)[0].starts_with("-old 22 "));
 }
 
 #[test]

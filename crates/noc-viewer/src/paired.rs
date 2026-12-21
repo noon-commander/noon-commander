@@ -172,8 +172,10 @@ impl Rows {
         }
     }
 
-    pub(crate) fn offset(&self, index: usize) -> u64 {
-        index.checked_sub(1).map_or(0, |i| self.ends[i])
+    /// The start of a logical row, or the end of the document past the last row.
+    pub fn offset(&self, index: usize) -> u64 {
+        let row = index.min(self.ends.len());
+        row.checked_sub(1).map_or(0, |i| self.ends[i])
     }
 
     pub(crate) fn row_at(&self, byte: u64) -> usize {

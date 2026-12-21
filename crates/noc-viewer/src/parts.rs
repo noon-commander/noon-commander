@@ -24,9 +24,8 @@ impl Known {
 
 /// Every part of the file read, and the ones held: the parts read in order from its start on,
 /// one after another, and after a jump the parts read from there on, one after another too,
-/// apart from the first ones. What lies between was never read, so the lines of the parts apart
-/// have no numbers until the parts read in order reach them. The index of a part counts the parts
-/// read in order, then the ones apart.
+/// apart from the first ones. For a file, what lies between was never counted. A comparison
+/// already knows its total and can number the parts apart from the end.
 #[derive(Debug, Default)]
 pub(crate) struct Parts {
     /// The parts read in order.
@@ -36,6 +35,10 @@ pub(crate) struct Parts {
     through: Vec<usize>,
     /// The parts apart, to which a read back from them puts a part in front.
     apart: VecDeque<Known>,
+    /// The first line after the gap, once known. It stays put when a stream grows.
+    apart_line: Option<usize>,
+    /// The line count supplied by the source, if it has one.
+    pub(crate) total: Option<usize>,
     /// Whether the last known part ends the file.
     end: bool,
     /// The parts whose lines the viewer holds, one after another, never from both sides of the
@@ -167,12 +170,16 @@ impl Parts {
                     self.held = in_order..in_order;
                 }
                 self.apart.clear();
+                self.apart_line = None;
                 self.apart.push_back(part);
                 self.end = end;
                 Some(in_order)
             }
             (false, true) if reaches && part.offset >= self.frontier() => {
                 self.make_room();
+                self.apart_line = self
+                    .apart_line
+                    .and_then(|line| line.checked_sub(part.lines));
                 self.apart.push_front(part);
                 if part.offset == self.frontier() {
                     self.join();
@@ -181,6 +188,21 @@ impl Parts {
             }
             _ => None,
         }
+    }
+
+    /// A switch can land on a known line. Otherwise the last part gives us a count from
+    /// the end, even if the jump itself landed inside a long line before that part.
+    pub(crate) fn number_apart(&mut self, first: Option<usize>) {
+        if self.apart.is_empty() || self.apart_line.is_some() {
+            return;
+        }
+        self.apart_line = first.or_else(|| {
+            if !self.end {
+                return None;
+            }
+            self.total?
+                .checked_sub(self.apart.iter().map(|part| part.lines).sum())
+        });
     }
 
     /// Makes room for a part between the ones read in order and the ones apart: the held parts
@@ -356,11 +378,11 @@ impl Parts {
         !self.more_before() && !self.more_after()
     }
 
-    /// The first line of part `index` in the file, unless it is apart from the ones read in
-    /// order.
+    /// The first line of part `index` in the file, if known.
     pub(crate) fn line_of(&self, index: usize) -> Option<usize> {
-        if self.first_apart().is_some_and(|apart| index >= apart) {
-            return None;
+        if let Some(first) = self.first_apart().filter(|&first| index >= first) {
+            let before = self.apart.iter().take(index - first);
+            return Some(self.apart_line? + before.map(|part| part.lines).sum::<usize>());
         }
         let before = &self.through[..index.min(self.through.len())];
         Some(before.last().copied().unwrap_or(0))
@@ -371,10 +393,12 @@ impl Parts {
         self.line_of(self.held.start)
     }
 
-    /// The lines of the file, once every part is known.
+    /// The lines of the file, supplied by the source or counted in order.
     pub(crate) fn lines(&self) -> Option<usize> {
-        self.all_known()
-            .then(|| self.through.last().copied().unwrap_or(0))
+        self.total.or_else(|| {
+            self.all_known()
+                .then(|| self.through.last().copied().unwrap_or(0))
+        })
     }
 
     /// The bytes held.

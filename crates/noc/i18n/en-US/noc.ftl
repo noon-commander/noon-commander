@@ -18,9 +18,9 @@ fkey-unwrap = Unwrap
 fkey-raw = Raw
 # Returns from raw text to the previous formatted view.
 fkey-parsed = Parsed
-# Shows what f d compared side by side, including from raw text.
+# Shows what f c compared side by side, including from raw text.
 fkey-split = Split
-# Shows what f d compared one below the other again in the viewer, which shows it side by side.
+# Shows what f c compared one below the other again in the viewer, which shows it side by side.
 fkey-unsplit = Unsplit
 fkey-copy = Copy
 fkey-move = RenMov
@@ -502,7 +502,7 @@ pulldown-edit = &Edit
 # g x: with the program the desktop has for the file, as a double click (open, xdg-open).
 pulldown-system-open = &Open externally
 pulldown-checksum = Chec&ksums…
-# f d: what differs between the files, or the directories, under the cursors of both panels.
+# f c: what differs between the files, or the directories, under the cursors of both panels.
 pulldown-diff = Di&ff
 pulldown-copy = &Copy…
 # Shift+F5: the entry under the cursor only, by default beside itself under a new name.
@@ -725,9 +725,11 @@ config-edit-large = &Edit asks above, MiB
 config-edit-large-hint = F4 and e ask first before they edit a larger file, as they do for one that looks binary; 0 never asks for the size.
 config-edit-large-invalid = "{ $text }" is not a number of MiB: it takes a whole number, 0 or more.
 config-diff-program = Di&ff program
-config-diff-program-hint = The diff program of f d for local files and directories: a name in PATH, or a path; empty: diff in PATH. On a host, diff runs as the host's PATH finds it.
+config-diff-program-hint =
+    Local diff for f c: a path or a name in PATH. Empty: diff. Hosts use diff from their own PATH.
 config-diff-split = Diff &side by side
-config-diff-split-hint = The two show side by side, each line with its number, rather than one below the other; Ctrl+w v and F8 switch in the viewer. Takes effect at the next f d.
+config-diff-split-hint =
+    Show files side by side with line numbers on the next f c. Ctrl+w v or F8 switches views.
 config-log = Log
 config-log-level = &Level
 config-log-level-hint = The least severe events the log of this run gets, in a file of its own under ~/.local/state/noc/logs. Debug and Trace say much more, to find out what went wrong, and every program run with its arguments, commands of the command line among them.
@@ -793,7 +795,7 @@ dialog-go-to = &Go to
 dialog-view = &View
 dialog-edit = &Edit
 dialog-refresh = &Refresh
-# Button of the question before f d copies here what is on a host, with Cancel.
+# Button of the question before f c copies here what is on a host, with Cancel.
 dialog-copy = &Copy
 # Buttons of a directory that could not be read: go to its nearest parent that is there.
 dialog-up = &Up
@@ -871,7 +873,7 @@ help-about-ripgrep = ripgrep
 help-about-ripgrep-path = ripgrep path
 help-about-fd = fd
 help-about-fd-path = fd path
-# The diff of f d: what it says it is, and where it is.
+# The diff of f c: what it says it is, and where it is.
 help-about-diff = diff
 help-about-diff-path = diff path
 # The language of the interface, and where the formats of dates, numbers, and the order of
@@ -994,8 +996,8 @@ help-viewer-scroll-half-right = Half the screen right, when lines are cut
 help-viewer-scroll-start = The start of the lines, when they are cut
 help-viewer-scroll-end = The end of the longest line on screen, when lines are cut
 help-viewer-wrap = Wrap long lines, or cut them
-help-viewer-raw = Show the raw output of f d, or return to the previous formatted view
-help-viewer-split = What f d compared, side by side, or one below the other
+help-viewer-raw = Show the raw output of f c, or return to the previous formatted view
+help-viewer-split = What f c compared, side by side, or one below the other
 help-viewer-edit = Edit the file in the editor at the line on top, then view it again
 help-viewer-system-open = Open the file with the programs of the desktop; local files only
 help-viewer-reload = Reload the file, keeping the end in view if visible, or repeat the comparison
@@ -1737,7 +1739,7 @@ viewer-reading = Reading
 viewer-read-at = At { $place }
 viewer-read-at-unknown = At { $offset }
 
-## Comparing, f d (src/tui/app): what differs between the files, or the directories, under the
+## Comparing, f c (src/tui/app): what differs between the files, or the directories, under the
 ## cursors of both panels, in the viewer. Prefix: diff-.
 
 # The title of the viewer: the path under the cursor of the active panel, then of the other.

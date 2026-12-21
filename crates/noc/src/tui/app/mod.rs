@@ -169,10 +169,10 @@ pub(crate) enum Effect {
     /// Remove a copy that F4 made, if it is there, and then its directory, which is its own,
     /// if nothing else is left in it.
     Discard(PathBuf),
-    /// Remove the directories that copies for `f d` went into, with all in them.
+    /// Remove the temporary directories and their contents after a comparison.
     RemoveCopies(Vec<PathBuf>),
-    /// Find where the symlink at `location` leads, through `host`, for the comparison `id` of
-    /// `f d`, and pass it to [`App::link_resolved`].
+    /// Resolve the symlink at `location` through `host` for comparison `id` and pass the result
+    /// to [`App::link_resolved`].
     ResolveLink {
         id: u64,
         location: Location,
@@ -402,10 +402,9 @@ pub(crate) struct TreeRequest {
     pub(crate) pause: watch::Receiver<bool>,
 }
 
-/// The comparison `id` of `f d` of the files `left` and `right`: here, or
-/// both on the host of `host`, where `diff` runs. `copies` are the directories of the copies of
-/// what is on a host among them, which go once it ends, or once `cancel` stops it. `names` gives
-/// the original paths to show in place of the paths of copies.
+/// Comparison `id` runs `diff` on `left` and `right` locally or on their shared `host`. `copies`
+/// lists temporary directories to remove on completion or cancellation. `names` gives the original
+/// paths to show in place of the paths of copies.
 #[derive(Debug)]
 pub(crate) struct DiffRequest {
     pub(crate) id: u64,
@@ -807,7 +806,7 @@ enum Again {
         id: u64,
         location: Location,
     },
-    /// `f d` resumes getting `location` ready in the waiting viewer.
+    /// `f c` resumes getting `location` ready in the waiting viewer.
     Diff {
         id: u64,
         location: Location,
@@ -1044,13 +1043,12 @@ impl JobKind {
     }
 }
 
-/// What follows a job of F4 or `f d` on a host.
+/// What follows a job of F4 or `f c` on a host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Then {
     /// The copy for the editor is there: open it.
     Edit,
-    /// The copy at `copy` of a side of the comparison `id` of `f d` is there: copy the other
-    /// side, or compare.
+    /// One side of comparison `id` is at `copy`: copy the other side or start comparing.
     Diff { id: u64, copy: PathBuf },
     /// The edited `copy` went back to `remote`, whose directory `dir` panels read again: remove
     /// it. It replaces `remote` without asking only while that is as the copy was before the
@@ -1112,7 +1110,7 @@ struct Sniffing {
     line: Option<u64>,
 }
 
-/// A side of what `f d` compares.
+/// One side of a comparison.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DiffSide {
     /// Where it is, as the panel shows it, which the title of the viewer names.
@@ -1123,7 +1121,7 @@ struct DiffSide {
     directory: bool,
 }
 
-/// What `f d` compares, `id`, while it gets the sides ready: where a symlink on a host leads,
+/// What `f c` compares, `id`, while it gets the sides ready: where a symlink on a host leads,
 /// and a copy here of what is on a host; or while `diff` runs on the host of both.
 #[derive(Debug)]
 struct Diffing {
@@ -1585,9 +1583,9 @@ pub(crate) struct App {
     /// The file F4 is to edit while its start and its size are read, which tell whether it
     /// asks first.
     sniffing: Option<Sniffing>,
-    /// What `f d` compares while it gets the sides ready.
+    /// What `f c` compares while it gets the sides ready.
     diffing: Option<Diffing>,
-    /// The hosts that `f d` copies from without asking, until Noon Commander quits.
+    /// The hosts that `f c` copies from without asking, until Noon Commander quits.
     diff_copies: HashSet<String>,
     /// What the event loop is to hand the terminal to next.
     handover: Option<Handover>,

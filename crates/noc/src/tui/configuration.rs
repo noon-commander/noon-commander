@@ -1770,7 +1770,7 @@ fn log(config: &Config) -> Category {
 }
 
 /// View and edit, `[viewer]`, `[edit]`, and `[diff]`: how much of a file F3 reads at once, and
-/// how much it keeps; the editor of F4, and the files it asks about first; and the diff of `f d`,
+/// how much it keeps; the editor of F4, and the files it asks about first; and the diff of `f c`,
 /// and whether it shows the two side by side.
 fn viewer(config: &Config, home: &Path) -> Category {
     let viewer = &config.viewer;

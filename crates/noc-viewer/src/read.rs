@@ -265,13 +265,13 @@ pub fn part_of(text: &[u8], want: Want) -> Part {
 
 /// Like [`part_of`], keeping each line whole even past [`Want::most`]. A jump starts at the
 /// beginning of the line it lands in. Use this for text whose line numbers must match another
-/// view of it, such as the raw output of `f d`.
+/// view of it, such as the raw output of a diff.
 pub fn part_of_lines(text: &[u8], want: Want) -> Part {
     line_part(text, want, false)
 }
 
-/// [`part_of_lines`] for text written for a terminal, such as what `f d` lays out: its lines in
-/// the colors that its SGR sequences ask for, without its other escape sequences.
+/// [`part_of_lines`] for text written for a terminal, such as a formatted diff: its lines in the
+/// colors that its SGR sequences ask for, without its other escape sequences.
 pub fn part_of_painted(text: &[u8], want: Want) -> Part {
     line_part(text, want, true)
 }

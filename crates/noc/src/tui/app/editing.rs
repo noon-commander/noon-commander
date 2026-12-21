@@ -378,7 +378,7 @@ pub(super) fn as_it_came(was: Stamp, there: &Metadata) -> bool {
     known && was.size == there.size && seconds(was.modified) == seconds(there.modified)
 }
 
-/// Where F4, or `f d`, by `purpose`, copies the file `name` of `host` for job `id`:
+/// Where F4, or `f c`, by `purpose`, copies the file `name` of `host` for job `id`:
 /// `edit-PID-N-host/name` in `runtime_dir`, or `diff-PID-N-host/name`. The file keeps its own
 /// name, by which editors know its kind, in a directory of its own, which names the host.
 pub(super) fn copy_path(

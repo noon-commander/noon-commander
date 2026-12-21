@@ -2282,7 +2282,8 @@ mod tests {
             "Space",
             "Mark the rows selected, and Normal mode again"
         ));
-        assert!(has("y, F5", "Copy the rows selected"));
+        assert!(has("y, f y, F5", "Copy the rows selected"));
+        assert!(has("f c", &fl!("help-diff")));
         assert!(has(
             "n, Shift+F7",
             "The next name that matches the last quick search, the way it went"

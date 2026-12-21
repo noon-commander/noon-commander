@@ -13,7 +13,7 @@ Abort in a directory comparison discarded differences the user could already rea
 - Cancelling an operation closes the viewer only when there is nothing to show. Esc in the viewer itself still closes it.
 - In F3, interrupt the wait and return the part read so far, even on the first read. A read stopped before its first byte returns no part. A successful read of an empty file still opens it.
 - If another viewer opens after Cancel, let the stopped read deliver its last reply under that viewer. Dropping the reply could lose the fragment or leave a reload waiting for a part it will never request again.
-- Keep the differences already delivered by `f d` and mark the comparison as aborted. A progress report may arrive before the first difference.
+- Keep the differences already delivered by `f c` and mark the comparison as aborted. A progress report may arrive before the first difference.
 - Keep the requested position if the fragment already contains it. If a reload or a step to another file has no new result, restore the previous view and its position, as after a failed read ([ADR 0176](0176-the-viewer-stays-open-while-it-waits.md)).
 
 ## Consequences

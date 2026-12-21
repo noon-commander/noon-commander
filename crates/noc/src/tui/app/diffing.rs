@@ -1,4 +1,4 @@
-//! `f d`: what differs between the files, or the directories, under the cursors of both
+//! `f c`: what differs between the files, or the directories, under the cursors of both
 //! panels, in the viewer. Ctrl+w v and F8 switch between one column and two, g S and F6 between
 //! the formatted and raw views. Directory results arrive while the walk continues.
 
@@ -73,7 +73,7 @@ impl DiffSide {
 }
 
 impl Diffing {
-    /// Both `f d` and `R` start from the original sides. Only permission actually given carries
+    /// Both `f c` and `R` start from the original sides. Only permission actually given carries
     /// over: the previous walk may have needed no downloads.
     pub(super) fn for_source(source: &Source) -> Option<Self> {
         let Source::Diff {
@@ -194,7 +194,7 @@ impl App {
         }
     }
 
-    /// What `f d` compares: the entry under the cursor of the active panel, then the one of the
+    /// What `f c` compares: the entry under the cursor of the active panel, then the one of the
     /// other panel, `..` standing for the directory shown; or what a dialog says where they are
     /// not two files, or two directories.
     pub(super) fn compared(&self) -> Result<[DiffSide; 2], String> {
@@ -220,7 +220,7 @@ impl App {
         ])
     }
 
-    /// Compares what is under the cursors of both panels with `f d`, or says why not.
+    /// Compares what is under the cursors of both panels with `f c`, or says why not.
     pub(super) fn diff(&mut self) -> Vec<Effect> {
         match self.compared() {
             Ok(sides) => self.start_diff(sides),
@@ -463,7 +463,7 @@ impl App {
         }
     }
 
-    /// Runs `diff` for the viewer that has waited since `f d`.
+    /// Runs `diff` for the viewer that has waited since `f c`.
     fn run_diff(
         &self,
         diffing: &Diffing,
@@ -629,7 +629,7 @@ impl App {
         }
     }
 
-    /// Says that what `f d` was getting ready failed at `location`, for `reason`; Retry, or
+    /// Says that what `f c` was getting ready failed at `location`, for `reason`; Retry, or
     /// Connect, resumes that step in the same viewer.
     fn diff_failed(&mut self, id: u64, location: Location, reason: Reason) -> Vec<Effect> {
         let problem = Problem::new(fl!("diff-error"), reason.sanitized())

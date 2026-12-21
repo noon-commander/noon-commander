@@ -27,8 +27,7 @@ pub(super) async fn run(
 ) -> Result<ExitCode> {
     match command {
         DebugCommand::Version => {
-            // The editor, zoxide, ripgrep, fd, and the diff of f d as the settings name them, or
-            // as they are found if the settings cannot be read.
+            // Use the configured programs or find them if the settings cannot be read.
             let config = noc_config::Config::load(config_path, &paths.home).unwrap_or_default();
             let zoxide = Zoxide::new(noc_tools::resolve(&config.zoxide.program, zoxide::NAMES));
             let ripgrep = Ripgrep::new(noc_tools::resolve(&config.search.program, ripgrep::NAMES));

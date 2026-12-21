@@ -423,7 +423,7 @@ impl App {
 
     /// Reads the part the viewer wants next, unless it reads one already; while it follows the
     /// file and wants none, looks at the file again a moment later. Text that the app holds
-    /// gives every part it wants at once, including the output of `f d` once it arrives.
+    /// gives every part it wants at once, including the output of `f c` once it arrives.
     pub(super) fn read_more(&mut self) -> Vec<Effect> {
         let Some(viewing) = &mut self.viewing else {
             return Vec::new();

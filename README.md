@@ -14,7 +14,7 @@ A two-panel terminal file manager for macOS and Linux, written in Rust, where SF
 
 ## Features
 
-- **Vim's keys, mc's F-keys.** Normal, Insert, and Visual mode down to the text fields, with motions, operators, counts, and registers.
+- **Vim's keys, mc's F-keys.** Normal, Insert, and Visual mode down to the text fields, with motions, operators, counts, and registers. Press `f` in a panel to see file commands, including `f g` to view, `f e` to edit and `f y` to copy.
 - **Local and SFTP alike.** F5, F6, and F8 copy, move, and delete between your machine and a host, or between two hosts, with progress and cancellation; long jobs go to the background (`f j`).
 - **Your `~/.ssh/config` just works.** Noon Commander runs your `ssh`, so `ProxyJump`, `Match`, `Include`, agents, FIDO keys, certificates, and `known_hosts` behave as in your terminal. One login per host serves every panel and transfer; password, OTP, and host-key prompts show in the TUI.
 - **Location menu.** `g l` lists the mounted volumes and all hosts of your ssh config, the ones used last first, with a filter.
@@ -25,7 +25,7 @@ A two-panel terminal file manager for macOS and Linux, written in Rust, where SF
 - **Viewer and editor.** F3 reads large files in parts, on hosts too, and `F` follows a growing file; F4 opens your editor (`edit.editor`, else `$VISUAL` or `$EDITOR`), on a local copy for a remote file.
 - **Shell command line.** `!` runs a command in the panel's directory, on a host too, with the aliases of your shell; `g <` shows the output.
 - **Checksums.** `f #`: SHA-256, SHA-512, SHA-1, MD5, and BLAKE3 of files and trees, compared with an expected value or the file in the other panel.
-- **Diff.** `f d` compares the files or directories under both cursors, on hosts too. As it walks directories it compares the paths stored in symlinks and downloads matching files one pair at a time when needed. Press Enter on Background in the Diff dialog to scroll through differences as they arrive. Press `f j` in the viewer to see progress again. F8 switches between one and two columns, F6 or `g S` between formatted and raw text. Esc in the dialog asks before stopping; Esc in the viewer closes it and stops the comparison.
+- **Diff.** `f c` compares the files or directories under both cursors, on hosts too. As it walks directories it compares the paths stored in symlinks and downloads matching files one pair at a time when needed. Press Enter on Background in the Diff dialog to scroll through differences as they arrive. Press `f j` in the viewer to see progress again. F8 switches between one and two columns, F6 or `g S` between formatted and raw text. Esc in the dialog asks before stopping; Esc in the viewer closes it and stops the comparison.
 - **Looks.** Themes `mc-classic`, `terminal`, `noon-dark`, `noon-light`, `catppuccin-mocha`, and `catppuccin-latte`; Nerd Font icons; the mouse.
 
 ## Requirements

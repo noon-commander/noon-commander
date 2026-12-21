@@ -1,6 +1,6 @@
 use std::assert_matches;
 
-use noc_diff::{DiffShown, Output, StreamLayout};
+use noc_diff::{DiffShown, IndexedText, Output, StreamLayout};
 
 use super::*;
 use crate::tui::tasks::{TreeEvent, TreeProgress, TreeStage};
@@ -54,11 +54,15 @@ fn dialog_tone(app: &App) -> Option<Tone> {
     app.dialog_in_front().map(|open| open.dialog.tone())
 }
 
+fn indexed(bytes: &[u8]) -> IndexedText {
+    IndexedText::new(bytes.to_vec(), &CancellationToken::new()).unwrap()
+}
+
 /// A prepainted comparison with nothing on stderr.
 fn printed(output: &[u8]) -> DiffShown {
     DiffShown {
-        output: Output::Unified(output.to_vec()),
-        unified: output.to_vec(),
+        output: Output::Unified(indexed(output)),
+        unified: indexed(output),
         starts: (0..output.split_inclusive(|&byte| byte == b'\n').count()).collect(),
         trouble: None,
     }
@@ -141,7 +145,7 @@ fn ctrl_w_v_shows_what_diff_printed_side_by_side_and_back_again() {
     assert!(request.layout.split, "as [diff] split says");
     assert!(keys(&mut app, &["ctrl-w", "v"]).is_empty(), "it waits");
     let beside = DiffShown {
-        unified: b"-a\n+b\n".to_vec(),
+        unified: indexed(b"-a\n+b\n"),
         ..printed(b"beside\n")
     };
     app.diffed(request.id, Ok(beside));
@@ -155,7 +159,7 @@ fn ctrl_w_v_shows_what_diff_printed_side_by_side_and_back_again() {
     );
     assert!(app.diffed(request.id, Ok(printed(b"late\n"))).is_empty());
     let below = DiffShown {
-        unified,
+        unified: indexed(&unified),
         ..printed(b"below\n")
     };
     assert!(app.diffed(id, Ok(below)).is_empty());
@@ -182,7 +186,7 @@ fn f8_switches_as_ctrl_w_v_and_the_bar_shows_it_only_where_it_can() {
     assert_eq!(app.fkey_actions()[5], None);
     assert!(keys(&mut app, &["f6"]).is_empty());
     let below = DiffShown {
-        unified: b"-a\n+b\n".to_vec(),
+        unified: indexed(b"-a\n+b\n"),
         ..printed(b"below\n")
     };
     app.diffed(request.id, Ok(below));
@@ -191,7 +195,7 @@ fn f8_switches_as_ctrl_w_v_and_the_bar_shows_it_only_where_it_can() {
     let (id, unified, split, _) = shown_again(keys(&mut app, &["f8"]));
     assert_eq!((unified.as_slice(), split), (&b"-a\n+b\n"[..], true));
     let beside = DiffShown {
-        unified,
+        unified: indexed(&unified),
         ..printed(b"beside\n")
     };
     app.diffed(id, Ok(beside));
@@ -297,7 +301,7 @@ fn distant_text() -> Vec<u8> {
     text
 }
 
-fn distant_end(raw: bool, up: usize) -> (App, usize) {
+fn distant_diff(raw: bool) -> App {
     let mut app = on_two_files();
     let request = diff_request(keys(&mut app, COMPARE));
     app.diffed(request.id, Ok(laid_with(request.layout, &distant_text())));
@@ -306,6 +310,11 @@ fn distant_end(raw: bool, up: usize) -> (App, usize) {
         toggle_raw(&mut app);
     }
     on_top(&mut app, 80);
+    app
+}
+
+fn distant_end(raw: bool, up: usize) -> (App, usize) {
+    let mut app = distant_diff(raw);
     keys(&mut app, &["shift-g"]);
     keys(&mut app, &vec!["k"; up]);
     let [top, _] = on_top(&mut app, 80);
@@ -421,6 +430,40 @@ fn a_wider_screen_reads_the_lines_after_a_wrapped_diff_line() {
 }
 
 #[test]
+fn dragging_into_unread_diff_text_keeps_the_top_line_on_f6_and_f8() {
+    for (raw, split) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut app = distant_diff(raw);
+        let area = app.scroll_bars()[0].1.area();
+        press(&mut app, Press::Click, area.x, area.y + 1);
+        press(&mut app, Press::Drag, area.x, area.y + 5);
+        press(&mut app, Press::Drag, area.x, area.y + 3);
+        assert!(app.release_thumb());
+        if split {
+            keys(&mut app, &["k"]);
+        }
+        let [before, _] = on_top(&mut app, 80);
+        let old = if raw { "-old" } else { "old" };
+        assert!(before.starts_with(old), "{before}");
+        let number = before.split_whitespace().nth(1).unwrap();
+        if split {
+            let effects = keys(&mut app, &["f8"]);
+            finish_layout(&mut app, effects);
+            let [pair, _] = on_top(&mut app, 80);
+            assert!(pair.contains(&format!("old {number} ")), "{pair}");
+            assert!(pair.contains(&format!("new {number} ")), "{pair}");
+        } else {
+            assert!(keys(&mut app, &["f6"]).is_empty());
+            let [after, _] = on_top(&mut app, 80);
+            let old = if raw { "old" } else { "-old" };
+            assert!(
+                after.starts_with(&format!("{old} {number} ")),
+                "{before}\n{after}"
+            );
+        }
+    }
+}
+
+#[test]
 fn releasing_the_diff_thumb_measures_the_new_page_again() {
     let mut app = on_two_files();
     let request = diff_request(keys(&mut app, COMPARE));
@@ -521,7 +564,7 @@ fn ctrl_w_v_lays_out_what_diff_printed_in_the_colors_of_the_theme_now() {
     let request = diff_request(keys(&mut app, COMPARE));
     assert!(!request.layout.split);
     let shown = DiffShown {
-        unified: b"-a\n".to_vec(),
+        unified: indexed(b"-a\n"),
         ..printed(b"\x1b[31m-a\x1b[0m\n")
     };
     app.diffed(request.id, Ok(shown));
@@ -549,14 +592,10 @@ fn r_compares_the_same_two_again_as_they_show_up_to_the_line_on_top() {
     let lines: Vec<u8> = (1..=40)
         .flat_map(|n| format!("-{n}\n").into_bytes())
         .collect();
-    let shown = |lines: &[u8]| DiffShown {
-        unified: lines.to_vec(),
-        ..printed(lines)
-    };
-    app.diffed(first.id, Ok(shown(&lines)));
+    app.diffed(first.id, Ok(printed(&lines)));
     assert!(!screen_of(&mut app, 12).contains("No differences."));
     let (id, unified, ..) = shown_again(keys(&mut app, &["f8"]));
-    app.diffed(id, Ok(shown(&unified)));
+    app.diffed(id, Ok(printed(&unified)));
     keys(&mut app, &["j", "j", "j"]);
     let again = diff_request(keys(&mut app, &["shift-r"]));
     assert_eq!(
@@ -566,7 +605,7 @@ fn r_compares_the_same_two_again_as_they_show_up_to_the_line_on_top() {
     );
     assert!(keys(&mut app, &["shift-r"]).is_empty(), "it waits again");
     assert!(app.diffed(id, Ok(printed(b"late\n"))).is_empty());
-    app.diffed(again.id, Ok(shown(&lines)));
+    app.diffed(again.id, Ok(printed(&lines)));
     let text = screen_of(&mut app, 12);
     assert!(text.lines().nth(1).unwrap().starts_with("\"-4 "), "{text}");
     app.handle(action(Action::Cancel));
@@ -707,7 +746,7 @@ fn a_partial_comparison_keeps_its_warning_above_the_text_when_scrolled_or_split(
     let (id, unified, ..) = shown_again(keys(&mut app, &["ctrl-w", "v"]));
     let split = DiffShown {
         starts: vec![0; 6],
-        unified,
+        unified: indexed(&unified),
         ..printed(b"beside\n")
     };
     app.diffed(id, Ok(split));
@@ -2721,7 +2760,7 @@ fn copies_from_one_host_use_the_shared_directory_of_the_originals() {
             &local.cancel,
         )
         .unwrap();
-    assert_eq!(shown.unified, b"--- v2/notes\n+++ v1/notes\n");
+    assert_eq!(shown.unified.as_slice(), b"--- v2/notes\n+++ v1/notes\n");
 }
 
 #[test]

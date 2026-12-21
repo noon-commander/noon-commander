@@ -12,6 +12,7 @@ use ratatui::backend::IntoCrossterm as _;
 use ratatui::style::Style;
 use tokio_util::sync::CancellationToken;
 
+use crate::IndexedText;
 use crate::unified::{CopyNames, Kind, Line, read};
 use crate::words::{MOST_WORK, Tabs, changed_words, runs};
 
@@ -56,14 +57,14 @@ pub struct Layout {
 /// Width-independent input for the viewer.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Output {
-    Unified(Vec<u8>),
+    Unified(IndexedText),
     Split(Arc<Rows>),
 }
 
 impl Output {
     pub fn is_empty(&self) -> bool {
         match self {
-            Self::Unified(text) => text.is_empty(),
+            Self::Unified(text) => text.as_slice().is_empty(),
             Self::Split(rows) => rows.as_slice().is_empty(),
         }
     }
@@ -75,7 +76,7 @@ impl Output {
 pub struct DiffShown {
     pub output: Output,
     /// What `diff` printed with the original names in place of those of copies.
-    pub unified: Vec<u8>,
+    pub unified: IndexedText,
     /// The logical row for each line of `unified`, including hidden command lines.
     pub starts: Vec<usize>,
     /// The last line of stderr when only part of the comparison succeeded.
@@ -88,32 +89,32 @@ impl DiffShown {
             output: if split {
                 Output::Split(Arc::default())
             } else {
-                Output::Unified(Vec::new())
+                Output::Unified(IndexedText::default())
             },
-            unified: Vec::new(),
+            unified: IndexedText::default(),
             starts: Vec::new(),
             trouble: None,
         }
     }
 
     pub(crate) fn size(&self, raw: bool) -> u64 {
-        let bytes = match &self.output {
+        let text = match &self.output {
             _ if raw => &self.unified,
-            Output::Unified(bytes) => bytes,
+            Output::Unified(text) => text,
             Output::Split(rows) => return rows.byte_len(),
         };
-        u64::try_from(bytes.len()).unwrap_or(u64::MAX)
+        u64::try_from(text.as_slice().len()).unwrap_or(u64::MAX)
     }
 
     /// The part of the comparison the viewer asks for, as printed where `raw`.
     pub fn part(&self, want: Want, raw: bool) -> Part {
-        if raw {
-            return part_of_lines(&self.unified, want);
-        }
-        match &self.output {
-            Output::Unified(bytes) => part_of_painted(bytes, want),
-            Output::Split(rows) => rows.part(want),
-        }
+        let text = match &self.output {
+            _ if raw => &self.unified,
+            Output::Unified(text) => text,
+            Output::Split(rows) => return rows.part(want),
+        };
+        let read = if raw { part_of_lines } else { part_of_painted };
+        read(text.as_slice(), want).number_jump(|byte| text.line(byte))
     }
 
     /// Only unified rows are in printed order: a run of additions can go back to the first
@@ -148,25 +149,16 @@ impl DiffShown {
                 self.starts.get(line).copied()
             }
         });
-        viewer.set_lines(lines, top, |row| self.offset(raw, row, lines));
+        viewer.set_lines(lines, top, |row| self.offset(raw, row));
     }
 
-    fn offset(&self, raw: bool, row: usize, lines: usize) -> u64 {
-        let bytes = match &self.output {
+    fn offset(&self, raw: bool, row: usize) -> u64 {
+        let text = match &self.output {
             _ if raw => &self.unified,
-            Output::Unified(bytes) => bytes,
+            Output::Unified(text) => text,
             Output::Split(rows) => return rows.offset(row),
         };
-        // The two texts have different byte offsets. Count from the nearer end in lines.
-        let lengths = bytes
-            .split_inclusive(|&byte| byte == b'\n')
-            .map(<[u8]>::len);
-        let offset = if row <= lines / 2 {
-            lengths.take(row).sum()
-        } else {
-            bytes.len() - lengths.rev().take(lines - row).sum::<usize>()
-        };
-        u64::try_from(offset).unwrap_or(u64::MAX)
+        u64::try_from(text.offset(row)).unwrap_or(u64::MAX)
     }
 
     /// The first printed line on `row`: the command before the headers or the left of a pair.
@@ -201,11 +193,11 @@ impl Layout {
         } else {
             let mut text = String::with_capacity(unified.len() * 2);
             below(&prepared, &self.colors, (formats, tz), &mut text, cancel)?;
-            Output::Unified(text.into_bytes())
+            Output::Unified(IndexedText::new(text.into_bytes(), cancel)?)
         };
         Some(DiffShown {
             output,
-            unified,
+            unified: IndexedText::new(unified, cancel)?,
             starts,
             trouble: None,
         })
@@ -270,6 +262,9 @@ pub struct StreamLayout {
     layout: Layout,
     work: usize,
     last: Option<Kind>,
+    raw_bytes: usize,
+    raw_lines: usize,
+    painted_bytes: usize,
     lines: usize,
     rows: usize,
 }
@@ -277,8 +272,8 @@ pub struct StreamLayout {
 /// One addition to a comparison, ready to show in either layout or as printed.
 #[derive(Debug)]
 pub struct DiffChunk {
-    pub(crate) unified: Vec<u8>,
-    text: Vec<u8>,
+    pub(crate) unified: IndexedText,
+    text: IndexedText,
     starts: Vec<usize>,
     sheet: Sheet,
     divider: bool,
@@ -290,6 +285,9 @@ impl StreamLayout {
             layout,
             work: MOST_WORK,
             last: None,
+            raw_bytes: 0,
+            raw_lines: 0,
+            painted_bytes: 0,
             lines: 0,
             rows: 0,
         }
@@ -304,12 +302,13 @@ impl StreamLayout {
         tz: &TimeZone,
         cancel: &CancellationToken,
     ) -> Option<DiffChunk> {
-        let (prepared, mut starts) = Prepared::new(&unified, &mut self.work, cancel)?;
+        let unified = IndexedText::chunk(unified, self.raw_bytes, self.raw_lines, cancel)?;
+        let (prepared, mut starts) = Prepared::new(unified.as_slice(), &mut self.work, cancel)?;
         let divider = self
             .last
             .zip(prepared.lines.first())
             .is_some_and(|(last, first)| separates(last, first.kind));
-        let mut text = String::with_capacity(unified.len() * 2);
+        let mut text = String::with_capacity(unified.as_slice().len() * 2);
         if divider {
             text.push_str("\x1b[L");
         }
@@ -323,14 +322,18 @@ impl StreamLayout {
         for start in &mut paired {
             *start += self.rows;
         }
-        self.lines += prepared.lines.len();
-        self.rows += rows.as_slice().len();
+        let text = IndexedText::chunk(text.into_bytes(), self.painted_bytes, self.lines, cancel)?;
         if let Some(line) = prepared.lines.last() {
             self.last = Some(line.kind);
         }
+        self.raw_bytes += unified.as_slice().len();
+        self.raw_lines += starts.len();
+        self.painted_bytes += text.as_slice().len();
+        self.lines += prepared.lines.len();
+        self.rows += rows.as_slice().len();
         Some(DiffChunk {
             unified,
-            text: text.into_bytes(),
+            text,
             starts,
             sheet: Sheet {
                 rows,

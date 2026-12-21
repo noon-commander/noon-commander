@@ -67,6 +67,8 @@ pub struct Part {
     pub want: Want,
     /// Where it starts, after any adjustment to a line boundary.
     pub(crate) offset: u64,
+    /// The absolute line at that boundary, when the source indexed a jump.
+    pub(crate) first_line: Option<usize>,
     /// The bytes read.
     pub(crate) len: u64,
     pub(crate) lines: Vec<String>,
@@ -125,6 +127,7 @@ impl Part {
         Self {
             want,
             offset,
+            first_line: None,
             len: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
             lines,
             whole_lines: false,
@@ -136,6 +139,15 @@ impl Part {
             stopped,
             stamp,
         }
+    }
+
+    /// Number a jump into indexed text at the start of the whole line it brought back.
+    #[must_use]
+    pub fn number_jump(mut self, line_at: impl FnOnce(usize) -> usize) -> Self {
+        if self.want.new && self.want.after_feed && !self.is_empty() {
+            self.first_line = usize::try_from(self.offset).ok().map(line_at);
+        }
+        self
     }
 
     /// Whether no byte was read.

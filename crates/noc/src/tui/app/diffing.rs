@@ -251,7 +251,7 @@ impl App {
         let source = Source::Diff {
             id,
             sides: Box::new(sides),
-            view: DiffView::new(self.config.diff.split),
+            view: Box::new(DiffView::new(self.config.diff.split)),
             copy_allowed: false,
         };
         self.diffing = Diffing::for_source(&source);

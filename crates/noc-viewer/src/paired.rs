@@ -193,6 +193,7 @@ impl Rows {
         Part {
             want,
             offset,
+            first_line: None,
             len: self.offset(last) - offset,
             lines: Vec::new(),
             whole_lines: true,

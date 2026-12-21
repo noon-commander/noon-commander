@@ -590,7 +590,7 @@ impl Viewer {
             State::Loading(Some((offset, line))) if part.offset == offset => Some(line),
             _ => None,
         };
-        self.parts.number_apart(start);
+        self.parts.number_apart(start.or(part.first_line));
         // Parts on the way to a line are only counted, except the last one delivered on Cancel.
         if matches!(self.state, State::Loading(_))
             || jump

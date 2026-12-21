@@ -6,10 +6,12 @@ use noc_viewer::{Command, Sizes, Viewer};
 use tokio_util::sync::CancellationToken;
 
 mod layout;
+mod text;
 mod unified;
 mod words;
 
 pub use layout::{DiffChunk, DiffColors, DiffShown, Layout, Output, StreamLayout};
+pub use text::IndexedText;
 pub use unified::CopyNames;
 
 /// Which view to turn on or off.
@@ -84,7 +86,7 @@ impl DiffView {
     /// Add a complete chunk in the order it was laid out. Only the first one replaces the
     /// previous comparison on reload.
     pub fn append(&mut self, viewer: &mut Viewer, mut chunk: DiffChunk) {
-        if chunk.unified.is_empty() {
+        if chunk.unified.as_slice().is_empty() {
             return;
         }
         if let (Some(shown), Some((output, starts))) = (&mut self.shown, &mut self.other) {
@@ -140,7 +142,7 @@ impl DiffView {
             return None;
         }
         self.cancel = CancellationToken::new();
-        Some(shown.unified)
+        Some(shown.unified.into_bytes())
     }
 
     /// Start a fresh comparison if the viewer is ready, as for a file reload.

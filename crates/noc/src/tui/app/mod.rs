@@ -1302,7 +1302,7 @@ enum Source {
     Diff {
         id: u64,
         sides: Box<[DiffSide; 2]>,
-        view: DiffView,
+        view: Box<DiffView>,
         /// A reload can be the first comparison with files to download.
         copy_allowed: bool,
     },

@@ -41,7 +41,7 @@ fn below(unified: &str) -> String {
     let Output::Unified(bytes) = laid_with(unified, layout(false)).output else {
         panic!("expected unified output");
     };
-    String::from_utf8(bytes)
+    String::from_utf8(bytes.into_bytes())
         .unwrap()
         .replace("\x1b[7m\x1b[K\x1b[0m", "<band>")
         .replace("\x1b[K\x1b[49m", "<fill>")
@@ -252,7 +252,11 @@ fn a_tab_in_a_header_counts_the_sign_only_in_one_column() {
     let file = "--- a\tb\told\n+++ c\td\tnew\n";
     let mut stream = StreamLayout::new(layout(false));
     let part = chunk(&mut stream, file);
-    assert!(String::from_utf8(part.text).unwrap().contains("a   b"));
+    assert!(
+        std::str::from_utf8(part.text.as_slice())
+            .unwrap()
+            .contains("a   b")
+    );
     let paths = pair(&part.sheet.rows.as_slice()[0]);
     assert_eq!(paths.map(Cell::text), ["a       b", "c       d"]);
 }
@@ -600,6 +604,16 @@ fn read_more(view: &DiffView, viewer: &mut Viewer) {
     panic!("the viewer keeps asking for parts");
 }
 
+fn visible_text(view: &DiffView) -> &str {
+    let shown = view.shown().unwrap();
+    let text = match &shown.output {
+        _ if view.raw() => &shown.unified,
+        Output::Unified(text) => text,
+        Output::Split(_) => panic!("expected one column"),
+    };
+    std::str::from_utf8(text.as_slice()).unwrap()
+}
+
 #[test]
 fn a_line_longer_than_the_file_limit_is_one_part_in_raw_and_unified() {
     let shown = laid_with("-a long line\n", layout(false));
@@ -686,7 +700,7 @@ fn switching_far_from_the_start_reads_at_the_mapped_line_in_each_view() {
             _ if view.raw() => text.find(if row == 88 { "+Y" } else { "-B" }).unwrap(),
             Output::Split(rows) => usize::try_from(rows.offset(row)).unwrap(),
             Output::Unified(bytes) => {
-                let painted = std::str::from_utf8(bytes).unwrap();
+                let painted = std::str::from_utf8(bytes.as_slice()).unwrap();
                 painted.match_indices('\n').nth(row - 1).unwrap().0 + 1
             }
         };
@@ -703,7 +717,7 @@ fn switching_far_from_the_start_reads_at_the_mapped_line_in_each_view() {
     let Output::Unified(bytes) = &replacement.output else {
         panic!("expected unified output");
     };
-    let painted = std::str::from_utf8(bytes).unwrap();
+    let painted = std::str::from_utf8(bytes.as_slice()).unwrap();
     let offset = painted.match_indices('\n').nth(83).unwrap().0 + 1;
     view.take(&mut viewer, replacement);
     assert_eq!(
@@ -712,6 +726,61 @@ fn switching_far_from_the_start_reads_at_the_mapped_line_in_each_view() {
     );
     read_more(&view, &mut viewer);
     assert_eq!(viewer.line(), Some(84));
+}
+
+#[test]
+fn a_jump_in_a_later_batch_numbers_the_line_for_switches_and_reload() {
+    let sizes = Sizes {
+        part: 32,
+        window: 64,
+        ahead: 0,
+    };
+    let first = format!("Only in a: {}\n", "x".repeat(65_400));
+    let second = format!(
+        "{}diff -r -u a b\n--- a\n+++ b\n@@ -1 +1 @@\n-left\n+right\n{}",
+        "Only in a: file\n".repeat(20),
+        "Only in b: next\n".repeat(40)
+    );
+    let printed = format!("{first}{second}");
+    for raw in [false, true] {
+        let mut view = DiffView::new(true);
+        let mut viewer = Viewer::new(String::new(), sizes);
+        let mut stream = StreamLayout::new(layout(true));
+        view.append(&mut viewer, chunk(&mut stream, &first));
+        read_more(&view, &mut viewer);
+        view.append(&mut viewer, chunk(&mut stream, &second));
+        read_more(&view, &mut viewer);
+        assert_eq!(view.switch(Toggle::Split, &mut viewer, sizes), None);
+        read_more(&view, &mut viewer);
+        if raw {
+            assert_eq!(view.switch(Toggle::Raw, &mut viewer, sizes), None);
+            read_more(&view, &mut viewer);
+        }
+        assert_eq!(view.shown().unwrap(), &laid_with(&printed, layout(false)));
+        let at = visible_text(&view).find("right").unwrap() + 2;
+        viewer.handle(Command::Bar(at));
+        let want = viewer.want().unwrap();
+        assert!(want.new && want.after_feed);
+        assert_eq!(want.offset, at as u64);
+        read_more(&view, &mut viewer);
+        let row = if raw { 26 } else { 25 };
+        assert_eq!(viewer.line(), Some(row));
+        view.append(&mut viewer, chunk(&mut stream, "Only in b: last\n"));
+        read_more(&view, &mut viewer);
+        assert_eq!(viewer.line(), Some(row));
+        view.finish_stream(&mut viewer);
+        assert!(view.reload(&mut viewer));
+        let replacement = printed.replace("Only in a:", "Only in longer:");
+        view.take(&mut viewer, laid_with(&replacement, layout(false)));
+        let text = visible_text(&view);
+        let offset = text[..text.find("right").unwrap()].rfind('\n').unwrap() + 1;
+        assert_eq!(viewer.want().unwrap().offset, offset as u64);
+        read_more(&view, &mut viewer);
+        assert_eq!(viewer.line(), Some(row));
+        assert_eq!(view.switch(Toggle::Raw, &mut viewer, sizes), None);
+        read_more(&view, &mut viewer);
+        assert_eq!(viewer.line(), Some(if raw { 25 } else { 26 }));
+    }
 }
 
 #[test]
@@ -810,14 +879,17 @@ fn a_reload_replaces_the_old_stream_only_when_output_arrives_or_finishes_empty()
     assert!(view.reload(&mut viewer));
     assert!(view.shown().is_none());
     assert!(view.cancel_reload(&mut viewer));
-    assert_eq!(view.shown().unwrap().unified, TWO_FILES.as_bytes());
+    assert_eq!(
+        view.shown().unwrap().unified.as_slice(),
+        TWO_FILES.as_bytes()
+    );
     assert_eq!(viewer.line(), Some(3));
     assert!(view.reload(&mut viewer));
     let next = "one\ntwo\nthree\nfour\nfive\n";
     view.append(&mut viewer, chunk(&mut start(), next));
     read_more(&view, &mut viewer);
     assert!(!view.cancel_reload(&mut viewer));
-    assert_eq!(view.shown().unwrap().unified, next.as_bytes());
+    assert_eq!(view.shown().unwrap().unified.as_slice(), next.as_bytes());
     assert_eq!(viewer.line(), Some(3));
     view.finish_stream(&mut viewer);
     assert!(view.reload(&mut viewer));

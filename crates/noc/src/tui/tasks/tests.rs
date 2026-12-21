@@ -1884,12 +1884,12 @@ async fn diff_removes_the_copies_it_compared_once_it_ends_or_stops() {
     let noc_diff::Output::Unified(text) = compared.output else {
         panic!("expected unified output");
     };
-    let text = String::from_utf8(text).unwrap();
+    let text = String::from_utf8(text.into_bytes()).unwrap();
     assert!(
         text.contains("\x1b[48;5;1m\x1b[K\x1b[49mone") && text.ends_with("\x1b[49mtwo\n"),
         "{text}"
     );
-    let unified = compared.unified;
+    let unified = compared.unified.into_bytes();
     assert!(unified.starts_with(b"--- web:a\t"));
     assert!(
         text.contains("web:a") && !text.contains("diff-1-2-web"),
@@ -1929,7 +1929,7 @@ async fn diff_removes_the_copies_it_compared_once_it_ends_or_stops() {
             if old.text() == "one" && new.text() == "two"
                 && old.runs().is_empty() && old.heavy_guide
     ));
-    assert_eq!((id, shown.unified), (8, unified));
+    assert_eq!((id, shown.unified.into_bytes()), (8, unified));
     assert!(
         matches!(shown.starts[..], [.., one, two] if one == two),
         "-one beside +two: {:?}",
@@ -2233,7 +2233,7 @@ async fn diff_downloads_only_paired_files_and_shows_the_original_tree_names() {
     result.unwrap();
     assert_eq!(asked, 1);
     assert!(!dir.exists());
-    let text = std::str::from_utf8(&view.shown().unwrap().unified).unwrap();
+    let text = std::str::from_utf8(view.shown().unwrap().unified.as_slice()).unwrap();
     for name in [
         "web:src/x",
         "db:src/x",
@@ -2283,7 +2283,7 @@ async fn diff_compares_link_bytes_without_any_file_program_and_renders_both_colu
     result.unwrap();
     assert_eq!(asked, 0);
     let shown = view.shown().unwrap();
-    let text = std::str::from_utf8(&shown.unified).unwrap();
+    let text = std::str::from_utf8(shown.unified.as_slice()).unwrap();
     assert!(text.contains("--- selected/link\n+++ new/link\n"), "{text}");
     assert!(text.contains("-../new\n+.././new\n"), "{text}");
     assert!(text.contains("-old\\n@@ -2 +2 @@\\xff\n+new\n"), "{text}");
@@ -2311,7 +2311,10 @@ async fn paired_sockets_leave_a_warning_beside_the_other_directory_differences()
     let request = tree_request(roots, [None, None], tmp.path().join("unused"));
     let (view, result, asked) = collect_tree(request, Diff::new("unused".into()), false).await;
     assert_eq!(asked, 0);
-    assert_eq!(view.shown().unwrap().unified, b"Only in two: extra\n");
+    assert_eq!(
+        view.shown().unwrap().unified.as_slice(),
+        b"Only in two: extra\n"
+    );
     let warning = result.unwrap_err().text;
     assert!(
         warning.contains("one/socket") && warning.contains("two/socket"),
@@ -2477,7 +2480,7 @@ async fn on_one_host_only_a_paired_regular_file_starts_diff_and_can_require_a_do
         let (view, result, prompts) = collect_tree(request, Diff::new(DIFF.into()), false).await;
         result.unwrap();
         assert_eq!(prompts, usize::from(script.is_some()));
-        let text = std::str::from_utf8(&view.shown().unwrap().unified).unwrap();
+        let text = std::str::from_utf8(view.shown().unwrap().unified.as_slice()).unwrap();
         assert!(text.contains("--- a/config\t"), "{text}");
         assert!(text.contains("--- a/link\n+++ b/link\n"), "{text}");
         assert!(text.contains("Only in a: only"), "{text}");
@@ -2591,7 +2594,7 @@ async fn a_tree_retries_the_current_pair_through_the_new_connection_without_rest
         }
     }
     work.await.unwrap();
-    let text = std::str::from_utf8(&view.shown().unwrap().unified).unwrap();
+    let text = std::str::from_utf8(view.shown().unwrap().unified.as_slice()).unwrap();
     assert_eq!(text.matches("Only in a: only").count(), 1);
     assert!(
         !text.contains("late") && text.contains("--- a/config"),
@@ -2693,7 +2696,7 @@ async fn a_comparison_on_a_host_runs_diff_there_or_says_that_it_has_none() {
     let noc_diff::Output::Unified(text) = result.unwrap().output else {
         panic!("expected unified output");
     };
-    let text = String::from_utf8(text).unwrap();
+    let text = String::from_utf8(text.into_bytes()).unwrap();
     assert!(text.contains("one\n") && text.ends_with("two\n"), "{text}");
     // In the directory of both, which the output names them from.
     let args = ["-u", "--", "a", "b"].map(OsString::from).to_vec();

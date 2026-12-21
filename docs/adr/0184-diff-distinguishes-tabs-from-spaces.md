@@ -10,7 +10,7 @@ In `user 1\told` and `user 12\tnew`, the same tab takes two cells on the first l
 
 ## Decision
 
-In both formatted views of `f d`, compare each run of blanks with its tabs intact. While expanding tabs, record the byte ranges they occupy in the displayed text of added and removed lines. Compare the pieces of each word between tabs, including empty pieces for consecutive tabs.
+In both formatted views of `f c`, compare each run of blanks with its tabs intact. While expanding tabs, record the byte ranges they occupy in the displayed text of added and removed lines. Compare the pieces of each word between tabs, including empty pieces for consecutive tabs.
 
 Keep word boundaries on displayed graphemes and apply the 60% limit to displayed bytes. For example, `\told` and `\tnew` differ in six of their 22 displayed bytes, so both words still stand out.
 

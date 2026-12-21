@@ -880,7 +880,7 @@ impl Tasks {
     }
 
     /// Finds where the symlink at `location` leads in a task of its own, through the session of
-    /// `host` if it is remote, for the comparison `id` of `f d`.
+    /// `host` if it is remote, for comparison `id`.
     fn resolve_link(
         &self,
         id: u64,

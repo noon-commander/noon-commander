@@ -41,7 +41,7 @@ pub struct Config {
     pub viewer: ViewerConfig,
     /// `[edit]`: when F4 asks before it edits a file.
     pub edit: EditConfig,
-    /// `[diff]`: how `f d` shows what differs between files and directories.
+    /// `[diff]`: how `f c` shows what differs between files and directories.
     pub diff: DiffConfig,
     /// `[log]`: what the TUI writes to its log.
     pub log: LogConfig,
@@ -149,7 +149,7 @@ impl Default for EditConfig {
     }
 }
 
-/// The `[diff]` section: `f d` shows what differs between the files or directories under the
+/// The `[diff]` section: `f c` shows what differs between the files or directories under the
 /// cursors of the panels, in the viewer.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]

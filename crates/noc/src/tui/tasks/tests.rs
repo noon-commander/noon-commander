@@ -1715,7 +1715,7 @@ async fn the_copy_of_f4_has_a_private_directory_that_goes_with_it_once_empty() {
 }
 
 #[tokio::test]
-async fn f_d_runs_diff_and_removes_the_copies_it_compared_once_it_ends_or_stops() {
+async fn diff_removes_the_copies_it_compared_once_it_ends_or_stops() {
     let tmp = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(tmp.path()).unwrap();
     let (context, _runtime) = context_under(&root);
@@ -2530,7 +2530,7 @@ async fn reloading_files_on_one_host_rejects_a_directory_before_starting_diff() 
 }
 
 #[tokio::test]
-async fn f_d_on_a_host_runs_diff_there_or_says_that_it_has_none() {
+async fn a_comparison_on_a_host_runs_diff_there_or_says_that_it_has_none() {
     let tmp = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(tmp.path()).unwrap();
     let (context, _runtime) = context_under(&root);
@@ -2624,7 +2624,7 @@ async fn f_d_on_a_host_runs_diff_there_or_says_that_it_has_none() {
 }
 
 #[tokio::test]
-async fn the_copies_of_f_d_go_with_the_read_only_directories_their_sources_had() {
+async fn removing_diff_copies_clears_read_only_directories_without_following_symlinks() {
     use std::os::unix::fs::PermissionsExt as _;
 
     let tmp = tempfile::tempdir().unwrap();

@@ -6,7 +6,7 @@
 
 ## Context
 
-A remote shell can print a greeting from a startup file such as `.bashrc` before it runs a command. Requiring the marker at the very start of stdout made `f /` and `f f` report that the host ran no programs. `f d` offered to download files even when the host had `diff`, and the panels lost the identity reported by `id`.
+A remote shell can print a greeting from a startup file such as `.bashrc` before it runs a command. Requiring the marker at the very start of stdout made `f /` and `f f` report that the host ran no programs. Diff offered to download files even when the host had `diff`, and the panels lost the identity reported by `id`.
 
 ## Decision
 

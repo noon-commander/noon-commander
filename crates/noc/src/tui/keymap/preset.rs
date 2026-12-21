@@ -186,30 +186,30 @@ pub(super) const PRESET: Preset = &[
                     (Action::Jump, &["g z"]),
                     (Action::GoToDir, &["g d"]),
                     (Action::LocationMenu, &["g l"]),
-                    (Action::FollowSymlink, &["g s"]),
+                    (Action::FollowSymlink, &["g s", "f t"]),
                 ],
             ),
             (
                 Group::Files,
                 &[
-                    (Action::View, &["g f", "f3"]),
-                    (Action::Edit, &["e", "f4"]),
-                    (Action::SystemOpen, &["g x"]),
-                    (Action::Copy, &["shift-y", "y y", "f5"]),
+                    (Action::View, &["g f", "f g", "f3"]),
+                    (Action::Edit, &["e", "f e", "f4"]),
+                    (Action::SystemOpen, &["g x", "f o"]),
+                    (Action::Copy, &["shift-y", "y y", "f y", "f5"]),
                     // As vim's `y y p` puts a copy of the line under it.
-                    (Action::Duplicate, &["y p", "shift-f5"]),
-                    (Action::Move, &["x", "f6"]),
-                    (Action::Rename, &["r", "shift-f6"]),
-                    (Action::Mkdir, &["shift-a", "f7"]),
-                    (Action::Delete, &["d shift-d", "f8"]),
+                    (Action::Duplicate, &["y p", "f p", "shift-f5"]),
+                    (Action::Move, &["x", "f x", "f6"]),
+                    (Action::Rename, &["r", "f r", "shift-f6"]),
+                    (Action::Mkdir, &["shift-a", "f shift-a", "f7"]),
+                    (Action::Delete, &["d shift-d", "f shift-d", "f8"]),
                     // mc's Ctrl+x s, Ctrl+x v, Ctrl+x l, and Ctrl+x Ctrl+s.
                     (Action::Symlink, &["f s"]),
                     (Action::RelativeSymlink, &["f v"]),
                     (Action::HardLink, &["f l"]),
                     (Action::EditSymlink, &["f shift-s"]),
                     (Action::Checksum, &["f #"]),
-                    // mc's Ctrl+x d and Ctrl+x Ctrl+d, which compare directories and files.
-                    (Action::Diff, &["f d"]),
+                    // c for compare leaves f d for the trash (ADR 0187).
+                    (Action::Diff, &["f c"]),
                     (Action::Jobs, &["f j"]),
                 ],
             ),
@@ -275,15 +275,18 @@ pub(super) const PRESET: Preset = &[
             (
                 Group::Files,
                 &[
-                    (Action::Copy, &["y", "f5"]),
-                    (Action::Move, &["x", "f6"]),
+                    (Action::Copy, &["y", "f y", "f5"]),
+                    (Action::Move, &["x", "f x", "f6"]),
                     // As vim's `D` and `X`, which delete the lines selected.
-                    (Action::Delete, &["d", "shift-d", "shift-x", "f8"]),
+                    (
+                        Action::Delete,
+                        &["d", "shift-d", "shift-x", "f shift-d", "f8"],
+                    ),
                     (Action::Symlink, &["f s"]),
                     (Action::RelativeSymlink, &["f v"]),
                     (Action::HardLink, &["f l"]),
                     (Action::Checksum, &["f #"]),
-                    (Action::SystemOpen, &["g x"]),
+                    (Action::SystemOpen, &["g x", "f o"]),
                     (Action::View, &["f3"]),
                     (Action::Edit, &["f4"]),
                     (Action::Duplicate, &["shift-f5"]),
@@ -667,7 +670,7 @@ pub(super) const PRESET: Preset = &[
     // The viewer of F3. Space pages as Ctrl+f does, leaving f free for f j to show the progress
     // of a directory comparison. e and F4 edit the file, g x opens it, and R reads it again, as in
     // the panels; ] f and [ f go to the next file and the one before, as vim-unimpaired's; F
-    // follows the end, as less's. Ctrl+w v and F8 show what f d compared side by side, as vim's
+    // follows the end, as less's. Ctrl+w v and F8 show what f c compared side by side, as vim's
     // Ctrl+w v splits a window in two columns. g S (source) and F6 show the raw output.
     (
         Mode::Normal,

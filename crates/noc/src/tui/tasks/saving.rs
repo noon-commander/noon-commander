@@ -212,7 +212,7 @@ pub(super) async fn remove_copy(copy: &Path) {
     }
 }
 
-/// Removes `dirs`, of the copies that `f d` compared, with all in them, in a blocking task.
+/// Removes the comparison's temporary directories and their contents in a blocking task.
 pub(super) async fn remove_copies(dirs: Vec<PathBuf>) {
     let _ = tokio::task::spawn_blocking(move || {
         for dir in dirs {

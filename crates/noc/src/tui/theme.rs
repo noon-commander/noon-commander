@@ -219,7 +219,7 @@ pub(crate) struct Theme {
     pub(crate) tab_active_idle: Style,
     /// Drawn over `tab_active` and `tab`: the numbers of the tabs on the side with the keys.
     pub(crate) tab_number: Style,
-    /// What `diff` alone printed, as noc shows it in the viewer of `f d`.
+    /// Colors for comparisons in the viewer.
     pub(crate) diff: DiffColors,
     /// What mc draws to the right of and below a dialog; `None` draws nothing.
     pub(crate) shadow: Option<Style>,

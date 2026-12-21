@@ -6,6 +6,8 @@ use super::*;
 use crate::tui::tasks::{TreeEvent, TreeProgress, TreeStage};
 use crate::tui::window::Tone;
 
+const COMPARE: &[&str] = &["f", "c"];
+
 /// An app on `/srv`, which holds the directory `d` and the files `a` and `b`, with the cursor
 /// of the left panel on `a`, and of the right one on `b`.
 fn on_two_files() -> App {
@@ -89,9 +91,9 @@ fn finish_layout(app: &mut App, effects: Vec<Effect>) {
 }
 
 #[test]
-fn f_d_shows_what_differs_between_the_entries_under_both_cursors_in_their_colors() {
+fn f_c_shows_what_differs_between_the_entries_under_both_cursors_in_their_colors() {
     let mut app = on_two_files();
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     assert_eq!(
         (request.left, request.right, request.copies),
         (local("/srv/a"), local("/srv/b"), Vec::new())
@@ -135,7 +137,7 @@ fn shown_again(effects: Vec<Effect>) -> (u64, Vec<u8>, bool, CancellationToken) 
 fn ctrl_w_v_shows_what_diff_printed_side_by_side_and_back_again() {
     let mut app = on_two_files();
     app.config.diff.split = true;
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     assert!(request.layout.split, "as [diff] split says");
     assert!(keys(&mut app, &["ctrl-w", "v"]).is_empty(), "it waits");
     let beside = DiffShown {
@@ -175,7 +177,7 @@ fn ctrl_w_v_shows_what_diff_printed_side_by_side_and_back_again() {
 fn f8_switches_as_ctrl_w_v_and_the_bar_shows_it_only_where_it_can() {
     let f8 = |app: &App| app.fkey_actions()[7].clone();
     let mut app = on_two_files();
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     assert_eq!(f8(&app), None, "it waits");
     assert_eq!(app.fkey_actions()[5], None);
     assert!(keys(&mut app, &["f6"]).is_empty());
@@ -197,7 +199,7 @@ fn f8_switches_as_ctrl_w_v_and_the_bar_shows_it_only_where_it_can() {
     app.handle(action(Action::Cancel));
 
     // Nothing that differs, and a file viewed.
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     app.diffed(request.id, Ok(printed(b"")));
     assert_eq!(f8(&app), None);
     assert_eq!(app.fkey_actions()[5], None);
@@ -214,7 +216,7 @@ fn f6_shows_the_plain_output_with_original_names_and_g_s_brings_the_formatting_b
     let mut app = on_two_files();
     app.config.ui.theme = "noon-dark".to_owned();
     app.set_color_depth(ColorDepth::TrueColor);
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     let names = CopyNames {
         printed: [PathBuf::new(), "diff-1-2-web/".into()],
         shown: [String::new(), "web:".to_owned()],
@@ -272,7 +274,7 @@ fn f6_shows_the_plain_output_with_original_names_and_g_s_brings_the_formatting_b
 #[test]
 fn split_from_raw_always_opens_two_columns() {
     let mut app = on_two_files();
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     app.diffed(request.id, Ok(laid_with(request.layout, &thirty_changed())));
     assert!(keys(&mut app, &["f6"]).is_empty());
     let before = on_top(&mut app, 80);
@@ -296,7 +298,7 @@ fn split_from_raw_always_opens_two_columns() {
 fn reload_in_raw_keeps_the_line_and_wrapping_and_f6_returns_to_the_pair() {
     let mut app = on_two_files();
     app.config.diff.split = true;
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     let mut printed = b"diff -r -u a b\n--- a\n+++ b\n".to_vec();
     printed.extend(thirty_changed());
     app.diffed(request.id, Ok(laid_with(request.layout, &printed)));
@@ -318,7 +320,7 @@ fn reload_in_raw_keeps_the_line_and_wrapping_and_f6_returns_to_the_pair() {
 #[test]
 fn ctrl_w_v_lays_out_what_diff_printed_in_the_colors_of_the_theme_now() {
     let mut app = on_two_files();
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     assert!(!request.layout.split);
     let shown = DiffShown {
         unified: b"-a\n".to_vec(),
@@ -341,7 +343,7 @@ fn ctrl_w_v_lays_out_what_diff_printed_in_the_colors_of_the_theme_now() {
 #[test]
 fn r_compares_the_same_two_again_as_they_show_up_to_the_line_on_top() {
     let mut app = on_two_files();
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     assert!(keys(&mut app, &["shift-r"]).is_empty(), "it waits");
     app.diffed(request.id, Ok(printed(b"")));
     let first = diff_request(keys(&mut app, &["shift-r"]));
@@ -376,7 +378,7 @@ fn r_compares_the_same_two_again_as_they_show_up_to_the_line_on_top() {
 #[test]
 fn r_keeps_the_top_of_a_comparison_even_when_the_end_was_visible() {
     let mut app = on_two_files();
-    let first = diff_request(keys(&mut app, &["f", "d"]));
+    let first = diff_request(keys(&mut app, COMPARE));
     app.diffed(first.id, Ok(printed(b"-one\n+two\n")));
     assert!(screen_of(&mut app, 12).contains("(EOF)"));
     let again = diff_request(keys(&mut app, &["shift-r"]));
@@ -387,7 +389,7 @@ fn r_keeps_the_top_of_a_comparison_even_when_the_end_was_visible() {
 #[test]
 fn r_that_fails_shows_what_the_viewer_showed_before() {
     let mut app = on_two_files();
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     let partly = DiffShown {
         trouble: Some("diff: /srv/b/x: Permission denied".to_owned()),
         ..printed(b"-a\n")
@@ -414,7 +416,7 @@ fn r_that_fails_shows_what_the_viewer_showed_before() {
 #[test]
 fn r_copies_what_is_on_a_host_again_without_asking() {
     let mut app = on_a_host_and_here();
-    let effects = keys(&mut app, &["f", "d"]);
+    let effects = keys(&mut app, COMPARE);
     let (id, ..) = selected_copy(copy_first(&mut app, &effects));
     let request = diff_request(app.job_event(id, JobEvent::Finished { complete: true }));
     let names = request.names.unwrap();
@@ -436,7 +438,7 @@ fn r_copies_what_is_on_a_host_again_without_asking() {
 #[test]
 fn esc_while_it_waits_stops_the_program_and_its_answer_goes_nowhere() {
     let mut app = on_two_files();
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     app.handle(action(Action::Cancel));
     assert!(request.cancel.is_cancelled());
     assert_eq!(app.context(), Context::Panel);
@@ -447,7 +449,7 @@ fn esc_while_it_waits_stops_the_program_and_its_answer_goes_nowhere() {
 #[test]
 fn the_same_say_so_in_the_viewer_and_a_failure_says_why() {
     let mut app = on_two_files();
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     app.diffed(request.id, Ok(printed(b"")));
     assert_eq!(app.context(), Context::Viewer);
     assert!(
@@ -463,7 +465,7 @@ fn the_same_say_so_in_the_viewer_and_a_failure_says_why() {
     app.handle(action(Action::Cancel));
     assert_eq!(app.context(), Context::Panel);
 
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     let reason = "diff is not installed".to_owned().into();
     app.diffed(request.id, Err(reason));
     assert!(app.viewing.is_some(), "the error covers the viewer");
@@ -485,7 +487,7 @@ fn the_same_say_so_in_the_viewer_and_a_failure_says_why() {
 #[test]
 fn a_partial_comparison_keeps_its_warning_above_the_text_when_scrolled_or_split() {
     let mut app = on_two_files();
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     let output = b"-a\n+b\n-c\n+d\n-e\n+f\n";
     let partly = Ok(DiffShown {
         trouble: Some("diff: /srv/b/x: Permission denied\x1b[2J".to_owned()),
@@ -523,7 +525,7 @@ fn a_partial_comparison_keeps_its_warning_above_the_text_when_scrolled_or_split(
 fn what_diff_printed_fits_the_viewer_side_by_side() {
     let mut app = on_two_files();
     app.config.diff.split = true;
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     let unified = b"Only in /srv/a: README.md\nBinary files /srv/a/logo and /srv/b/logo differ\n\
         diff -r -u /srv/a /srv/b\n\
         --- /srv/a\t2026-12-14 09:18:43.018000000 +0300\n\
@@ -542,7 +544,7 @@ fn what_diff_printed_fits_the_viewer_side_by_side() {
 fn leading_messages_wrap_across_both_columns_and_scroll_together() {
     let mut app = on_two_files();
     app.config.diff.split = true;
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     let mut unified = b"Only in a: abcdefghijklmn\nOnly in b: x\n".to_vec();
     unified.extend(thirty_changed());
     app.diffed(request.id, Ok(laid_with(request.layout, &unified)));
@@ -583,7 +585,7 @@ fn leading_messages_wrap_across_both_columns_and_scroll_together() {
 #[test]
 fn a_unified_divider_keeps_the_first_message_in_place_across_views() {
     let mut app = on_two_files();
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     let mut unified = b"@@ -1,2 +1,2 @@\n-old\n+new\n same\nOnly in a: x\nOnly in b: y\n".to_vec();
     unified.extend(thirty_changed());
     app.diffed(request.id, Ok(laid_with(request.layout, &unified)));
@@ -614,7 +616,7 @@ fn a_unified_divider_keeps_the_first_message_in_place_across_views() {
 fn one_rule_separates_adjacent_files_after_the_last_wrap_even_without_line_numbers() {
     let mut app = on_two_files();
     app.config.diff.split = true;
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     let mut unified = b"@@ -9 +9 @@\n-abcdefgh\n+ijklmnop\n--- c\n+++ d\n".to_vec();
     unified.extend(thirty_changed());
     app.diffed(request.id, Ok(laid_with(request.layout, &unified)));
@@ -655,7 +657,7 @@ fn each_time_fits_after_its_own_path_or_hides_until_the_column_is_wide_enough() 
     app.config.diff.split = true;
     app.config.ui.icons = true;
     app.set_color_depth(ColorDepth::TrueColor);
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     let unified =
         "--- a/文\t2026-12-14 09:18:43\n+++ b\t2026-12-14 09:21:43\n@@ -1 +1 @@\n-a\n+b\n";
     app.diffed(
@@ -692,7 +694,7 @@ fn headers_and_changes_fill_their_own_areas_but_messages_and_notes_use_the_panel
         app.config.diff.split = split;
         app.config.ui.theme = "noon-dark".to_owned();
         app.set_color_depth(ColorDepth::TrueColor);
-        let request = diff_request(keys(&mut app, &["f", "d"]));
+        let request = diff_request(keys(&mut app, COMPARE));
         app.diffed(request.id, Ok(laid_with(request.layout, unified)));
         let mut terminal = Terminal::new(TestBackend::new(61, 19)).unwrap();
         terminal
@@ -761,7 +763,7 @@ fn headers_and_changes_fill_their_own_areas_but_messages_and_notes_use_the_panel
 fn an_empty_changed_line_has_a_background_but_an_absent_or_shorter_side_does_not() {
     let mut app = on_two_files();
     app.config.diff.split = true;
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     let unified = b"@@ -1,2 +1,3 @@\n-\n+abcdefghijklmnopqrst\n x\n+\n";
     app.diffed(request.id, Ok(laid_with(request.layout, unified)));
     let mut terminal = Terminal::new(TestBackend::new(25, 10)).unwrap();
@@ -793,7 +795,7 @@ fn a_wrapped_newline_note_uses_the_file_background_on_either_side() {
     for (unified, note_x) in [(left_note, 3), (right_note, 24)] {
         let mut app = on_two_files();
         app.config.diff.split = true;
-        let request = diff_request(keys(&mut app, &["f", "d"]));
+        let request = diff_request(keys(&mut app, COMPARE));
         app.diffed(request.id, Ok(laid_with(request.layout, unified)));
         let mut terminal = Terminal::new(TestBackend::new(41, 8)).unwrap();
         terminal
@@ -834,7 +836,7 @@ fn the_end_line_and_the_space_below_it_use_the_metadata_background_in_every_them
             app.config.diff.split = split;
             app.config.ui.theme = name.to_owned();
             app.set_color_depth(ColorDepth::TrueColor);
-            let request = diff_request(keys(&mut app, &["f", "d"]));
+            let request = diff_request(keys(&mut app, COMPARE));
             app.diffed(request.id, Ok(laid_with(request.layout, unified)));
             let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
             terminal
@@ -877,7 +879,7 @@ fn a_wrapped_path_keeps_the_band_up_to_the_scroll_bar_on_both_sides() {
         app.config.diff.split = split;
         app.config.ui.theme = "terminal".to_owned();
         app.set_color_depth(ColorDepth::TrueColor);
-        let request = diff_request(keys(&mut app, &["f", "d"]));
+        let request = diff_request(keys(&mut app, COMPARE));
         app.diffed(request.id, Ok(laid_with(request.layout, unified)));
         let mut terminal = Terminal::new(TestBackend::new(24, 6)).unwrap();
         terminal
@@ -904,7 +906,7 @@ fn a_wrapped_path_keeps_the_band_up_to_the_scroll_bar_on_both_sides() {
 fn f2_cuts_both_columns_and_scrolls_their_text_together() {
     let mut app = on_two_files();
     app.config.diff.split = true;
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     let unified = b"@@ -1,2 +1,3 @@\n-abcdefghij old\n+abcdefghij new\n x\n+abcdefghij alone\n";
     app.diffed(request.id, Ok(laid_with(request.layout, unified)));
     let mut terminal = Terminal::new(TestBackend::new(25, 12)).unwrap();
@@ -946,7 +948,7 @@ fn f2_cuts_both_columns_and_scrolls_their_text_together() {
 fn a_wide_grapheme_does_not_move_the_other_column_wrapped_or_cut() {
     let mut app = on_two_files();
     app.config.diff.split = true;
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     let unified = "@@ -1,2 +1 @@\n-❤️abcdefghijklmnopqrs\n-b\n+abcdefghijk\n";
     app.diffed(
         request.id,
@@ -998,7 +1000,7 @@ fn changed_lines_color_the_number_and_the_guide_but_keep_the_band_across_wraps()
             app.config.ui.icons = true;
             app.config.ui.theme = name.to_owned();
             app.set_color_depth(depth);
-            let request = diff_request(keys(&mut app, &["f", "d"]));
+            let request = diff_request(keys(&mut app, COMPARE));
             app.diffed(request.id, Ok(laid_with(request.layout, unified)));
             let mut terminal = Terminal::new(TestBackend::new(25, 12)).unwrap();
             terminal
@@ -1065,7 +1067,7 @@ fn changed_lines_color_the_number_and_the_guide_but_keep_the_band_across_wraps()
 fn f2_needs_no_task_and_f8_and_r_keep_the_wrapping_and_position() {
     let mut app = on_two_files();
     app.config.diff.split = true;
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     let unified = thirty_changed();
     app.diffed(request.id, Ok(laid_with(request.layout, &unified)));
     assert!(keys(&mut app, &["f2"]).is_empty());
@@ -1091,7 +1093,7 @@ fn what_diff_printed_shows_in_the_colors_of_the_theme() {
     let mut app = on_two_files();
     app.config.ui.theme = "catppuccin-mocha".to_owned();
     app.set_color_depth(ColorDepth::TrueColor);
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     let unified = b"@@ -1 +1 @@\n-let x = 1;\n+let y = 1;\n";
     assert_eq!(request.layout.colors, app.theme.diff);
     app.diffed(request.id, Ok(laid_with(request.layout, unified)));
@@ -1120,7 +1122,7 @@ fn unified_changes_fill_wrapped_rows_up_to_the_scroll_bar_in_every_theme() {
             let mut app = on_two_files();
             app.config.ui.theme = name.to_owned();
             app.set_color_depth(depth);
-            let request = diff_request(keys(&mut app, &["f", "d"]));
+            let request = diff_request(keys(&mut app, COMPARE));
             app.diffed(request.id, Ok(laid_with(request.layout, unified)));
             let mut terminal = Terminal::new(TestBackend::new(17, 8)).unwrap();
             terminal
@@ -1146,7 +1148,7 @@ fn unified_changes_fill_wrapped_rows_up_to_the_scroll_bar_in_every_theme() {
 #[test]
 fn a_long_warning_wraps_above_the_diff_and_its_scroll_bar_as_the_viewer_resizes() {
     let mut app = on_two_files();
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     let reason = "diff: /srv/123456789012345678901234567890/private: Permission denied";
     let partial = DiffShown {
         trouble: Some(reason.to_owned()),
@@ -1223,7 +1225,7 @@ fn on_top(app: &mut App, width: u16) -> [String; 2] {
 fn the_viewer_fits_both_columns_to_each_frame_keeping_the_pair_on_top() {
     let mut app = on_two_files();
     app.config.diff.split = true;
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     let unified = thirty_changed();
     assert!(
         app.diffed(request.id, Ok(laid_with(request.layout, &unified)))
@@ -1248,7 +1250,7 @@ fn the_viewer_fits_both_columns_to_each_frame_keeping_the_pair_on_top() {
 fn a_failed_r_restores_the_columns_at_the_current_width() {
     let mut app = on_two_files();
     app.config.diff.split = true;
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     app.diffed(request.id, Ok(laid_with(request.layout, &thirty_changed())));
     keys(&mut app, &["j"; 10]);
     assert!(on_top(&mut app, 60)[0].starts_with("┃10 old 10                    ┃10 new"));
@@ -1264,7 +1266,7 @@ fn a_comparison_covered_by_the_log_fits_when_uncovered() {
     let mut app = on_two_files();
     app.about.files = Some(files());
     app.config.diff.split = true;
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     app.handle(action(Action::ViewLog));
     assert!(
         app.diffed(request.id, Ok(laid_with(request.layout, &thirty_changed())))
@@ -1278,7 +1280,7 @@ fn a_comparison_covered_by_the_log_fits_when_uncovered() {
 #[test]
 fn ctrl_w_v_shows_the_same_line_of_diff_on_top_both_ways() {
     let mut app = on_two_files();
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     let unified = thirty_changed();
     app.diffed(request.id, Ok(laid_with(request.layout, &unified)));
     keys(&mut app, &["j"; 40]);
@@ -1318,7 +1320,7 @@ fn under_the_log_it_shows_what_came() {
     let mut app = on_two_files();
     app.about.files = Some(files());
     for (output, shown) in [(&b""[..], "No differences."), (b"-a\n", "-a")] {
-        let request = diff_request(keys(&mut app, &["f", "d"]));
+        let request = diff_request(keys(&mut app, COMPARE));
         app.handle(action(Action::ViewLog));
         assert!(app.diffed(request.id, Ok(printed(output))).is_empty());
         app.handle(action(Action::Cancel));
@@ -1332,7 +1334,7 @@ fn under_the_log_it_shows_what_came() {
 #[test]
 fn another_comparison_aborts_the_copy_of_the_one_before() {
     let mut app = on_a_host_and_here();
-    let effects = keys(&mut app, &["f", "d"]);
+    let effects = keys(&mut app, COMPARE);
     let Effect::CopyForDiff { id, cancel, .. } = one(copy_first(&mut app, &effects)) else {
         panic!("expected a copy job");
     };
@@ -1346,16 +1348,13 @@ fn another_comparison_aborts_the_copy_of_the_one_before() {
 fn only_two_files_or_two_directories_compare_and_ctrl_x_takes_the_other_first() {
     let mut app = on_two_files();
     keys(&mut app, &["k"]);
-    assert!(
-        keys(&mut app, &["f", "d"]).is_empty(),
-        "a directory and a file"
-    );
+    assert!(keys(&mut app, COMPARE).is_empty(), "a directory and a file");
     assert_eq!(dialog_tone(&app), Some(Tone::Warning));
     assert!(screen_of(&mut app, 12).contains("Diff compares two files, or two directories."));
     app.handle(action(Action::Cancel));
     assert!(!app.command_status(Action::Diff).enabled);
     keys(&mut app, &["k"]);
-    assert!(keys(&mut app, &["f", "d"]).is_empty(), "nothing on ..");
+    assert!(keys(&mut app, COMPARE).is_empty(), "nothing on ..");
     assert_eq!(dialog_tone(&app), Some(Tone::Warning));
     assert!(screen_of(&mut app, 12).contains("Nothing to compare"));
     app.handle(action(Action::Cancel));
@@ -1413,7 +1412,7 @@ fn tree_chunk(stream: &mut StreamLayout, bytes: &[u8]) -> TreeEvent {
 fn directory_comparison_dialog() {
     let mut app = on_two_dirs();
     let start = Instant::now();
-    let request = start_walk(&mut app, &["f", "d"]);
+    let request = start_walk(&mut app, COMPARE);
     assert_eq!(app.context(), Context::Dialog);
     let first = screen_at(&mut app, 16, start);
     assert!(
@@ -1449,7 +1448,7 @@ fn f_j_shows_only_the_walk_in_the_current_viewer_and_keeps_its_position() {
     let mut app = on_two_dirs();
     let (other, ..) = delete_job(app.start_delete(local("/srv"), &[b"a".to_vec()]));
     keys(&mut app, &["right", "alt-b"]);
-    let request = start_walk(&mut app, &["f", "d"]);
+    let request = start_walk(&mut app, COMPARE);
     keys(&mut app, &["enter"]);
     let mut stream = StreamLayout::new(request.layout);
     app.tree_event(request.id, tree_chunk(&mut stream, &thirty_changed()));
@@ -1490,7 +1489,7 @@ fn f_j_shows_only_the_walk_in_the_current_viewer_and_keeps_its_position() {
 #[test]
 fn a_walk_ending_under_the_log_finishes_the_stream_and_releases_the_viewer() {
     let mut app = on_two_dirs();
-    let request = start_walk(&mut app, &["f", "d"]);
+    let request = start_walk(&mut app, COMPARE);
     keys(&mut app, &["enter"]);
     let mut stream = StreamLayout::new(request.layout);
     app.tree_event(request.id, tree_chunk(&mut stream, b"Only in a: file\n"));
@@ -1527,7 +1526,7 @@ fn a_walk_ending_under_the_log_finishes_the_stream_and_releases_the_viewer() {
 #[test]
 fn aborting_a_walk_asks_first_and_wins_over_a_queued_result() {
     let mut app = on_two_dirs();
-    let request = start_walk(&mut app, &["f", "d"]);
+    let request = start_walk(&mut app, COMPARE);
     let (x, y) = find(&mut app, "Abort");
     press(&mut app, Press::Click, x, y);
     let question = screen_of(&mut app, 15);
@@ -1553,7 +1552,7 @@ fn aborting_a_walk_asks_first_and_wins_over_a_queued_result() {
 #[test]
 fn confirming_abort_from_f_j_keeps_the_partial_diff_in_place_and_allows_reload() {
     let mut app = on_two_dirs();
-    let request = start_walk(&mut app, &["f", "d"]);
+    let request = start_walk(&mut app, COMPARE);
     let mut stream = StreamLayout::new(request.layout);
     app.tree_event(request.id, tree_chunk(&mut stream, &thirty_changed()));
     keys(&mut app, &["enter", "f8", "f2"]);
@@ -1579,7 +1578,7 @@ fn confirming_abort_from_f_j_keeps_the_partial_diff_in_place_and_allows_reload()
 #[test]
 fn an_aborted_worker_keeps_the_new_differences_that_arrived_on_reload() {
     let mut app = on_two_dirs();
-    let first = start_walk(&mut app, &["f", "d"]);
+    let first = start_walk(&mut app, COMPARE);
     app.tree_event(first.id, TreeEvent::Finished(Ok(())));
     let again = start_walk(&mut app, &["shift-r"]);
     let mut stream = StreamLayout::new(again.layout);
@@ -1598,7 +1597,7 @@ fn a_background_walk_spins_in_the_title_even_before_the_first_difference() {
         app.config.ui.icons = icons;
         app.config.animations.spinners = turns;
         app.set_color_depth(ColorDepth::TrueColor);
-        let request = start_walk(&mut app, &["f", "d"]);
+        let request = start_walk(&mut app, COMPARE);
         let start = Instant::now();
         screen_at(&mut app, 12, start);
         let (x, y) = find(&mut app, "Background");
@@ -1646,7 +1645,7 @@ fn a_background_walk_spins_in_the_title_even_before_the_first_difference() {
 #[test]
 fn the_walk_dialog_keeps_both_path_ends_and_never_takes_a_row_from_the_diff() {
     let mut app = on_two_dirs();
-    let request = start_walk(&mut app, &["f", "d"]);
+    let request = start_walk(&mut app, COMPARE);
     let mut progress = TreeProgress::new(&request.roots);
     progress.path = remote("web", "/a/very/long/directory/path/and/its/name");
     let mut stream = StreamLayout::new(request.layout);
@@ -1683,7 +1682,7 @@ fn the_walk_dialog_keeps_both_path_ends_and_never_takes_a_row_from_the_diff() {
 #[test]
 fn the_first_difference_on_reload_replaces_the_previous_notice() {
     let mut app = on_two_dirs();
-    let first = start_walk(&mut app, &["f", "d"]);
+    let first = start_walk(&mut app, COMPARE);
     app.tree_event(first.id, TreeEvent::Finished(Ok(())));
     let again = start_walk(&mut app, &["shift-r"]);
     keys(&mut app, &["enter"]);
@@ -1705,7 +1704,7 @@ fn the_first_difference_on_reload_replaces_the_previous_notice() {
 #[test]
 fn a_failed_tree_reload_preserves_the_last_page_under_a_wrapped_warning() {
     let mut app = on_two_dirs();
-    let request = start_walk(&mut app, &["f", "d"]);
+    let request = start_walk(&mut app, COMPARE);
     let mut stream = StreamLayout::new(request.layout);
     app.tree_event(request.id, tree_chunk(&mut stream, &thirty_changed()));
     let error = "very long path/".repeat(26);
@@ -1734,7 +1733,7 @@ fn a_failed_tree_reload_preserves_the_last_page_under_a_wrapped_warning() {
 #[test]
 fn a_growing_diff_keeps_its_position_and_switches_without_interrupting_the_walk() {
     let mut app = on_two_dirs();
-    let request = start_walk(&mut app, &["f", "d"]);
+    let request = start_walk(&mut app, COMPARE);
     let id = request.id;
     let mut stream = StreamLayout::new(request.layout);
     let first = b"--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n";
@@ -1831,7 +1830,7 @@ fn on_remote_and_local_dirs() -> App {
 fn enter_for_background_cannot_approve_a_download_before_its_question_shows() {
     let mut app = on_remote_and_local_dirs();
     app.config.animations.windows = true;
-    let request = start_walk(&mut app, &["f", "d"]);
+    let request = start_walk(&mut app, COMPARE);
     let start = Instant::now();
     assert!(screen_at(&mut app, 18, start).contains("Background"));
     let (reply, mut answer) = oneshot::channel();
@@ -1856,7 +1855,7 @@ fn enter_for_background_cannot_approve_a_download_before_its_question_shows() {
 fn closing_key_hints_still_cover_a_download_question() {
     let mut app = on_remote_and_local_dirs();
     app.config.animations.windows = true;
-    let request = start_walk(&mut app, &["f", "d"]);
+    let request = start_walk(&mut app, COMPARE);
     let start = Instant::now();
     let at = |seconds| start + Duration::from_secs(seconds);
     screen_at(&mut app, 24, at(0));
@@ -1879,7 +1878,7 @@ fn closing_key_hints_still_cover_a_download_question() {
 #[test]
 fn esc_before_the_download_question_shows_still_asks_before_aborting() {
     let mut app = on_remote_and_local_dirs();
-    let request = start_walk(&mut app, &["f", "d"]);
+    let request = start_walk(&mut app, COMPARE);
     assert!(screen_of(&mut app, 18).contains("Background"));
     let (reply, mut answer) = oneshot::channel();
     app.tree_event(request.id, TreeEvent::Permission(reply));
@@ -1898,7 +1897,7 @@ fn esc_before_the_download_question_shows_still_asks_before_aborting() {
 fn esc_before_the_download_question_closes_the_window_above_a_background_walk() {
     for (key, context) in [("!", Context::CommandLine), ("f1", Context::Help)] {
         let mut app = on_remote_and_local_dirs();
-        let first = start_walk(&mut app, &["f", "d"]);
+        let first = start_walk(&mut app, COMPARE);
         app.tree_event(first.id, TreeEvent::Finished(Ok(())));
         let request = start_walk(&mut app, &["shift-r"]);
         keys(&mut app, &["enter", key]);
@@ -1920,7 +1919,7 @@ fn esc_before_the_download_question_closes_the_window_above_a_background_walk() 
 #[test]
 fn esc_before_a_download_question_cancels_completion_and_keeps_the_command() {
     let mut app = on_remote_and_local_dirs();
-    let request = start_walk(&mut app, &["f", "d"]);
+    let request = start_walk(&mut app, COMPARE);
     keys(&mut app, &["enter", "!"]);
     app.paste("cat ");
     let (generation, ..) = names_request(&keys(&mut app, &["tab"]));
@@ -1943,7 +1942,7 @@ fn esc_before_a_download_question_cancels_completion_and_keeps_the_command() {
 #[test]
 fn confirming_abort_on_reload_drops_a_download_question_that_came_meanwhile() {
     let mut app = on_remote_and_local_dirs();
-    let first = start_walk(&mut app, &["f", "d"]);
+    let first = start_walk(&mut app, COMPARE);
     app.tree_event(first.id, TreeEvent::Finished(Ok(())));
     let again = start_walk(&mut app, &["shift-r"]);
     keys(&mut app, &["enter", "f", "j", "esc"]);
@@ -1965,7 +1964,7 @@ fn confirming_abort_on_reload_drops_a_download_question_that_came_meanwhile() {
 #[test]
 fn disconnecting_ends_a_background_walk_under_the_log_and_drops_its_question() {
     let mut app = on_remote_and_local_dirs();
-    let request = start_walk(&mut app, &["f", "d"]);
+    let request = start_walk(&mut app, COMPARE);
     keys(&mut app, &["enter"]);
     let mut stream = StreamLayout::new(request.layout);
     app.tree_event(request.id, tree_chunk(&mut stream, b"Only in a: file\n"));
@@ -1992,7 +1991,7 @@ fn disconnecting_ends_a_background_walk_under_the_log_and_drops_its_question() {
 #[test]
 fn a_tree_asks_before_the_first_download_even_if_only_a_reload_needs_it() {
     let mut app = on_remote_and_local_dirs();
-    let request = start_walk(&mut app, &["f", "d"]);
+    let request = start_walk(&mut app, COMPARE);
     assert_eq!(
         request.roots,
         [remote("web", "/home/deploy/current"), local("/app")]
@@ -2060,7 +2059,7 @@ fn a_tree_asks_before_the_first_download_even_if_only_a_reload_needs_it() {
 #[test]
 fn what_is_on_a_host_is_copied_first_and_the_copies_go_once_it_is_compared() {
     let mut app = on_a_host_and_here();
-    let effects = keys(&mut app, &["f", "d"]);
+    let effects = keys(&mut app, COMPARE);
     let (id, source, target) = selected_copy(copy_first(&mut app, &effects));
     let title = "web:/home/deploy/notes ↔ /notes";
     let text = screen_of(&mut app, 24);
@@ -2085,7 +2084,7 @@ fn what_is_on_a_host_is_copied_first_and_the_copies_go_once_it_is_compared() {
 #[test]
 fn a_copy_from_a_host_asks_first_and_stops_asking_for_it_until_quit_where_checked() {
     let mut app = on_a_host_and_here();
-    assert!(keys(&mut app, &["f", "d"]).is_empty());
+    assert!(keys(&mut app, COMPARE).is_empty());
     let text = screen_of(&mut app, 16);
     assert!(
         text.contains("Copy it here first?")
@@ -2102,14 +2101,14 @@ fn a_copy_from_a_host_asks_first_and_stops_asking_for_it_until_quit_where_checke
     assert!(app.viewing.is_none());
     assert_eq!(app.context(), Context::Panel);
     // Copy alone asks again next time.
-    let effects = keys(&mut app, &["f", "d"]);
+    let effects = keys(&mut app, COMPARE);
     let (id, ..) = selected_copy(copy_first(&mut app, &effects));
     app.job_event(id, JobEvent::Finished { complete: false });
-    assert!(keys(&mut app, &["f", "d"]).is_empty(), "asks again");
+    assert!(keys(&mut app, COMPARE).is_empty(), "asks again");
     keys(&mut app, &["alt-w"]);
     let (id, ..) = selected_copy(keys(&mut app, &["enter"]));
     app.job_event(id, JobEvent::Finished { complete: false });
-    selected_copy(keys(&mut app, &["f", "d"]));
+    selected_copy(keys(&mut app, COMPARE));
 }
 
 /// An app whose left panel is on `web:/home/deploy` and right one on `worker:/srv`, each with
@@ -2148,10 +2147,7 @@ fn on_two_hosts() -> App {
 fn from_two_hosts_it_names_both_and_asks_until_both_are_checked() {
     let mut app = on_two_hosts();
     app.diff_copies.insert("web".to_owned());
-    assert!(
-        keys(&mut app, &["f", "d"]).is_empty(),
-        "worker is not checked"
-    );
+    assert!(keys(&mut app, COMPARE).is_empty(), "worker is not checked");
     let text = screen_of(&mut app, 16);
     assert!(
         text.contains("Copy them here first?")
@@ -2170,7 +2166,7 @@ fn from_two_hosts_it_names_both_and_asks_until_both_are_checked() {
     assert_eq!(request.copies.len(), 2);
     assert_eq!(request.names.unwrap().shown, ["web:", "worker:"]);
     keys(&mut app, &["esc"]);
-    let (id, ..) = selected_copy(keys(&mut app, &["f", "d"]));
+    let (id, ..) = selected_copy(keys(&mut app, COMPARE));
     app.job_event(id, JobEvent::Finished { complete: false });
 }
 
@@ -2178,7 +2174,7 @@ fn from_two_hosts_it_names_both_and_asks_until_both_are_checked() {
 fn a_disconnected_panel_connects_in_the_viewer_and_goes_on_copying() {
     let mut app = on_a_host_and_here();
     app.disconnect("web");
-    let effects = keys(&mut app, &["f", "d"]);
+    let effects = keys(&mut app, COMPARE);
     assert!(copy_first(&mut app, &effects).is_empty());
     let viewer = app.viewing.as_ref().unwrap().id;
     assert!(screen_of(&mut app, 16).contains("{ Connect }"));
@@ -2199,7 +2195,7 @@ fn a_disconnected_panel_connects_in_the_viewer_and_goes_on_copying() {
 #[test]
 fn abort_wins_over_a_successful_download_already_waiting_in_the_queue() {
     let mut app = on_two_hosts();
-    let effects = keys(&mut app, &["f", "d"]);
+    let effects = keys(&mut app, COMPARE);
     let (job, _, copy) = selected_copy(copy_first(&mut app, &effects));
     app.abort_job(job);
     let effects = app.job_event(job, JobEvent::Finished { complete: true });
@@ -2214,7 +2210,7 @@ fn disconnect_waits_for_the_copy_worker_before_deciding_what_to_remove() {
     let tmp = tempfile::tempdir().unwrap();
     let mut app = on_a_host_and_here();
     app.set_runtime_dir(tmp.path().to_path_buf());
-    let effects = keys(&mut app, &["f", "d"]);
+    let effects = keys(&mut app, COMPARE);
     let (job, _, copy) = selected_copy(copy_first(&mut app, &effects));
     std::fs::create_dir(copy.parent().unwrap()).unwrap();
     std::fs::write(&copy, b"another run").unwrap();
@@ -2233,7 +2229,7 @@ fn disconnect_waits_for_the_copy_worker_before_deciding_what_to_remove() {
     assert_eq!(std::fs::read(&copy).unwrap(), b"another run");
     assert_eq!(app.context(), Context::Panel);
 
-    let effects = keys(&mut app, &["f", "d"]);
+    let effects = keys(&mut app, COMPARE);
     let (job, _, copy) = selected_copy(copy_first(&mut app, &effects));
     assert!(app.end_jobs_on("web").is_empty());
     let effects = app.job_event(job, JobEvent::Finished { complete: true });
@@ -2244,7 +2240,7 @@ fn disconnect_waits_for_the_copy_worker_before_deciding_what_to_remove() {
 #[test]
 fn a_copy_that_did_not_finish_goes_and_nothing_is_compared() {
     let mut app = on_a_host_and_here();
-    let effects = keys(&mut app, &["f", "d"]);
+    let effects = keys(&mut app, COMPARE);
     let (id, _, copy) = selected_copy(copy_first(&mut app, &effects));
     let effects = app.job_event(id, JobEvent::Finished { complete: false });
     assert_matches!(
@@ -2278,7 +2274,7 @@ fn a_symlink_to_a_file_on_a_host_is_compared_as_where_it_leads() {
     keys(&mut app, &["j"]);
     app.active = Side::Left;
     keys(&mut app, &["g", "g", "j"]);
-    let effects = keys(&mut app, &["f", "d"]);
+    let effects = keys(&mut app, COMPARE);
     let Effect::ResolveLink {
         id, location, host, ..
     } = one(copy_first(&mut app, &effects))
@@ -2298,7 +2294,7 @@ fn a_symlink_to_a_file_on_a_host_is_compared_as_where_it_leads() {
     assert_matches!(&effects[..], [Effect::RemoveCopies(_)]);
 
     // Where it leads cannot be told: Retry asks again.
-    let effects = keys(&mut app, &["f", "d"]);
+    let effects = keys(&mut app, COMPARE);
     let Effect::ResolveLink { id, .. } = one(copy_first(&mut app, &effects)) else {
         panic!("expected where the symlink leads first");
     };
@@ -2364,7 +2360,7 @@ fn both_on_a_host() -> App {
 fn on_one_host_diff_runs_there_and_where_it_has_none_they_are_copied_here() {
     let mut app = both_on_a_host();
     // Whether the host runs programs, its task finds out as it starts diff.
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     assert_eq!(
         (&request.left, &request.right, &request.copies[..]),
         (
@@ -2431,7 +2427,7 @@ fn copies_from_one_host_use_the_shared_directory_of_the_originals() {
         app.listed(panel, request.generation, Ok(listed));
         keys(&mut app, &["g", "g", "j"]);
     }
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     let effects = app.no_diff_on_host(request.id);
     let (first, ..) = selected_copy(copy_first(&mut app, &effects));
     let (second, ..) = selected_copy(app.job_event(first, JobEvent::Finished { complete: true }));
@@ -2456,7 +2452,7 @@ fn copies_from_one_host_use_the_shared_directory_of_the_originals() {
 #[test]
 fn the_question_that_comes_late_waits_behind_the_dialog_in_front() {
     let mut app = both_on_a_host();
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     app.show_error("Something else.");
     assert!(app.no_diff_on_host(request.id).is_empty());
     assert_matches!(
@@ -2476,7 +2472,7 @@ fn the_question_that_comes_late_waits_behind_the_dialog_in_front() {
 #[test]
 fn aborting_the_second_copy_removes_both_and_closes_the_waiting_viewer() {
     let mut app = both_on_a_host();
-    let request = diff_request(keys(&mut app, &["f", "d"]));
+    let request = diff_request(keys(&mut app, COMPARE));
     let effects = app.no_diff_on_host(request.id);
     let Effect::ResolveLink { id, .. } = one(copy_first(&mut app, &effects)) else {
         panic!("expected the symlink first");

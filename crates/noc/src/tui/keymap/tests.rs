@@ -1454,6 +1454,38 @@ fn y_p_copies_the_entry_under_the_cursor_beside_it_as_vims_y_y_p() {
 }
 
 #[test]
+fn f_in_a_panel_offers_only_commands_for_the_selection_in_visual_mode() {
+    for (key, action) in [
+        ("t", Action::FollowSymlink),
+        ("g", Action::View),
+        ("e", Action::Edit),
+        ("p", Action::Duplicate),
+        ("r", Action::Rename),
+        ("shift-a", Action::Mkdir),
+        ("c", Action::Diff),
+    ] {
+        assert_eq!(typed(PANEL, &["f", key]), actions(&[action]), "f {key}");
+        assert_eq!(typed(VISUAL_PANEL, &["f", key]), [], "Visual f {key}");
+    }
+    for panel in [PANEL, VISUAL_PANEL] {
+        for (key, action) in [
+            ("o", Action::SystemOpen),
+            ("y", Action::Copy),
+            ("x", Action::Move),
+            ("shift-d", Action::Delete),
+        ] {
+            assert_eq!(
+                typed(panel, &["f", key]),
+                actions(&[action]),
+                "{panel:?} f {key}"
+            );
+        }
+        assert_eq!(typed(panel, &["f", "a"]), []);
+        assert_eq!(typed(panel, &["f", "d"]), []);
+    }
+}
+
+#[test]
 fn the_preset_binds_each_key_once_and_every_action() {
     for (mode, context, bound) in preset::PRESET {
         let mut seen: Vec<Sequence> = Vec::new();
@@ -1641,6 +1673,10 @@ fn shifted_letters_match_their_bindings() {
 #[test]
 fn key_names_the_first_sequence_that_does_the_action() {
     let keymap = Keymap::default();
+    assert_eq!(
+        keymap.key(Context::Panel, Action::FollowSymlink).as_deref(),
+        Some("g s")
+    );
     assert_eq!(
         keymap.key(Context::Panel, Action::View).as_deref(),
         Some("g f")

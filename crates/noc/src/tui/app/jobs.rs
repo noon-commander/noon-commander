@@ -578,7 +578,7 @@ impl App {
         effects
     }
 
-    /// Does what follows a job of F4 or `f d` once it ends, `complete` if it did all it was
+    /// Does what follows a job of F4 or `f c` once it ends, `complete` if it did all it was
     /// asked: opens the editor on a copy that came, or removes a copy that went back, and the
     /// viewer on the file reads it again; or goes on comparing. A partial copy goes; an edited
     /// one that did not go back stays, and the user hears where.

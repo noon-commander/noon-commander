@@ -259,7 +259,7 @@ pub fn part_of(text: &[u8], want: Want) -> Part {
     text_part(text, want, false)
 }
 
-/// [`part_of`] for text written for a terminal, such as what `f d` lays out: its lines in the
+/// [`part_of`] for text written for a terminal, such as a formatted diff: its lines in the
 /// colors that its SGR sequences ask for, without its other escape sequences.
 pub fn part_of_painted(text: &[u8], want: Want) -> Part {
     text_part(text, want, true)

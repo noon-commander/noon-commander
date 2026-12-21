@@ -1,4 +1,4 @@
-# 0181. `f d` compares trees as it walks them through the VFS
+# 0181. Diff compares trees as it walks them through the VFS
 
 - Status: Accepted
 - Date: 2026-12-17

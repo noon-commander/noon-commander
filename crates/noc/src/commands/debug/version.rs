@@ -17,9 +17,8 @@ use crate::about::{
 };
 use crate::tty::changed_modes;
 
-/// Prints the report, with `editor`, what zoxide, ripgrep, fd, and the `diff` of `f d` said
-/// they are, and where they are. Blocks while the terminal is asked, and while the editor's
-/// program is found.
+/// Prints the report with the editor and the versions and paths of zoxide, ripgrep, fd and `diff`.
+/// Blocks while querying the terminal and locating the editor.
 pub(super) fn print(
     editor: &Editor,
     (zoxide, ripgrep, fd, diff): (Program, Program, Program, Program),

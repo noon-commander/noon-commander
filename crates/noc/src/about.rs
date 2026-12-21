@@ -237,7 +237,7 @@ pub(crate) struct Report {
     pub(crate) ripgrep: Program,
     /// The fd of `f f`, likewise.
     pub(crate) fd: Program,
-    /// The diff of `f d`.
+    /// The `diff` program for local comparisons.
     pub(crate) diff: Program,
     /// The language of the messages, as [`crate::i18n::selected`] tells it.
     pub(crate) language: Option<String>,
@@ -528,7 +528,7 @@ pub(crate) async fn detect_fd(fd: &Fd) -> Program {
     Program::detect("fd", fd.program(), fd.version()).await
 }
 
-/// Asks the `diff` of `f d` what it is, and finds it.
+/// Finds the local `diff` program and asks for its version.
 pub(crate) async fn detect_diff(diff: &Diff) -> Program {
     Program::detect("diff", diff.program(), diff.version()).await
 }

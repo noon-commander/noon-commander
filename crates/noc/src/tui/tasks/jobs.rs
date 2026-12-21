@@ -8,7 +8,8 @@ use noc_ops::{
     Algorithm, Checksum, CopyOptions, Endpoint, Event, Files, LinkKind, RenameError, Reporter,
 };
 use noc_vfs::{
-    FileKind, FileWriter as _, LocalFs, Location, RemotePath, Vfs, VfsError, VfsPath as _,
+    FileKind, FileWriter as _, LocalFs, LocalTempFile, Location, RemotePath, Vfs, VfsError,
+    VfsPath as _,
 };
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
@@ -359,7 +360,7 @@ impl Controls {
         done: &mpsc::UnboundedSender<Done>,
         source: Location,
         host: HostLink,
-        copy: PathBuf,
+        copy: &mut LocalTempFile,
     ) -> Done {
         let Location::Remote { host: name, path } = source else {
             return finished(id, None);
@@ -380,9 +381,8 @@ impl Controls {
             let mut reporter = reporter;
             noc_ops::copy_for_diff(from, path, None, to, copy, &mut reporter).await
         };
-        let work = noc_ops::in_time(&self.cancel, work);
         let (outcome, ()) = tokio::join!(work, forward(incoming, id, done, |path| path));
-        finished(id, outcome)
+        finished(id, Some(outcome))
     }
 }
 

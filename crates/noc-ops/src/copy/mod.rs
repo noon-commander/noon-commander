@@ -5,7 +5,10 @@ use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
-use noc_vfs::{FileKind, FileReader as _, FileWriter as _, Metadata, Vfs, VfsError, VfsPath};
+use noc_vfs::{
+    FileKind, FileReader as _, FileWriter as _, LocalFs, LocalTempFile, Metadata, Vfs, VfsError,
+    VfsPath,
+};
 
 use crate::free_name::{free_name, numbered};
 use crate::job::{
@@ -682,15 +685,15 @@ pub async fn copy<A: Vfs, B: Vfs, L>(
     job.outcome
 }
 
-/// Copies one regular file for a comparison to a new `target` in a private directory. With
+/// Copies one regular file for a comparison to a new `target` in a private local directory. With
 /// `item`, `source` is the selected root and `item` is the file found below it. Without it,
 /// `source` is the selected file with any link already resolved. A taken name is a failure.
-pub async fn copy_for_diff<A: Vfs, B: Vfs, L>(
+pub async fn copy_for_diff<A: Vfs, L>(
     from: Endpoint<'_, A, L>,
     source: A::Path,
     item: Option<A::Path>,
-    to: Endpoint<'_, B, L>,
-    target: B::Path,
+    to: Endpoint<'_, LocalFs, L>,
+    target: &mut LocalTempFile,
     reporter: &mut Reporter<L>,
 ) -> Outcome {
     let options = CopyOptions {
@@ -702,15 +705,16 @@ pub async fn copy_for_diff<A: Vfs, B: Vfs, L>(
     let mut job = Job::new(from, to, options, reporter);
     job.items_total = 1;
     while !job.reporter.cancelled().await {
-        let decision = match job.copy_diff_file(&source, item.as_ref(), &target).await {
-            Ok(()) => {
-                job.outcome.done = 1;
-                return job.outcome;
-            }
-            Err(Stop::Aborted) => break,
-            Err(Stop::Failed(path, step, error)) => job.reporter.ask(path, step, error).await,
+        let Err(failure) = job.copy_diff_file(&source, item.as_ref(), target).await else {
+            job.outcome.done = 1;
+            return job.outcome;
         };
-        match decision {
+        // Free the name before Retry. The owner tries again on final cleanup if this fails.
+        let _ = target.remove().await;
+        let Stop::Failed(path, step, error) = failure else {
+            break;
+        };
+        match job.reporter.ask(path, step, error).await {
             Decision::Retry => {}
             Decision::Skip => {
                 job.outcome.skipped = 1;
@@ -1735,29 +1739,31 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         }
         result
     }
+}
 
+impl<A: Vfs, L> Job<'_, '_, A, LocalFs, L> {
     /// Recheck the file and every directory below the selected root on each attempt. Only the
     /// selected root itself may be a symlink.
     async fn copy_diff_file(
         &mut self,
         source: &A::Path,
         item: Option<&A::Path>,
-        target: &B::Path,
+        target: &mut LocalTempFile,
     ) -> Result<(), Stop<L>> {
-        let (from, to) = (self.from.vfs, self.to.vfs);
-        let (path, mut metadata) = if let Some(path) = item {
-            let metadata = from
-                .check_entry(source, path, FileKind::File)
-                .await
-                .map_err(|error| self.at_source(path, Step::Inspect, error))?;
-            (path, metadata)
-        } else {
-            let metadata = from
-                .symlink_metadata(source)
-                .await
-                .map_err(|error| self.at_source(source, Step::Inspect, error))?;
-            (source, metadata)
+        let from = self.from.vfs;
+        let path = item.unwrap_or(source);
+        let inspect = async {
+            match item {
+                Some(path) => from.check_entry(source, path, FileKind::File).await,
+                None => from.symlink_metadata(source).await,
+            }
         };
+        let mut metadata = self
+            .reporter
+            .unless_cancelled(inspect)
+            .await
+            .ok_or(Stop::Aborted)?
+            .map_err(|error| self.at_source(path, Step::Inspect, error))?;
         if metadata.kind != FileKind::File {
             return Err(self.at_source(path, Step::Inspect, VfsError::Changed(path.display())));
         }
@@ -1772,23 +1778,25 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         };
         self.bytes_done = 0;
         self.bytes_total = file_size(&item.metadata);
-        self.progress(path, target, data(&item, 0));
-        let mut reader = from
-            .open_regular_file(path)
+        self.progress(path, target.path(), data(&item, 0));
+        let mut reader = self
+            .reporter
+            .unless_cancelled(from.open_regular_file(path))
             .await
+            .ok_or(Stop::Aborted)?
             .map_err(|error| self.at_source(path, Step::Read, error))?;
         self.named(path, reader.metadata()).await?;
-        let writer = to
-            .create_file(target, false)
+        // Wait for creation even on cancellation: the owner must know whether it has a file.
+        let writer = target
+            .create()
             .await
-            .map_err(|error| self.at_target(target, Step::Create, error))?;
-        let result = self.transfer(&item, &mut reader, writer, target).await;
-        if result.is_err() {
-            let _ = to.remove_file(target).await;
-        }
-        result
+            .map_err(|error| self.at_target(target.path(), Step::Create, error))?;
+        self.transfer(&item, &mut reader, writer, target.path())
+            .await
     }
+}
 
+impl<A: Vfs, B: Vfs, L> Job<'_, '_, A, B, L> {
     /// Copies a file to `target`, through a temporary name if the copy is atomic, or if it
     /// replaces a file that may be its source; where it went, or `None` if the name is taken
     /// and stays. What it wrote goes again if it does not finish.

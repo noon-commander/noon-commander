@@ -1089,6 +1089,14 @@ fn diff_side() -> Endpoint<'static, LocalFs, String> {
     }
 }
 
+async fn diff_target(path: &Path) -> LocalTempFile {
+    LocalFs
+        .open_dir(None, &path.parent().unwrap().to_owned())
+        .await
+        .unwrap()
+        .temporary_file(path.to_owned())
+}
+
 #[tokio::test]
 async fn a_comparison_reuses_the_private_path_for_one_file_at_a_time() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1101,6 +1109,7 @@ async fn a_comparison_reuses_the_private_path_for_one_file_at_a_time() {
     let (events, mut incoming) = mpsc::unbounded_channel();
     let job = async {
         let mut reporter = Reporter::new(events, CancellationToken::new());
+        let mut copy = diff_target(&target).await;
         for (source, item, text, time) in [
             (root, Some(path), "0123456789", at(1_234)),
             (src.join("file"), None, "f", at(3_000)),
@@ -1110,7 +1119,7 @@ async fn a_comparison_reuses_the_private_path_for_one_file_at_a_time() {
                 source,
                 item,
                 diff_side(),
-                target.clone(),
+                &mut copy,
                 &mut reporter,
             )
             .await;
@@ -1118,7 +1127,7 @@ async fn a_comparison_reuses_the_private_path_for_one_file_at_a_time() {
             assert_eq!(fs::read_to_string(&target).unwrap(), text);
             assert_eq!(mode(&target), 0o600);
             assert_eq!(modified(&target), time);
-            fs::remove_file(&target).unwrap();
+            copy.remove().await.unwrap();
         }
     };
     let reports = async {
@@ -1149,7 +1158,7 @@ async fn a_comparison_checks_the_file_and_each_directory_again_on_retry() {
             root.clone(),
             Some(path.clone()),
             diff_side(),
-            target.clone(),
+            &mut diff_target(&target).await,
             &mut reporter,
         )
         .await
@@ -1201,16 +1210,18 @@ async fn a_comparison_refuses_a_changed_selection_and_a_taken_target() {
             (src.join("file"), &target),
             (src.join("file"), &dir),
         ] {
+            let mut copy = diff_target(to).await;
             let outcome = copy_for_diff(
                 diff_side(),
                 source,
                 None,
                 diff_side(),
-                to.clone(),
+                &mut copy,
                 &mut reporter,
             )
             .await;
             assert_eq!(outcome.skipped, 1);
+            copy.remove().await.unwrap();
         }
     };
     let ((), seen) = tokio::join!(job, listen(incoming, &cancel, script));
@@ -1221,6 +1232,50 @@ async fn a_comparison_refuses_a_changed_selection_and_a_taken_target() {
     assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
     assert_eq!(names(&dir), Vec::<String>::new());
     assert_eq!(seen.exists, Vec::new());
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test(start_paused = true)]
+async fn cancelling_a_diff_download_removes_the_partial_file_in_the_original_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("source");
+    fs::write(&source, vec![7; 600_000]).unwrap();
+    let path = tmp.path().join("copies");
+    let moved = tmp.path().join("moved");
+    fs::create_dir(&path).unwrap();
+    let mut copy = diff_target(&path.join("notes")).await;
+    let outside = tmp.path().join("notes");
+    fs::write(&outside, "keep").unwrap();
+    let (events, mut incoming) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let job = async {
+        let mut reporter = Reporter::new(events, cancel.clone()).paced_by(Duration::from_secs(1));
+        copy_for_diff(
+            diff_side(),
+            source,
+            None,
+            diff_side(),
+            &mut copy,
+            &mut reporter,
+        )
+        .await
+    };
+    let interrupt = async {
+        while let Some(Event::Progress(progress)) = incoming.recv().await {
+            if progress.bytes_done > 0 {
+                assert!(progress.bytes_done < progress.bytes_total);
+                fs::rename(&path, &moved).unwrap();
+                symlink(tmp.path(), &path).unwrap();
+                cancel.cancel();
+                return;
+            }
+        }
+        panic!("no data copied");
+    };
+    let (outcome, ()) = tokio::join!(job, interrupt);
+    assert!(outcome.aborted);
+    assert!(!moved.join("notes").exists());
+    assert_eq!(fs::read_to_string(outside).unwrap(), "keep");
 }
 
 #[tokio::test]

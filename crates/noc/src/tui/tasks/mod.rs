@@ -68,8 +68,8 @@ pub(crate) use host::{HostHandle, HostLink, HostRequest, Relink};
 use host::{HostTask, Rejoin, prepare_ssh, resolve_address, share};
 use jobs::{Controls, CopyJob, rename, retarget, run_checksum, run_delete, run_link, write_file};
 use saving::{
-    change_history, change_recent, change_workspaces, discard, make_private_dir, remove_copies,
-    save_configs, save_hosts,
+    DiffCopies, DiffDir, change_history, change_recent, change_workspaces, discard,
+    make_private_dir, remove_copies, save_configs, save_hosts,
 };
 use searching::{Batches, FIND_REPORTS, Named, Searched, remote_spawn};
 pub(crate) use watching::{Wanted, Watched};
@@ -415,6 +415,8 @@ pub(crate) struct Tasks {
     hosts: JoinSet<()>,
     /// Jobs that run here, not in the task of a host.
     jobs: JoinSet<()>,
+    /// Downloads waiting for the app to start a comparison or discard them.
+    diff_copies: Arc<DiffCopies>,
     /// The writes of [`Effect::WriteFile`], which quitting waits for.
     files: JoinSet<()>,
     /// The end of the last write to each file, which the saves that wait for it start after
@@ -496,6 +498,7 @@ impl Tasks {
             askpass,
             hosts: JoinSet::new(),
             jobs: JoinSet::new(),
+            diff_copies: Arc::default(),
             files: JoinSet::new(),
             ends: HashMap::new(),
             renames: JoinSet::new(),
@@ -610,7 +613,8 @@ impl Tasks {
                 } => self.rename(panel, from, to, replace, host),
                 Effect::Discard(path) => discard(path),
                 Effect::RemoveCopies(dirs) => {
-                    tokio::spawn(remove_copies(dirs));
+                    self.reap_jobs();
+                    self.jobs.spawn(remove_copies(self.diff_copies.take(&dirs)));
                 }
                 Effect::ResolveLink {
                     id,
@@ -643,18 +647,22 @@ impl Tasks {
                 } => {
                     let done = self.done.clone();
                     let controls = self.controls(cancel, pause);
+                    let copies = Arc::clone(&self.diff_copies);
                     self.reap_jobs();
                     self.jobs.spawn(
                         async move {
-                            let dir = copy
-                                .as_path()
-                                .parent()
-                                .unwrap_or_else(|| std::path::Path::new(""));
-                            let result = match make_private_dir(dir).await {
-                                Ok(()) => controls.for_diff(id, &done, source, host, copy).await,
+                            let path = copy.parent().unwrap_or_default();
+                            let result = match DiffDir::create(path).await {
+                                Ok(mut dir) => {
+                                    let target = dir.file(copy);
+                                    let result =
+                                        controls.for_diff(id, &done, source, host, target).await;
+                                    copies.keep(dir).await;
+                                    result
+                                }
                                 Err(error) => Done::CopyDirFailed {
                                     id,
-                                    reason: describe::reason(&error),
+                                    reason: describe::vfs_reason(&error),
                                 },
                             };
                             let _ = done.send(result);
@@ -900,7 +908,7 @@ impl Tasks {
 
     /// Runs `diff` for `request` in a task of its own, and removes the copies it compares once
     /// it ends, or `cancel` stops it.
-    fn diff(&self, request: DiffRequest) {
+    fn diff(&mut self, request: DiffRequest) {
         let DiffRequest {
             id,
             left,
@@ -914,14 +922,15 @@ impl Tasks {
         let (done, diff) = (self.done.clone(), self.context.diff());
         #[cfg(debug_assertions)]
         let held = self.slow_tool();
-        // shortcut: quitting drops it, and the copies it compares stay in the runtime directory;
-        // join it as the renames are if they pile up there.
-        tokio::spawn(async move {
+        let dirs = self.diff_copies.take(&copies);
+        let quit = self.diff_copies.quit.clone();
+        self.reap_jobs();
+        self.jobs.spawn(async move {
             let compare = async {
                 #[cfg(debug_assertions)]
                 held.await;
                 if let Err(reason) =
-                    diffing::check_files([&left, &right], host.as_ref(), &copies).await
+                    diffing::check_files([&left, &right], host.as_ref(), &copies, &dirs).await
                 {
                     return Some(Done::Diffed {
                         id,
@@ -932,10 +941,14 @@ impl Tasks {
             };
             let compared = tokio::select! {
                 biased;
+                () = quit.cancelled() => {
+                    cancel.cancel();
+                    None
+                }
                 () = cancel.cancelled() => None,
                 compared = compare => compared,
             };
-            remove_copies(copies).await;
+            remove_copies(dirs).await;
             if let Some(compared) = compared {
                 let _ = done.send(compared);
             }
@@ -1502,6 +1515,11 @@ impl Tasks {
     /// too. Returns whether all of it ended in time.
     pub(crate) async fn finish_jobs(&mut self, mut queued: Vec<VecDeque<Effect>>) -> bool {
         let deadline = tokio::time::Instant::now() + SHUTDOWN_TIMEOUT;
+        // A file comparison no longer has a job in the app once both sides are ready.
+        let copies = self.diff_copies.stop();
+        if !copies.is_empty() {
+            self.jobs.spawn(remove_copies(copies));
+        }
         let (jobs, files, renaming) = (&mut self.jobs, &mut self.files, &mut self.renames);
         let (done, unsaved) = (&self.done, &*self.unsaved);
         let mut ends = std::mem::take(&mut self.ends);

@@ -1,7 +1,7 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -29,6 +29,164 @@ pub struct LocalFs;
 /// whatever takes its path.
 #[derive(Debug, Clone)]
 pub struct LocalDir(Arc<OwnedFd>);
+
+impl LocalDir {
+    /// Create and open a private directory under the last component of `path` in this directory.
+    ///
+    /// # Errors
+    /// Returns [`VfsError::Changed`] if the directory changed before opening, or the error
+    /// creating, inspecting or opening it.
+    pub async fn create_private(&self, path: &Path) -> Result<Self, VfsError> {
+        let (parent, target) = (self.clone(), path.to_owned());
+        let opened = tokio::task::spawn_blocking(move || {
+            let name = name_of(&target)?;
+            // mkdirat returns no handle. Take the first identity without yielding to the runtime.
+            rustix::fs::mkdirat(&parent.0, name, Mode::RWXU)?;
+            let created = rustix::fs::statat(&parent.0, name, AtFlags::SYMLINK_NOFOLLOW)?;
+            let fd = open_dir_at(&parent.0, name)?;
+            Ok::<_, Errno>(same_object(&created, &fd)?.then_some(fd))
+        })
+        .await
+        .map_err(VfsError::task_failed)?
+        .map_err(|err| VfsError::local(err.into(), path))?;
+        opened
+            .map(|fd| Self(Arc::new(fd)))
+            .ok_or_else(|| VfsError::Changed(path.display().to_string()))
+    }
+
+    /// A temporary file to create under the last component of `path` in this directory.
+    pub fn temporary_file(&self, path: PathBuf) -> LocalTempFile {
+        LocalTempFile {
+            dir: self.clone(),
+            path,
+            opened: None,
+        }
+    }
+
+    /// Remove this directory if it is empty and still at `path`. A missing path is harmless.
+    ///
+    /// # Errors
+    /// Returns [`VfsError::Changed`] for a replacement, or the error inspecting or removing it.
+    pub async fn remove_empty_in(&self, parent: &Self, path: &Path) -> Result<(), VfsError> {
+        remove_opened(parent, path, &self.0, AtFlags::REMOVEDIR).await
+    }
+}
+
+/// A temporary file in an open directory. Call [`Self::remove`] to clean up. Keeping the file
+/// open until then prevents reuse of its inode if the name changes hands.
+#[derive(Debug)]
+pub struct LocalTempFile {
+    dir: LocalDir,
+    path: PathBuf,
+    opened: Option<Arc<OwnedFd>>,
+}
+
+impl LocalTempFile {
+    /// The path supplied to [`LocalDir::temporary_file`], for progress and error reports.
+    pub fn path(&self) -> &PathBuf {
+        &self.path
+    }
+
+    /// Create a new private file. Await creation even on cancellation so cleanup sees the result.
+    ///
+    /// # Errors
+    /// Returns [`VfsError::AlreadyExists`] for a taken name, or the error opening the file or
+    /// duplicating its handle for the writer.
+    pub async fn create(&mut self) -> Result<LocalWriter, VfsError> {
+        let (dir, path) = (self.dir.clone(), self.path.clone());
+        let fd = tokio::task::spawn_blocking(move || {
+            let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
+            rustix::fs::openat(&dir.0, name_of(&path)?, flags, Mode::RUSR | Mode::WUSR)
+        })
+        .await
+        .map_err(VfsError::task_failed)?
+        .map_err(|err| VfsError::local(err.into(), &self.path))?;
+        let file = self.opened.insert(Arc::new(fd));
+        let writer = file
+            .try_clone()
+            .map_err(|err| VfsError::local(err, &self.path))?;
+        Ok(LocalWriter {
+            file: tokio::fs::File::from_std(writer.into()),
+            path: self.path.clone(),
+            written: 0,
+        })
+    }
+
+    /// Verify the directory and file before giving their path to another program.
+    ///
+    /// # Errors
+    /// Returns [`VfsError::Changed`] for an uncreated file or a replacement, or the error
+    /// inspecting the entries.
+    pub async fn check(&self) -> Result<(), VfsError> {
+        let changed = || VfsError::Changed(self.path.display().to_string());
+        let file = self.opened.clone().ok_or_else(changed)?;
+        let (dir, path) = (self.dir.clone(), self.path.clone());
+        let same = tokio::task::spawn_blocking(move || {
+            let parent = path.parent().ok_or(Errno::INVAL)?;
+            if !matches_handle(CWD, parent.as_os_str(), &dir.0)? {
+                return Ok(false);
+            }
+            matches_handle(&dir.0, name_of(&path)?, &file)
+        })
+        .await
+        .map_err(VfsError::task_failed)?
+        .map_err(|err| VfsError::local(err.into(), &self.path))?;
+        same.then_some(()).ok_or_else(changed)
+    }
+
+    /// Remove the file if created and still present. A retry can reuse a removed name.
+    ///
+    /// # Errors
+    /// Returns [`VfsError::Changed`] for a replacement, or the error inspecting or removing it.
+    pub async fn remove(&mut self) -> Result<(), VfsError> {
+        if let Some(file) = &self.opened {
+            remove_opened(&self.dir, &self.path, file, AtFlags::empty()).await?;
+            self.opened = None;
+        }
+        Ok(())
+    }
+}
+
+fn open_dir_at(parent: impl AsFd, name: &OsStr) -> Result<OwnedFd, Errno> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    rustix::fs::openat(parent, name, flags, Mode::empty())
+}
+
+fn same_object(named: &rustix::fs::Stat, fd: &OwnedFd) -> Result<bool, Errno> {
+    let opened = rustix::fs::fstat(fd)?;
+    Ok((named.st_dev, named.st_ino) == (opened.st_dev, opened.st_ino))
+}
+
+fn matches_handle(parent: impl AsFd, name: &OsStr, fd: &OwnedFd) -> Result<bool, Errno> {
+    let named = rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    same_object(&named, fd)
+}
+
+/// Compare through the open handle immediately before unlinking, without following a replacement
+/// symlink. POSIX has no single call to check the inode and unlink its name.
+async fn remove_opened(
+    parent: &LocalDir,
+    path: &Path,
+    opened: &Arc<OwnedFd>,
+    flags: AtFlags,
+) -> Result<(), VfsError> {
+    let (parent, file, target) = (parent.clone(), Arc::clone(opened), path.to_owned());
+    let removed = tokio::task::spawn_blocking(move || {
+        let name = name_of(&target)?;
+        if !matches_handle(&parent.0, name, &file)? {
+            return Ok(false);
+        }
+        rustix::fs::unlinkat(&parent.0, name, flags)?;
+        Ok::<_, Errno>(true)
+    })
+    .await
+    .map_err(VfsError::task_failed)?;
+    match removed {
+        Ok(true) | Err(Errno::NOENT) => Ok(()),
+        Ok(false) => Err(VfsError::Changed(path.display().to_string())),
+        Err(error) => Err(VfsError::local(error.into(), path)),
+    }
+}
 
 /// A local file open for reading.
 #[derive(Debug)]
@@ -193,12 +351,9 @@ impl Vfs for LocalFs {
         path: &PathBuf,
     ) -> Result<LocalDir, VfsError> {
         let (parent, target) = (parent.map(|dir| Arc::clone(&dir.0)), path.clone());
-        tokio::task::spawn_blocking(move || {
-            let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-            match parent {
-                Some(dir) => rustix::fs::openat(&dir, name_of(&target)?, flags, Mode::empty()),
-                None => rustix::fs::openat(CWD, os_path(&target), flags, Mode::empty()),
-            }
+        tokio::task::spawn_blocking(move || match parent {
+            Some(dir) => open_dir_at(&dir, name_of(&target)?),
+            None => open_dir_at(CWD, os_path(&target).as_os_str()),
         })
         .await
         .map_err(VfsError::task_failed)?
@@ -728,6 +883,24 @@ mod tests {
             .unwrap();
         assert_eq!((mode("file-aside"), mode("dir-aside")), (0o644, 0o755));
         assert_eq!((mode("other"), mode("other-dir")), (0o700, 0o700));
+    }
+
+    #[tokio::test]
+    async fn creates_and_removes_a_private_directory_in_the_parent_it_opened() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("runtime");
+        let moved = tmp.path().join("moved");
+        let path = root.join("copies");
+        fs::create_dir(&root).unwrap();
+        let parent = LocalFs.open_dir(None, &root).await.unwrap();
+        fs::rename(&root, &moved).unwrap();
+        fs::create_dir_all(&path).unwrap();
+        let private = parent.create_private(&path).await.unwrap();
+        let created = moved.join("copies");
+        assert_eq!(fs::metadata(&created).unwrap().mode() & 0o777, 0o700);
+        private.remove_empty_in(&parent, &path).await.unwrap();
+        assert!(!created.exists());
+        assert!(path.is_dir());
     }
 
     #[tokio::test]

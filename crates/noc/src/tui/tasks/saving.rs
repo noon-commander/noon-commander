@@ -5,14 +5,16 @@
 //! failures go to the log too.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use noc_config::{
     Config, ConfigError, History, HostConfig, Recent, Workspaces, add_command, remove_command,
     remove_workspace, rename_workspace, save_config, save_host, save_workspace,
 };
+use noc_vfs::{LocalDir, LocalFs, LocalTempFile, Vfs as _, VfsError, VfsPath as _};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
 
 use crate::context::Context;
 use crate::tui::app::{HistoryChange, RecentChange, WorkspaceChange};
@@ -212,57 +214,106 @@ pub(super) async fn remove_copy(copy: &Path) {
     }
 }
 
-/// Removes the comparison's temporary directories and their contents in a blocking task.
-pub(super) async fn remove_copies(dirs: Vec<PathBuf>) {
-    let _ = tokio::task::spawn_blocking(move || {
-        for dir in dirs {
-            if let Err(error) = remove_tree(&dir) {
-                tracing::warn!(path = %dir.display(), %error, "cannot remove");
+/// Only remove known copies in the directory we created, even if a link takes its place.
+pub(super) struct DiffDir {
+    path: PathBuf,
+    parent: LocalDir,
+    opened: LocalDir,
+    files: Vec<LocalTempFile>,
+}
+
+impl DiffDir {
+    pub(super) async fn create(path: PathBuf) -> Result<Self, VfsError> {
+        let runtime = path
+            .parent()
+            .ok_or_else(|| VfsError::Io(std::io::ErrorKind::InvalidInput.into()))?;
+        let parent = LocalFs.open_dir(None, &runtime).await?;
+        let opened = parent.create_private(&path).await?;
+        Ok(Self {
+            path,
+            parent,
+            opened,
+            files: Vec::new(),
+        })
+    }
+
+    pub(super) fn file(&mut self, copy: PathBuf) -> &mut LocalTempFile {
+        self.files.push_mut(self.opened.temporary_file(copy))
+    }
+
+    pub(super) async fn check_file(dirs: &[Self], path: &Path) -> Result<(), VfsError> {
+        let file = dirs
+            .iter()
+            .flat_map(|dir| &dir.files)
+            .find(|file| file.path() == path)
+            .ok_or_else(|| VfsError::Changed(path.display().to_string()))?;
+        file.check().await
+    }
+
+    /// An incomplete transfer may already have removed its file. Try both even if one fails.
+    pub(super) async fn clear(&mut self) -> Result<(), VfsError> {
+        let mut result = Ok(());
+        for file in &mut self.files {
+            if let Err(error) = file.remove().await {
+                result = Err(error);
             }
         }
-    })
-    .await;
+        result?;
+        self.files.clear();
+        Ok(())
+    }
+
+    pub(super) async fn remove(mut self) -> Result<(), VfsError> {
+        self.clear().await?;
+        self.opened.remove_empty_in(&self.parent, &self.path).await
+    }
 }
 
-/// Reuse the same two names only after the previous pair is gone. An incomplete transfer
-/// may already have removed its file.
-pub(super) async fn remove_pair(dir: &Path) -> std::io::Result<()> {
-    for name in ["left", "right"] {
-        if let Err(error) = tokio::fs::remove_file(dir.join(name)).await
-            && error.kind() != std::io::ErrorKind::NotFound
+/// A download may finish before the app takes its last report, even as the event loop ends.
+#[derive(Default)]
+pub(super) struct DiffCopies {
+    pending: Mutex<Vec<DiffDir>>,
+    pub(super) quit: CancellationToken,
+}
+
+impl DiffCopies {
+    fn pending(&self) -> MutexGuard<'_, Vec<DiffDir>> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) async fn keep(&self, dir: DiffDir) {
         {
-            return Err(error);
+            let mut pending = self.pending();
+            if !self.quit.is_cancelled() {
+                pending.push(dir);
+                return;
+            }
+        }
+        remove_copies(vec![dir]).await;
+    }
+
+    pub(super) fn take(&self, paths: &[PathBuf]) -> Vec<DiffDir> {
+        self.pending()
+            .extract_if(.., |dir| paths.contains(&dir.path))
+            .collect()
+    }
+
+    pub(super) fn stop(&self) -> Vec<DiffDir> {
+        self.quit.cancel();
+        std::mem::take(&mut *self.pending())
+    }
+}
+
+pub(super) async fn remove_copies(dirs: Vec<DiffDir>) {
+    for dir in dirs {
+        let path = dir.path.clone();
+        if let Err(error) = dir.remove().await {
+            tracing::warn!(path = %path.display(), %error, "cannot remove");
         }
     }
-    Ok(())
 }
 
-/// Removes `dir` with all in it, the directories of it that a copy kept read-only, as their
-/// sources were, opened up first.
-fn remove_tree(dir: &Path) -> std::io::Result<()> {
-    if std::fs::remove_dir_all(dir).is_ok() {
-        return Ok(());
-    }
-    open_up(dir);
-    std::fs::remove_dir_all(dir)
-}
-
-/// Lets this user change `dir` and every directory in it, symlinks not followed.
-fn open_up(dir: &Path) {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            open_up(&entry.path());
-        }
-    }
-}
-
-/// Never put a comparison's files in a directory left over from an earlier run.
+/// Never put an edit in a directory left over from an earlier run.
 pub(super) async fn make_private_dir(dir: &Path) -> std::io::Result<()> {
     tokio::fs::DirBuilder::new().mode(0o700).create(dir).await
 }

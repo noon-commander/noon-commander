@@ -18,8 +18,8 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    CompareFailure, Controls, Done, FIND_REPORTS, HostHandle, Rejoin, batching, compare_files,
-    describe, jobs, make_private_dir, saving, share,
+    CompareFailure, Controls, DiffDir, Done, FIND_REPORTS, HostHandle, Rejoin, batching,
+    compare_files, describe, jobs, share,
 };
 use crate::i18n::fl;
 use crate::tui::app::TreeRequest;
@@ -79,9 +79,9 @@ enum Stop {
     Error(Reason),
 }
 
-impl From<std::io::Error> for Stop {
-    fn from(error: std::io::Error) -> Self {
-        Self::Error(describe::reason(&error))
+impl From<VfsError> for Stop {
+    fn from(error: VfsError) -> Self {
+        Self::Error(describe::vfs_reason(&error))
     }
 }
 
@@ -93,7 +93,7 @@ struct Tree<'a> {
     diff: Diff,
     delay: Duration,
     dir: PathBuf,
-    owns_dir: bool,
+    copies: Option<DiffDir>,
     cancel: CancellationToken,
     reporter: Reporter<Location>,
     done: &'a mpsc::UnboundedSender<Done>,
@@ -145,7 +145,7 @@ pub(super) async fn run(
         diff,
         delay,
         dir,
-        owns_dir: false,
+        copies: None,
         cancel: cancel.clone(),
         reporter: controls.reporter(events),
         done: &done,
@@ -233,12 +233,13 @@ async fn format_pieces(
     Ok(())
 }
 
-/// `R` reuses a selection that can have changed kind. A directly selected link may lead
-/// to a file, but a local download must itself be a regular file.
+/// `R` reuses a selection that can have changed kind. A directly selected link may lead to a
+/// file. A download must still be the file the worker created.
 pub(super) async fn check_files(
     files: [&Location; 2],
     host: Option<&HostHandle>,
     copies: &[PathBuf],
+    dirs: &[DiffDir],
 ) -> Result<(), Reason> {
     let Some(fs) = share(host.cloned()).await else {
         return Err(fl!("error-connection-closed").into());
@@ -251,10 +252,12 @@ pub(super) async fn check_files(
                     .parent()
                     .is_some_and(|p| copies.iter().any(|d| d == p))
                 {
-                    LocalFs.symlink_metadata(path).await
-                } else {
-                    LocalFs.metadata(path).await
+                    DiffDir::check_file(dirs, path)
+                        .await
+                        .map_err(|error| describe::vfs_reason(&error))?;
+                    continue;
                 }
+                LocalFs.metadata(path).await
             }
             (Location::Remote { path, .. }, Some(fs)) => fs.metadata(path).await,
             _ => return Err(fl!("error-connection-closed").into()),
@@ -326,7 +329,7 @@ impl Side {
         }
     }
 
-    async fn check_file(&self, file: &Location) -> Result<(), VfsError> {
+    async fn check_file(&self, file: &Location, dirs: &[DiffDir]) -> Result<(), VfsError> {
         match (&self.root, file, &self.fs) {
             (Location::Local(root), Location::Local(path), _) => LocalFs
                 .check_entry(root, path, FileKind::File)
@@ -336,10 +339,7 @@ impl Side {
                 fs.check_entry(root, path, FileKind::File).await.map(|_| ())
             }
             (Location::Remote { .. }, Location::Local(copy), _) => {
-                if LocalFs.symlink_metadata(copy).await?.kind != FileKind::File {
-                    return Err(VfsError::Changed(copy.display()));
-                }
-                Ok(())
+                DiffDir::check_file(dirs, copy).await
             }
             _ => Err(VfsError::Io(std::io::ErrorKind::NotConnected.into())),
         }
@@ -497,9 +497,8 @@ impl Tree<'_> {
 
     async fn run(mut self) -> Result<(), Stop> {
         let result = self.walk().await;
-        if self.owns_dir {
-            saving::remove_pair(&self.dir).await?;
-            tokio::fs::remove_dir(&self.dir).await?;
+        if let Some(dir) = self.copies {
+            dir.remove().await?;
         }
         self.status.send_modify(|p| p.stage = TreeStage::Formatting);
         result?;
@@ -567,10 +566,7 @@ impl Tree<'_> {
         Ok(())
     }
 
-    async fn prepare(&mut self) -> Result<(), Stop> {
-        if self.owns_dir {
-            return Ok(());
-        }
+    async fn prepare(&mut self) -> Result<DiffDir, Stop> {
         let (reply, answer) = oneshot::channel();
         self.done
             .send(Done::Tree {
@@ -584,13 +580,17 @@ impl Tree<'_> {
             answer = answer => answer.map_err(|_| Stop::Aborted)?,
         }
         // Do not race cancellation against creation: a late success is ours to remove.
-        make_private_dir(&self.dir).await?;
-        self.owns_dir = true;
-        Ok(())
+        Ok(DiffDir::create(self.dir.clone()).await?)
     }
 
     async fn download(&mut self, index: usize, relative: &Path) -> Result<Option<Location>, Stop> {
-        self.prepare().await?;
+        let dir = if let Some(dir) = &mut self.copies {
+            dir
+        } else {
+            let dir = self.prepare().await?;
+            self.copies.insert(dir)
+        };
+        let copy = self.dir.join(["left", "right"][index]);
         self.status.send_modify(|progress| {
             progress.stage = TreeStage::Downloading {
                 done: 0,
@@ -603,7 +603,6 @@ impl Tree<'_> {
             return Err(Stop::Error(fl!("error-connection-closed").into()));
         };
         let path = root.join(relative.as_os_str().as_bytes());
-        let copy = self.dir.join(["left", "right"][index]);
         let there = jobs::remote_location(host.clone());
         let from = Endpoint {
             vfs: fs,
@@ -614,17 +613,15 @@ impl Tree<'_> {
             // A write failure concerns this file's private copy, never the temporary name.
             report: &|_| side.at(relative),
         };
-        let work = noc_ops::copy_for_diff(
+        let outcome = noc_ops::copy_for_diff(
             from,
             root.clone(),
             Some(path),
             to,
-            copy.clone(),
+            dir.file(copy.clone()),
             &mut self.reporter,
-        );
-        let outcome = noc_ops::in_time(&self.cancel, work)
-            .await
-            .ok_or(Stop::Aborted)?;
+        )
+        .await;
         if outcome.aborted || self.cancel.is_cancelled() {
             return Err(Stop::Aborted);
         }
@@ -636,6 +633,13 @@ impl Tree<'_> {
         Ok(Some(Location::Local(copy)))
     }
 
+    async fn remove_pair(&mut self) -> Result<(), Stop> {
+        if let Some(dir) = &mut self.copies {
+            dir.clear().await?;
+        }
+        Ok(())
+    }
+
     async fn files(&mut self, relative: &Path) -> Result<(), Stop> {
         loop {
             let mut paths = self.sides.each_ref().map(|side| side.at(relative));
@@ -645,7 +649,7 @@ impl Tree<'_> {
                 for (index, path) in paths.iter_mut().enumerate() {
                     if self.sides[index].fs.is_some() {
                         let Some(copy) = self.download(index, relative).await? else {
-                            saving::remove_pair(&self.dir).await?;
+                            self.remove_pair().await?;
                             return Ok(());
                         };
                         *path = copy;
@@ -659,9 +663,7 @@ impl Tree<'_> {
                 () = cancel.cancelled() => return Err(Stop::Aborted),
                 result = self.compare(relative, &paths) => result,
             };
-            if self.owns_dir {
-                saving::remove_pair(&self.dir).await?;
-            }
+            self.remove_pair().await?;
             if result? {
                 return Ok(());
             }
@@ -674,7 +676,10 @@ impl Tree<'_> {
             tokio::time::sleep(self.delay).await;
         }
         for (index, path) in paths.iter().enumerate() {
-            if let Err(error) = self.sides[index].check_file(path).await {
+            if let Err(error) = self.sides[index]
+                .check_file(path, self.copies.as_slice())
+                .await
+            {
                 // Retry the whole pair: the other side can change during reconnection.
                 return Ok(!self.retry(index, relative, Step::Inspect, error).await?);
             }
@@ -719,6 +724,28 @@ impl Tree<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_replacement_regular_file_fails_the_check_before_a_tree_comparison() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("copies");
+        let copy = path.join("right");
+        let mut dir = DiffDir::create(path).await.unwrap();
+        dir.file(copy.clone()).create().await.unwrap();
+        std::fs::remove_file(&copy).unwrap();
+        std::fs::write(&copy, b"unrelated").unwrap();
+        let side = Side {
+            root: Location::parse("web:tree"),
+            fs: None,
+        };
+        let file = Location::Local(copy.clone());
+        std::assert_matches!(
+            side.check_file(&file, std::slice::from_ref(&dir)).await,
+            Err(VfsError::Changed(_))
+        );
+        std::assert_matches!(dir.remove().await, Err(VfsError::Changed(_)));
+        assert_eq!(std::fs::read(copy).unwrap(), b"unrelated");
+    }
 
     #[tokio::test]
     async fn a_link_below_a_replaced_directory_is_not_read() {

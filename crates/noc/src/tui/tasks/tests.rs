@@ -1714,6 +1714,135 @@ async fn the_copy_of_f4_has_a_private_directory_that_goes_with_it_once_empty() {
     assert!(dir.join("notes~").exists());
 }
 
+fn download_for_diff(id: u64, host: HostLink, dir: &Path, cancel: CancellationToken) -> Effect {
+    Effect::CopyForDiff {
+        id,
+        source: Location::parse("web:notes"),
+        host,
+        copy: dir.join("notes"),
+        cancel,
+        pause: watch::channel(false).1,
+    }
+}
+
+async fn wait_for_job(tasks: &mut Tasks) {
+    tokio::time::timeout(Duration::from_secs(30), tasks.jobs.join_next())
+        .await
+        .expect("job did not end")
+        .expect("no job running")
+        .unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn quitting_removes_diff_downloads_at_each_handoff() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(tmp.path()).unwrap();
+    let Some((_server, fs)) = local_sftp(&root).await else {
+        return;
+    };
+    let host = Relink::new(sharing(fs)).link();
+    std::fs::write(root.join("notes"), "one\n").unwrap();
+    for stage in ["queued", "second", "comparing", "removing"] {
+        let (context, _runtime) = context_under(&root);
+        let (done, mut reports) = mpsc::unbounded_channel();
+        let mut tasks = Tasks::start(context, done).await;
+        let first = root.join(stage);
+        let second = root.join("second-copy");
+        tasks.run(vec![download_for_diff(
+            1,
+            host.clone(),
+            &first,
+            CancellationToken::new(),
+        )]);
+        // The worker has ended, but its report may still be waiting for the event loop.
+        wait_for_job(&mut tasks).await;
+        assert_eq!(std::fs::read(first.join("notes")).unwrap(), b"one\n");
+        if stage != "queued" {
+            next(&mut reports, |report| match report {
+                Done::Job {
+                    id: 1,
+                    event: JobEvent::Finished { complete: true },
+                } => Some(()),
+                _ => None,
+            })
+            .await;
+        }
+        let cancel = CancellationToken::new();
+        let mut unanswered = None;
+        match stage {
+            "second" => {
+                let (silent, mut requests) = HostHandle::channel();
+                tasks.run(vec![download_for_diff(
+                    2,
+                    Relink::new(silent).link(),
+                    &second,
+                    cancel.clone(),
+                )]);
+                let Some(HostRequest::Share(reply)) = requests.recv().await else {
+                    panic!("expected a request for the second session");
+                };
+                assert!(second.is_dir());
+                unanswered = Some(reply);
+                cancel.cancel();
+            }
+            "comparing" => {
+                tasks.slow_tools(Some(Duration::from_secs(3600)));
+                tasks.run(vec![Effect::Diff(Box::new(DiffRequest {
+                    id: 3,
+                    left: Location::Local(first.join("notes")),
+                    right: Location::Local(root.join("notes")),
+                    host: None,
+                    layout: Theme::terminal().diff_layout(false),
+                    copies: vec![first.clone()],
+                    names: None,
+                    cancel: cancel.clone(),
+                }))]);
+                tokio::task::yield_now().await;
+                assert!(tasks.jobs.try_join_next().is_none());
+            }
+            "removing" => tasks.run(vec![Effect::RemoveCopies(vec![first.clone()])]),
+            _ => {}
+        }
+        assert!(tasks.finish_jobs(Vec::new()).await, "{stage}");
+        if let Some(reply) = unanswered {
+            assert!(reply.is_closed());
+        }
+        if stage == "comparing" {
+            assert!(cancel.is_cancelled());
+        }
+        assert!(!first.exists(), "{stage}: the first copy stayed");
+        assert!(!second.exists(), "{stage}: the second directory stayed");
+        assert_eq!(std::fs::read(root.join("notes")).unwrap(), b"one\n");
+    }
+}
+
+#[tokio::test]
+async fn quitting_does_not_remove_a_diff_directory_that_was_already_there() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("diff-1-2-web");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("notes"), "another run").unwrap();
+    let (context, _runtime) = context_under(tmp.path());
+    let (done, mut reports) = mpsc::unbounded_channel();
+    let mut tasks = Tasks::start(context, done).await;
+    let (handle, _requests) = HostHandle::channel();
+    tasks.run(vec![download_for_diff(
+        2,
+        Relink::new(handle).link(),
+        &dir,
+        CancellationToken::new(),
+    )]);
+    next(&mut reports, |report| match report {
+        Done::CopyDirFailed { id: 2, .. } => Some(()),
+        _ => None,
+    })
+    .await;
+    tasks.run(vec![Effect::RemoveCopies(vec![dir.clone()])]);
+    assert!(tasks.finish_jobs(Vec::new()).await);
+    assert_eq!(std::fs::read(dir.join("notes")).unwrap(), b"another run");
+}
+
 #[tokio::test]
 async fn diff_removes_the_copies_it_compared_once_it_ends_or_stops() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1722,12 +1851,16 @@ async fn diff_removes_the_copies_it_compared_once_it_ends_or_stops() {
     let (done, mut reports) = mpsc::unbounded_channel();
     let mut tasks = Tasks::start(context, done).await;
     let copies = root.join("diff-1-2-web");
-    let request = |cancel: CancellationToken| {
-        std::fs::create_dir(&copies).unwrap();
-        std::fs::write(copies.join("a"), "one\n").unwrap();
+    let downloads = Arc::clone(&tasks.diff_copies);
+    let request = async |cancel: CancellationToken| {
+        let copy = copies.join("a");
+        let mut dir = DiffDir::create(copies.clone()).await.unwrap();
+        dir.file(copy.clone()).create().await.unwrap();
+        std::fs::write(&copy, "one\n").unwrap();
+        downloads.keep(dir).await;
         Effect::Diff(Box::new(DiffRequest {
             id: 7,
-            left: Location::Local(copies.join("a")),
+            left: Location::Local(copy),
             right: Location::Local(root.join("b")),
             host: None,
             layout: Theme::terminal().diff_layout(false),
@@ -1740,7 +1873,7 @@ async fn diff_removes_the_copies_it_compared_once_it_ends_or_stops() {
         }))
     };
     std::fs::write(root.join("b"), "two\n").unwrap();
-    tasks.run(vec![request(CancellationToken::new())]);
+    tasks.run(vec![request(CancellationToken::new()).await]);
     let (id, result) = next(&mut reports, |done| match done {
         Done::Diffed { id, result } => Some((id, result)),
         _ => None,
@@ -1805,14 +1938,9 @@ async fn diff_removes_the_copies_it_compared_once_it_ends_or_stops() {
 
     let stopped = CancellationToken::new();
     stopped.cancel();
-    tasks.run(vec![request(stopped)]);
-    tokio::time::timeout(Duration::from_secs(30), async {
-        while copies.exists() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    tasks.run(vec![request(stopped).await]);
+    wait_for_job(&mut tasks).await;
+    assert!(!copies.exists());
 }
 
 #[tokio::test]
@@ -1826,6 +1954,10 @@ async fn reloading_a_selected_remote_file_never_downloads_a_replacement_link_or_
     let host = Relink::new(sharing(fs)).link();
     let source = tmp.path().join("notes");
     let copy = tmp.path().join("copy");
+    let dir = LocalFs
+        .open_dir(None, &tmp.path().to_owned())
+        .await
+        .unwrap();
     let other = tmp.path().join("other");
     fs::write(&source, b"first").unwrap();
     fs::write(&other, b"local only").unwrap();
@@ -1841,13 +1973,9 @@ async fn reloading_a_selected_remote_file_never_downloads_a_replacement_link_or_
             }
         }
         let files = Location::parse("web:notes");
-        let work = controls(CancellationToken::new()).for_diff(
-            7,
-            &done,
-            files,
-            host.clone(),
-            copy.clone(),
-        );
+        let mut target = dir.temporary_file(copy.clone());
+        let work =
+            controls(CancellationToken::new()).for_diff(7, &done, files, host.clone(), &mut target);
         if pass == 0 {
             assert_matches!(
                 work.await,
@@ -1857,7 +1985,7 @@ async fn reloading_a_selected_remote_file_never_downloads_a_replacement_link_or_
                 }
             );
             assert_eq!(fs::read(&copy).unwrap(), b"first");
-            fs::remove_file(&copy).unwrap();
+            target.remove().await.unwrap();
         } else {
             let failure = next(&mut reports, |done| match done {
                 Done::Job {
@@ -2251,8 +2379,6 @@ async fn slow_tools_hold_back_diff_until_it_stops() {
     let (done, _reports) = mpsc::unbounded_channel();
     let mut tasks = Tasks::start(context, done).await;
     tasks.slow_tools(Some(Duration::from_secs(3600)));
-    let copies = root.join("diff-1-2-web");
-    std::fs::create_dir(&copies).unwrap();
     let on_host = |name: &str| Location::Remote {
         host: "web".to_owned(),
         path: RemotePath::new(root.join(name).into_os_string().into_vec()),
@@ -2265,21 +2391,18 @@ async fn slow_tools_hold_back_diff_until_it_stops() {
         right: on_host("b"),
         host: Some(host),
         layout: Theme::terminal().diff_layout(false),
-        copies: vec![copies.clone()],
+        copies: Vec::new(),
         names: None,
         cancel: cancel.clone(),
     }))]);
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(copies.exists());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), tasks.jobs.join_next())
+            .await
+            .is_err()
+    );
 
     cancel.cancel();
-    tokio::time::timeout(Duration::from_secs(30), async {
-        while copies.exists() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    wait_for_job(&mut tasks).await;
     assert!(asked.await.unwrap().is_empty(), "diff never started");
 }
 
@@ -2624,27 +2747,56 @@ async fn a_comparison_on_a_host_runs_diff_there_or_says_that_it_has_none() {
 }
 
 #[tokio::test]
-async fn removing_diff_copies_clears_read_only_directories_without_following_symlinks() {
-    use std::os::unix::fs::PermissionsExt as _;
-
+async fn removing_diff_copies_leaves_other_entries_and_link_targets_alone() {
     let tmp = tempfile::tempdir().unwrap();
     let copies = tmp.path().join("diff-1-2-web");
-    let sub = copies.join("tree/sub");
-    std::fs::create_dir_all(&sub).unwrap();
-    std::fs::write(sub.join("f"), b"a").unwrap();
-    // A symlink to a directory outside is not followed, which stays as it was.
+    let copy = copies.join("notes");
+    let mut dir = DiffDir::create(copies.clone()).await.unwrap();
+    dir.file(copy.clone()).create().await.unwrap();
+    std::fs::remove_file(&copy).unwrap();
     let outside = tmp.path().join("outside");
-    std::fs::create_dir(&outside).unwrap();
-    std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o555)).unwrap();
-    std::os::unix::fs::symlink(&outside, copies.join("tree/link")).unwrap();
-    for dir in [&sub, &copies.join("tree")] {
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).unwrap();
-    }
-    remove_copies(vec![copies.clone()]).await;
-    assert!(!copies.exists());
-    let mode = std::fs::metadata(&outside).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o555);
-    std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(&outside, b"original").unwrap();
+    std::os::unix::fs::symlink(&outside, &copy).unwrap();
+    std::fs::write(copies.join("other"), b"keep").unwrap();
+    assert_matches!(dir.remove().await, Err(VfsError::Changed(_)));
+    assert!(copy.is_symlink());
+    assert_eq!(std::fs::read(&outside).unwrap(), b"original");
+    assert_eq!(std::fs::read(copies.join("other")).unwrap(), b"keep");
+}
+
+#[tokio::test]
+async fn a_link_in_place_of_the_diff_directory_cannot_redirect_comparison_or_cleanup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("diff-1-2-web");
+    let copy = path.join("notes");
+    let mut dir = DiffDir::create(path.clone()).await.unwrap();
+    let moved = tmp.path().join("moved");
+    std::fs::rename(&path, &moved).unwrap();
+    std::fs::write(tmp.path().join("notes"), b"original").unwrap();
+    std::os::unix::fs::symlink(tmp.path(), &path).unwrap();
+    dir.file(copy.clone()).create().await.unwrap();
+    assert!(moved.join("notes").exists());
+    let files = [
+        Location::Local(copy.clone()),
+        Location::Local(tmp.path().join("notes")),
+    ];
+    let checked =
+        diffing::check_files(files.each_ref(), None, &[path], std::slice::from_ref(&dir)).await;
+    assert_eq!(checked.unwrap_err().text, fl!("error-changed"));
+    assert_matches!(dir.remove().await, Err(VfsError::Changed(_)));
+    assert!(!moved.join("notes").exists());
+    assert_eq!(std::fs::read(&copy).unwrap(), b"original");
+}
+
+#[tokio::test]
+async fn a_different_empty_directory_at_the_same_path_survives_diff_cleanup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("diff-1-2-web");
+    let dir = DiffDir::create(path.clone()).await.unwrap();
+    std::fs::rename(&path, tmp.path().join("moved")).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert_matches!(dir.remove().await, Err(VfsError::Changed(_)));
+    assert!(path.is_dir());
 }
 
 #[tokio::test]

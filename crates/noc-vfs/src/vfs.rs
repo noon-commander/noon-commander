@@ -269,15 +269,18 @@ pub trait Vfs: Send + Sync {
         replace: bool,
     ) -> impl Future<Output = Result<(), VfsError>> + Send;
 
-    /// Publish a temporary file to a free name. Once `published` runs, the new name is final,
-    /// even if taking the temporary name away takes longer than the cancellation deadline.
+    /// Publish a temporary file to a free name. Call `check` just before each request that
+    /// could create the name. Once `published` runs, the new name is final, even if removing
+    /// the temporary name takes longer than the cancellation deadline.
     fn publish_file(
         &self,
         from: &Self::Path,
         to: &Self::Path,
+        check: impl Fn() -> Result<(), VfsError> + Send + Sync,
         published: impl FnOnce() + Send,
     ) -> impl Future<Output = Result<(), VfsError>> + Send {
         async move {
+            check()?;
             self.rename(from, to, false).await?;
             published();
             Ok(())

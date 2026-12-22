@@ -310,6 +310,7 @@ impl SftpFs {
         &self,
         from: &RemotePath,
         to: &RemotePath,
+        check: impl Fn() -> Result<(), VfsError> + Send,
     ) -> Result<Option<Metadata>, VfsError> {
         if self.sftp.support_hardlink()
             && let file @ Metadata {
@@ -323,6 +324,7 @@ impl SftpFs {
             }
             // shortcut: SFTP has no inode or conditional unlink. Use the protocol's rename
             // once the client can send it even where the server offers posix-rename.
+            check()?;
             match self.hard_link(from, to).await {
                 Ok(()) => return Ok(Some(file)),
                 Err(error @ VfsError::AlreadyExists(..)) => return Err(error),
@@ -351,13 +353,15 @@ impl SftpFs {
         from: &RemotePath,
         to: &RemotePath,
         replace: bool,
+        check: impl Fn() -> Result<(), VfsError> + Send + Sync,
     ) -> Result<Option<Metadata>, VfsError> {
         if !replace
             && self.sftp.support_posix_rename()
-            && let Some(file) = self.link_new(from, to).await?
+            && let Some(file) = self.link_new(from, to, &check).await?
         {
             return Ok(Some(file));
         }
+        check()?;
         let result = self.sftp.fs().rename(wire_path(from), wire_path(to)).await;
         match result {
             Ok(()) => Ok(None),
@@ -586,7 +590,7 @@ impl Vfs for SftpFs {
         to: &RemotePath,
         replace: bool,
     ) -> Result<(), VfsError> {
-        let Some(file) = self.rename_or_link(from, to, replace).await? else {
+        let Some(file) = self.rename_or_link(from, to, replace, || Ok(())).await? else {
             return Ok(());
         };
         let removed = self.unlink_checked(from, to, &file).await;
@@ -603,9 +607,10 @@ impl Vfs for SftpFs {
         &self,
         from: &RemotePath,
         to: &RemotePath,
+        check: impl Fn() -> Result<(), VfsError> + Send + Sync,
         published: impl FnOnce() + Send,
     ) -> Result<(), VfsError> {
-        let linked = self.rename_or_link(from, to, false).await?;
+        let linked = self.rename_or_link(from, to, false, check).await?;
         published();
         if let Some(file) = linked
             && let Err(error) = self.unlink_checked(from, to, &file).await
@@ -1130,7 +1135,14 @@ mod tests {
         assert_eq!(moved, "data");
         // A directory takes no link: it is still to rename.
         let (sub, other) = (RemotePath::from("dir"), RemotePath::from("other"));
-        assert!(server.fs.link_new(&sub, &other).await.unwrap().is_none());
+        assert!(
+            server
+                .fs
+                .link_new(&sub, &other, || Ok(()))
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert!(dir.path().join("dir").is_dir());
         server.stop().await;
     }
@@ -1144,6 +1156,13 @@ mod tests {
         let old = dir.path().join("old");
         let new = dir.path().join("new");
         std::fs::write(&old, "edit").unwrap();
+        let stop = || Err(VfsError::Io(io::ErrorKind::Interrupted.into()));
+        let stopped = server
+            .fs
+            .publish_file(&"old".into(), &"new".into(), stop, || panic!("published"))
+            .await;
+        assert_matches!(stopped, Err(VfsError::Io(e)) if e.kind() == io::ErrorKind::Interrupted);
+        assert!(!new.exists());
         let published = || {
             assert_eq!(std::fs::read(&new).unwrap(), b"edit");
             std::fs::remove_file(&old).unwrap();
@@ -1151,7 +1170,7 @@ mod tests {
         };
         server
             .fs
-            .publish_file(&"old".into(), &"new".into(), published)
+            .publish_file(&"old".into(), &"new".into(), || Ok(()), published)
             .await
             .unwrap();
         assert_eq!(std::fs::read(&old).unwrap(), b"another");
@@ -1202,7 +1221,12 @@ mod tests {
         std::fs::write(src.join("file"), "original").unwrap();
         let old = RemotePath::from("src/file");
         let new = RemotePath::from("dst/file");
-        let file = server.fs.link_new(&old, &new).await.unwrap().unwrap();
+        let file = server
+            .fs
+            .link_new(&old, &new, || Ok(()))
+            .await
+            .unwrap()
+            .unwrap();
         std::fs::remove_file(dst.join("file")).unwrap();
         std::fs::remove_dir(&dst).unwrap();
         std::os::unix::fs::symlink(&src, &dst).unwrap();

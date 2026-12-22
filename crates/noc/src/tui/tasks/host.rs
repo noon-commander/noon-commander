@@ -295,9 +295,13 @@ impl Vfs for Rejoin {
         &self,
         from: &RemotePath,
         to: &RemotePath,
+        check: impl Fn() -> Result<(), VfsError> + Send + Sync,
         published: impl FnOnce() + Send,
     ) -> Result<(), VfsError> {
-        self.fs().await?.publish_file(from, to, published).await
+        self.fs()
+            .await?
+            .publish_file(from, to, check, published)
+            .await
     }
 
     async fn read_link(&self, path: &RemotePath) -> Result<Vec<u8>, VfsError> {

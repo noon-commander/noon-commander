@@ -2185,8 +2185,10 @@ impl Vfs for OtherDevice {
         &self,
         from: &PathBuf,
         to: &PathBuf,
+        check: impl Fn() -> Result<(), VfsError> + Send + Sync,
         published: impl FnOnce() + Send,
     ) -> Result<(), VfsError> {
+        check()?;
         LocalFs.hard_link(from, to).await?;
         published();
         stall_at(self.stall.as_ref(), Stage::RemoveLink).await;

@@ -2107,13 +2107,17 @@ impl<A: Vfs, B: Vfs, L> Job<'_, '_, A, B, L> {
                 .await
                 .map_err(|error| self.at_target(target, Step::Inspect, error))?;
             let renamed = if self.edited.is_some() {
-                to.publish_file(&created.path, target, || self.published = true)
+                let check = || rename::check_stop(Some(&self.reporter.cancel));
+                to.publish_file(&created.path, target, check, || self.published = true)
                     .await
             } else {
                 to.rename(&created.path, target, false).await
             };
             match renamed {
                 Ok(()) => return Ok(None),
+                Err(_) if self.edited.is_some() && self.reporter.cancel.is_cancelled() => {
+                    return Err(Stop::Aborted);
+                }
                 Err(VfsError::AlreadyExists(..)) => {}
                 Err(error) => return Err(self.at_target(target, Step::Rename, error)),
             }

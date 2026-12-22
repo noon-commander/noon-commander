@@ -3,6 +3,7 @@
 use std::io;
 
 use noc_vfs::{FileKind, Metadata, Vfs, VfsError, VfsPath};
+use tokio_util::sync::CancellationToken;
 
 use crate::spelling::spelled_otherwise;
 use crate::temporary::{Created, temporary_name, verify};
@@ -138,6 +139,13 @@ fn aside_name(name: &[u8]) -> Vec<u8> {
         2
     };
     temporary[start..].to_vec()
+}
+
+pub(crate) fn check_stop(cancel: Option<&CancellationToken>) -> Result<(), VfsError> {
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        return Err(VfsError::Io(io::ErrorKind::Interrupted.into()));
+    }
+    Ok(())
 }
 
 /// Recheck both names after the transfer and any question about the destination. Report a

@@ -123,6 +123,11 @@ fn take_all_done(
     changes
 }
 
+/// Only reports already in the channel. Busy jobs can keep adding to it while we drain it.
+fn queued<T>(done: &mut mpsc::UnboundedReceiver<T>) -> impl Iterator<Item = T> {
+    (0..done.len()).map_while(|_| done.try_recv().ok())
+}
+
 /// Hands finished background work to the app, and runs what the app asks for next. Whether
 /// the screen changes with it: not with every report of a job in the background.
 #[expect(clippy::too_many_lines, reason = "an arm for each kind of result")]
@@ -712,8 +717,8 @@ async fn edit(
 /// Meanwhile the app takes the reports of how far its jobs are from `done` as they come,
 /// without drawing them: a copy makes thousands a second, which would pile up until the
 /// terminal came back, and then all be counted at once; and so the changes of the directories
-/// that panels show. The rest of what background work sends waits, in the order it came, until
-/// the app has taken the program's end.
+/// that panels show. The rest waits in order until the program ends. Before sending a changed
+/// copy back, take those results first so a lost connection goes straight to recovery.
 async fn hand_over(
     (terminal, asked, told): (&mut Tty, &mut Asked, &mut Told),
     events: EventStream,
@@ -746,7 +751,11 @@ async fn hand_over(
         other => Some(other),
     };
     let (events, effects) = match handover {
-        Handover::Edit { file, line, .. } => {
+        Handover::Edit {
+            file,
+            line,
+            copy: remote,
+        } => {
             let result = match (suspended, copy) {
                 (Ok(()), Ok(copy)) => {
                     let editor = pin!(edit((&file, line), copy, context, (&keymap, told)));
@@ -755,7 +764,14 @@ async fn hand_over(
                 (_, Err(reason)) => Err(reason),
                 (Err(error), _) => Err(error.into()),
             };
-            (told.events()?, app.edited(result))
+            let events = told.events()?;
+            if remote && matches!(result, Ok(Some(_))) {
+                // The editor can finish in the same poll that a disconnect becomes ready.
+                for result in held.drain(..).chain(queued(done)) {
+                    take_done(app, tasks, result);
+                }
+            }
+            (events, app.edited(result))
         }
         Handover::Run(run) => {
             let again = run.clone();
@@ -1281,7 +1297,13 @@ mod tests {
         let ended = tokio::time::timeout(Duration::from_secs(10), ended).await;
         assert_eq!(ended, Ok("ended"));
         assert_eq!(held, [1, 3, 5], "the others wait, in order");
-        assert_eq!(done.try_recv(), Ok(7), "and what came as it ended");
+        let before_upload = held.drain(..).chain(queued(&mut done));
+        sender.send(8).unwrap();
+        assert!(
+            before_upload.eq([1, 3, 5, 7]),
+            "including what came as it ended"
+        );
+        assert_eq!(done.try_recv(), Ok(8), "later reports stay in the channel");
     }
 
     #[cfg(debug_assertions)]

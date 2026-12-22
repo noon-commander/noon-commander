@@ -1662,11 +1662,7 @@ impl Tasks {
             tracing::warn!("some changes of the state files were not made in time");
             say(&fl!("quit-late-saves"));
         }
-        // Only those there now: what else still sends could keep the loop going.
-        for _ in 0..done.len() {
-            let Ok(report) = done.try_recv() else {
-                break;
-            };
+        for report in super::queued(done) {
             if let Some(line) = unsaved(report) {
                 say(&line);
                 done_all = false;

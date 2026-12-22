@@ -158,7 +158,7 @@ impl App {
         };
         let shell = shell.clone();
         let mut effects = self.remember(dir, &command);
-        self.handover = Some(Handover::Run(Run {
+        self.handovers.push_back(Handover::Run(Run {
             place,
             shell,
             command,

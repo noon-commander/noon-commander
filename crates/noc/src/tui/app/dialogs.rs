@@ -624,7 +624,7 @@ impl App {
                 was,
             } => self.send_back(copy, remote, dir, was),
             Again::Run(run) => {
-                self.handover = Some(Handover::Run(run));
+                self.handovers.push_back(Handover::Run(run));
                 Vec::new()
             }
             Again::SaveConfig { old, new } => vec![Effect::SaveConfig {

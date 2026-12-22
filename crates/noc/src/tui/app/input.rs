@@ -324,7 +324,7 @@ impl App {
             // command after Ctrl+o.
             Action::UserScreen => {
                 self.give_up_command();
-                self.handover = Some(Handover::UserScreen);
+                self.handovers.push_front(Handover::UserScreen);
             }
             // A redraw leaves what is in front as it was too; quick search goes on after it.
             Action::Redraw => {

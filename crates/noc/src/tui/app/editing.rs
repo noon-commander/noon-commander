@@ -54,7 +54,7 @@ impl App {
         };
         self.last_job += 1;
         let id = self.last_job;
-        self.sniffing = Some(Sniffing {
+        self.edits.sniffing = Some(Sniffing {
             id,
             dir,
             name: name.to_vec(),
@@ -71,7 +71,7 @@ impl App {
     pub(crate) fn sniffed(&mut self, id: u64, result: Result<Sniffed, Reason>) -> Vec<Effect> {
         let Some(Sniffing {
             dir, name, line, ..
-        }) = self.sniffing.take_if(|sniffing| sniffing.id == id)
+        }) = self.edits.sniffing.take_if(|sniffing| sniffing.id == id)
         else {
             return Vec::new();
         };
@@ -213,12 +213,12 @@ impl App {
     }
 
     pub(super) fn open_editor(&mut self, editing: Editing) {
-        self.handover = Some(Handover::Edit {
+        self.handovers.push_back(Handover::Edit {
             file: editing.file.clone(),
             line: editing.line,
             copy: editing.remote.is_some(),
         });
-        self.editing = Some(editing);
+        self.edits.ready.push_back(editing);
     }
 
     /// Opens the marked entries of the active panel, or the one under the cursor, or on `..` its
@@ -252,7 +252,7 @@ impl App {
     /// Takes the end of the editor: how the file was before, if it changed, or why the editor
     /// could not run. A changed copy of a remote file goes back.
     pub(crate) fn edited(&mut self, result: Result<Option<Stamp>, Reason>) -> Vec<Effect> {
-        let Some(editing) = self.editing.take() else {
+        let Some(editing) = self.edits.ready.pop_front() else {
             return Vec::new();
         };
         match result {

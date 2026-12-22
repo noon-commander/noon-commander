@@ -391,7 +391,7 @@ impl App {
     /// goes back to Insert mode after the command of Ctrl+o.
     pub(crate) fn come_back(&mut self) {
         let (mode, context) = self.place();
-        if self.handover.is_none()
+        if self.handovers.is_empty()
             && context == Context::Panel
             && let Some((side, lent)) = self.returns
             && (mode == Mode::Normal || mode == lent)

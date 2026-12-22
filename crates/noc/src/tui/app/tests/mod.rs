@@ -148,23 +148,23 @@ fn zoxide_adds(effects: &[Effect]) -> Vec<PathBuf> {
 impl App {
     /// The file the editor of F4 is to open now, if that is what comes next.
     fn take_edit(&mut self) -> Option<PathBuf> {
-        match self.handover.take() {
+        if !matches!(self.handovers.front(), Some(Handover::Edit { .. })) {
+            return None;
+        }
+        match self.take_handover() {
             Some(Handover::Edit { file, .. }) => Some(file),
-            other => {
-                self.handover = other;
-                None
-            }
+            _ => None,
         }
     }
 
     /// The shell command to run now.
     fn take_run(&mut self) -> Option<Run> {
-        match self.handover.take() {
+        if !matches!(self.handovers.front(), Some(Handover::Run(_))) {
+            return None;
+        }
+        match self.take_handover() {
             Some(Handover::Run(run)) => Some(run),
-            other => {
-                self.handover = other;
-                None
-            }
+            _ => None,
         }
     }
 }

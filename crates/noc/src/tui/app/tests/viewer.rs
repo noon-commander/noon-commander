@@ -1126,6 +1126,7 @@ fn a_file_that_looks_binary_or_is_large_is_edited_after_a_question() {
     let effects = app.handle(action(Action::Edit));
     answer_sniff(&mut app, effects, large);
     assert_eq!(app.take_edit(), Some(PathBuf::from("/srv/big")));
+    app.edited(Ok(None));
     // A file it cannot look at goes to the editor all the same, which says why.
     let Effect::Sniff { id, .. } = one(app.handle(action(Action::Edit))) else {
         panic!("expected a look at the file");

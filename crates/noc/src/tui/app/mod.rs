@@ -1112,6 +1112,14 @@ pub(crate) struct Sniffed {
     pub(crate) real: Option<Location>,
 }
 
+/// F4 state outside a transfer job or a dialog.
+#[derive(Debug, Default)]
+struct Edits {
+    sniffing: Option<Sniffing>,
+    /// The running editor, if any, followed by the edits in terminal handover order.
+    ready: VecDeque<Editing>,
+}
+
 /// The file `name` in `dir` that F4 is to edit, at `line`, while [`Effect::Sniff`] `id` reads
 /// what it is.
 #[derive(Debug)]
@@ -1607,16 +1615,13 @@ pub(crate) struct App {
     pending: Vec<Again>,
     /// Instead of the panels.
     viewing: Option<Viewing>,
-    editing: Option<Editing>,
-    /// The file F4 is to edit while its start and its size are read, which tell whether it
-    /// asks first.
-    sniffing: Option<Sniffing>,
+    edits: Edits,
     /// What `f c` compares while it gets the sides ready.
     diffing: Option<Diffing>,
     /// The hosts that `f c` copies from without asking, until Noon Commander quits.
     diff_copies: HashSet<String>,
-    /// What the event loop is to hand the terminal to next.
-    handover: Option<Handover>,
+    /// A pending command and an editor download can become ready in the same batch.
+    handovers: VecDeque<Handover>,
     /// The command line of `!` and `:`, above the F-key bar.
     command_line: Option<CommandLine>,
     /// The commands of the command line, oldest first, as `history.toml` held them last.
@@ -1838,11 +1843,10 @@ impl App {
             links: HashMap::new(),
             pending: Vec::new(),
             viewing: None,
-            editing: None,
-            sniffing: None,
+            edits: Edits::default(),
             diffing: None,
             diff_copies: HashSet::new(),
-            handover: None,
+            handovers: VecDeque::new(),
             command_line: None,
             history: Vec::new(),
             history_window: None,
@@ -1917,14 +1921,15 @@ impl App {
         self.runtime_dir = dir;
     }
 
-    /// What to hand the terminal to now, with the panels hidden; resets the request.
+    /// The next program to take the terminal, with the panels hidden.
     pub(crate) fn take_handover(&mut self) -> Option<Handover> {
-        let handover = self.handover.take();
-        if handover.is_some() {
-            // The windows were there before the terminal went; they come back as they were.
-            self.frames.stage.settle();
+        let handover = self.handovers.pop_front()?;
+        if matches!(handover, Handover::Edit { copy: true, .. }) {
+            // F10 during inspection could have asked with Yes selected, before this edit.
+            self.dialogs.retain(|o| !matches!(o.purpose, Purpose::Quit));
         }
-        handover
+        self.frames.stage.settle();
+        Some(handover)
     }
 
     /// Debug builds only: windows take as long to grow or shrink as `debug` says, and show their

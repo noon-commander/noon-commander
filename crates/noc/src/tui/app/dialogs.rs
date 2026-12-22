@@ -361,6 +361,15 @@ impl App {
                 let location = self.absolute(panel::resolve(&dir, &self.home, dialog.text()));
                 return self.write_file(location, bytes, false);
             }
+            Purpose::RecoverEdit { edit, .. } => match event {
+                DialogEvent::Pressed(Button::Edit) => self.review_edit(edit),
+                DialogEvent::Pressed(Button::Upload | Button::Retry | Button::Connect) => {
+                    return self.connect_and_do(Again::SendBack(edit));
+                }
+                _ => {
+                    return vec![self.keep_edit(edit.copy)];
+                }
+            },
             Purpose::GoToDir { panel } if ok => return self.cd(panel, dialog.text()),
             Purpose::Retarget { panel, link } if ok && !dialog.text().is_empty() => {
                 return self.retarget(panel, link, dialog.text().as_bytes().to_vec());
@@ -620,7 +629,7 @@ impl App {
                 self.open_editor(editing);
                 Vec::new()
             }
-            Again::SendBack(edit) => self.send_back(edit),
+            Again::SendBack(edit) => self.send_back(edit, None),
             Again::Run(run) => {
                 self.handovers.push_back(Handover::Run(run));
                 Vec::new()

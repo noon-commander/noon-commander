@@ -173,6 +173,9 @@ fn the_buttons_of_every_question_have_a_letter_each() {
         vec![Button::Change, Button::Cancel],
         vec![Button::Background, Button::Abort],
         vec![Button::Show, Button::Abort, Button::Ok],
+        vec![Button::Retry, Button::Edit, Button::Keep],
+        vec![Button::Connect, Button::Edit, Button::Keep],
+        vec![Button::Edit, Button::Upload, Button::Keep],
     ];
     for buttons in questions {
         let name = format!("{buttons:?}");

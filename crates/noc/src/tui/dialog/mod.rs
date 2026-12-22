@@ -121,6 +121,9 @@ pub(crate) enum Button {
     AllToClipboard,
     /// Save the checksums to a file.
     Save,
+    /// Send an edited copy after the editor reported an error.
+    Upload,
+    Keep,
     /// Send the job behind the panels, where it goes on.
     Background,
     /// Hold the job between operations.
@@ -163,6 +166,8 @@ impl Button {
             Self::ToClipboard => fl!("dialog-to-clipboard"),
             Self::AllToClipboard => fl!("dialog-all-to-clipboard"),
             Self::Save => fl!("dialog-save"),
+            Self::Upload => fl!("dialog-upload"),
+            Self::Keep => fl!("dialog-keep"),
             Self::Background => fl!("job-background"),
             Self::Pause => fl!("job-pause"),
             Self::Resume => fl!("job-resume"),
@@ -758,6 +763,12 @@ impl Dialog {
     pub(crate) fn with_message(mut self, message: &str) -> Self {
         self.message = Label::plain(message.trim_end());
         self
+    }
+
+    /// Add a line to the message without moving the focus.
+    pub(crate) fn append_message(&mut self, line: &str) {
+        self.message.text.push('\n');
+        self.message.text.push_str(line);
     }
 
     /// The same dialog with a combo box of `items` under the rest, labelled `label`, of which

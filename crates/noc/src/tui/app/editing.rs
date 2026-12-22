@@ -18,8 +18,8 @@ use crate::tui::transfer::{self};
 use crate::tui::window::Tone;
 
 use super::{
-    Again, App, Edited, Editing, Effect, Handover, Job, JobKind, Message, Open, Purpose, Sniffed,
-    Sniffing, Then, Way,
+    Again, App, EditRecovery, Edited, Editing, Effect, Handover, Job, JobKind, Message, Open,
+    Purpose, Sniffed, Sniffing, Then, Way,
 };
 
 impl App {
@@ -156,6 +156,8 @@ impl App {
                     remote: None,
                     dir,
                     line,
+                    reviewing: false,
+                    aside: None,
                 });
                 return noted;
             }
@@ -177,6 +179,8 @@ impl App {
             remote: Some(location.clone()),
             dir,
             line,
+            reviewing: false,
+            aside: None,
         });
         self.download(location, handle, file, then)
     }
@@ -213,12 +217,30 @@ impl App {
     }
 
     pub(super) fn open_editor(&mut self, editing: Editing) {
-        self.handovers.push_back(Handover::Edit {
+        let handover = Handover::Edit {
             file: editing.file.clone(),
             line: editing.line,
             copy: editing.remote.is_some(),
+        };
+        // Edit in recovery must reopen this copy before any downloads ready in the meantime.
+        if editing.reviewing {
+            self.edits.ready.push_front(editing);
+            self.handovers.push_front(handover);
+        } else {
+            self.edits.ready.push_back(editing);
+            self.handovers.push_back(handover);
+        }
+    }
+
+    pub(super) fn review_edit(&mut self, edit: Edited) {
+        self.open_editor(Editing {
+            file: edit.copy,
+            remote: Some(edit.remote),
+            dir: edit.dir,
+            line: edit.line,
+            reviewing: true,
+            aside: edit.aside,
         });
-        self.edits.ready.push_back(editing);
     }
 
     /// Opens the marked entries of the active panel, or the one under the cursor, or on `..` its
@@ -262,11 +284,15 @@ impl App {
                     || home_text(&editing.file, &self.home),
                     |remote| place_text(remote, &self.home),
                 );
-                let mut reason = reason.sanitized();
+                let mut reason = reason.sanitized().with_code();
+                if let Some(path) = &editing.aside {
+                    reason.push('\n');
+                    reason.push_str(&describe::original_aside(path));
+                }
                 if editing.remote.is_some() {
                     let copy = home_text(&editing.file, &self.home);
-                    reason.text.push('\n');
-                    reason.text.push_str(&fl!("edit-copy-path", copy = copy));
+                    reason.push('\n');
+                    reason.push_str(&fl!("edit-copy-path", copy = copy));
                 }
                 let problem = Problem::new(fl!("edit-error"), reason).at(path);
                 self.show_problem_way(&problem, Way::Again(Again::Edit(editing)));
@@ -317,30 +343,51 @@ impl App {
             return effects;
         };
         let Some(was) = changed else {
+            if let Some(path) = &editing.aside {
+                self.message = Some(Message::Warning(describe::original_aside(path)));
+                return vec![self.keep_edit(editing.file)];
+            }
             return vec![Effect::Discard(editing.file)];
         };
-        self.send_back(Edited {
+        let edit = Edited {
             copy: editing.file,
             remote,
             dir: editing.dir,
             was,
-            aside: None,
-        })
+            line: editing.line,
+            aside: editing.aside,
+        };
+        if editing.reviewing {
+            self.recover_edit(edit, EditRecovery::Review(None), None);
+            return Vec::new();
+        }
+        self.send_back(edit, None)
     }
 
-    /// Send the same private copy to its original destination on each retry.
-    pub(super) fn send_back(&mut self, edit: Edited) -> Vec<Effect> {
-        let target = edit.remote.clone();
-        let mut changes = vec![edit.dir.clone()];
-        let Ok(Some(handle)) = self.link_for(&target) else {
-            self.keep_edit(edit, &fl!("error-connection-closed"));
+    /// Uploads the edit or saves a local copy. Refresh only panels on the side being written,
+    /// including the directory of a symlink edited on a host.
+    pub(super) fn send_back(
+        &mut self,
+        edit: Edited,
+        save: Option<(Location, EditRecovery)>,
+    ) -> Vec<Effect> {
+        let (target, recovery, mut changes) = match save {
+            Some((target, recovery)) => (target, Some(recovery), Vec::new()),
+            None => (edit.remote.clone(), None, vec![edit.dir.clone()]),
+        };
+        let Ok(host) = self.link_for(&target) else {
+            self.lost_edit(edit);
             return Vec::new();
         };
         self.last_job += 1;
         let id = self.last_job;
         let cancel = CancellationToken::new();
         let copy = edit.copy.clone();
-        let then = Then::Discard { edit };
+        let then = Then::Discard {
+            edit,
+            recovery,
+            failure: None,
+        };
         let kind = JobKind::Transfer {
             kind: transfer::Kind::Copy,
             from: Location::Local(copy.parent().map_or_default(Path::to_path_buf)),
@@ -354,20 +401,76 @@ impl App {
             id,
             copy,
             target,
-            host: Some(handle),
+            host,
             cancel,
             pause,
         }]
     }
 
-    pub(super) fn keep_edit(&mut self, edit: Edited, why: &str) {
-        let shown = cells::sanitize(edit.copy.as_os_str().as_bytes());
-        let mut lines = vec![why.to_owned()];
+    /// There is no worker to wait for if the host went away before the upload started.
+    pub(super) fn lost_edit(&mut self, edit: Edited) {
+        let reason = match &edit.remote {
+            Location::Remote { host, .. } => self.failed.get(host).cloned(),
+            Location::Local(_) => None,
+        };
+        let reason = reason.unwrap_or_else(|| fl!("error-connection-closed"));
+        self.recover_edit(edit, EditRecovery::UploadFailed(reason.into()), None);
+    }
+
+    /// Keep the original recovery choices and any error across attempts to save a local copy.
+    pub(super) fn recover_edit(
+        &mut self,
+        edit: Edited,
+        recovery: EditRecovery,
+        save_error: Option<Reason>,
+    ) {
+        let mut lines = vec![place_text(&edit.remote, &self.home)];
+        lines.extend(recovery.reason().map(Reason::with_code));
+        if let Location::Remote { host, .. } = &edit.remote
+            && let Some(lost) = self.failed.get(host)
+            && recovery.reason().is_none_or(|reason| lost != &reason.text)
+        {
+            lines.push(lost.clone());
+        }
+        if let Some(error) = save_error {
+            lines.extend([fl!("edit-save-failed"), error.sanitized().with_code()]);
+        }
         lines.extend(edit.aside.as_ref().map(describe::original_aside));
-        lines.push(fl!("edit-kept-copy", copy = shown));
-        let problem = Problem::new(fl!("edit-kept"), lines.join("\n"))
-            .at(place_text(&edit.remote, &self.home));
-        self.show_problem_way(&problem, Way::Again(Again::SendBack(edit)));
+        let copy = home_text(&edit.copy, &self.home);
+        lines.extend([fl!("edit-temporary"), copy]);
+        let buttons = recovery.buttons(self.handle_for(&edit.remote).is_ok());
+        let dialog = Dialog::question(
+            &fl!("edit-upload-failed"),
+            &lines.join("\n"),
+            buttons,
+            0,
+            Tone::Error,
+        );
+        self.queue_over_log(Open {
+            dialog,
+            purpose: Purpose::RecoverEdit { edit, recovery },
+        });
+    }
+
+    pub(super) fn edit_connection(&mut self, host: &str, connected: bool) {
+        for open in &mut self.dialogs {
+            if let Purpose::RecoverEdit { edit, recovery } = &open.purpose
+                && matches!(&edit.remote, Location::Remote { host: name, .. } if name == host)
+            {
+                // The worker can report a failed SFTP request before ssh reports why it ended.
+                if let Some(lost) = self.failed.get(host)
+                    && recovery.reason().is_none_or(|reason| lost != &reason.text)
+                {
+                    open.dialog.append_message(lost);
+                }
+                open.dialog.set_buttons(recovery.buttons(connected));
+            }
+        }
+    }
+
+    pub(super) fn keep_edit(&mut self, copy: PathBuf) -> Effect {
+        self.copy_kept(&copy, None);
+        Effect::Keep(copy)
     }
 
     /// Reads `remote` again in the viewers on it, where the edited `copy` of it went back or
@@ -386,6 +489,24 @@ impl App {
             effects.extend(self.reread(&child(dir, name.as_bytes())));
         }
         effects
+    }
+}
+
+impl EditRecovery {
+    fn reason(&self) -> Option<&Reason> {
+        match self {
+            Self::UploadFailed(reason) => Some(reason),
+            Self::Review(error) => error.as_ref(),
+        }
+    }
+
+    fn buttons(&self, connected: bool) -> Vec<Button> {
+        let (first, second) = match self {
+            Self::Review(_) => (Button::Edit, Button::Upload),
+            Self::UploadFailed(_) if connected => (Button::Retry, Button::Edit),
+            Self::UploadFailed(_) => (Button::Connect, Button::Edit),
+        };
+        vec![first, second, Button::Keep]
     }
 }
 

@@ -353,6 +353,7 @@ impl App {
             return effects;
         };
         state.stop();
+        self.edit_connection(host, false);
         for panel in self.panels_mut() {
             if matches!(state, Host::Connected { .. }) {
                 panel.drop_host(host);
@@ -708,6 +709,7 @@ impl App {
             quiet: None,
         };
         self.recent.use_host(host);
+        self.edit_connection(host, true);
         self.resume_jobs();
         let mut effects = Vec::new();
         for id in self.panel_ids() {
@@ -783,6 +785,7 @@ impl App {
                 }
             }
         }
+        self.edit_connection(host, false);
         self.sync_connected();
         effects
     }

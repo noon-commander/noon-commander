@@ -811,6 +811,8 @@ dialog-wait = &Wait
 dialog-to-clipboard = To &clipboard
 dialog-all-to-clipboard = &All to clipboard
 dialog-save = &Save…
+dialog-upload = &Upload
+dialog-keep = &Keep
 
 ## Help screen (src/tui/help). Prefix: help-. One line per key: say what it does, briefly.
 
@@ -1810,14 +1812,12 @@ edit-copy-changed = The local copy changed while it was being sent back.
 edit-save-unchecked = The file was saved. Verification of the temporary copy was cancelled.
 edit-save-changed = The temporary copy changed while it was being saved.
 edit-exited = The editor exited with { $status }
-# The edited copy of a remote file could not go back; it stays where the user can find it. Over
-# the remote file, then why and where the copy is, under a line.
-edit-kept = The changes did not go back to
-# Where the edited copy stays, under why.
-edit-kept-copy = They are in { $copy }
-# Why: the copy back stopped before its end, after a failure it reported or Abort.
-edit-kept-stopped = The copy back did not finish
+# The remote path comes first, then any error and the path of the copy that F4 kept.
+edit-upload-failed = Upload failed
 edit-original-aside = The original file may still be on the host at "{ $path }".
+edit-temporary = Your changes are in a temporary file:
+edit-kept-stopped = The upload did not finish.
+edit-save-failed = Could not save a local copy:
 # Why the editor did not run.
 edit-cannot-run = Cannot run { $program }: { $reason }
 # Why F4 cannot edit a symlink on a host: its SFTP server resolves paths without following

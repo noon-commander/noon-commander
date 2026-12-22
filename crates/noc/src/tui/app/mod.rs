@@ -24,6 +24,7 @@ use super::command::{CommandLine, Run};
 use super::complete::{Candidate, Choices, Offer, Quote};
 use super::configuration::Configuration;
 use super::decor::Decor;
+use super::describe::Reason;
 use super::dialog::{Button, Dialog, DialogEvent, Reply};
 use super::edit::Registers;
 use super::find::{FindCursor, FindEvent, FindFlags, FindQuery, FindWindow};
@@ -671,6 +672,11 @@ enum Purpose {
     /// The dialog that saves a file (ADR 0059): OK writes `bytes` where the name typed points
     /// from `dir`.
     SaveFile { dir: Location, bytes: Vec<u8> },
+    /// Keep the copy under its guard until the user decides what to do with it.
+    RecoverEdit {
+        edit: Edited,
+        recovery: EditRecovery,
+    },
     /// Go to directory in `panel`: OK opens the path typed there.
     GoToDir { panel: PanelId },
     /// `f S` in `panel` on the symlink `link`: OK makes it hold the text typed.
@@ -823,7 +829,7 @@ enum Again {
         id: u64,
         location: Location,
     },
-    /// F4 runs the editor again; Cancel ends the edit as if the file did not change.
+    /// F4 runs the editor again; Cancel leaves any unsent changes in the local copy.
     Edit(Editing),
     /// Send the same edit once the host is connected.
     SendBack(Edited),
@@ -861,9 +867,10 @@ impl Again {
             | Self::Retarget { link: location, .. }
             | Self::Follow { link: location, .. } => vec![location],
             Self::Rename { from, .. } => vec![from],
-            Self::Edit(editing) => editing.remote.iter().collect(),
             Self::SendBack(edit) => vec![&edit.remote],
-            Self::Run(_)
+            // Even a remote file is already local when retrying the editor.
+            Self::Edit(_)
+            | Self::Run(_)
             | Self::SaveConfig { .. }
             | Self::SaveHost { .. }
             | Self::Workspaces(_)
@@ -1056,8 +1063,13 @@ enum Then {
     Edit(Editing),
     /// One side of comparison `id` is at `copy`: copy the other side or start comparing.
     Diff { id: u64, copy: PathBuf },
-    /// Discard the private copy only after publication.
-    Discard { edit: Edited },
+    /// Discard the private copy only after publication. A local save returns to the same dialog
+    /// if it fails or is cancelled, even when the editor closed without an error.
+    Discard {
+        edit: Edited,
+        recovery: Option<EditRecovery>,
+        failure: Option<Reason>,
+    },
 }
 
 /// What a checksum job was asked for, and the checksums it has found.
@@ -1161,9 +1173,13 @@ struct Editing {
     dir: Location,
     /// The line the editor starts at, if not the first.
     line: Option<u64>,
+    /// Closing a copy opened for review does not give permission to upload it.
+    reviewing: bool,
+    /// An interrupted replacement can still need recovery after another edit.
+    aside: Option<RemotePath>,
 }
 
-/// The private copy and its original destination and stamp.
+/// A changed remote file.
 #[derive(Debug)]
 struct Edited {
     copy: PathBuf,
@@ -1172,8 +1188,17 @@ struct Edited {
     dir: Location,
     /// What came from the host, for the overwrite check on every upload attempt.
     was: Stamp,
+    /// Edit reopens the copy at the same line after any number of transfer attempts.
+    line: Option<u64>,
     /// The worker keeps the metadata for restoring it. The dialog needs only the path.
     aside: Option<RemotePath>,
+}
+
+/// Closing the editor successfully after Edit still requires an explicit Upload.
+#[derive(Debug)]
+enum EditRecovery {
+    UploadFailed(Reason),
+    Review(Option<Reason>),
 }
 
 /// How much the screen shows of a job.
@@ -1226,6 +1251,11 @@ struct Job {
 }
 
 impl Job {
+    /// Only the upload of F4 works on the host. Save as writes the same copy locally.
+    fn uploads_edit(&self) -> bool {
+        matches!(self.then, Some(Then::Discard { recovery: None, .. }))
+    }
+
     /// What follows the job, which then stays in front: a job of F4.
     fn then(mut self, then: Then) -> Self {
         self.then = Some(then);

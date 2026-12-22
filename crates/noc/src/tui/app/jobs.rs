@@ -18,8 +18,8 @@ use crate::tui::tasks::{HostHandle, HostLink, JobEvent, Relink};
 use crate::tui::window::Tone;
 
 use super::{
-    Again, App, Effect, Host, Job, JobKind, Open, Purpose, Shown, Sight, Then, Way, below,
-    files_and_dirs, within,
+    Again, App, EditRecovery, Effect, Host, Job, JobKind, Open, Purpose, Shown, Sight, Then, Way,
+    below, files_and_dirs, within,
 };
 
 impl App {
@@ -391,6 +391,16 @@ impl App {
                 reply,
             } => {
                 job.view.failed(at);
+                let away = away_of(&self.hosts, &job.hosts);
+                if let Some(Then::Discard { failure, .. }) = &mut job.then {
+                    // Finish the attempt before offering the same guarded file to another job.
+                    // An explicit Reconnect on a silent host can still resume this attempt.
+                    *failure = Some(reason.clone());
+                    if !retry || away.is_none() {
+                        let _ = reply.send(Resolution::once(Decision::Abort));
+                        return Vec::new();
+                    }
+                }
                 // Before any work: Change… takes another target, as where the path shows it.
                 if !retry && let Some((kind, target, typed)) = job.typed.take() {
                     let _ = reply.send(Resolution::once(Decision::Abort));
@@ -404,7 +414,7 @@ impl App {
                     Problem::new(title, reason.sanitized()).at(place_text(&path, &self.home));
                 let (single, more) = (job.view.single(), job.view.more());
                 let question = Self::failure_question(id, &problem, (retry, single, more), reply);
-                if let Some(host) = away_of(&self.hosts, &job.hosts) {
+                if let Some(host) = away {
                     job.view.away(Some(cells::sanitize(host.as_bytes())));
                     job.held = Some(Box::new(question));
                 } else {
@@ -417,8 +427,8 @@ impl App {
                 }
             }
             JobEvent::EditFailed(reason) => {
-                if let Some(Then::Discard { edit }) = job.then.take() {
-                    self.keep_edit(edit, &reason.sanitized().with_code());
+                if let Some(Then::Discard { failure, .. }) = &mut job.then {
+                    *failure = Some(reason);
                 }
                 return self.job_finished(id, false);
             }
@@ -553,6 +563,9 @@ impl App {
             } = open.purpose
             {
                 job.view.answered(now);
+                if let Some(Then::Discard { failure, .. }) = &mut job.then {
+                    *failure = None;
+                }
                 let _ = reply.send(Resolution::once(Decision::Retry));
             } else if matches!(job.then, Some(Then::Edit(_)))
                 || matches!(open.purpose, Purpose::Conflict { .. })
@@ -582,12 +595,9 @@ impl App {
             let Some(job) = self.jobs.iter_mut().find(|job| job.id == id) else {
                 continue;
             };
-            if matches!(job.then, Some(Then::Discard { .. })) {
-                // Reloading a panel would reconnect the host the user just disconnected.
-                job.changes.clear();
-                job.held = None;
+            if job.uploads_edit() {
+                job.stop_upload(self.failed.get(host));
                 self.dialogs.retain(|open| !open.asks_for(id));
-                self.abort_job(id);
                 continue;
             }
             if let Some(Then::Diff { id: comparison, .. }) = job.then {
@@ -619,7 +629,7 @@ impl App {
                 Vec::new()
             }
             (Then::Edit(editing), false) => vec![Effect::Discard(editing.file)],
-            (Then::Discard { edit }, true) => {
+            (Then::Discard { edit, .. }, true) => {
                 if self.handle_for(&edit.remote).is_err() {
                     return vec![Effect::Discard(edit.copy)];
                 }
@@ -627,9 +637,20 @@ impl App {
                 effects.insert(0, Effect::Discard(edit.copy));
                 effects
             }
-            (Then::Discard { edit }, false) => {
-                let why = fl!("edit-kept-stopped");
-                self.keep_edit(edit, &why);
+            (
+                Then::Discard {
+                    edit,
+                    recovery,
+                    failure,
+                },
+                false,
+            ) => {
+                if let Some(recovery) = recovery {
+                    self.recover_edit(edit, recovery, failure);
+                } else {
+                    let reason = failure.unwrap_or_else(|| fl!("edit-kept-stopped").into());
+                    self.recover_edit(edit, EditRecovery::UploadFailed(reason.sanitized()), None);
+                }
                 Vec::new()
             }
         }
@@ -700,6 +721,18 @@ impl Job {
         self.view.abort();
         // A host can reconnect before the worker reports that it stopped.
         self.held = None;
+    }
+
+    /// Leave the guarded copy with the worker until it reports whether the write committed.
+    fn stop_upload(&mut self, reason: Option<&String>) {
+        if let Some(Then::Discard { failure, .. }) = &mut self.then
+            && failure.is_none()
+        {
+            *failure = reason.cloned().map(Into::into);
+        }
+        // A refresh would reconnect the host before the user chose what to do.
+        self.changes.clear();
+        self.abort();
     }
 }
 

@@ -165,7 +165,7 @@ fn sending_back() -> (App, PathBuf, u64) {
 fn quitting_counts_each_kept_path_once_and_still_warns_about_running_jobs() {
     let mut app = with_files(&["notes"]);
     for path in ["/tmp/a/notes", "/tmp/b/notes", "/tmp/a/notes"] {
-        app.copy_kept(Path::new(path), None);
+        app.keep_edit(PathBuf::from(path));
     }
     app.handle(action(Action::Down));
     app.handle(action(Action::Delete));
@@ -216,6 +216,38 @@ fn a_quit_question_opened_during_inspection_cannot_hide_a_lost_edit() {
     app.job_event(id, JobEvent::Finished { complete: true });
     assert_eq!(app.take_edit(), Some(copy));
     assert!(app.dialogs.is_empty() && !app.quits());
+}
+
+#[test]
+fn edit_after_a_failed_upload_reopens_the_same_line_and_waits_for_explicit_upload() {
+    let (mut app, _) = on_a_host();
+    let dir = remote("web", "/home/deploy");
+    let effects = app.edit_file(dir, b"notes", Some(7), None);
+    let (id, original, copy) = selected_copy(effects);
+    app.job_event(id, JobEvent::Finished { complete: true });
+    assert_eq!(app.take_edit(), Some(copy.clone()));
+    let (id, ..) = sent_copy(app.edited(Ok(Some(before_edit()))));
+    app.job_event(id, JobEvent::Finished { complete: false });
+
+    let review = |app: &mut App| {
+        assert!(keys(app, &["alt-e"]).is_empty());
+        assert_matches!(
+            app.take_handover(),
+            Some(Handover::Edit { file, line: Some(7), copy: true }) if file == copy
+        );
+        assert!(app.edited(Ok(Some(before_edit()))).is_empty());
+        assert!(app.jobs.is_empty() && app.pending.is_empty());
+        assert!(screen_of(app, 20).contains("{ Edit } [ Upload ]"));
+        keys(app, &["alt-u"])
+    };
+    assert!(screen_of(&mut app, 20).contains("{ Retry } [ Edit ]"));
+    let (id, from, to) = sent_copy(review(&mut app));
+    assert_eq!(from, copy);
+    assert_eq!(to, original);
+    app.disconnect("web");
+    app.job_event(id, JobEvent::Finished { complete: false });
+    assert!(screen_of(&mut app, 20).contains("{ Connect } [ Edit ]"));
+    assert_matches!(one(review(&mut app)), Effect::Connect { .. });
 }
 
 #[test]
@@ -384,12 +416,36 @@ fn an_editor_failure_names_the_copy_and_retry_reopens_it_under_the_same_guard() 
         Some(Handover::Edit { file, copy: true, .. }) if file == copy
     );
     let (job, ..) = sent_copy(app.edited(Ok(Some(before_edit()))));
-    let reason = fl!("edit-copy-changed");
+    let reason = fl!("error-changed");
     app.job_event(job, JobEvent::EditFailed(reason.clone().into()));
     let text = screen_of(&mut app, 20);
     assert!(text.contains(&reason), "{text}");
     let effects = app.handle(action(Action::Cancel));
     assert_matches!(&effects[..], [Effect::Keep(path)] if *path == copy);
+}
+
+#[test]
+fn retrying_the_editor_uses_the_local_copy_and_only_needs_a_connection_to_send_it_back() {
+    let (mut app, _) = on_a_host();
+    let (id, _, copy) = selected_copy(f4(&mut app));
+    app.job_event(id, JobEvent::Finished { complete: true });
+    app.take_edit().unwrap();
+    app.disconnect("web");
+    app.edited(Err("editor failed".to_owned().into()));
+    assert!(screen_of(&mut app, 20).contains("{ Retry }"));
+    assert!(keys(&mut app, &["enter"]).is_empty());
+    assert_matches!(
+        app.take_handover(),
+        Some(Handover::Edit { file, copy: true, .. }) if file == copy
+    );
+    assert!(app.pending.is_empty());
+    assert!(app.edited(Ok(Some(before_edit()))).is_empty());
+    let text = screen_of(&mut app, 20);
+    assert!(
+        text.contains("Upload failed") && text.contains("{ Connect }"),
+        "{text}"
+    );
+    assert_matches!(one(keys(&mut app, &["esc"])), Effect::Keep(path) if path == copy);
 }
 
 #[test]
@@ -516,7 +572,7 @@ fn a_name_rename_gives_the_copy_that_is_taken_too_is_asked_about_as_any() {
             .any(|effect| matches!(effect, Effect::Discard(_))),
         "{effects:?}"
     );
-    assert!(screen_of(&mut app, 24).contains("did not go back"));
+    assert!(screen_of(&mut app, 24).contains("Upload failed"));
 }
 
 #[test]
@@ -639,17 +695,11 @@ fn an_unchanged_copy_goes_and_one_that_cannot_go_back_stays() {
             .any(|effect| matches!(effect, Effect::Discard(_)))
     );
     let text = screen_of(&mut app, 16);
-    assert!(
-        shows_problem(
-            &text,
-            "The changes did not go back to",
-            Some("web:/home/deploy/notes"),
-            "The copy back did not finish"
-        ),
-        "{text}"
-    );
+    assert!(text.contains("Upload failed"), "{text}");
+    assert!(text.contains("web:/home/deploy/notes"), "{text}");
+    assert!(text.contains("The upload did not finish."), "{text}");
     assert!(text.contains(&*copy.to_string_lossy()), "{text}");
-    assert!(text.contains("{ Retry } [ Cancel ]"), "{text}");
+    assert!(text.contains("{ Retry } [ Edit ] [ Keep ]"), "{text}");
     // Retry sends it again, and it goes once it went back.
     let (id, source, target) = sent_copy(app.handle(action(Action::Confirm)));
     assert_eq!(source, copy);
@@ -669,11 +719,15 @@ fn an_unchanged_copy_goes_and_one_that_cannot_go_back_stays() {
     app.closed("web", connection, Some("Broken pipe"));
     app.handle(action(Action::Cancel));
     assert!(app.edited(Ok(Some(before_edit()))).is_empty());
+    assert!(
+        app.jobs.is_empty(),
+        "no upload through the closed connection"
+    );
     let text = screen_of(&mut app, 16);
-    assert!(text.contains("did not go back"), "{text}");
-    assert!(text.contains("The connection is closed"), "{text}");
+    assert!(text.contains("Upload failed"), "{text}");
+    assert!(text.contains("Broken pipe"), "{text}");
     // Connect connects, and the copy goes back once the host is connected.
-    assert!(text.contains("{ Connect } [ Cancel ]"), "{text}");
+    assert!(text.contains("{ Connect } [ Edit ] [ Keep ]"), "{text}");
     let Effect::Connect { connection, .. } = one(app.handle(action(Action::Confirm))) else {
         panic!("expected a connection");
     };
@@ -731,7 +785,8 @@ fn a_host_given_up_ends_the_jobs_of_f4() {
     );
     assert!(app.jobs.is_empty());
     let text = screen_of(&mut app, 16);
-    assert!(text.contains("did not go back"), "{text}");
+    assert!(text.contains("Upload failed"), "{text}");
+    assert!(text.contains("Broken pipe"), "{text}");
     assert!(text.contains(&*copy.to_string_lossy()), "{text}");
 }
 

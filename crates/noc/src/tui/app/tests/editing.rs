@@ -574,6 +574,57 @@ fn a_failed_connect_returns_directly_to_the_edit_with_the_latest_reason() {
     assert!(app.dialogs.is_empty());
 }
 
+#[test]
+fn keeping_an_edit_after_connect_fails_preserves_a_pending_change_of_directory() {
+    let (mut app, _, id) = sending_back();
+    app.closed("web", app.hosts["web"].connection(), Some("Broken pipe"));
+    app.job_event(id, JobEvent::Finished { complete: false });
+    let Effect::Connect { connection, .. } = one(keys(&mut app, &["alt-c"])) else {
+        panic!("expected Connect");
+    };
+    let target = remote("web", "/srv");
+    let panel = app.shown(Side::Left);
+    assert!(app.go(panel, Destination::to(target.clone())).is_empty());
+    app.closed("web", connection, Some("Connection refused"));
+    assert_matches!(one(keys(&mut app, &["alt-k"])), Effect::Keep(_));
+    let Effect::Connect { connection, .. } = one(keys(&mut app, &["enter"])) else {
+        panic!("expected Retry for the pending directory");
+    };
+    let (handle, _requests) = HostHandle::channel();
+    let listed = one(app.connected("web", connection, handle));
+    assert_matches!(listed, Effect::List { request, .. } if request.location == target);
+}
+
+#[test]
+fn losing_the_new_connection_before_the_listing_keeps_the_requested_directory() {
+    let (mut app, _, id) = sending_back();
+    app.closed("web", app.hosts["web"].connection(), Some("Broken pipe"));
+    app.job_event(id, JobEvent::Finished { complete: false });
+    let Effect::Connect { connection, .. } = one(keys(&mut app, &["alt-c"])) else {
+        panic!("expected Connect");
+    };
+    let target = remote("web", "/srv");
+    let panel = app.shown(Side::Left);
+    assert!(app.go(panel, Destination::to(target.clone())).is_empty());
+    let (handle, _requests) = HostHandle::channel();
+    let effects = app.connected("web", connection, handle);
+    let [Effect::List { request, .. }, Effect::SendBack { id, .. }] = &effects[..] else {
+        panic!("expected a listing and an upload: {effects:?}");
+    };
+    app.closed("web", connection, Some("Broken pipe"));
+    app.job_event(*id, JobEvent::Finished { complete: false });
+    assert_matches!(one(keys(&mut app, &["alt-k"])), Effect::Keep(_));
+    let Effect::Connect { connection, .. } = one(keys(&mut app, &["enter"])) else {
+        panic!("expected Retry for the pending directory");
+    };
+    let (handle, _requests) = HostHandle::channel();
+    let Effect::List { request: next, .. } = one(app.connected("web", connection, handle)) else {
+        panic!("expected a new listing");
+    };
+    assert_eq!(next.location, target);
+    assert_ne!(next.generation, request.generation);
+}
+
 /// Recovery on a lost host where a background delete waits for the connection too.
 fn recovery_with_delete() -> (
     App,

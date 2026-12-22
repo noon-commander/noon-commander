@@ -916,15 +916,24 @@ impl Panel {
         self.disconnected = true;
     }
 
-    /// Takes the loss of the connection to `host`: on it, the panel keeps its entries, toned
-    /// down, and waits to read its directory again, with the cursor where it was, once the host
-    /// is back. A panel that only waits for the host waits on.
+    /// Keep a pending change of directory through a disconnect. Otherwise read the directory on
+    /// `host` again once it is back, with the cursor where it was.
     pub(crate) fn lose_host(&mut self, host: &str) {
         self.forget_work(host);
         if self.on_host(host) {
-            let here = self.here();
             self.go_offline();
-            self.open(here.location, here.focus);
+            if self.stays_on(&self.location) {
+                let here = self.here();
+                self.open(here.location, here.focus);
+                return;
+            }
+        }
+        if let Some(pending) = &mut self.pending
+            && matches!(&pending.location, Location::Remote { host: on, .. } if on == host)
+        {
+            // A reply from the old connection cannot finish the new listing.
+            self.generation += 1;
+            pending.generation = self.generation;
         }
     }
 

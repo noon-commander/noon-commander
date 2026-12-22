@@ -347,6 +347,8 @@ pub(crate) struct Dialog {
     tabs: Option<TitleTabs>,
     /// The text above the rest; a form's marks the letter of its field.
     message: Label,
+    /// Unlike parts added with `with_line` and `with_text`, this scrolls with the message.
+    message_below_line: Option<String>,
     /// Each on a line of its own, the boxes lined up after the labels.
     combo_boxes: Vec<LabelledComboBox>,
     fields: Vec<LabelledField>,
@@ -644,6 +646,7 @@ impl Dialog {
             title: cells::sanitize(title.as_bytes()),
             tabs: None,
             message: Label::plain(message.trim_end()),
+            message_below_line: None,
             combo_boxes: Vec::new(),
             fields: Vec::new(),
             checks: Vec::new(),
@@ -770,7 +773,13 @@ impl Dialog {
         self
     }
 
-    /// Add a line to the message without moving the focus.
+    /// Continue the scrollable message under a line across the frame.
+    pub(crate) fn with_message_below_line(mut self, text: String) -> Self {
+        self.message_below_line = Some(text);
+        self
+    }
+
+    /// Add a line to the message above any divider without moving the focus.
     pub(crate) fn append_message(&mut self, line: &str) {
         self.message.text.push('\n');
         self.message.text.push_str(line);

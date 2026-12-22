@@ -27,7 +27,7 @@ impl Dialog {
         &self,
         frame: &mut Frame<'_>,
         inner: Rect,
-        (lines, letter): (&[String], Option<(usize, usize)>),
+        (lines, letter, separator): (&[String], Option<(usize, usize)>, Option<usize>),
         rest: u16,
         colors: Colors,
         theme: &Theme,
@@ -39,20 +39,25 @@ impl Dialog {
         self.offset.set(offset);
         self.page.set(page);
         let rows = u16::try_from(page).unwrap_or(u16::MAX).min(inner.height);
-        let bar = right_frame(inner, inner.y, rows);
-        let position = (lines.len(), page, offset);
-        let arrows = theme.glyphs.scroll_bar;
-        self.bar
-            .set(scrollbar::render(frame, bar, position, style, arrows));
         for (index, line) in (0..rows).zip(lines.iter().enumerate().skip(offset)) {
             let row = Rect::new(inner.x, inner.y + index, inner.width, 1);
             let (number, text) = line;
+            if separator == Some(number) {
+                draw_separator(frame, inner, row.y, colors, theme);
+                continue;
+            }
             let over = letter
                 .filter(|&(at, _)| at == number)
                 .map(|(_, column)| (column, colors.hotkey_style(false)));
             let spans = label::spans_over(text, style, over.into_iter().collect());
             frame.render_widget(Line::from(spans), row);
         }
+        // The scroll bar takes the right edge even where the separator meets the frame.
+        let bar = right_frame(inner, inner.y, rows);
+        let position = (lines.len(), page, offset);
+        let arrows = theme.glyphs.scroll_bar;
+        self.bar
+            .set(scrollbar::render(frame, bar, position, style, arrows));
         rows
     }
 
@@ -144,11 +149,17 @@ impl Dialog {
     ) {
         let width = self.box_width(area);
         let text_width = usize::from(width.saturating_sub(4));
-        let (lines, letter) = if self.fields.is_empty() {
+        let (mut lines, letter) = if self.fields.is_empty() {
             (cells::wrap(&self.message.text, text_width), None)
         } else {
             self.message.wrap(text_width)
         };
+        let separator = self.message_below_line.as_ref().map(|text| {
+            let index = lines.len();
+            lines.push(String::new());
+            lines.extend(cells::wrap(text, text_width));
+            index
+        });
         let rows = |count: usize| u16::try_from(count).unwrap_or(u16::MAX);
         let body = picker
             .as_ref()
@@ -190,7 +201,7 @@ impl Dialog {
         self.picker_area.set(None);
         // The line and the buttons below the rest.
         let rest = height.saturating_sub(rows(lines.len())).saturating_add(2);
-        let message = (lines.as_slice(), letter);
+        let message = (lines.as_slice(), letter, separator);
         let mut index = self.render_message(frame, inner, message, rest, colors, theme);
         let style = (colors, theme);
         let drawn = (&mut *spots, &mut picker);

@@ -161,6 +161,105 @@ fn sending_back() -> (App, PathBuf, u64) {
     (app, copy, id)
 }
 
+fn assert_copy_section(text: &str, after: &str, copy: &Path) {
+    let mut lines = text.lines();
+    assert!(
+        lines.any(|line| line.contains(after)),
+        "missing {after}: {text}"
+    );
+    let rule = lines.next().unwrap();
+    assert!(rule.contains("╟──") && rule.contains("──╢"), "{text}");
+    for line in [
+        "Your changes are in a temporary file:",
+        &copy.to_string_lossy(),
+    ] {
+        assert!(lines.next().unwrap().contains(line), "{text}");
+    }
+}
+
+#[test]
+fn a_failed_upload_reports_the_cause_once_and_keeps_the_path_available_until_quit() {
+    let (mut app, copy, id) = sending_back();
+    let (reply, mut decision) = oneshot::channel();
+    let failure = JobEvent::Failed {
+        at: Instant::now(),
+        path: remote("web", "/home/deploy/notes"),
+        step: Step::Write,
+        reason: Reason {
+            text: "Permission denied".to_owned(),
+            code: Some(Code::Sftp(3)),
+        },
+        retry: true,
+        reply,
+    };
+    app.job_event(id, failure);
+    assert_eq!(decision.try_recv(), Ok(Resolution::once(Decision::Abort)));
+    assert!(app.dialogs.is_empty(), "wait for the job to finish");
+    app.job_event(id, JobEvent::Finished { complete: false });
+    let text = screen_of(&mut app, 20);
+    for line in [
+        "Upload failed",
+        "web:/home/deploy/notes",
+        "{ Retry } [ Edit ] [ Save as… ] [ Show in panel ] [ Keep ]",
+    ] {
+        assert!(text.contains(line), "missing {line}: {text}");
+    }
+    assert_copy_section(&text, "Permission denied (SFTP 3)", &copy);
+    assert!(!text.contains("Copy path"), "{text}");
+    assert!(keys(&mut app, &["alt-p"]).is_empty());
+    assert!(app.take_clipboard().is_none());
+    assert_eq!(app.dialogs.len(), 1);
+    let effects = keys(&mut app, &["alt-k"]);
+    assert_matches!(&effects[..], [Effect::Keep(path)] if *path == copy);
+    assert!(app.dialogs.is_empty());
+    keys(&mut app, &["f10"]);
+    let text = screen_of(&mut app, 18);
+    assert!(
+        text.contains("1 edited file was left in temporary storage."),
+        "{text}"
+    );
+    assert!(text.contains("Quit Noon Commander?"), "{text}");
+    assert!(text.contains("[ Yes ] { No }"), "{text}");
+    keys(&mut app, &["enter"]);
+    assert!(!app.quits());
+    keys(&mut app, &["f10", "alt-y"]);
+    assert!(app.quits());
+}
+
+#[test]
+fn recovery_scrolls_long_paths_and_saves_a_literal_tilde_as_a_file() {
+    let copy = format!("/home/me/.cache/noc/edit-42-1-{}/~", "a".repeat(240));
+    let (mut app, _) = on_a_host();
+    let edit = Edited {
+        origin: app.shown(Side::Left),
+        copy: PathBuf::from(&copy),
+        remote: remote("web", "/home/deploy/~"),
+        dir: remote("web", "/home/deploy"),
+        was: before_edit(),
+        line: None,
+        aside: None,
+    };
+    let recovery = EditRecovery::UploadFailed("Permission denied".to_owned().into());
+    app.recover_edit(edit, recovery, None);
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+    terminal
+        .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
+        .unwrap();
+    insta::assert_snapshot!(terminal.backend());
+    assert!(app.dialogs[0].dialog.shows_default());
+    assert!(app.dialogs[0].dialog.bar().is_some());
+    press(&mut app, Press::WheelDown, 40, 5);
+    terminal
+        .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
+        .unwrap();
+    let end = terminal.backend().to_string();
+    assert!(end.lines().nth(1).unwrap().contains("╟──"), "{end}");
+    assert!(end.contains("aaaa/~") && end.contains("[ Keep ]"), "{end}");
+    let (_, source, target) = sent_copy(keys(&mut app, &["alt-s", "enter"]));
+    assert_eq!(source, Path::new(&copy));
+    assert_eq!(target, local("/~"));
+}
+
 #[test]
 fn quitting_counts_each_kept_path_once_and_still_warns_about_running_jobs() {
     let mut app = with_files(&["notes"]);
@@ -362,7 +461,7 @@ fn recovery_waits_for_the_upload_and_shows_why_ssh_ended_in_any_order() {
         }
         let text = screen_of(&mut app, 22);
         assert_eq!(text.matches("signal 15").count(), 1, "{text}");
-        assert!(text.contains(&*copy.to_string_lossy()), "{text}");
+        assert_copy_section(&text, "signal 15", &copy);
         assert!(
             text.contains("Upload failed") && text.contains("{ Connect } [ Edit ]"),
             "{text}"
@@ -423,6 +522,29 @@ fn edit_after_a_failed_upload_reopens_the_same_line_and_waits_for_explicit_uploa
     app.job_event(id, JobEvent::Finished { complete: false });
     assert!(screen_of(&mut app, 20).contains("{ Connect } [ Edit ]"));
     assert_matches!(one(review(&mut app)), Effect::Connect { .. });
+}
+
+#[test]
+fn a_successful_review_separates_the_copy_from_the_remote_path_with_one_line() {
+    let (mut app, copy, id) = sending_back();
+    app.job_event(id, JobEvent::UploadFailed { aside: None });
+    keys(&mut app, &["alt-e"]);
+    assert_eq!(app.take_edit(), Some(copy.clone()));
+    assert!(app.edited(Ok(Some(before_edit()))).is_empty());
+
+    let text = screen_of(&mut app, 20);
+    assert_copy_section(&text, "web:/home/deploy/notes", &copy);
+    assert!(text.contains("{ Edit } [ Upload ]"), "{text}");
+    keys(&mut app, &["alt-s"]);
+    app.handle(action(Action::Cancel));
+    assert_eq!(screen_of(&mut app, 20), text);
+
+    let (save, ..) = sent_copy(keys(&mut app, &["alt-s", "enter"]));
+    app.job_event(save, JobEvent::EditFailed("Disk full".to_owned().into()));
+    let text = screen_of(&mut app, 20);
+    assert!(text.contains("Could not save a local copy:"), "{text}");
+    assert_copy_section(&text, "Disk full", &copy);
+    assert!(text.contains("{ Edit } [ Upload ]"), "{text}");
 }
 
 #[test]

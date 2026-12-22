@@ -464,7 +464,6 @@ impl App {
         }
         lines.extend(edit.aside.as_ref().map(describe::original_aside));
         let copy = home_text(&edit.copy, &self.home);
-        lines.extend([fl!("edit-temporary"), copy]);
         let buttons = recovery.buttons(self.handle_for(&edit.remote).is_ok());
         let dialog = Dialog::question(
             &fl!("edit-upload-failed"),
@@ -472,7 +471,8 @@ impl App {
             buttons,
             0,
             Tone::Error,
-        );
+        )
+        .with_message_below_line([fl!("edit-temporary"), copy].join("\n"));
         self.queue_over_log(Open {
             dialog,
             purpose: Purpose::RecoverEdit { edit, recovery },

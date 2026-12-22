@@ -1193,6 +1193,32 @@ struct Editing {
     aside: Option<RemotePath>,
 }
 
+/// A verified change can survive an unsuccessful exit from the editor.
+#[derive(Debug)]
+pub(crate) struct EditChange {
+    pub(crate) was: Stamp,
+    pub(crate) error: Option<Reason>,
+}
+
+#[derive(Debug)]
+pub(crate) enum EditFailure {
+    Failed(Reason),
+    /// Retry could find a partial write from this attempt.
+    Unverified(Reason),
+}
+
+impl From<Reason> for EditFailure {
+    fn from(reason: Reason) -> Self {
+        Self::Failed(reason)
+    }
+}
+
+impl From<String> for EditFailure {
+    fn from(message: String) -> Self {
+        Self::Failed(message.into())
+    }
+}
+
 /// A changed remote file. Ctrl+x may have returned the keys before the first read finished.
 #[derive(Debug)]
 struct Edited {

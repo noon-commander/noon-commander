@@ -19,8 +19,8 @@ use crate::tui::transfer::{self};
 use crate::tui::window::Tone;
 
 use super::{
-    Again, App, EditRecovery, Edited, Editing, Effect, Handover, Job, JobKind, Message, Open,
-    PanelId, Purpose, Sniffed, Sniffing, Then, Way,
+    Again, App, EditChange, EditFailure, EditRecovery, Edited, Editing, Effect, Handover, Job,
+    JobKind, Message, Open, PanelId, Purpose, Sniffed, Sniffing, Then, Way,
 };
 
 impl App {
@@ -313,15 +313,24 @@ impl App {
         self.show_problem(&Problem::new(fl!("open-error"), reason).at(path));
     }
 
-    /// Takes the end of the editor: how the file was before, if it changed, or why the editor
-    /// could not run. A changed copy of a remote file goes back.
-    pub(crate) fn edited(&mut self, result: Result<Option<Stamp>, Reason>) -> Vec<Effect> {
-        let Some(editing) = self.edits.ready.pop_front() else {
+    /// Takes the result of the editor, including a change saved before an unsuccessful exit.
+    pub(crate) fn edited(
+        &mut self,
+        result: Result<Option<EditChange>, EditFailure>,
+    ) -> Vec<Effect> {
+        let Some(mut editing) = self.edits.ready.pop_front() else {
             return Vec::new();
         };
         match result {
             Ok(changed) => self.finish_edit(editing, changed),
-            Err(reason) => {
+            Err(error) => {
+                let reason = match error {
+                    EditFailure::Failed(reason) => reason,
+                    EditFailure::Unverified(reason) => {
+                        editing.reviewing = true;
+                        reason
+                    }
+                };
                 let path = editing.remote.as_ref().map_or_else(
                     || home_text(&editing.file, &self.home),
                     |remote| place_text(remote, &self.home),
@@ -373,10 +382,12 @@ impl App {
         }
     }
 
-    /// Ends the edit of `editing`: panels on a local file's directory read it again, and so
-    /// does the viewer on the file if it `changed`, which says how it was before; the copy of a
-    /// remote file goes back if it changed, and goes away if not.
-    pub(super) fn finish_edit(&mut self, editing: Editing, changed: Option<Stamp>) -> Vec<Effect> {
+    /// Local files refresh in place. After Edit in recovery, only Upload sends changes back.
+    pub(super) fn finish_edit(
+        &mut self,
+        editing: Editing,
+        changed: Option<EditChange>,
+    ) -> Vec<Effect> {
         let Some(remote) = editing.remote else {
             let mut effects = self.reload(&editing.dir);
             if changed.is_some() {
@@ -384,7 +395,7 @@ impl App {
             }
             return effects;
         };
-        let Some(was) = changed else {
+        let Some(EditChange { was, error }) = changed else {
             if let Some(path) = &editing.aside {
                 self.message = Some(Message::Warning(describe::original_aside(path)));
                 return vec![self.keep_edit(editing.file)];
@@ -400,8 +411,12 @@ impl App {
             line: editing.line,
             aside: editing.aside,
         };
-        if editing.reviewing {
-            self.recover_edit(edit, EditRecovery::Review(None), None);
+        if editing.reviewing || error.is_some() {
+            self.recover_edit(
+                edit,
+                EditRecovery::Review(error.map(Reason::sanitized)),
+                None,
+            );
             return Vec::new();
         }
         self.send_back(edit, None)

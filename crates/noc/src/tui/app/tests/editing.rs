@@ -1,6 +1,9 @@
 use std::assert_matches;
+use std::os::unix::process::ExitStatusExt as _;
+use std::process::ExitStatus;
 
 use super::*;
+use crate::tui::edited_copy;
 
 #[test]
 fn a_file_edited_at_a_line_hands_the_line_to_the_editor() {
@@ -235,7 +238,7 @@ fn recovery_scrolls_long_paths_and_saves_a_literal_tilde_as_a_file() {
         copy: PathBuf::from(&copy),
         remote: remote("web", "/home/deploy/~"),
         dir: remote("web", "/home/deploy"),
-        was: before_edit(),
+        was: before_edit().was,
         line: None,
         aside: None,
     };
@@ -909,6 +912,88 @@ fn a_successful_review_separates_the_copy_from_the_remote_path_with_one_line() {
 }
 
 #[test]
+fn a_missing_editor_leaves_a_verified_upload_available_to_save() {
+    let (mut app, copy, id) = sending_back();
+    app.job_event(id, JobEvent::UploadFailed { aside: None });
+    keys(&mut app, &["alt-e"]);
+    assert_eq!(app.take_edit(), Some(copy.clone()));
+    let failed = Reason {
+        text: "Cannot run nvim".to_owned(),
+        code: Some(Code::Os(2)),
+    };
+    let result = edited_copy(Ok(Some(before_edit().was)), Err(failed));
+    assert!(app.edited(result).is_empty());
+    let text = screen_of(&mut app, 24);
+    for line in [
+        "Upload failed",
+        "Cannot run nvim (errno 2)",
+        "{ Edit } [ Upload ] [ Save as… ]",
+    ] {
+        assert!(text.contains(line), "missing {line}: {text}");
+    }
+    let (_, source, target) = sent_copy(keys(&mut app, &["alt-s", "enter"]));
+    assert_eq!((source, target), (copy, local("/notes")));
+}
+
+#[test]
+fn recovery_names_the_original_left_aside_across_failed_connect_edit_and_save() {
+    let (mut app, copy, id) = sending_back();
+    app.closed("web", app.hosts["web"].connection(), Some("Broken pipe"));
+    let name = "/srv/renamed.noc-1-2";
+    let aside = Some(RemotePath::from(name));
+    app.job_event(id, JobEvent::UploadFailed { aside });
+    assert!(screen_of(&mut app, 24).contains(name));
+    let Effect::Connect { connection, .. } = one(keys(&mut app, &["alt-c"])) else {
+        panic!("expected Connect");
+    };
+    app.closed("web", connection, Some("Connection refused"));
+    assert!(screen_of(&mut app, 24).contains(name));
+    assert!(keys(&mut app, &["alt-e"]).is_empty());
+    assert_eq!(app.take_edit(), Some(copy.clone()));
+    let error = Reason {
+        text: "Cannot check the edited file".to_owned(),
+        code: Some(Code::Os(13)),
+    };
+    app.edited(Err(EditFailure::Unverified(error)));
+    let text = screen_of(&mut app, 24);
+    assert!(
+        text.contains("Cannot edit") && text.contains(name),
+        "{text}"
+    );
+    assert!(
+        text.contains("Cannot check the edited file (errno 13)"),
+        "{text}"
+    );
+    keys(&mut app, &["enter"]);
+    assert_eq!(app.take_edit(), Some(copy.clone()));
+    assert!(app.edited(Ok(Some(before_edit()))).is_empty());
+    let text = screen_of(&mut app, 24);
+    assert!(
+        text.contains("{ Edit } [ Upload ]") && text.contains(name),
+        "{text}"
+    );
+    let (save, ..) = sent_copy(keys(&mut app, &["alt-s", "enter"]));
+    app.job_event(save, JobEvent::Finished { complete: false });
+    assert!(screen_of(&mut app, 24).contains(name));
+    assert_matches!(one(keys(&mut app, &["esc"])), Effect::Keep(path) if path == copy);
+    assert_matches!(app.message, Some(Message::Warning(text)) if text.contains(name));
+}
+
+#[test]
+fn cancelling_a_failed_review_keeps_the_copy_and_warns_about_the_original_left_aside() {
+    let (mut app, copy, id) = sending_back();
+    let name = "/srv/notes.noc-1-2";
+    let aside = Some(RemotePath::from(name));
+    app.job_event(id, JobEvent::UploadFailed { aside });
+    keys(&mut app, &["alt-e"]);
+    assert_eq!(app.take_edit(), Some(copy.clone()));
+    app.edited(Err(EditFailure::Unverified(fl!("error-changed").into())));
+    assert_matches!(one(keys(&mut app, &["esc"])), Effect::Keep(path) if path == copy);
+    assert!(app.edits.kept.contains(&copy));
+    assert_matches!(app.message, Some(Message::Warning(text)) if text.contains(name));
+}
+
+#[test]
 fn a_failed_connect_returns_directly_to_the_edit_with_the_latest_reason() {
     let (mut app, copy, id) = sending_back();
     let connection = app.hosts["web"].connection();
@@ -1316,12 +1401,84 @@ fn abort_drops_the_held_overwrite_question_even_if_the_host_returns_while_confir
 }
 
 #[test]
+fn a_save_before_an_editor_error_recovers_before_connection_in_either_order() {
+    let failed = ExitStatus::from_raw(1 << 8);
+    for lost_first in [true, false] {
+        let (mut app, connection) = on_a_host();
+        let (id, remote, copy) = selected_copy(f4(&mut app));
+        app.job_event(id, JobEvent::Finished { complete: true });
+        assert_eq!(app.take_edit(), Some(copy.clone()));
+        if lost_first {
+            app.closed("web", connection, Some("Broken pipe"));
+        }
+        let saved = || edited_copy(Ok(Some(before_edit().was)), Ok(failed));
+        assert!(app.edited(saved()).is_empty());
+        if !lost_first {
+            app.closed("web", connection, Some("Broken pipe"));
+        }
+        let text = screen_of(&mut app, 20);
+        for line in [
+            "Upload failed",
+            "The editor exited with exit status: 1",
+            "Broken pipe",
+            &copy.to_string_lossy(),
+            "{ Edit } [ Upload ] [ Save as… ] [ Show in panel ] [ Keep ]",
+        ] {
+            assert!(text.contains(line), "missing {line}: {text}");
+        }
+        assert!(app.jobs.is_empty() && app.pending.is_empty());
+        assert_eq!(app.dialogs.len(), 1);
+        assert!(keys(&mut app, &["enter"]).is_empty());
+        assert_eq!(app.take_edit(), Some(copy.clone()));
+        assert!(app.edited(saved()).is_empty());
+        assert!(screen_of(&mut app, 20).contains("{ Edit } [ Upload ]"));
+        let Effect::Connect { connection, .. } = one(keys(&mut app, &["alt-u"])) else {
+            panic!("expected Upload to connect");
+        };
+        let (handle, _requests) = HostHandle::channel();
+        let effects = app.connected("web", connection, handle);
+        assert_matches!(
+            &effects[..],
+            [Effect::List { .. }, Effect::SendBack { copy: from, target, .. }]
+                if *from == copy && *target == remote
+        );
+    }
+}
+
+#[test]
+fn retry_after_a_failed_check_needs_permission_to_send_a_previous_write() {
+    let (mut app, _) = on_a_host();
+    let (id, remote, copy) = selected_copy(f4(&mut app));
+    app.job_event(id, JobEvent::Finished { complete: true });
+    assert_eq!(app.take_edit(), Some(copy.clone()));
+    let failed = ExitStatus::from_raw(1 << 8);
+    let unchecked = Err("Verification failed".to_owned().into());
+    assert!(app.edited(edited_copy(unchecked, Ok(failed))).is_empty());
+    let text = screen_of(&mut app, 20);
+    for line in [
+        "Cannot edit",
+        "exit status: 1",
+        "Verification failed",
+        "{ Retry }",
+    ] {
+        assert!(text.contains(line), "missing {line}: {text}");
+    }
+    assert!(!text.contains("Upload"), "{text}");
+    keys(&mut app, &["enter"]);
+    assert_eq!(app.take_edit(), Some(copy.clone()));
+    assert!(app.edited(Ok(Some(before_edit()))).is_empty());
+    assert!(screen_of(&mut app, 20).contains("{ Edit } [ Upload ]"));
+    let (_, source, target) = sent_copy(keys(&mut app, &["alt-u"]));
+    assert_eq!((source, target), (copy, remote));
+}
+
+#[test]
 fn an_editor_failure_names_the_copy_and_retry_reopens_it_under_the_same_guard() {
     let (mut app, _) = on_a_host();
     let (id, _, copy) = selected_copy(f4(&mut app));
     app.job_event(id, JobEvent::Finished { complete: true });
     app.take_edit().unwrap();
-    app.edited(Err("editor failed".to_owned().into()));
+    app.edited(edited_copy(Ok(None), Ok(ExitStatus::from_raw(1 << 8))));
     let text = screen_of(&mut app, 20);
     assert!(text.contains(&*copy.to_string_lossy()), "{text}");
     assert!(app.handle(action(Action::Confirm)).is_empty());

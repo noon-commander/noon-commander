@@ -56,7 +56,7 @@ mod zoom;
 use std::io::{self, IsTerminal as _};
 use std::path::{Path, PathBuf};
 use std::pin::{Pin, pin};
-use std::process::ExitCode;
+use std::process::{ExitCode, ExitStatus};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -78,7 +78,7 @@ use ratatui::buffer::{Cell, CellDiffOption};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::mpsc;
 
-use app::{App, Handover};
+use app::{App, EditChange, EditFailure, Handover};
 use describe::Reason;
 use dialog::Problem;
 use help::{About, Files};
@@ -656,7 +656,7 @@ async fn edit(
     copy: Option<EditHandle>,
     context: Arc<Context>,
     (keymap, told): (&Keymap, &mut Told),
-) -> Result<Option<Stamp>, Reason> {
+) -> Result<Option<EditChange>, EditFailure> {
     let editor = tokio::task::spawn_blocking(move || context.editor())
         .await
         .map_err(|error| describe::reason(&error))?;
@@ -670,7 +670,9 @@ async fn edit(
         }
         let status = match editor.start(file, line) {
             Ok(mut running) => {
-                let Some(status) = output::finish(&mut running, (keymap, told), cannot_run).await?
+                let Some(status) = output::finish(&mut running, (keymap, told), cannot_run)
+                    .await
+                    .map_err(EditFailure::Unverified)?
                 else {
                     // The editor outlived the terminal and may still save the file.
                     return Ok(None);
@@ -682,13 +684,9 @@ async fn edit(
         let changed = tokio::select! {
             biased;
             _ = told.came() => return Ok(None),
-            changed = copy.after(status.is_ok()) => changed?,
+            changed = copy.after(status.is_ok()) => changed,
         };
-        let status = status?;
-        if !status.success() {
-            return Err(fl!("edit-exited", status = status.to_string()).into());
-        }
-        return Ok(changed);
+        return edited_copy(changed, status);
     }
     let stamp = |metadata: std::fs::Metadata| Stamp {
         size: Some(metadata.len()),
@@ -704,7 +702,32 @@ async fn edit(
         .await
         .map(stamp)
         .map_err(|error| describe::reason(&error))?;
-    Ok((before != after).then_some(before))
+    Ok((before != after).then_some(EditChange {
+        was: before,
+        error: None,
+    }))
+}
+
+fn edited_copy(
+    changed: Result<Option<Stamp>, Reason>,
+    status: Result<ExitStatus, Reason>,
+) -> Result<Option<EditChange>, EditFailure> {
+    let error = match status {
+        Ok(status) if status.success() => None,
+        Ok(status) => Some(fl!("edit-exited", status = status.to_string()).into()),
+        Err(reason) => Some(reason),
+    };
+    match (changed, error) {
+        (Ok(Some(was)), error) => Ok(Some(EditChange { was, error })),
+        (Ok(None), Some(reason)) => Err(reason.into()),
+        (Ok(None), None) => Ok(None),
+        (Err(mut reason), error) => {
+            if let Some(error) = error {
+                reason.text = [error.with_code(), reason.text].join("\n");
+            }
+            Err(EditFailure::Unverified(reason))
+        }
+    }
 }
 
 /// Hands the terminal to the program of `handover`, takes it back, runs what the app does
@@ -761,7 +784,7 @@ async fn hand_over(
                     let editor = pin!(edit((&file, line), copy, context, (&keymap, told)));
                     meanwhile(editor, done, &mut held, &mut take).await
                 }
-                (_, Err(reason)) => Err(reason),
+                (_, Err(reason)) => Err(reason.into()),
                 (Err(error), _) => Err(error.into()),
             };
             let events = told.events()?;

@@ -566,12 +566,15 @@ const TEXT: Sniffed = Sniffed {
     real: None,
 };
 
-/// How the file that F4 edits was before the editor changed it: as `file("notes", 12)` is.
-fn before_edit() -> Stamp {
+/// A successful edit of a file downloaded as `file("notes", 12)`.
+fn before_edit() -> EditChange {
     let metadata = file("notes", 12).metadata;
-    Stamp {
-        size: metadata.size,
-        modified: metadata.modified,
+    EditChange {
+        was: Stamp {
+            size: metadata.size,
+            modified: metadata.modified,
+        },
+        error: None,
     }
 }
 

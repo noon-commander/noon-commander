@@ -825,14 +825,8 @@ enum Again {
     },
     /// F4 runs the editor again; Cancel ends the edit as if the file did not change.
     Edit(Editing),
-    /// The edited `copy` of `remote`, which was `was` before the editor, goes back; `dir` is
-    /// read again then.
-    SendBack {
-        copy: PathBuf,
-        remote: Location,
-        dir: Location,
-        was: Stamp,
-    },
+    /// Send the same edit once the host is connected.
+    SendBack(Edited),
     /// `!` or `:` runs the command again.
     Run(Run),
     /// The configuration is written again.
@@ -868,7 +862,7 @@ impl Again {
             | Self::Follow { link: location, .. } => vec![location],
             Self::Rename { from, .. } => vec![from],
             Self::Edit(editing) => editing.remote.iter().collect(),
-            Self::SendBack { remote, .. } => vec![remote],
+            Self::SendBack(edit) => vec![&edit.remote],
             Self::Run(_)
             | Self::SaveConfig { .. }
             | Self::SaveHost { .. }
@@ -1062,15 +1056,8 @@ enum Then {
     Edit(Editing),
     /// One side of comparison `id` is at `copy`: copy the other side or start comparing.
     Diff { id: u64, copy: PathBuf },
-    /// The edited `copy` went back to `remote`, whose directory `dir` panels read again: remove
-    /// it. It replaces `remote` without asking only while that is as the copy was before the
-    /// editor, `was`.
-    Discard {
-        copy: PathBuf,
-        remote: Location,
-        dir: Location,
-        was: Stamp,
-    },
+    /// Discard the private copy only after publication.
+    Discard { edit: Edited },
 }
 
 /// What a checksum job was asked for, and the checksums it has found.
@@ -1174,6 +1161,17 @@ struct Editing {
     dir: Location,
     /// The line the editor starts at, if not the first.
     line: Option<u64>,
+}
+
+/// The private copy and its original destination and stamp.
+#[derive(Debug)]
+struct Edited {
+    copy: PathBuf,
+    remote: Location,
+    /// The directory of the name as edited, which may be a symlink.
+    dir: Location,
+    /// What came from the host, for the overwrite check on every upload attempt.
+    was: Stamp,
 }
 
 /// How much the screen shows of a job.
@@ -1437,7 +1435,7 @@ impl Viewing {
         if let (Location::Local(path), Some(question)) = (location, &self.question)
             && jobs.iter().any(|job| {
                 question.asks_for(job.id)
-                    && matches!(&job.then, Some(Then::Discard { copy, .. }) if copy == path)
+                    && matches!(&job.then, Some(Then::Discard { edit, .. }) if edit.copy == *path)
             })
         {
             return None;

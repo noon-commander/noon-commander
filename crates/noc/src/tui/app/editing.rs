@@ -18,8 +18,8 @@ use crate::tui::transfer::{self};
 use crate::tui::window::Tone;
 
 use super::{
-    Again, App, Editing, Effect, Handover, Job, JobKind, Message, Open, Purpose, Sniffed, Sniffing,
-    Then, Way,
+    Again, App, Edited, Editing, Effect, Handover, Job, JobKind, Message, Open, Purpose, Sniffed,
+    Sniffing, Then, Way,
 };
 
 impl App {
@@ -278,10 +278,10 @@ impl App {
     /// The hosts of uploads waiting for Connect, before they have a job of their own.
     pub(super) fn waiting_edits(&self) -> impl DoubleEndedIterator<Item = &String> {
         self.pending.iter().filter_map(|again| match again {
-            Again::SendBack {
+            Again::SendBack(Edited {
                 remote: Location::Remote { host, .. },
                 ..
-            } => Some(host),
+            }) => Some(host),
             _ => None,
         })
     }
@@ -319,73 +319,52 @@ impl App {
         let Some(was) = changed else {
             return vec![Effect::Discard(editing.file)];
         };
-        self.send_back(editing.file, remote, editing.dir, was)
+        self.send_back(Edited {
+            copy: editing.file,
+            remote,
+            dir: editing.dir,
+            was,
+        })
     }
 
-    /// Copies `copy`, the edited copy of `remote`, back over it, and removes it then; panels on
-    /// `dir`, and on the directory of `remote` where a symlink in `dir` leads to it, read them
-    /// again. A `remote` that is no longer as the copy `was` before the editor is asked about
-    /// first ([`App::ask_changed`]).
-    pub(super) fn send_back(
-        &mut self,
-        copy: PathBuf,
-        remote: Location,
-        dir: Location,
-        was: Stamp,
-    ) -> Vec<Effect> {
-        let Ok(Some(handle)) = self.link_for(&remote) else {
-            self.keep_edit(copy, remote, dir, was, &fl!("error-connection-closed"));
+    /// Send the same private copy to its original destination on each retry.
+    pub(super) fn send_back(&mut self, edit: Edited) -> Vec<Effect> {
+        let target = edit.remote.clone();
+        let mut changes = vec![edit.dir.clone()];
+        let Ok(Some(handle)) = self.link_for(&target) else {
+            self.keep_edit(edit, &fl!("error-connection-closed"));
             return Vec::new();
         };
         self.last_job += 1;
         let id = self.last_job;
         let cancel = CancellationToken::new();
-        let then = Then::Discard {
-            copy: copy.clone(),
-            remote: remote.clone(),
-            dir: dir.clone(),
-            was,
-        };
+        let copy = edit.copy.clone();
+        let then = Then::Discard { edit };
         let kind = JobKind::Transfer {
             kind: transfer::Kind::Copy,
             from: Location::Local(copy.parent().map_or_default(Path::to_path_buf)),
-            to: remote.clone(),
+            to: target.clone(),
         };
-        let mut changes = vec![dir];
-        changes.extend(remote.parent().filter(|parent| !changes.contains(parent)));
+        changes.extend(target.parent().filter(|parent| !changes.contains(parent)));
         let job = Job::new(id, kind, changes, cancel.clone(), &self.home).then(then);
         let pause = job.pause.subscribe();
         self.jobs.push(job);
         vec![Effect::SendBack {
             id,
             copy,
-            target: remote,
+            target,
             host: Some(handle),
             cancel,
             pause,
         }]
     }
 
-    /// Says that `copy`, the edited copy of `remote`, which `was` so before the editor, could
-    /// not go back, `why`, and where it stays; Retry sends it again.
-    pub(super) fn keep_edit(
-        &mut self,
-        copy: PathBuf,
-        remote: Location,
-        dir: Location,
-        was: Stamp,
-        why: &str,
-    ) {
-        let shown = cells::sanitize(copy.as_os_str().as_bytes());
+    pub(super) fn keep_edit(&mut self, edit: Edited, why: &str) {
+        let shown = cells::sanitize(edit.copy.as_os_str().as_bytes());
         let reason = [why.to_owned(), fl!("edit-kept-copy", copy = shown)].join("\n");
-        let problem = Problem::new(fl!("edit-kept"), reason).at(place_text(&remote, &self.home));
-        let again = Again::SendBack {
-            copy,
-            remote,
-            dir,
-            was,
-        };
-        self.show_problem_way(&problem, Way::Again(again));
+        let problem =
+            Problem::new(fl!("edit-kept"), reason).at(place_text(&edit.remote, &self.home));
+        self.show_problem_way(&problem, Way::Again(Again::SendBack(edit)));
     }
 
     /// Reads `remote` again in the viewers on it, where the edited `copy` of it went back or

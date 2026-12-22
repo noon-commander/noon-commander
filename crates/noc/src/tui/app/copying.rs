@@ -2,7 +2,7 @@
 
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use noc_ops::{Choice, Conflict, CopyOptions, Resolution, Rest};
 use noc_vfs::{Location, Metadata, RemotePath};
@@ -20,6 +20,7 @@ use crate::tui::tasks::{TakenFile, TakenName};
 use crate::tui::transfer::{self, Sources};
 use crate::tui::window::Tone;
 
+use super::editing::as_it_came;
 use super::{
     Again, Answer, App, Change, CopyRequest, Effect, Job, JobKind, LinkRequest, Open, Purpose,
     Then, Way, file_name, files_and_dirs, within,
@@ -241,14 +242,25 @@ impl App {
     /// Skip as the default. A job of one entry has no Skip, which would do what Abort does, and
     /// Abort is the default; at its last entry, no combo box asks about the names taken after
     /// it. Links, which have no size or time of their own, have it ask the same of each or not.
-    pub(super) fn ask_conflict(&mut self, id: u64, asked: TakenName) {
-        let (single, more, links) = self
-            .jobs
-            .iter()
-            .find(|job| job.id == id)
-            .map_or((false, true, false), |job| {
-                (job.view.single(), job.view.more(), job.kind.links())
-            });
+    pub(super) fn ask_conflict(&mut self, id: u64, at: Instant, asked: TakenName) {
+        let Some(job) = self.jobs.iter_mut().find(|job| job.id == id) else {
+            return;
+        };
+        // Only the original on the host can be replaced without a question.
+        if let Some(Then::Discard { edit, .. }) = &job.then
+            && asked.target == edit.remote
+        {
+            if as_it_came(edit.was, &asked.target_metadata) {
+                let _ = asked.reply.send(Conflict::once(Choice::Overwrite));
+            } else {
+                let copy = edit.copy.clone();
+                job.view.ask(at);
+                self.ask_changed(id, asked, &copy);
+            }
+            return;
+        }
+        job.view.ask(at);
+        let (single, more, links) = (job.view.single(), job.view.more(), job.kind.links());
         let mut buttons = vec![Button::Overwrite];
         if !single {
             buttons.push(Button::Skip);
@@ -297,7 +309,7 @@ impl App {
     /// to replace in the job `id`, as that file changed while it was edited: Overwrite, Rename…
     /// to put the copy beside it, or Cancel, the default, which leaves the copy where it is, as
     /// the question says. Its lines view the copy and the file there.
-    pub(super) fn ask_changed(&mut self, id: u64, asked: TakenName, copy: &Path) {
+    fn ask_changed(&mut self, id: u64, asked: TakenName, copy: &Path) {
         let source = &asked.source_metadata;
         let edited = self.file_text(source.size, source.modified);
         let there = &asked.target_metadata;
@@ -462,23 +474,15 @@ impl App {
                 let conflict = conflict_of(event, dialog);
                 let abort = conflict.this == Choice::Abort;
                 let _ = reply.send(conflict);
-                let kept = self
-                    .jobs
-                    .iter_mut()
-                    .find(|found| found.id == job)
-                    .and_then(|found| {
-                        found.then.take_if(|then| {
-                            abort
-                                && matches!(then, Then::Discard { remote, .. } if *remote == target)
-                        })
-                    });
-                if let Some(Then::Discard {
-                    copy, remote, dir, ..
-                }) = kept
+                if abort
+                    && let Some(found) = self.jobs.iter_mut().find(|found| found.id == job)
+                    && let Some(Then::Discard { edit, .. }) = found.then.take_if(
+                        |then| matches!(then, Then::Discard { edit, .. } if edit.remote == target),
+                    )
                 {
-                    let mut effects = self.reread_edited(&copy, &remote, &dir);
-                    self.copy_kept(&copy, None);
-                    effects.push(Effect::Keep(copy));
+                    let mut effects = self.reread_edited(&edit.copy, &edit.remote, &edit.dir);
+                    self.copy_kept(&edit.copy, None);
+                    effects.push(Effect::Keep(edit.copy));
                     return effects;
                 }
             }

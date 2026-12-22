@@ -558,9 +558,9 @@ impl App {
     fn cancel_again(&mut self, again: Again) -> Vec<Effect> {
         match again {
             Again::Edit(editing) => self.finish_edit(editing, None),
-            Again::SendBack { copy, .. } => {
-                self.copy_kept(&copy, None);
-                vec![Effect::Keep(copy)]
+            Again::SendBack(edit) => {
+                self.copy_kept(&edit.copy, None);
+                vec![Effect::Keep(edit.copy)]
             }
             Again::Read { id, .. } => self.answer_read(id, false),
             Again::Diff { id, .. } => self.close_diff(id),
@@ -620,12 +620,7 @@ impl App {
                 self.open_editor(editing);
                 Vec::new()
             }
-            Again::SendBack {
-                copy,
-                remote,
-                dir,
-                was,
-            } => self.send_back(copy, remote, dir, was),
+            Again::SendBack(edit) => self.send_back(edit),
             Again::Run(run) => {
                 self.handovers.push_back(Handover::Run(run));
                 Vec::new()

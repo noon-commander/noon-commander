@@ -91,7 +91,7 @@ pub async fn retarget<V: Vfs>(vfs: &V, path: &V::Path, text: &[u8]) -> Result<()
         return Err(VfsError::Changed(path.display()).into());
     }
     let temporary = temporary::link(vfs, path, Link::Symbolic(text)).await?;
-    let renamed = rename::replace(vfs, &temporary, path, &there, || {}).await;
+    let renamed = rename::replace(vfs, &temporary, path, &there, None).await;
     if renamed.is_err() {
         temporary.discard(vfs).await;
     }
@@ -377,7 +377,7 @@ impl<V: Vfs> Linker<'_, V> {
             .not_itself((source, metadata), there, &temporary.path, path)
             .await
         {
-            Ok(()) => rename::replace(self.vfs, &temporary, path, there, || {})
+            Ok(()) => rename::replace(self.vfs, &temporary, path, there, None)
                 .await
                 .map_err(|error| {
                     let error = match error {

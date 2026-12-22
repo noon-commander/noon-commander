@@ -26,6 +26,6 @@ pub use job::{
     Tally, in_time,
 };
 pub use link::{LinkKind, link, retarget};
-pub use rename::{RenameError, rename};
+pub use rename::{Original, RenameError, rename};
 pub use temporary::Unfinished;
 pub use write::write;

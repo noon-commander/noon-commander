@@ -406,9 +406,10 @@ impl Controls {
         let reporter = self.reporter(events);
         let source = edit.path().clone();
         let expected = &before.metadata;
+        let aside = &mut edit.aside;
         let work = async move {
             let mut reporter = reporter;
-            noc_ops::copy_edited(from, source, expected, to, path, &mut reporter).await
+            noc_ops::copy_edited(from, source, expected, to, path, aside, &mut reporter).await
         };
         let (outcome, ()) = tokio::join!(work, forward(incoming, id, done, |path| path));
         if !outcome.aborted

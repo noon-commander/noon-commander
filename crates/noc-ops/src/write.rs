@@ -62,7 +62,7 @@ pub async fn write<V: Vfs>(
         // a full quota only as the file closes goes unseen; sync it here if that matters.
         writer.finish().await?;
         if let Some(there) = &existing {
-            rename::replace(vfs, &created, to, there, || {}).await?;
+            rename::replace(vfs, &created, to, there, None).await?;
         } else {
             created.check(vfs).await?;
             if atomic {

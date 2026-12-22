@@ -1149,6 +1149,7 @@ async fn sending_an_edit_keeps_the_host_mode_and_never_copies_a_link_or_tree() {
                 &expected,
                 host,
                 target,
+                &mut None,
                 &mut reporter,
             )
             .await;
@@ -1965,6 +1966,9 @@ struct Stall {
 enum Stage {
     Create,
     Unconfirmed,
+    BeforeRename,
+    BeforeLink,
+    MovingOriginal,
     RemoveLink,
     RemoveOriginal,
     RemoveDirectory,
@@ -2083,6 +2087,20 @@ impl Vfs for OtherDevice {
             stall_at(self.stall.as_ref(), Stage::Inspect).await;
         }
         let mut metadata = LocalFs.symlink_metadata(path).await?;
+        if let Some(stall) = &self.stall {
+            let before = match stall.at {
+                Stage::BeforeRename => {
+                    path.ends_with("a") && !leftovers(path.as_path().parent().unwrap()).is_empty()
+                }
+                Stage::BeforeLink => {
+                    path.to_string_lossy().contains(".noc-") && metadata.size == Some(3)
+                }
+                _ => false,
+            };
+            if before {
+                stall.cancel.cancel();
+            }
+        }
         if self.incomplete.as_ref() == Some(path) {
             metadata.inode = None;
             metadata.modified = None;
@@ -2168,9 +2186,11 @@ impl Vfs for OtherDevice {
         if self
             .stall
             .as_ref()
-            .is_some_and(|s| s.at == Stage::RemoveOriginal)
+            .is_some_and(|s| matches!(s.at, Stage::MovingOriginal | Stage::RemoveOriginal))
         {
-            return LocalFs.rename(from, to, false).await;
+            LocalFs.rename(from, to, false).await?;
+            stall_at(self.stall.as_ref(), Stage::MovingOriginal).await;
+            return Ok(());
         }
         // Copies rename their temporary files, which stay on one device.
         if from.to_string_lossy().contains(".noc-") {
@@ -2624,6 +2644,109 @@ async fn what_a_failed_rename_could_not_put_back_goes_back_once_the_failure_is_a
 }
 
 #[tokio::test]
+async fn an_edit_retries_a_checked_restoration_before_a_new_upload() {
+    for changed in [
+        "neither", "target", "backup", "stop", "restored", "renamed", "dir",
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (src, dst) = both_sides(root.path(), &[("a", "new", "old")]);
+        let (source, target, other) = (src.join("a"), dst.join("a"), dst.join("other"));
+        let renamed = matches!(changed, "renamed" | "dir");
+        if renamed {
+            fs::write(&other, "beside").unwrap();
+        }
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o750)).unwrap();
+        let expected = LocalFs.symlink_metadata(&source).await.unwrap();
+        let mut original = None;
+        let first = testing::NoReplace::failing(&[vec![io::ErrorKind::BrokenPipe; 3]]);
+        let upload = async |host: &testing::NoReplace, original: &mut Option<Original<PathBuf>>| {
+            let (events, incoming) = mpsc::unbounded_channel();
+            let cancel = CancellationToken::new();
+            if changed == "stop" {
+                let stop = cancel.clone();
+                *host.after_aside.lock().unwrap() = Some(Box::new(move || stop.cancel()));
+            }
+            let rename = renamed && original.is_none();
+            let mut reporter = Reporter::new(events, cancel.clone());
+            let work = async {
+                let to = Endpoint {
+                    vfs: host,
+                    report: &report::<PathBuf>,
+                };
+                let sent = copy_edited(
+                    diff_side(),
+                    source.clone(),
+                    &expected,
+                    to,
+                    target.clone(),
+                    original,
+                    &mut reporter,
+                )
+                .await;
+                drop(reporter);
+                sent
+            };
+            let conflicts = [rename_to(&other), Conflict::once(Choice::Overwrite)];
+            let script = Script {
+                failures: &[Decision::Abort],
+                conflicts: if rename { &conflicts } else { &conflicts[1..] },
+                ..Script::default()
+            };
+            tokio::join!(work, listen(incoming, &cancel, script))
+        };
+        if changed == "stop" {
+            let (sent, _) = upload(&testing::NoReplace::default(), &mut original).await;
+            assert!(sent.aborted && original.is_none());
+            assert_eq!(fs::read_to_string(&target).unwrap(), "old");
+            assert_eq!(leftovers(&dst), Vec::<PathBuf>::new());
+            continue;
+        }
+        let (sent, seen) = upload(&first, &mut original).await;
+        let aside = if renamed { &other } else { &target };
+        assert!(sent.aborted && !aside.exists(), "{seen:?}");
+        let backup = original.as_ref().unwrap().path().clone();
+        let was = if renamed { "beside" } else { "old" };
+        assert_eq!(fs::read_to_string(&backup).unwrap(), was);
+        match changed {
+            "target" => fs::write(&target, "other").unwrap(),
+            "backup" => fs::write(&backup, "other").unwrap(),
+            "restored" => fs::rename(&backup, &target).unwrap(),
+            "dir" => {
+                fs::remove_file(&target).unwrap();
+                fs::create_dir(&target).unwrap();
+            }
+            _ => {}
+        }
+        let (sent, seen) = upload(&testing::NoReplace::default(), &mut original).await;
+        if renamed {
+            assert_eq!(fs::read_to_string(&other).unwrap(), "beside");
+        }
+        if changed == "dir" {
+            assert!(sent.aborted && original.is_none(), "{seen:?}");
+            assert_eq!(seen.steps, [Step::Inspect]);
+            assert!(seen.exists.is_empty() && seen.copied == 0);
+            assert!(names(&target).is_empty() && leftovers(&dst).is_empty());
+        } else if matches!(changed, "neither" | "restored" | "renamed") {
+            assert_eq!(sent.done, 1, "{seen:?}");
+            assert_eq!(seen.exists.len(), 1);
+            assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+            assert_eq!(mode(&target), 0o750);
+            assert!(original.is_none() && leftovers(&dst).is_empty());
+        } else {
+            assert!(sent.aborted && original.is_some(), "{seen:?}");
+            assert_eq!(seen.exists, Vec::new());
+            if changed == "target" {
+                assert_eq!(fs::read_to_string(&target).unwrap(), "other");
+                assert_eq!(fs::read_to_string(&backup).unwrap(), "old");
+            } else {
+                assert!(!target.exists());
+                assert_eq!(fs::read_to_string(&backup).unwrap(), "other");
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn what_cannot_go_back_at_the_answer_goes_back_after_the_next() {
     let root = tempfile::tempdir().unwrap();
     let (src, dst) = both_sides(root.path(), &[("a", "new", "old")]);
@@ -2854,8 +2977,11 @@ where
 }
 
 #[tokio::test(start_paused = true)]
-async fn abort_during_cleanup_keeps_a_confirmed_edit_upload_successful() {
+async fn stopping_an_edit_prevents_publication_but_keeps_a_confirmed_upload_successful() {
     for at in [
+        Stage::BeforeRename,
+        Stage::BeforeLink,
+        Stage::MovingOriginal,
         Stage::RemoveDirectory,
         Stage::RemoveOriginal,
         Stage::RemoveLink,
@@ -2876,6 +3002,7 @@ async fn abort_during_cleanup_keeps_a_confirmed_edit_upload_successful() {
         };
         let (events, incoming) = mpsc::unbounded_channel();
         let mut reporter = Reporter::new(events, cancel.clone());
+        let mut original = None;
         let upload = async {
             let to = Endpoint {
                 vfs: &host,
@@ -2887,6 +3014,7 @@ async fn abort_during_cleanup_keeps_a_confirmed_edit_upload_successful() {
                 &expected,
                 to,
                 target.clone(),
+                &mut original,
                 &mut reporter,
             )
             .await;
@@ -2894,7 +3022,7 @@ async fn abort_during_cleanup_keeps_a_confirmed_edit_upload_successful() {
             outcome
         };
         let renamed = dst.join("renamed");
-        let answer = if at == Stage::RemoveLink {
+        let answer = if matches!(at, Stage::BeforeLink | Stage::RemoveLink) {
             rename_to(&renamed)
         } else {
             Conflict::once(Choice::Overwrite)
@@ -2905,17 +3033,27 @@ async fn abort_during_cleanup_keeps_a_confirmed_edit_upload_successful() {
         };
         let (sent, seen) = tokio::join!(upload, listen(incoming, &cancel, script));
         assert!(cancel.is_cancelled(), "{at:?}: {seen:?}");
-        let published = at != Stage::Unconfirmed;
+        let published = matches!(
+            at,
+            Stage::RemoveDirectory | Stage::RemoveOriginal | Stage::RemoveLink
+        );
         assert_eq!(
             (sent.done, sent.aborted),
             (u64::from(published), !published)
         );
         assert_eq!(sent.skipped, 0);
+        if at == Stage::MovingOriginal {
+            assert!(!target.exists());
+            assert_eq!(fs::read_to_string(original.unwrap().path()).unwrap(), "old");
+            continue;
+        }
+        assert!(original.is_none());
         if at == Stage::RemoveLink {
             assert_eq!(fs::read_to_string(&target).unwrap(), "old");
             assert_eq!(fs::read_to_string(renamed).unwrap(), "new");
             continue;
         }
+        assert!(!renamed.exists());
         assert_eq!(
             fs::read_to_string(target).unwrap(),
             if published { "new" } else { "old" }

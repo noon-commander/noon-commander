@@ -106,17 +106,30 @@ pub(crate) enum Aside<P> {
 }
 
 /// What was at the destination before a two-step replacement.
-#[derive(Debug)]
-pub(crate) struct Original<P> {
+#[derive(Debug, Clone)]
+pub struct Original<P> {
     at: P,
     target: P,
     metadata: Metadata,
 }
 
 impl<P: VfsPath> Original<P> {
+    /// Where the original may still be after an interrupted replacement.
+    pub fn path(&self) -> &P {
+        &self.at
+    }
+
     async fn restore<V: Vfs<Path = P>>(&self, vfs: &V) -> Result<(), VfsError> {
         verify(vfs, &self.at, &self.metadata).await?;
         vfs.rename(&self.at, &self.target, false).await
+    }
+
+    pub(crate) async fn restore_edit<V: Vfs<Path = P>>(&self, vfs: &V) -> Result<(), VfsError> {
+        match self.restore(vfs).await {
+            // Either rename of the original could have lost its reply with the file in place.
+            Err(VfsError::NotFound(..)) => verify(vfs, &self.target, &self.metadata).await,
+            result => result,
+        }
     }
 }
 
@@ -141,6 +154,13 @@ fn aside_name(name: &[u8]) -> Vec<u8> {
     temporary[start..].to_vec()
 }
 
+/// An edit can outlive the upload's cancellation deadline, including between the two renames.
+pub(crate) struct Upload<'a, P> {
+    pub(crate) cancel: &'a CancellationToken,
+    pub(crate) published: &'a mut bool,
+    pub(crate) aside: &'a mut Vec<Original<P>>,
+}
+
 pub(crate) fn check_stop(cancel: Option<&CancellationToken>) -> Result<(), VfsError> {
     if cancel.is_some_and(CancellationToken::is_cancelled) {
         return Err(VfsError::Io(io::ErrorKind::Interrupted.into()));
@@ -148,28 +168,35 @@ pub(crate) fn check_stop(cancel: Option<&CancellationToken>) -> Result<(), VfsEr
     Ok(())
 }
 
-/// Recheck both names after the transfer and any question about the destination. Report a
-/// confirmed rename before waiting for cleanup of the original.
+/// Recheck both names after the transfer and any question about the destination. A stop
+/// prevents a new rename but still waits for the result of one already sent.
 pub(crate) async fn replace<V: Vfs>(
     vfs: &V,
     created: &Created<V::Path>,
     to: &V::Path,
     there: &Metadata,
-    published: impl FnOnce(),
+    upload: Option<Upload<'_, V::Path>>,
 ) -> Result<(), Aside<V::Path>> {
+    let cancel = upload.as_ref().map(|edit| edit.cancel);
     created.check(vfs).await.map_err(Aside::Source)?;
     verify(vfs, to, there).await.map_err(Aside::Target)?;
+    check_stop(cancel).map_err(Aside::Source)?;
     match vfs.rename(&created.path, to, true).await {
         Err(VfsError::AlreadyExists(..)) => {
-            with_aside(vfs, to, there, async {
+            with_aside(vfs, to, there, upload, async {
                 created.check(vfs).await?;
-                vfs.rename(&created.path, to, false).await?;
-                published();
-                Ok(())
+                check_stop(cancel)?;
+                vfs.rename(&created.path, to, false).await
             })
             .await
         }
-        result => result.map(|()| published()).map_err(Aside::Source),
+        result => {
+            result.map_err(Aside::Source)?;
+            if let Some(edit) = upload {
+                *edit.published = true;
+            }
+            Ok(())
+        }
     }
 }
 
@@ -184,7 +211,7 @@ pub(crate) async fn rename_aside<V: Vfs>(
     to: &V::Path,
     existing: &Metadata,
 ) -> Result<(), Aside<V::Path>> {
-    with_aside(vfs, to, existing, vfs.rename(from, to, false)).await
+    with_aside(vfs, to, existing, None, vfs.rename(from, to, false)).await
 }
 
 /// Poll the second rename only once the original has moved out of the way.
@@ -192,6 +219,7 @@ async fn with_aside<V: Vfs>(
     vfs: &V,
     to: &V::Path,
     existing: &Metadata,
+    mut upload: Option<Upload<'_, V::Path>>,
     rename: impl Future<Output = Result<(), VfsError>>,
 ) -> Result<(), Aside<V::Path>> {
     let (Some(dir), Some(name)) = (to.parent(), to.name()) else {
@@ -202,19 +230,30 @@ async fn with_aside<V: Vfs>(
     if existing.kind == FileKind::Dir {
         return Err(Aside::Target(VfsError::AlreadyExists(to.display(), None)));
     }
+    if upload.is_some() && !existing.can_check_file() {
+        return Err(Aside::Target(VfsError::Changed(to.display())));
+    }
     verify(vfs, to, existing).await.map_err(Aside::Target)?;
+    check_stop(upload.as_ref().map(|edit| edit.cancel)).map_err(Aside::Target)?;
     let original = Original {
         at: dir.join_name(&aside_name(name)),
         target: to.clone(),
         metadata: existing.clone(),
     };
     let mut midway = Midway(Some(original.at.display()));
+    // The deadline can expire after the server moved the file but before its reply.
+    if let Some(edit) = &mut upload {
+        edit.aside.push(original.clone());
+    }
     let failed = match vfs.rename(to, &original.at, false).await {
         Err(error) => {
             // A lost reply can mean the server moved the original. Never restore a collision.
             if matches!(error, VfsError::AlreadyExists(..))
                 || verify(vfs, to, existing).await.is_ok()
             {
+                if let Some(edit) = upload {
+                    edit.aside.pop();
+                }
                 midway.0 = None;
                 return Err(Aside::Target(error));
             }
@@ -222,6 +261,10 @@ async fn with_aside<V: Vfs>(
         }
         Ok(()) => match rename.await {
             Ok(()) => {
+                if let Some(edit) = upload {
+                    *edit.published = true;
+                    edit.aside.pop();
+                }
                 let removed = async {
                     verify(vfs, &original.at, existing).await?;
                     vfs.remove_file(&original.at).await
@@ -237,6 +280,9 @@ async fn with_aside<V: Vfs>(
         },
     };
     let restored = original.restore(vfs).await;
+    if let Some(edit) = upload {
+        edit.aside.pop();
+    }
     midway.0 = None;
     if let Err(error) = restored {
         tracing::warn!(

@@ -5,8 +5,10 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use noc_ops::{Algorithm, Hasher};
-use noc_vfs::{LocalDir, LocalFs, LocalTempFile, Metadata, Vfs as _, VfsError, VfsPath as _};
+use noc_ops::{Algorithm, Hasher, Original};
+use noc_vfs::{
+    LocalDir, LocalFs, LocalTempFile, Metadata, RemotePath, Vfs as _, VfsError, VfsPath as _,
+};
 use noc_viewer::Stamp;
 use tokio_util::sync::CancellationToken;
 
@@ -174,6 +176,8 @@ impl Revision {
 pub(in crate::tui) struct EditCopy {
     dir: CopyDir,
     original: Option<Revision>,
+    /// Only retrying the remote upload can restore an original moved aside on its host.
+    pub(super) aside: Option<Original<RemotePath>>,
     state: EditState,
 }
 
@@ -298,6 +302,7 @@ impl Tasks {
         let copy = Arc::new(tokio::sync::Mutex::new(EditCopy {
             dir,
             original: None,
+            aside: None,
             state: EditState::Unsent,
         }));
         self.edits.insert(path.to_owned(), Arc::clone(&copy));

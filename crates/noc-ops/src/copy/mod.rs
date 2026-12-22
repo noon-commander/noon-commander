@@ -709,13 +709,15 @@ pub async fn copy<A: Vfs, B: Vfs, L>(
 }
 
 /// Sends one edited regular file back to its exact name. Check it against the revision read
-/// through the private copy's handle. Keep the host's mode, or 0600 for a new file.
+/// through the private copy's handle. Keep the host's mode, or 0600 for a new file. Pass
+/// `original` back on each retry of this edit on the same host, initially `None`.
 pub async fn copy_edited<B: Vfs, L>(
     from: Endpoint<'_, LocalFs, L>,
     source: PathBuf,
     expected: &Metadata,
     to: Endpoint<'_, B, L>,
     target: B::Path,
+    original: &mut Option<Original<B::Path>>,
     reporter: &mut Reporter<L>,
 ) -> Outcome {
     let options = CopyOptions {
@@ -727,9 +729,11 @@ pub async fn copy_edited<B: Vfs, L>(
     let cancel = reporter.cancel.clone();
     let mut job = Job::new(from, to, options, reporter);
     job.edited = Some(expected);
+    job.aside.extend(original.take());
     // Keep the result outside the cancellation deadline. Only cleanup can still be waiting
     // after the host confirmed the rename, and offering to upload again could lose later edits.
     let result = crate::in_time(&cancel, Box::pin(job.run(vec![source], target, 1))).await;
+    *original = job.aside.pop();
     if !matches!(result, Some(Ok(()))) {
         job.outcome.done = u64::from(job.published);
         job.outcome.aborted = !job.published;
@@ -1220,6 +1224,21 @@ impl<'a, 'r, A: Vfs, B: Vfs, L> Job<'a, 'r, A, B, L> {
         count: usize,
     ) -> Result<Option<Destination<B::Path>>, Aborted> {
         let to = self.to.vfs;
+        // Rename may have put a different file aside. Restore it even if `target` now fails.
+        while self.edited.is_some() && !self.aside.is_empty() {
+            if self.reporter.cancelled().await {
+                return Err(Aborted);
+            }
+            let Err(error) = self.restore_edit().await else {
+                break;
+            };
+            let path = (self.to.report)(&target);
+            match self.reporter.ask(path, Step::Rename, error).await {
+                Decision::Retry => {}
+                Decision::Skip => return Ok(None),
+                Decision::Abort => return Err(Aborted),
+            }
+        }
         loop {
             let (step, error) = match to.metadata(&target).await {
                 Ok(metadata) if self.edited.is_some() && metadata.kind != FileKind::File => {
@@ -1906,6 +1925,11 @@ impl<A: Vfs, B: Vfs, L> Job<'_, '_, A, B, L> {
         within: Option<&Held<A::Dir>>,
     ) -> Result<Option<B::Path>, Stop<L>> {
         let _connection = self.to.vfs.hold_connection();
+        if self.edited.is_some() {
+            self.restore_edit()
+                .await
+                .map_err(|error| self.at_target(target, Step::Rename, error))?;
+        }
         let mut target = target.clone();
         let mut plan = self.plan(item, &mut target).await?;
         let before = (self.bytes_done, self.bytes_total);
@@ -2155,16 +2179,34 @@ impl<A: Vfs, B: Vfs, L> Job<'_, '_, A, B, L> {
         target: &B::Path,
         there: &Metadata,
     ) -> Result<(), Stop<L>> {
-        let published = || self.published = true;
-        match rename::replace(self.to.vfs, created, target, there, published).await {
+        let upload = self.edited.map(|_| rename::Upload {
+            cancel: &self.reporter.cancel,
+            published: &mut self.published,
+            aside: &mut self.aside,
+        });
+        match rename::replace(self.to.vfs, created, target, there, upload).await {
             Ok(()) => Ok(()),
             Err(Aside::Left(error, aside)) => {
                 let stop = self.at_target(target, Step::Rename, error);
                 self.aside.push(*aside);
                 Err(stop)
             }
+            Err(_) if self.edited.is_some() && self.reporter.cancel.is_cancelled() => {
+                Err(Stop::Aborted)
+            }
             Err(error) => Err(self.at_target(target, Step::Rename, error.into())),
         }
+    }
+
+    /// An edit has one destination. Keep the record through a timeout or conflict: treating
+    /// the missing destination as a new file would lose its permissions on the next attempt.
+    async fn restore_edit(&mut self) -> Result<(), VfsError> {
+        if let Some(original) = self.aside.last() {
+            let _connection = self.to.vfs.hold_connection();
+            original.restore_edit(self.to.vfs).await?;
+            self.aside.pop();
+        }
+        Ok(())
     }
 
     /// Puts back what a rename put aside and could not put back itself, as when the connection
@@ -2172,7 +2214,11 @@ impl<A: Vfs, B: Vfs, L> Job<'_, '_, A, B, L> {
     /// it so. If that fails too, it stays aside for the next answer, unless it is gone or its
     /// name is taken.
     async fn recover(&mut self) {
-        put_back(self.to.vfs, &mut self.aside).await;
+        if self.edited.is_some() {
+            let _ = self.restore_edit().await;
+        } else {
+            put_back(self.to.vfs, &mut self.aside).await;
+        }
         temporary::retry(self.to.vfs, &mut self.leftovers).await;
     }
 

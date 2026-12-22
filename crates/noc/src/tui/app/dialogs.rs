@@ -267,9 +267,7 @@ impl App {
         self.dialog_closed(&open.dialog, open.purpose, event)
     }
 
-    /// Does what the question of [`App::ask_stop_jobs`] about `host` was answered with: Yes
-    /// gives the answer `held` to its question of Connection, or disconnects; No gives that
-    /// question back.
+    /// Yes delivers the held answer or disconnects directly. No restores the original prompt.
     fn disconnect_closed(
         &mut self,
         host: &str,

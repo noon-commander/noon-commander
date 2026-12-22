@@ -625,6 +625,58 @@ fn losing_the_new_connection_before_the_listing_keeps_the_requested_directory() 
     assert_ne!(next.generation, request.generation);
 }
 
+#[test]
+fn cancelling_connect_in_a_panel_does_not_send_the_edit_on_a_later_connection() {
+    let (mut app, copy, id) = sending_back();
+    app.disconnect("web");
+    app.job_event(id, JobEvent::Finished { complete: false });
+    let Effect::Connect {
+        connection, stop, ..
+    } = one(keys(&mut app, &["alt-c"]))
+    else {
+        panic!("expected Connect");
+    };
+    assert!(app.panel(app.active).waits_for_listing());
+    assert!(keys(&mut app, &["esc"]).is_empty());
+    assert!(stop.is_cancelled() && app.pending.is_empty());
+    let (handle, _requests) = HostHandle::channel();
+    assert!(app.connected("web", connection, handle).is_empty());
+    assert!(screen_of(&mut app, 20).contains("{ Connect }"));
+    let effects = keys(&mut app, &["esc"]);
+    assert_matches!(&effects[..], [Effect::Keep(path)] if *path == copy);
+    let Effect::Connect { connection, .. } = one(keys(&mut app, &["shift-r"])) else {
+        panic!("expected Reload to connect");
+    };
+    let (handle, _requests) = HostHandle::channel();
+    let effects = app.connected("web", connection, handle);
+    assert_matches!(&effects[..], [Effect::List { .. }]);
+    assert!(app.jobs.is_empty());
+}
+
+#[test]
+fn an_edit_waiting_for_connect_warns_on_quit_and_can_be_cancelled_from_the_other_panel() {
+    let (mut app, copy, id) = sending_back();
+    app.active = Side::Right;
+    app.disconnect("web");
+    app.job_event(id, JobEvent::Finished { complete: false });
+    let Effect::Connect { stop, .. } = one(keys(&mut app, &["alt-c"])) else {
+        panic!("expected Connect");
+    };
+    assert!(app.jobs.is_empty());
+    assert!(!app.panel(app.active).waits_for_listing());
+    keys(&mut app, &["f10"]);
+    let text = screen_of(&mut app, 16);
+    assert!(
+        text.contains("1 edited file was left in temporary storage."),
+        "{text}"
+    );
+    keys(&mut app, &["enter"]);
+    assert!(!app.quits() && !stop.is_cancelled());
+    keys(&mut app, &["esc"]);
+    assert!(stop.is_cancelled() && app.pending.is_empty());
+    assert_matches!(one(keys(&mut app, &["esc"])), Effect::Keep(path) if path == copy);
+}
+
 /// Recovery on a lost host where a background delete waits for the connection too.
 fn recovery_with_delete() -> (
     App,
@@ -681,6 +733,74 @@ fn saving_after_a_failed_connect_leaves_other_jobs_waiting_for_their_own_retry()
     assert_matches!(&effects[..], [Effect::List { .. }]);
     assert_eq!(decision.try_recv(), Ok(Resolution::once(Decision::Retry)));
     assert_eq!(app.jobs.len(), 1, "only the delete resumes");
+}
+
+#[test]
+fn cancelling_connect_asks_before_stopping_other_jobs_and_never_resumes_them_later() {
+    let (mut app, copy, cancel, mut decision) = recovery_with_delete();
+    let Effect::Connect { stop, .. } = one(keys(&mut app, &["alt-c"])) else {
+        panic!("expected Connect");
+    };
+    keys(&mut app, &["esc"]);
+    assert!(screen_of(&mut app, 16).contains("Disconnect and stop it?"));
+    keys(&mut app, &["enter"]);
+    assert!(!stop.is_cancelled() && !cancel.is_cancelled());
+    keys(&mut app, &["esc", "alt-y"]);
+    assert!(stop.is_cancelled() && cancel.is_cancelled());
+    assert!(app.pending.is_empty() && app.jobs.is_empty());
+    assert_matches!(one(keys(&mut app, &["esc"])), Effect::Keep(path) if path == copy);
+    let Effect::Connect { connection, .. } = one(keys(&mut app, &["shift-r"])) else {
+        panic!("expected Reload to connect");
+    };
+    let (handle, _requests) = HostHandle::channel();
+    let effects = app.connected("web", connection, handle);
+    assert_matches!(&effects[..], [Effect::List { .. }]);
+    assert_matches!(
+        decision.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    );
+}
+
+#[test]
+fn cancelling_a_prompt_during_connect_asks_before_stopping_jobs_and_ignores_a_late_connection() {
+    let (mut app, copy, cancel, mut decision) = recovery_with_delete();
+    let Effect::Connect {
+        connection, stop, ..
+    } = one(keys(&mut app, &["alt-c"]))
+    else {
+        panic!("expected Connect");
+    };
+    app.notice(1, "web", "Touch your key");
+    keys(&mut app, &["esc"]);
+    assert!(screen_of(&mut app, 16).contains("Disconnect and stop it?"));
+    app.prompt_closed(1);
+    assert!(app.dialogs.is_empty() && !stop.is_cancelled());
+
+    let (prompt, answers) = ask(2, PromptKind::Secret, "Password: ");
+    app.ask(prompt);
+    keys(&mut app, &["esc"]);
+    assert!(screen_of(&mut app, 16).contains("Disconnect and stop it?"));
+    keys(&mut app, &["enter"]);
+    assert!(screen_of(&mut app, 16).contains("Password:"));
+    assert!(!stop.is_cancelled() && !cancel.is_cancelled());
+    keys(&mut app, &["esc", "alt-y"]);
+    assert!(stop.is_cancelled());
+    assert_eq!(answers.try_recv(), Err(mpsc::TryRecvError::Empty));
+    let (handle, _requests) = HostHandle::channel();
+    assert!(app.connected("web", connection, handle).is_empty());
+    assert_matches!(
+        decision.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    );
+    app.closed("web", connection, Some("Connection timed out"));
+    assert!(cancel.is_cancelled() && app.pending.is_empty());
+    assert!(!app.hosts.contains_key("web"));
+    assert_matches!(
+        decision.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    );
+    assert_eq!(answers.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    assert_matches!(one(keys(&mut app, &["esc"])), Effect::Keep(path) if path == copy);
 }
 
 #[test]

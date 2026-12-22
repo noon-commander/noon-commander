@@ -210,11 +210,15 @@ impl App {
             Action::FollowSymlink => return self.follow_symlink(),
             Action::Rename => self.start_rename(),
             Action::Select | Action::Unselect => self.ask_pattern(action == Action::Select),
-            // Esc closes the whole name below the panels when it waits for no listing.
             Action::Cancel if !self.panel(self.active).waits_for_listing() => {
+                // Ctrl+x may have given the keys back to a local panel before Connect.
+                let host = self.waiting_edits().next_back().cloned();
+                if let Some(host) = host {
+                    return self.ask_disconnect(&host);
+                }
                 self.whole = Whole::Cut;
             }
-            Action::Cancel => self.cancel(self.active),
+            Action::Cancel => return self.cancel(self.active),
             Action::Disconnect => return self.disconnect_chosen(),
             Action::EditHost => {
                 if let Some(host) = self.chosen_host() {

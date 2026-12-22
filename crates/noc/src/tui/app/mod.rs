@@ -587,15 +587,20 @@ impl Open {
         }
     }
 
-    /// The silence of a host that it is the question of, also while that question waits
-    /// behind the one about the jobs its Cancel would stop.
-    fn silence(&self) -> Option<&Silence> {
+    /// The original question can expire while its Cancel waits for confirmation.
+    fn connection_question(&self) -> &Purpose {
         match &self.purpose {
-            Purpose::Silent(silence) => Some(silence),
             Purpose::Disconnect {
                 held: Some((open, _)),
                 ..
-            } => open.silence(),
+            } => &open.purpose,
+            purpose => purpose,
+        }
+    }
+
+    fn silence(&self) -> Option<&Silence> {
+        match self.connection_question() {
+            Purpose::Silent(silence) => Some(silence),
             _ => None,
         }
     }
@@ -703,9 +708,7 @@ enum Purpose {
     Quit,
     /// Abort of the running job `job`: Yes stops it (ADR 0102).
     Abort { job: u64 },
-    /// Disconnecting `host` would stop the jobs on it (ADR 0103): Yes gives the answer `held`,
-    /// with its question of Connection, or disconnects if it came from F8 or Disconnect host;
-    /// No gives that question back.
+    /// Disconnecting `host` would stop its jobs (ADR 0103). No restores any prompt held here.
     Disconnect {
         host: String,
         held: Option<(Box<Open>, DialogEvent)>,

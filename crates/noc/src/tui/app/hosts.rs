@@ -245,24 +245,19 @@ impl App {
         }]
     }
 
-    /// Stops what the panel on `side` waits for. A connection attempt stops for every panel.
-    pub(super) fn cancel(&mut self, side: Side) {
+    /// Stops what the panel on `side` waits for. Giving up a connection affects every panel
+    /// and job on the host.
+    pub(super) fn cancel(&mut self, side: Side) -> Vec<Effect> {
         let Some(request) = self.panel(side).pending_request() else {
-            return;
+            return Vec::new();
         };
-        if let Location::Remote { host, .. } = &request.location
-            && let Some(state @ Host::Connecting { .. }) = self.hosts.get(host)
+        if let Location::Remote { host, .. } = request.location
+            && matches!(self.hosts.get(&host), Some(Host::Connecting { .. }))
         {
-            state.stop();
-            let host = host.clone();
-            self.hosts.remove(&host);
-            for panel in self.panels_mut() {
-                if waits_for(panel, &host) {
-                    panel.cancel();
-                }
-            }
+            return self.ask_disconnect(&host);
         }
         self.panel_mut(side).cancel();
+        Vec::new()
     }
 
     /// The host that F4 and F8 act on: the one under the cursor of the location menu, else the
@@ -285,8 +280,7 @@ impl App {
         }
     }
 
-    /// Disconnects `host` after F8 in the location menu or Disconnect host; asks first while
-    /// jobs work on it, which would stop (ADR 0103).
+    /// Asks before a disconnect or a cancelled connection attempt stops jobs (ADR 0103).
     pub(super) fn ask_disconnect(&mut self, host: &str) -> Vec<Effect> {
         if self.jobs_on(host) == 0 {
             return self.disconnect(host);
@@ -295,11 +289,19 @@ impl App {
         Vec::new()
     }
 
-    /// The host whose jobs `event`, the answer to `open`, would stop: Cancel, as Esc, in
-    /// Connection after a lost connection or about a host that says nothing, while jobs work
-    /// on it.
+    /// The host whose jobs `event` would stop by giving up a connection or cancelling an ssh
+    /// prompt during reconnection.
     pub(super) fn stops_jobs(&self, open: &Open, event: DialogEvent) -> Option<String> {
         let host = match &open.purpose {
+            Purpose::Ssh {
+                host, stops: true, ..
+            } if matches!(
+                event,
+                DialogEvent::Cancelled | DialogEvent::Pressed(Button::Cancel)
+            ) && matches!(self.hosts.get(host), Some(Host::Connecting { .. })) =>
+            {
+                host
+            }
             Purpose::Reconnect { host, .. }
                 if event != DialogEvent::Pressed(Button::Retry)
                     && matches!(self.hosts.get(host), Some(Host::Stalled { .. })) =>
@@ -319,8 +321,7 @@ impl App {
         (self.jobs_on(host) > 0).then(|| host.clone())
     }
 
-    /// Asks, with No as the default, before disconnecting `host` stops the jobs on it; `held`
-    /// is the question of Connection and how it was answered, if it came from there.
+    /// Hold the original prompt and its answer until the user agrees to stop the jobs.
     pub(super) fn ask_stop_jobs(&mut self, host: &str, held: Option<(Box<Open>, DialogEvent)>) {
         let shown = cells::sanitize(host.as_bytes());
         let message = fl!("disconnect-jobs", count = self.jobs_on(host), host = shown);
@@ -690,13 +691,17 @@ impl App {
         let Some(state) = self.hosts.get_mut(host) else {
             return Vec::new();
         };
-        if !matches!(state, Host::Connecting { connection: current, .. } if *current == connection)
-        {
-            return Vec::new();
-        }
-        let (Host::Connecting { stop, .. } | Host::Connected { stop, .. }) = state else {
+        let Host::Connecting {
+            connection: current,
+            stop,
+            ..
+        } = state
+        else {
             return Vec::new();
         };
+        if *current != connection || stop.is_cancelled() {
+            return Vec::new();
+        }
         if let Some(relink) = self.links.get(host) {
             relink.connected(handle.clone());
         }
@@ -727,7 +732,6 @@ impl App {
     }
 
     /// Takes the end of an [`Effect::Connect`]: a failed attempt, or a closed connection.
-    /// `reason` is `None` if it was asked to stop.
     pub(crate) fn closed(
         &mut self,
         host: &str,
@@ -755,6 +759,11 @@ impl App {
             return Vec::new();
         };
         self.forget_silence(host);
+        // A late error must not revive the jobs the user agreed to stop at an ssh prompt.
+        let reason = match &state {
+            Host::Connecting { stop, .. } if stop.is_cancelled() => None,
+            _ => reason,
+        };
         if let Some(reason) = reason {
             let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
             (self.failed).insert(host.to_owned(), cells::sanitize(reason.as_bytes()));
@@ -1082,8 +1091,9 @@ impl App {
 
     /// Closes the dialog of a prompt or notice that ssh no longer waits for.
     pub(crate) fn prompt_closed(&mut self, id: u64) {
-        self.dialogs
-            .retain(|open| !matches!(open.purpose, Purpose::Ssh { id: shown, .. } if shown == id));
+        self.dialogs.retain(|open| {
+            !matches!(open.connection_question(), Purpose::Ssh { id: shown, .. } if *shown == id)
+        });
     }
 
     /// Stops every connection and connection attempt, for quitting.

@@ -452,9 +452,9 @@ impl App {
         });
     }
 
-    /// Shows `problem` in an error dialog, after the dialogs open before it.
+    /// Shows `problem` after any visible dialogs, ahead of those covered by the log.
     pub(super) fn show_problem(&mut self, problem: &Problem) {
-        self.dialogs.push_back(Open {
+        self.queue_over_log(Open {
             dialog: Dialog::problem(problem),
             purpose: Purpose::Info,
         });
@@ -476,13 +476,18 @@ impl App {
             Way::Again(_) => Button::Retry,
             Way::Change(_) => Button::Change,
         };
-        let above = self.viewer_over()
-            && matches!(
-                way,
-                Way::Again(
-                    Again::Read { .. } | Again::Diff { .. } | Again::RunIn { .. } | Again::Run(_)
-                )
-            );
+        // A preview can outlive its question while the log still covers earlier dialogs.
+        let above = matches!(
+            way,
+            Way::Again(
+                Again::Read { .. }
+                    | Again::Diff { .. }
+                    | Again::EditFile { .. }
+                    | Again::Edit(_)
+                    | Again::RunIn { .. }
+                    | Again::Run(_)
+            )
+        );
         let open = Open {
             dialog: Dialog::failure(problem, vec![first, Button::Cancel], 0),
             purpose: Purpose::Problem { way },

@@ -138,7 +138,7 @@ impl App {
         }
         let buttons = vec![Button::Edit, Button::Cancel];
         let dialog = Dialog::question(&fl!("edit-ask-title"), &message, buttons, 1, Tone::Warning);
-        self.dialogs.push_back(Open {
+        self.queue_over_log(Open {
             dialog,
             purpose: Purpose::EditAnyway {
                 origin,

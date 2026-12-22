@@ -375,6 +375,124 @@ fn a_local_overwrite_always_asks_and_abort_or_failure_returns_to_the_original_up
     assert!(app.edits.kept.is_empty());
 }
 
+fn recovery_over_log() -> (App, PathBuf) {
+    let (mut app, copy, id) = sending_back();
+    app.show_error("Under the log");
+    app.about.files = Some(viewer::files(Ok(PathBuf::from("/run/noc/log"))));
+    let Effect::Read(read) = one(app.view_log()) else {
+        panic!("expected the log");
+    };
+    app.read(read.id, Ok(whole("log\n")));
+    app.job_event(id, JobEvent::EditFailed("Upload refused".to_owned().into()));
+    (app, copy)
+}
+
+#[test]
+fn both_recovery_overwrite_questions_stay_above_the_log_and_its_covered_dialog() {
+    let (mut app, copy) = recovery_over_log();
+    let (id, _, target) = sent_copy(keys(&mut app, &["alt-s", "enter"]));
+    let mut decision = back_to(&mut app, id, &copy, target, file("notes", 12).metadata);
+    assert!(screen_of(&mut app, 24).contains("File exists"));
+    let Effect::Read(read) = one(keys(&mut app, &["alt-n"])) else {
+        panic!("expected a preview of the edited copy");
+    };
+    assert_eq!(read.location, Location::Local(copy.clone()));
+    app.read(read.id, Ok(whole("unsent changes\n")));
+    assert_eq!(app.context(), Context::Viewer);
+    let text = screen_of(&mut app, 24);
+    assert!(
+        text.contains("unsent changes") && !text.contains("Under the log"),
+        "{text}"
+    );
+    keys(&mut app, &["esc"]);
+    assert!(screen_of(&mut app, 24).contains("File exists"));
+    keys(&mut app, &["esc"]);
+    assert_eq!(decision.try_recv(), Ok(Conflict::once(Choice::Abort)));
+    app.job_event(id, JobEvent::Finished { complete: false });
+    let (id, ..) = sent_copy(keys(&mut app, &["alt-r"]));
+    let mut decision = back_over(&mut app, id, &copy, file("notes", 40).metadata);
+    assert!(screen_of(&mut app, 24).contains("It changed while it was edited."));
+    assert_matches!(one(keys(&mut app, &["esc"])), Effect::Keep(path) if path == copy);
+    assert_eq!(decision.try_recv(), Ok(Conflict::once(Choice::Abort)));
+    app.job_event(id, JobEvent::Finished { complete: false });
+    assert_eq!(app.context(), Context::Viewer);
+    keys(&mut app, &["esc"]);
+    assert!(screen_of(&mut app, 24).contains("Under the log"));
+}
+
+#[test]
+fn editing_an_existing_file_in_a_preview_keeps_the_warning_and_editor_error_above_the_log() {
+    let (mut app, copy) = recovery_over_log();
+    let (id, _, target) = sent_copy(keys(&mut app, &["alt-s", "enter"]));
+    let _decision = back_to(
+        &mut app,
+        id,
+        &copy,
+        target.clone(),
+        file("notes", 12).metadata,
+    );
+    let Effect::Read(read) = one(keys(&mut app, &["alt-x"])) else {
+        panic!("expected a preview of the existing file");
+    };
+    assert_eq!(read.location, target);
+    app.read(read.id, Ok(whole("a\0b")));
+    keys(&mut app, &["f4"]);
+    assert!(screen_of(&mut app, 24).contains("looks like a binary file"));
+    keys(&mut app, &["alt-e"]);
+    assert_eq!(Location::Local(app.take_edit().unwrap()), target);
+    app.edited(Err("Editor failed".to_owned().into()));
+    assert!(screen_of(&mut app, 24).contains("Editor failed"));
+    keys(&mut app, &["esc"]);
+    assert_eq!(app.context(), Context::Viewer);
+    keys(&mut app, &["esc"]);
+    assert!(screen_of(&mut app, 24).contains("File exists"));
+}
+
+fn host_preview_over_log() -> (App, PathBuf, u64) {
+    let (mut app, copy) = recovery_over_log();
+    let (id, ..) = sent_copy(keys(&mut app, &["alt-r"]));
+    let _decision = back_over(&mut app, id, &copy, file("notes", 40).metadata);
+    let Effect::Read(read) = one(keys(&mut app, &["alt-h"])) else {
+        panic!("expected a preview of the host file");
+    };
+    app.read(read.id, Ok(whole("notes")));
+    (app, copy, id)
+}
+
+#[test]
+fn editing_the_host_file_in_a_preview_keeps_inspection_and_download_errors_above_the_log() {
+    let (mut app, copy, upload) = host_preview_over_log();
+    let Effect::Sniff { id, .. } = one(keys(&mut app, &["f4"])) else {
+        panic!("expected an inspection of the host file");
+    };
+    app.sniffed(id, Err("Inspection failed".to_owned().into()));
+    assert!(screen_of(&mut app, 24).contains("Inspection failed"));
+    let retry = keys(&mut app, &["enter"]);
+    let (id, source, _) = selected_copy(answer_sniff(&mut app, retry, TEXT));
+    let (reply, _answer) = oneshot::channel();
+    app.job_event(
+        id,
+        JobEvent::Failed {
+            at: Instant::now(),
+            path: source,
+            step: Step::Read,
+            reason: "Download failed".to_owned().into(),
+            retry: false,
+            reply,
+        },
+    );
+    assert!(screen_of(&mut app, 24).contains("Download failed"));
+    app.closed("web", app.hosts["web"].connection(), Some("Broken pipe"));
+    app.job_event(upload, JobEvent::Finished { complete: false });
+    assert_matches!(one(keys(&mut app, &["alt-k"])), Effect::Keep(path) if path == copy);
+    let Effect::Connect { connection, .. } = one(keys(&mut app, &["enter"])) else {
+        panic!("expected a connection");
+    };
+    let (handle, _requests) = HostHandle::channel();
+    app.connected("web", connection, handle);
+    assert!(screen_of(&mut app, 24).contains("Download failed"));
+}
+
 #[test]
 fn a_command_resuming_in_the_same_batch_as_a_download_keeps_both_terminal_requests() {
     let (mut app, _) = on_a_host();
@@ -406,6 +524,43 @@ fn a_quit_question_opened_during_inspection_cannot_hide_a_lost_edit() {
     app.job_event(id, JobEvent::Finished { complete: true });
     assert_eq!(app.take_edit(), Some(copy));
     assert!(app.dialogs.is_empty() && !app.quits());
+}
+
+#[test]
+fn closing_a_preview_while_the_disconnected_upload_stops_cannot_restore_overwrite() {
+    let (mut app, copy, id) = host_preview_over_log();
+    app.closed("web", app.hosts["web"].connection(), Some("Broken pipe"));
+    keys(&mut app, &["esc"]);
+    assert!(
+        app.dialog_in_front().is_none(),
+        "the overwrite question expired"
+    );
+    app.job_event(id, JobEvent::Finished { complete: false });
+    assert_matches!(one(keys(&mut app, &["alt-k"])), Effect::Keep(path) if path == copy);
+    assert!(!app.hosts.contains_key("web"));
+}
+
+#[test]
+fn a_preview_that_outlives_the_upload_still_shows_connect_above_the_log() {
+    let (mut app, copy, id) = host_preview_over_log();
+    app.closed("web", app.hosts["web"].connection(), Some("Broken pipe"));
+    app.job_event(id, JobEvent::Finished { complete: false });
+    assert_matches!(one(keys(&mut app, &["alt-k"])), Effect::Keep(path) if path == copy);
+    assert_eq!(app.context(), Context::Viewer);
+    keys(&mut app, &["f4"]);
+    let text = screen_of(&mut app, 24);
+    assert!(
+        text.contains("Cannot edit") && text.contains("{ Connect }"),
+        "{text}"
+    );
+    keys(&mut app, &["esc"]);
+    assert_eq!(app.context(), Context::Viewer);
+    assert!(screen_of(&mut app, 24).contains("notes"));
+    keys(&mut app, &["esc"]);
+    assert_eq!(app.context(), Context::Viewer);
+    assert!(!screen_of(&mut app, 24).contains("Under the log"));
+    keys(&mut app, &["esc"]);
+    assert!(screen_of(&mut app, 24).contains("Under the log"));
 }
 
 #[test]

@@ -417,6 +417,8 @@ impl App {
                 if let Some(host) = away {
                     job.view.away(Some(cells::sanitize(host.as_bytes())));
                     job.held = Some(Box::new(question));
+                } else if matches!(job.then, Some(Then::Edit(_))) {
+                    self.queue_over_log(question);
                 } else {
                     self.dialogs.push_back(question);
                 }

@@ -1102,7 +1102,7 @@ impl Open {
     pub(super) fn recovers_on(&self, host: &str) -> bool {
         matches!(
             &self.purpose,
-            Purpose::RecoverEdit { edit, .. }
+            Purpose::RecoverEdit { edit, .. } | Purpose::SaveEdit { edit, .. }
                 if is_on(&edit.remote, host)
         )
     }

@@ -361,16 +361,28 @@ impl App {
                 let location = self.absolute(panel::resolve(&dir, &self.home, dialog.text()));
                 return self.write_file(location, bytes, false);
             }
-            Purpose::RecoverEdit { edit, .. } => match event {
+            Purpose::RecoverEdit { edit, recovery } => match event {
                 DialogEvent::Pressed(Button::Edit) => self.review_edit(edit),
                 DialogEvent::Pressed(Button::Upload | Button::Retry | Button::Connect) => {
                     return self.connect_and_do(Again::SendBack(edit));
                 }
+                DialogEvent::Pressed(Button::SaveAs) => self.ask_save_edit(edit, recovery),
                 _ => {
                     self.after_recovery(&edit, false);
                     return vec![self.keep_edit(edit.copy)];
                 }
             },
+            Purpose::SaveEdit {
+                dir,
+                edit,
+                recovery,
+            } => {
+                if ok && !dialog.text().is_empty() {
+                    let target = panel::resolve(&dir, &self.home, dialog.text());
+                    return self.send_back(edit, Some((target, recovery)));
+                }
+                self.recover_edit(edit, recovery, None);
+            }
             Purpose::GoToDir { panel } if ok => return self.cd(panel, dialog.text()),
             Purpose::Retarget { panel, link } if ok && !dialog.text().is_empty() => {
                 return self.retarget(panel, link, dialog.text().as_bytes().to_vec());
@@ -390,11 +402,12 @@ impl App {
             Purpose::Abort { job } if yes => return self.abort_job(job),
             Purpose::Disconnect { host, held } => return self.disconnect_closed(&host, held, yes),
             Purpose::EditAnyway {
+                origin,
                 dir,
                 name,
                 line,
                 real,
-            } if edit => return self.edit_file(dir, &name, line, real),
+            } if edit => return self.edit_file(origin, dir, &name, line, real),
             Purpose::EditAnyway { .. }
             | Purpose::Abort { .. }
             | Purpose::EditHost { .. }
@@ -616,7 +629,12 @@ impl App {
                 expected,
                 compare,
             } => self.hash(dir, groups, (algorithm, expected), compare),
-            Again::EditFile { dir, name, line } => self.ask_edit(dir, &name, line),
+            Again::EditFile {
+                origin,
+                dir,
+                name,
+                line,
+            } => self.ask_edit(origin, dir, &name, line),
             Again::RunIn {
                 dir,
                 command,

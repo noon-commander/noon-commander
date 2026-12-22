@@ -39,7 +39,7 @@ impl App {
                     hosts: FieldHosts::None,
                 });
             }
-            Purpose::SaveFile { dir, .. } => {
+            Purpose::SaveFile { dir, .. } | Purpose::SaveEdit { dir, .. } => {
                 return Some(FieldCompletion {
                     here: dir.clone(),
                     last_local: None,

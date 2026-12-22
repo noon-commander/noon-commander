@@ -680,10 +680,11 @@ impl App {
         let (Some(dir), Some(name)) = (location.parent(), file_name(&location)) else {
             return Vec::new();
         };
+        let origin = self.shown(self.active);
         if matches!(location, Location::Remote { .. }) {
-            return self.ask_edit(dir, &name, line);
+            return self.ask_edit(origin, dir, &name, line);
         }
-        self.edit_sniffed(dir, name, line, sniffed)
+        self.edit_sniffed(origin, dir, name, line, sniffed)
     }
 
     /// Opens the file of the viewer with the programs of the desktop, as `g x` does in the

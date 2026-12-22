@@ -1,9 +1,7 @@
 //! The dialog that saves a file (ADR 0059), for whatever has one to save: a field with the name
 //! it offers, which takes a path from a directory, completed as F7 completes one, on the host of
 //! that directory; the question of a copy about a taken name before it writes over a file; an
-//! error if it cannot. What saves
-//! gives the title, the directory, the name, and the bytes; the app writes them, and the panels
-//! on the directory show the file.
+//! error if it cannot. Checksums give the bytes to write. F4 streams the guarded copy.
 
 use noc_vfs::Location;
 
@@ -26,8 +24,12 @@ pub(crate) struct Save {
 impl Save {
     /// The dialog, its field with the name offered and the cursor after it.
     pub(crate) fn dialog(&self) -> Dialog {
-        Dialog::form(&self.title, &fl!("save-prompt"), &self.name, &[]).with_completion()
+        dialog(&self.title, &self.name)
     }
+}
+
+pub(crate) fn dialog(title: &str, name: &str) -> Dialog {
+    Dialog::form(title, &fl!("save-prompt"), name, &[]).with_completion()
 }
 
 /// The file at `path` was not saved, for `reason`.

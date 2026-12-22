@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn a_file_edited_at_a_line_hands_the_line_to_the_editor() {
     let mut app = with_files(&["a1"]);
-    app.edit_file(local("/srv"), b"a1", Some(7), None);
+    app.edit_file(app.shown(app.active), local("/srv"), b"a1", Some(7), None);
     assert_matches!(
         app.take_handover(),
         Some(Handover::Edit { file, line: Some(7), copy: false }) if file == Path::new("/srv/a1"),
@@ -186,6 +186,97 @@ fn quitting_counts_each_kept_path_once_and_still_warns_about_running_jobs() {
 }
 
 #[test]
+fn saving_locally_uses_the_guarded_copy_and_only_refreshes_the_destination() {
+    let (mut app, copy, id) = sending_back();
+    app.job_event(id, JobEvent::EditFailed("Upload refused".to_owned().into()));
+    keys(&mut app, &["alt-s"]);
+    assert_eq!(app.dialogs[0].dialog.text(), "notes");
+    retype(&mut app, "sub/");
+    let (_, dir, host, hosts) = names_request(&app.handle(action(Action::Complete)));
+    assert_eq!((dir, host, hosts), (local("/sub"), false, false));
+    app.handle(action(Action::Confirm));
+    app.handle(action(Action::Cancel));
+    assert!(screen_of(&mut app, 20).contains("Upload refused"));
+    keys(&mut app, &["alt-s"]);
+    retype(&mut app, "");
+    assert!(app.handle(action(Action::Confirm)).is_empty());
+    assert!(screen_of(&mut app, 20).contains("Upload refused"));
+
+    let effects = keys(&mut app, &["alt-s", "enter"]);
+    let Effect::SendBack {
+        id,
+        copy: source,
+        target,
+        host: None,
+        ..
+    } = one(effects)
+    else {
+        panic!("expected a local save");
+    };
+    assert_eq!(source, copy);
+    assert_eq!(target, local("/notes"));
+    assert_eq!(app.jobs[0].hosts, [] as [String; 0]);
+    assert_eq!(app.jobs[0].changes, [local("/")]);
+    app.disconnect("web");
+    assert!(!app.jobs[0].cancel.is_cancelled());
+    app.abort_job(id);
+    let effects = app.job_event(id, JobEvent::Finished { complete: true });
+    assert_matches!(
+        &effects[..],
+        [Effect::Discard(path), Effect::List { host: None, .. }] if *path == copy
+    );
+    assert!(app.dialogs.is_empty());
+    assert!(app.edits.kept.is_empty());
+}
+
+#[test]
+fn a_local_overwrite_always_asks_and_abort_or_failure_returns_to_the_original_upload() {
+    let (mut app, copy, id) = sending_back();
+    app.job_event(id, JobEvent::EditFailed("Upload refused".to_owned().into()));
+    keys(&mut app, &["alt-s"]);
+    retype(&mut app, "~/notes");
+    let (id, _, target) = sent_copy(app.handle(action(Action::Confirm)));
+    assert_eq!(target, local("/home/me/notes"));
+    let mut decision = back_to(&mut app, id, &copy, target, file("notes", 12).metadata);
+    assert!(decision.try_recv().is_err(), "even with the original stamp");
+    let text = screen_of(&mut app, 24);
+    assert!(
+        text.contains("File exists") && text.contains("Overwrite"),
+        "{text}"
+    );
+    assert!(app.handle(action(Action::Cancel)).is_empty());
+    assert_eq!(decision.try_recv(), Ok(Conflict::once(Choice::Abort)));
+    assert!(
+        app.job_event(id, JobEvent::Finished { complete: false })
+            .is_empty()
+    );
+    assert!(screen_of(&mut app, 20).contains("Upload refused"));
+
+    keys(&mut app, &["alt-s"]);
+    retype(&mut app, "/out/notes");
+    let (id, _, target) = sent_copy(app.handle(action(Action::Confirm)));
+    assert_eq!(target, local("/out/notes"));
+    let (reply, mut decision) = oneshot::channel();
+    app.job_event(id, failed(target, "Disk full".to_owned(), reply));
+    assert_eq!(decision.try_recv(), Ok(Resolution::once(Decision::Abort)));
+    app.job_event(id, JobEvent::Finished { complete: false });
+    let text = screen_of(&mut app, 24);
+    for line in [
+        "Upload refused",
+        "Could not save a local copy:",
+        "Disk full",
+    ] {
+        assert!(text.contains(line), "{text}");
+    }
+    let (_, source, target) = sent_copy(keys(&mut app, &["alt-r"]));
+    assert_eq!(
+        (source, target),
+        (copy, remote("web", "/home/deploy/notes"))
+    );
+    assert!(app.edits.kept.is_empty());
+}
+
+#[test]
 fn a_command_resuming_in_the_same_batch_as_a_download_keeps_both_terminal_requests() {
     let (mut app, _) = on_a_host();
     let (id, _, copy) = selected_copy(f4(&mut app));
@@ -285,7 +376,7 @@ fn losing_the_connection_after_publication_never_offers_a_second_upload() {
 fn edit_after_a_failed_upload_reopens_the_same_line_and_waits_for_explicit_upload() {
     let (mut app, connection) = on_a_host();
     let dir = remote("web", "/home/deploy");
-    let effects = app.edit_file(dir, b"notes", Some(7), None);
+    let effects = app.edit_file(app.shown(Side::Left), dir, b"notes", Some(7), None);
     let (id, original, copy) = selected_copy(effects);
     app.job_event(id, JobEvent::Finished { complete: true });
     assert_eq!(app.take_edit(), Some(copy.clone()));
@@ -338,6 +429,64 @@ fn a_failed_connect_returns_directly_to_the_edit_with_the_latest_reason() {
     assert_matches!(&effects[..], [Effect::Keep(path)] if *path == copy);
     assert!(app.edits.kept.contains(&copy));
     assert!(app.dialogs.is_empty());
+}
+
+/// Recovery on a lost host where a background delete waits for the connection too.
+fn recovery_with_delete() -> (
+    App,
+    PathBuf,
+    CancellationToken,
+    oneshot::Receiver<Resolution>,
+) {
+    let (mut app, connection) = on_a_host();
+    let dir = remote("web", "/home/deploy");
+    let (delete, _, _, cancel) = delete_job(app.start_delete(dir, &[b"old".to_vec()]));
+    app.handle(action(Action::Confirm));
+    let (id, _, copy) = selected_copy(f4(&mut app));
+    app.job_event(id, JobEvent::Finished { complete: true });
+    app.take_edit().unwrap();
+    let (job, ..) = sent_copy(app.edited(Ok(Some(before_edit()))));
+    app.closed("web", connection, Some("Broken pipe"));
+    app.job_event(job, JobEvent::Finished { complete: false });
+    let (reply, decision) = oneshot::channel();
+    let path = remote("web", "/home/deploy/old");
+    app.job_event(delete, failed(path, "Broken pipe".to_owned(), reply));
+    (app, copy, cancel, decision)
+}
+
+#[test]
+fn saving_after_a_failed_connect_leaves_other_jobs_waiting_for_their_own_retry() {
+    let (mut app, copy, cancel, mut decision) = recovery_with_delete();
+    let Effect::Connect { connection, .. } = one(keys(&mut app, &["alt-c"])) else {
+        panic!("expected Connect");
+    };
+    app.closed("web", connection, Some("Connection refused"));
+    assert!(screen_of(&mut app, 20).contains("Upload failed"));
+    let (save, _, target) = sent_copy(keys(&mut app, &["alt-s", "enter"]));
+    let mut overwrite = back_to(&mut app, save, &copy, target, file("notes", 12).metadata);
+    assert!(screen_of(&mut app, 24).contains("File exists"));
+    keys(&mut app, &["alt-o"]);
+    assert_eq!(overwrite.try_recv(), Ok(Conflict::once(Choice::Overwrite)));
+    assert!(!cancel.is_cancelled());
+    assert_matches!(
+        decision.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    );
+    let saved = app.job_event(save, JobEvent::Finished { complete: true });
+    assert_matches!(&saved[..], [Effect::Discard(path), ..] if *path == copy);
+    let text = screen_of(&mut app, 20);
+    assert!(
+        text.contains("Connection refused") && text.contains("{ Retry }"),
+        "{text}"
+    );
+    let Effect::Connect { connection, .. } = one(keys(&mut app, &["enter"])) else {
+        panic!("expected Retry");
+    };
+    let (handle, _requests) = HostHandle::channel();
+    let effects = app.connected("web", connection, handle);
+    assert_matches!(&effects[..], [Effect::List { .. }]);
+    assert_eq!(decision.try_recv(), Ok(Resolution::once(Decision::Retry)));
+    assert_eq!(app.jobs.len(), 1, "only the delete resumes");
 }
 
 #[test]
@@ -644,7 +793,7 @@ fn a_name_rename_gives_the_copy_that_is_taken_too_is_asked_about_as_any() {
     let beside = Conflict::once(Choice::Rename(b"/home/deploy/notes.orig".to_vec()));
     assert_eq!(answer.try_recv(), Ok(beside));
     // A backup as the original came is no reason to go over it without a question.
-    let orig = "/home/deploy/notes.orig";
+    let orig = remote("web", "/home/deploy/notes.orig");
     let mut answer = back_to(&mut app, id, &copy, orig, file("notes", 12).metadata);
     assert!(answer.try_recv().is_err());
     let text = screen_of(&mut app, 24);
@@ -681,8 +830,7 @@ fn f4_on_a_symlink_on_a_host_edits_the_file_it_leads_to() {
     app.take_edit().unwrap();
     let (id, _, target) = sent_copy(app.edited(Ok(Some(before_edit()))));
     assert_eq!(target, real, "back to it, and the symlink stays");
-    let path = "/srv/dotfiles/notes.txt";
-    let mut answer = back_to(&mut app, id, &copy, path, file("notes", 12).metadata);
+    let mut answer = back_to(&mut app, id, &copy, target, file("notes", 12).metadata);
     assert_eq!(answer.try_recv(), Ok(Conflict::once(Choice::Overwrite)));
     let job = app.jobs.iter().find(|job| job.id == id).unwrap();
     let dirs = [
@@ -789,7 +937,10 @@ fn an_unchanged_copy_goes_and_one_that_cannot_go_back_stays() {
     assert!(text.contains("web:/home/deploy/notes"), "{text}");
     assert!(text.contains("The upload did not finish."), "{text}");
     assert!(text.contains(&*copy.to_string_lossy()), "{text}");
-    assert!(text.contains("{ Retry } [ Edit ] [ Keep ]"), "{text}");
+    assert!(
+        text.contains("{ Retry } [ Edit ] [ Save as… ] [ Keep ]"),
+        "{text}"
+    );
     // Retry sends it again, and it goes once it went back.
     let (id, source, target) = sent_copy(app.handle(action(Action::Confirm)));
     assert_eq!(source, copy);
@@ -816,7 +967,10 @@ fn an_unchanged_copy_goes_and_one_that_cannot_go_back_stays() {
     assert!(text.contains("Upload failed"), "{text}");
     assert!(text.contains("Broken pipe"), "{text}");
     // Connect connects, and the copy goes back once the host is connected.
-    assert!(text.contains("{ Connect } [ Edit ] [ Keep ]"), "{text}");
+    assert!(
+        text.contains("{ Connect } [ Edit ] [ Save as… ] [ Keep ]"),
+        "{text}"
+    );
     let Effect::Connect { connection, .. } = one(app.handle(action(Action::Confirm))) else {
         panic!("expected a connection");
     };

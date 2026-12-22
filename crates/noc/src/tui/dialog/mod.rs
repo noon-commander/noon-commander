@@ -123,6 +123,7 @@ pub(crate) enum Button {
     Save,
     /// Send an edited copy after the editor reported an error.
     Upload,
+    SaveAs,
     Keep,
     /// Send the job behind the panels, where it goes on.
     Background,
@@ -167,6 +168,7 @@ impl Button {
             Self::AllToClipboard => fl!("dialog-all-to-clipboard"),
             Self::Save => fl!("dialog-save"),
             Self::Upload => fl!("dialog-upload"),
+            Self::SaveAs => fl!("dialog-save-as"),
             Self::Keep => fl!("dialog-keep"),
             Self::Background => fl!("job-background"),
             Self::Pause => fl!("job-pause"),

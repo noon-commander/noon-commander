@@ -11,15 +11,16 @@ use tokio_util::sync::CancellationToken;
 use crate::i18n::fl;
 use crate::tui::cells::{self};
 use crate::tui::describe::{self, Reason};
-use crate::tui::dialog::{Button, Dialog, Problem};
+use crate::tui::dialog::{Button, Dialog, Problem, Text};
 use crate::tui::panel::{child, home_text, place_text, short_size};
+use crate::tui::save;
 use crate::tui::tasks::HostLink;
 use crate::tui::transfer::{self};
 use crate::tui::window::Tone;
 
 use super::{
     Again, App, EditRecovery, Edited, Editing, Effect, Handover, Job, JobKind, Message, Open,
-    Purpose, Sniffed, Sniffing, Then, Way,
+    PanelId, Purpose, Sniffed, Sniffing, Then, Way,
 };
 
 impl App {
@@ -36,7 +37,7 @@ impl App {
         else {
             return Vec::new();
         };
-        self.ask_edit(dir, &name, None)
+        self.ask_edit(self.shown(self.active), dir, &name, None)
     }
 
     /// Edits the file `name` in `dir`, at `line` if there is one, once its first bytes and its
@@ -44,18 +45,20 @@ impl App {
     /// says so at once.
     pub(super) fn ask_edit(
         &mut self,
+        origin: PanelId,
         dir: Location,
         name: &[u8],
         line: Option<u64>,
     ) -> Vec<Effect> {
         let location = child(&dir, name);
         let Ok(host) = self.handle_for(&location) else {
-            return self.edit_file(dir, name, line, None);
+            return self.edit_file(origin, dir, name, line, None);
         };
         self.last_job += 1;
         let id = self.last_job;
         self.edits.sniffing = Some(Sniffing {
             id,
+            origin,
             dir,
             name: name.to_vec(),
             line,
@@ -70,24 +73,33 @@ impl App {
     /// Retry.
     pub(crate) fn sniffed(&mut self, id: u64, result: Result<Sniffed, Reason>) -> Vec<Effect> {
         let Some(Sniffing {
-            dir, name, line, ..
+            origin,
+            dir,
+            name,
+            line,
+            ..
         }) = self.edits.sniffing.take_if(|sniffing| sniffing.id == id)
         else {
             return Vec::new();
         };
         match result {
-            Ok(sniffed) => self.edit_sniffed(dir, name, line, sniffed),
+            Ok(sniffed) => self.edit_sniffed(origin, dir, name, line, sniffed),
             Err(reason) if matches!(dir, Location::Remote { .. }) => {
                 let path = place_text(&child(&dir, &name), &self.home);
                 let problem = Problem::new(fl!("edit-error"), reason.sanitized()).at(path);
-                let again = Again::EditFile { dir, name, line };
+                let again = Again::EditFile {
+                    origin,
+                    dir,
+                    name,
+                    line,
+                };
                 self.show_problem_way(&problem, Way::Again(again));
                 Vec::new()
             }
             Err(reason) => {
                 let reason = reason.one_line();
                 tracing::info!(%reason, "cannot tell whether a file to edit is binary");
-                self.edit_file(dir, &name, line, None)
+                self.edit_file(origin, dir, &name, line, None)
             }
         }
     }
@@ -97,6 +109,7 @@ impl App {
     /// Cancel.
     pub(super) fn edit_sniffed(
         &mut self,
+        origin: PanelId,
         dir: Location,
         name: Vec<u8>,
         line: Option<u64>,
@@ -107,7 +120,7 @@ impl App {
         let shown = cells::sanitize(&name);
         let real = sniffed.real;
         let mut message = match (sniffed.binary, large) {
-            (false, None) => return self.edit_file(dir, &name, line, real),
+            (false, None) => return self.edit_file(origin, dir, &name, line, real),
             (true, None) => fl!("edit-ask-binary", name = shown),
             (false, Some(size)) => fl!("edit-ask-large", name = shown, size = short_size(size)),
             (true, Some(size)) => {
@@ -128,6 +141,7 @@ impl App {
         self.dialogs.push_back(Open {
             dialog,
             purpose: Purpose::EditAnyway {
+                origin,
                 dir,
                 name,
                 line,
@@ -142,6 +156,7 @@ impl App {
     /// the file is at `real`, where `name` is a symlink to it.
     pub(super) fn edit_file(
         &mut self,
+        origin: PanelId,
         dir: Location,
         name: &[u8],
         line: Option<u64>,
@@ -152,6 +167,7 @@ impl App {
             if let Location::Local(path) = location {
                 let noted = self.note(&dir);
                 self.open_editor(Editing {
+                    origin,
                     file: path,
                     remote: None,
                     dir,
@@ -165,6 +181,7 @@ impl App {
         };
         let Ok(Some(handle)) = self.link_for(&location) else {
             let again = Again::EditFile {
+                origin,
                 dir: dir.clone(),
                 name: name.to_vec(),
                 line,
@@ -175,6 +192,7 @@ impl App {
         self.last_job += 1;
         let file = copy_path(&self.runtime_dir, ("edit", self.last_job), host, name);
         let then = Then::Edit(Editing {
+            origin,
             file: file.clone(),
             remote: Some(location.clone()),
             dir,
@@ -236,6 +254,7 @@ impl App {
         // If the user restores the original in the editor, no upload will resume waiting jobs.
         self.after_recovery(&edit, false);
         self.open_editor(Editing {
+            origin: edit.origin,
             file: edit.copy,
             remote: Some(edit.remote),
             dir: edit.dir,
@@ -352,6 +371,7 @@ impl App {
             return vec![Effect::Discard(editing.file)];
         };
         let edit = Edited {
+            origin: editing.origin,
             copy: editing.file,
             remote,
             dir: editing.dir,
@@ -475,6 +495,31 @@ impl App {
         }
     }
 
+    pub(super) fn ask_save_edit(&mut self, edit: Edited, recovery: EditRecovery) {
+        let panel = self.panel(edit.origin.side.other());
+        let dir = Location::Local(self.last_local(panel).0);
+        let name = edit
+            .copy
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        let name = if name == "~" || name.starts_with("\\~") {
+            format!("./{name}")
+        } else {
+            name.to_owned()
+        };
+        let dialog = save::dialog(&fl!("edit-save-title"), &name)
+            .with_text(Text::Wrap(place_text(&dir, &self.home)));
+        self.dialogs.push_front(Open {
+            dialog,
+            purpose: Purpose::SaveEdit {
+                dir,
+                edit,
+                recovery,
+            },
+        });
+    }
+
     pub(super) fn keep_edit(&mut self, copy: PathBuf) -> Effect {
         self.copy_kept(&copy, None);
         Effect::Keep(copy)
@@ -513,7 +558,7 @@ impl EditRecovery {
             Self::UploadFailed(_) if connected => (Button::Retry, Button::Edit),
             Self::UploadFailed(_) => (Button::Connect, Button::Edit),
         };
-        vec![first, second, Button::Keep]
+        vec![first, second, Button::SaveAs, Button::Keep]
     }
 }
 

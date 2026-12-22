@@ -578,21 +578,21 @@ fn before_edit() -> Stamp {
 /// The job `id` finds the file on the host that the edited `copy` goes back over as `there`
 /// says, and asks about it. The answer comes on what it returns.
 fn back_over(app: &mut App, id: u64, copy: &Path, there: Metadata) -> oneshot::Receiver<Conflict> {
-    back_to(app, id, copy, "/home/deploy/notes", there)
+    back_to(app, id, copy, remote("web", "/home/deploy/notes"), there)
 }
 
-/// As [`back_over`], where the copy goes to `path` on the host.
+/// As [`back_over`], at the destination chosen in Rename or Save as.
 fn back_to(
     app: &mut App,
     id: u64,
     copy: &Path,
-    path: &str,
+    target: Location,
     there: Metadata,
 ) -> oneshot::Receiver<Conflict> {
     let (reply, answer) = oneshot::channel();
     let taken = TakenName {
         source: Location::Local(copy.to_path_buf()),
-        target: remote("web", path),
+        target,
         source_metadata: file("notes", 20).metadata,
         target_metadata: there,
         free: b"notes_2".to_vec(),

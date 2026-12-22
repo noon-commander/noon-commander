@@ -812,6 +812,7 @@ dialog-to-clipboard = To &clipboard
 dialog-all-to-clipboard = &All to clipboard
 dialog-save = &Save…
 dialog-upload = &Upload
+dialog-save-as = &Save as…
 dialog-keep = &Keep
 
 ## Help screen (src/tui/help). Prefix: help-. One line per key: say what it does, briefly.
@@ -1817,6 +1818,7 @@ edit-upload-failed = Upload failed
 edit-original-aside = The original file may still be on the host at "{ $path }".
 edit-temporary = Your changes are in a temporary file:
 edit-kept-stopped = The upload did not finish.
+edit-save-title = Save as a local file
 edit-save-failed = Could not save a local copy:
 # Why the editor did not run.
 edit-cannot-run = Cannot run { $program }: { $reason }

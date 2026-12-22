@@ -191,7 +191,7 @@ impl App {
                 location,
                 name,
                 line,
-            } => self.ask_edit(location, &name, line),
+            } => self.ask_edit(self.shown(self.active), location, &name, line),
         }
     }
 

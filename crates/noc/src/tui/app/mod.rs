@@ -676,6 +676,12 @@ enum Purpose {
         edit: Edited,
         recovery: EditRecovery,
     },
+    /// Save as… resolves the path from the local `dir`. Cancel returns to the same recovery dialog.
+    SaveEdit {
+        dir: Location,
+        edit: Edited,
+        recovery: EditRecovery,
+    },
     /// Go to directory in `panel`: OK opens the path typed there.
     GoToDir { panel: PanelId },
     /// `f S` in `panel` on the symlink `link`: OK makes it hold the text typed.
@@ -707,6 +713,7 @@ enum Purpose {
     /// F4 on the file `name` in `dir`, which looks binary or is large: Edit edits it, at `line`,
     /// where it is `real`, if that is another place.
     EditAnyway {
+        origin: PanelId,
         dir: Location,
         name: Vec<u8>,
         line: Option<u64>,
@@ -781,6 +788,7 @@ enum Again {
     },
     /// F4 edits the file `name` in `dir`, at `line` if there is one.
     EditFile {
+        origin: PanelId,
         dir: Location,
         name: Vec<u8>,
         line: Option<u64>,
@@ -1125,6 +1133,7 @@ struct Edits {
 #[derive(Debug)]
 struct Sniffing {
     id: u64,
+    origin: PanelId,
     dir: Location,
     name: Vec<u8>,
     line: Option<u64>,
@@ -1164,6 +1173,7 @@ struct Diffing {
 /// A file in the editor of F4.
 #[derive(Debug)]
 struct Editing {
+    origin: PanelId,
     /// The local file the editor works on.
     file: PathBuf,
     /// Where it came from, if it is a copy of a remote file; it goes back there if it changes.
@@ -1178,9 +1188,10 @@ struct Editing {
     aside: Option<RemotePath>,
 }
 
-/// A changed remote file.
+/// A changed remote file. Ctrl+x may have returned the keys before the first read finished.
 #[derive(Debug)]
 struct Edited {
+    origin: PanelId,
     copy: PathBuf,
     remote: Location,
     /// The directory of the name as edited, which may be a symlink.

@@ -1200,6 +1200,34 @@ fn a_symlink_on_a_host_edited_from_the_viewer_is_read_again_once_its_file_went_b
 }
 
 #[test]
+fn a_late_upload_confirmation_refreshes_the_symlink_viewer_after_reconnect() {
+    let (mut app, connection) = on_a_host();
+    let Effect::Read(read) = one(app.handle(action(Action::View))) else {
+        panic!("expected a read");
+    };
+    app.read(read.id, Ok(whole("old")));
+    let effects = keys(&mut app, &["e"]);
+    let sniffed = Sniffed {
+        real: Some(remote("web", "/srv/dotfiles/notes.txt")),
+        ..TEXT
+    };
+    let (id, ..) = selected_copy(answer_sniff(&mut app, effects, sniffed));
+    app.job_event(id, JobEvent::Finished { complete: true });
+    let copy = app.take_edit().unwrap();
+    let (id, ..) = sent_copy(app.edited(Ok(Some(before_edit()))));
+    app.closed("web", connection, Some("Broken pipe"));
+    let effects = app.job_event(id, JobEvent::Finished { complete: true });
+    assert_matches!(one(effects), Effect::Discard(path) if path == copy);
+    let Effect::Connect { connection, .. } = one(keys(&mut app, &["enter"])) else {
+        panic!("expected Retry");
+    };
+    let (handle, _requests) = HostHandle::channel();
+    let effects = app.connected("web", connection, handle);
+    assert_matches!(&effects[..], [Effect::List { .. }, Effect::Read(again)]
+        if again.location == read.location && again.host.is_some());
+}
+
+#[test]
 fn a_remote_file_kept_by_cancel_is_read_again_as_the_host_has_it() {
     let (mut app, _) = on_a_host();
     let Effect::Read(ReadRequest { id, .. }) = one(app.handle(action(Action::View))) else {

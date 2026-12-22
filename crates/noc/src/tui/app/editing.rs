@@ -233,6 +233,8 @@ impl App {
     }
 
     pub(super) fn review_edit(&mut self, edit: Edited) {
+        // If the user restores the original in the editor, no upload will resume waiting jobs.
+        self.after_recovery(&edit, false);
         self.open_editor(Editing {
             file: edit.copy,
             remote: Some(edit.remote),
@@ -426,11 +428,16 @@ impl App {
     ) {
         let mut lines = vec![place_text(&edit.remote, &self.home)];
         lines.extend(recovery.reason().map(Reason::with_code));
-        if let Location::Remote { host, .. } = &edit.remote
-            && let Some(lost) = self.failed.get(host)
-            && recovery.reason().is_none_or(|reason| lost != &reason.text)
-        {
-            lines.push(lost.clone());
+        if let Location::Remote { host, .. } = &edit.remote {
+            // A loss reported while the editor had the terminal may already have queued this.
+            self.dialogs.retain(|open| {
+                !matches!(&open.purpose, Purpose::Reconnect { host: name, .. } if name == host)
+            });
+            if let Some(lost) = self.failed.get(host)
+                && recovery.reason().is_none_or(|reason| lost != &reason.text)
+            {
+                lines.push(lost.clone());
+            }
         }
         if let Some(error) = save_error {
             lines.extend([fl!("edit-save-failed"), error.sanitized().with_code()]);

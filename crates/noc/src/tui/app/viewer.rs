@@ -23,9 +23,9 @@ use crate::tui::spinner::Wait;
 use crate::tui::window::Callout;
 
 use super::{
-    Again, App, Completes, CoveredInput, Diffing, Effect, Message, Neighbours, Open, PollRequest,
-    PreviousFile, ReadRequest, Results, Scrolled, Source, Step, Viewing, Way, file_name, sums_file,
-    sums_name, viewer_command,
+    Again, App, Completes, CoveredInput, Diffing, Effect, Host, Message, Neighbours, Open,
+    PollRequest, PreviousFile, Purpose, ReadRequest, Results, Scrolled, Source, Step, Viewing, Way,
+    file_name, sums_file, sums_name, viewer_command,
 };
 
 /// A file of no more bytes is read whole once its first part shows, and the end of a file no
@@ -275,24 +275,35 @@ impl App {
         })
     }
 
-    /// The log covers the dialogs that were open when it opened.
-    fn log_covers(&self, open: &Open) -> bool {
-        self.viewing
-            .as_ref()
-            .and_then(|viewing| viewing.log.as_ref())
-            .is_some_and(|under| under.contains(&open.dialog.id()))
+    /// A timeout can arrive while Stop and recover asks for confirmation. Keep it behind the
+    /// edit until recovery ends or the host replies. The log still covers its own dialogs.
+    fn dialog_covered(&self, open: &Open) -> bool {
+        if open
+            .silence()
+            .is_some_and(|s| self.recovery_job_on(&s.host))
+        {
+            return true;
+        }
+        std::iter::successors(self.viewing.as_ref(), |v| v.under.as_deref())
+            .filter_map(|v| v.log.as_ref())
+            .any(|under| under.contains(&open.dialog.id()))
     }
 
     pub(super) fn dialog_in_front(&self) -> Option<&Open> {
-        self.dialogs.front().filter(|open| !self.log_covers(open))
+        self.dialogs
+            .front()
+            .filter(|open| !self.dialog_covered(open))
     }
 
     /// A command started in the log can need several prompts. Keep them in order above it.
     pub(super) fn queue_over_log(&mut self, open: Open) {
-        let at = self
-            .dialogs
-            .iter()
-            .position(|queued| self.log_covers(queued));
+        let at = self.dialogs.iter().position(|queued| {
+            self.dialog_covered(queued)
+                || queued.silence().is_some_and(|s| open.recovers_on(&s.host))
+                // Job questions can arrive while the editor still has the terminal.
+                || matches!(open.purpose, Purpose::RecoverEdit { .. })
+                    && matches!(queued.purpose, Purpose::Failure { .. } | Purpose::Conflict { .. })
+        });
         self.dialogs.insert(at.unwrap_or(self.dialogs.len()), open);
     }
 
@@ -709,6 +720,16 @@ impl App {
     /// Reads the file at `location` again in the viewers that show it: the editor changed it.
     /// One under another viewer reads it once it is on screen again.
     pub(super) fn reread(&mut self, location: &Location) -> Vec<Effect> {
+        // A confirmed upload can reach us after the connection closed. Retry will supply
+        // the new handle; Cancel restores the readable text as for any interrupted reload.
+        let waiting = match location {
+            Location::Local(_) => false,
+            Location::Remote { host, .. } => match self.hosts.get(host) {
+                Some(Host::Connected { .. }) => false,
+                Some(_) => true,
+                None => return Vec::new(),
+            },
+        };
         let mut on_screen = false;
         let mut next = self.viewing.as_mut();
         let mut top = true;
@@ -716,7 +737,15 @@ impl App {
             if matches!(&viewing.source, Source::File(shown) if shown == location)
                 && viewing.reload(&mut self.last_job, true)
             {
-                on_screen |= top;
+                if waiting {
+                    viewing.failed = Some(viewing.id);
+                    self.pending.push(Again::Read {
+                        id: viewing.id,
+                        location: location.clone(),
+                    });
+                } else {
+                    on_screen |= top;
+                }
             }
             top = false;
             next = viewing.under.as_deref_mut();

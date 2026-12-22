@@ -516,12 +516,17 @@ impl App {
         Some(question)
     }
 
-    /// Lets the jobs on `host`, whose connection is lost, wait for its next one: a failure one
-    /// of them asks about meanwhile, or asked about already, waits too.
-    pub(super) fn hold_jobs(&mut self, host: &str) {
+    /// Jobs wait for the next connection. An interrupted F4 upload goes to recovery unless
+    /// the user already chose Reconnect in the question about a silent server.
+    pub(super) fn hold_jobs(&mut self, host: &str, recover: bool) {
         let shown = cells::sanitize(host.as_bytes());
         for job in &mut self.jobs {
             if !job.hosts.iter().any(|on| on == host) {
+                continue;
+            }
+            if recover && job.uploads_edit() {
+                job.stop_upload(self.failed.get(host));
+                self.dialogs.retain(|open| !open.asks_for(job.id));
                 continue;
             }
             job.view.away(Some(shown.clone()));
@@ -629,11 +634,12 @@ impl App {
                 Vec::new()
             }
             (Then::Edit(editing), false) => vec![Effect::Discard(editing.file)],
-            (Then::Discard { edit, .. }, true) => {
-                if self.handle_for(&edit.remote).is_err() {
-                    return vec![Effect::Discard(edit.copy)];
+            (Then::Discard { edit, recovery, .. }, true) => {
+                let mut effects = Vec::new();
+                if recovery.is_none() {
+                    effects = self.reread_edited(&edit.copy, &edit.remote, &edit.dir);
                 }
-                let mut effects = self.reread_edited(&edit.copy, &edit.remote, &edit.dir);
+                self.after_recovery(&edit, recovery.is_none());
                 effects.insert(0, Effect::Discard(edit.copy));
                 effects
             }

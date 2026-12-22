@@ -219,8 +219,71 @@ fn a_quit_question_opened_during_inspection_cannot_hide_a_lost_edit() {
 }
 
 #[test]
+fn recovery_waits_for_the_upload_and_shows_why_ssh_ended_in_any_order() {
+    for closed in 0..=2 {
+        let (mut app, copy, id) = sending_back();
+        let connection = app.hosts["web"].connection();
+        let lost = |app: &mut App| {
+            assert!(app.closed("web", connection, Some("signal 15")).is_empty());
+        };
+        if closed == 0 {
+            lost(&mut app);
+        }
+        let (reply, mut decision) = oneshot::channel();
+        let path = remote("web", "/home/deploy/notes");
+        app.job_event(id, failed(path, "not connected".to_owned(), reply));
+        if closed == 0 {
+            assert_matches!(
+                decision.try_recv(),
+                Err(oneshot::error::TryRecvError::Closed)
+            );
+        } else {
+            assert_eq!(decision.try_recv(), Ok(Resolution::once(Decision::Abort)));
+        }
+        if closed == 1 {
+            lost(&mut app);
+        }
+        assert!(app.dialogs.is_empty(), "the worker still owns the copy");
+        app.job_event(id, JobEvent::Finished { complete: false });
+        if closed == 2 {
+            lost(&mut app);
+        }
+        let text = screen_of(&mut app, 22);
+        assert_eq!(text.matches("signal 15").count(), 1, "{text}");
+        assert!(text.contains(&*copy.to_string_lossy()), "{text}");
+        assert!(
+            text.contains("Upload failed") && text.contains("{ Connect } [ Edit ]"),
+            "{text}"
+        );
+        assert_matches!(one(keys(&mut app, &["esc"])), Effect::Keep(path) if path == copy);
+        assert!(app.dialogs.is_empty() && app.jobs.is_empty());
+        assert_eq!(app.panel(Side::Left).not_connected(), Some("web"));
+    }
+}
+
+#[test]
+fn losing_the_connection_after_publication_never_offers_a_second_upload() {
+    let (mut app, copy, id) = sending_back();
+    app.closed("web", app.hosts["web"].connection(), Some("Broken pipe"));
+    assert!(app.jobs[0].cancel.is_cancelled() && app.dialogs.is_empty());
+    let effects = app.job_event(id, JobEvent::Finished { complete: true });
+    assert_matches!(&effects[..], [Effect::Discard(path)] if *path == copy);
+    let text = screen_of(&mut app, 20);
+    assert!(
+        text.contains("Lost the connection") && !text.contains("Upload failed"),
+        "{text}"
+    );
+    let Effect::Connect { connection, .. } = one(keys(&mut app, &["enter"])) else {
+        panic!("expected Retry");
+    };
+    let (handle, _requests) = HostHandle::channel();
+    let effects = app.connected("web", connection, handle);
+    assert_matches!(&effects[..], [Effect::List { .. }]);
+}
+
+#[test]
 fn edit_after_a_failed_upload_reopens_the_same_line_and_waits_for_explicit_upload() {
-    let (mut app, _) = on_a_host();
+    let (mut app, connection) = on_a_host();
     let dir = remote("web", "/home/deploy");
     let effects = app.edit_file(dir, b"notes", Some(7), None);
     let (id, original, copy) = selected_copy(effects);
@@ -244,10 +307,37 @@ fn edit_after_a_failed_upload_reopens_the_same_line_and_waits_for_explicit_uploa
     let (id, from, to) = sent_copy(review(&mut app));
     assert_eq!(from, copy);
     assert_eq!(to, original);
-    app.disconnect("web");
+    app.closed("web", connection, Some("Broken pipe"));
     app.job_event(id, JobEvent::Finished { complete: false });
     assert!(screen_of(&mut app, 20).contains("{ Connect } [ Edit ]"));
     assert_matches!(one(review(&mut app)), Effect::Connect { .. });
+}
+
+#[test]
+fn a_failed_connect_returns_directly_to_the_edit_with_the_latest_reason() {
+    let (mut app, copy, id) = sending_back();
+    let connection = app.hosts["web"].connection();
+    app.closed("web", connection, Some("Broken pipe"));
+    app.job_event(id, JobEvent::Finished { complete: false });
+    assert!(screen_of(&mut app, 20).contains("{ Connect }"));
+    let Effect::Connect { connection, .. } = one(app.handle(action(Action::Confirm))) else {
+        panic!("expected another connection");
+    };
+    assert!(
+        app.dialogs.is_empty(),
+        "no second question about connecting"
+    );
+    app.closed("web", connection, Some("Connection refused"));
+    assert!(app.pending.is_empty());
+    let text = screen_of(&mut app, 20);
+    assert!(
+        text.contains("Connection refused") && text.contains("{ Connect }"),
+        "{text}"
+    );
+    let effects = keys(&mut app, &["esc"]);
+    assert_matches!(&effects[..], [Effect::Keep(path)] if *path == copy);
+    assert!(app.edits.kept.contains(&copy));
+    assert!(app.dialogs.is_empty());
 }
 
 #[test]
@@ -717,7 +807,6 @@ fn an_unchanged_copy_goes_and_one_that_cannot_go_back_stays() {
     app.job_event(id, JobEvent::Finished { complete: true });
     app.take_edit().unwrap();
     app.closed("web", connection, Some("Broken pipe"));
-    app.handle(action(Action::Cancel));
     assert!(app.edited(Ok(Some(before_edit()))).is_empty());
     assert!(
         app.jobs.is_empty(),
@@ -767,13 +856,9 @@ fn a_host_given_up_ends_the_jobs_of_f4() {
     app.job_event(id, JobEvent::Finished { complete: true });
     let copy = app.take_edit().unwrap();
     let (id, ..) = sent_copy(app.edited(Ok(Some(before_edit()))));
-    app.closed("web", connection, Some("Broken pipe"));
-    app.handle(action(Action::Cancel));
-    let effects = app.handle(Resolved::Hotkey('y'));
     assert!(
-        !effects
-            .iter()
-            .any(|effect| matches!(effect, Effect::Discard(_)))
+        app.closed("web", connection, Some("Broken pipe"))
+            .is_empty()
     );
     assert!(app.jobs[0].cancel.is_cancelled());
     let mut late = back_over(&mut app, id, &copy, file("notes", 40).metadata);

@@ -14,7 +14,7 @@ use crate::i18n::fl;
 use crate::tui::cd;
 use crate::tui::cells::{self};
 use crate::tui::configuration::{run_of, run_text};
-use crate::tui::describe::Reason;
+use crate::tui::describe::{self, Reason};
 use crate::tui::dialog::{Ask, Button, Dialog, DialogEvent, Problem, Reply, Text};
 use crate::tui::keymap::Action;
 use crate::tui::machine::Identity;
@@ -28,8 +28,8 @@ use crate::tui::tasks::HostHandle;
 use crate::tui::window::Tone;
 
 use super::{
-    Again, Answer, App, Effect, HOST_OTHER_DIR, HOST_RUN, HOST_START_DIR, Host, Open, Purpose,
-    Side, Silence, Way, cd_text, names_an_entry, parse_expected, waits_for,
+    Again, Answer, App, Edited, Effect, HOST_OTHER_DIR, HOST_RUN, HOST_START_DIR, Host, Message,
+    Open, Purpose, Side, Silence, Then, Way, cd_text, names_an_entry, parse_expected, waits_for,
 };
 
 impl App {
@@ -762,17 +762,26 @@ impl App {
         // Jobs wait for a host that was lost, and end with one that was asked to stop.
         let mut effects = Vec::new();
         if let Some(reason) = reason {
-            self.hosts
-                .insert(host.to_owned(), Host::Stalled { connection });
-            self.hold_jobs(host);
             let lost = matches!(state, Host::Connected { .. });
+            self.hosts
+                .insert(host.to_owned(), Host::Stalled { connection, lost });
+            self.hold_jobs(host, ask);
             if lost {
                 for panel in self.panels_mut() {
                     panel.lose_host(host);
                 }
             }
             if ask {
-                self.ask_reconnect(host, reason, lost);
+                // A failed Connect has no worker yet. Never send these edits on a later Retry.
+                for again in std::mem::take(&mut self.pending) {
+                    match again {
+                        Again::SendBack(edit) if is_on(&edit.remote, host) => self.lost_edit(edit),
+                        other => self.pending.push(other),
+                    }
+                }
+                if !self.recovering_on(host) {
+                    self.ask_reconnect(host, reason, lost);
+                }
             }
         } else {
             effects.extend(self.forget_pending(host));
@@ -788,6 +797,58 @@ impl App {
         self.edit_connection(host, false);
         self.sync_connected();
         effects
+    }
+
+    /// Connection must not cover an upload that is stopping, its recovery or a local save.
+    fn recovering_on(&self, host: &str) -> bool {
+        self.recovery_job_on(host) || self.dialogs.iter().any(|open| open.recovers_on(host))
+    }
+
+    pub(super) fn recovery_job_on(&self, host: &str) -> bool {
+        self.jobs.iter().any(|job| {
+            matches!(
+                &job.then,
+                Some(Then::Discard { edit, recovery, .. }) if is_on(&edit.remote, host)
+                    && (recovery.is_some() || job.cancel.is_cancelled())
+            )
+        })
+    }
+
+    /// If recovery already explained the loss, ask only for other work still waiting. A late
+    /// successful upload bypasses recovery, so the usual connection question still applies.
+    pub(super) fn after_recovery(&mut self, edit: &Edited, uploaded: bool) {
+        if !uploaded && let Some(path) = &edit.aside {
+            self.message = Some(Message::Warning(describe::original_aside(path)));
+        }
+        let Location::Remote { host, .. } = &edit.remote else {
+            return;
+        };
+        let Some(&Host::Stalled { lost, .. }) = self.hosts.get(host) else {
+            return;
+        };
+        if self.recovering_on(host) {
+            return;
+        }
+        let entering = self
+            .panels_mut()
+            .any(|panel| !panel.stays_on(panel.location()) && waits_for(panel, host));
+        if uploaded
+            || entering
+            || self.jobs_on(host) > 0
+            || self
+                .pending
+                .iter()
+                .any(|again| again.hosts().contains(&host.as_str()))
+        {
+            let reason = self.failed[host].clone();
+            self.ask_reconnect(host, &reason, lost);
+        } else {
+            self.hosts.remove(host);
+            for panel in self.panels_mut() {
+                panel.drop_host(host);
+            }
+            self.sync_connected();
+        }
     }
 
     /// Asks whether to connect to `host` again, after the attempt failed for `reason` or, if
@@ -1034,6 +1095,16 @@ impl App {
         if let Some(viewing) = self.viewing.take() {
             viewing.cancel.cancel();
         }
+    }
+}
+
+impl Open {
+    pub(super) fn recovers_on(&self, host: &str) -> bool {
+        matches!(
+            &self.purpose,
+            Purpose::RecoverEdit { edit, .. }
+                if is_on(&edit.remote, host)
+        )
     }
 }
 

@@ -513,9 +513,8 @@ enum Host {
         /// lasted a few seconds (ADR 0099).
         quiet: Option<Instant>,
     },
-    /// The attempt `connection` failed, or the connection was lost, and a dialog asks whether
-    /// to try again; the panels that wait for the host wait on.
-    Stalled { connection: u64 },
+    /// Connection asks about a failed attempt or a lost connection, after F4 recovery if needed.
+    Stalled { connection: u64, lost: bool },
 }
 
 impl Host {
@@ -523,7 +522,7 @@ impl Host {
         match self {
             Self::Connecting { connection, .. }
             | Self::Connected { connection, .. }
-            | Self::Stalled { connection } => *connection,
+            | Self::Stalled { connection, .. } => *connection,
         }
     }
 
@@ -1375,7 +1374,7 @@ struct Viewing {
     reading: Option<Reading>,
     /// G and End show the last available lines before starting a new file read.
     read_after_draw: bool,
-    /// The failed read awaiting Retry or Connect. Covering the viewer changes `id`, not this.
+    /// The read awaiting Retry or Connect. Covering the viewer changes `id`, not this.
     failed: Option<u64>,
     /// Until the replacement file can show the requested position.
     previous: Option<Box<PreviousFile>>,

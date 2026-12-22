@@ -367,6 +367,7 @@ impl App {
                     return self.connect_and_do(Again::SendBack(edit));
                 }
                 _ => {
+                    self.after_recovery(&edit, false);
                     return vec![self.keep_edit(edit.copy)];
                 }
             },
@@ -525,7 +526,10 @@ impl App {
         if away.is_empty() {
             return self.again(again);
         }
-        if matches!(again, Again::Read { .. } | Again::Diff { .. }) {
+        if matches!(
+            again,
+            Again::Read { .. } | Again::Diff { .. } | Again::SendBack(_)
+        ) {
             for panel in self.panels_mut() {
                 if panel
                     .not_connected()
@@ -568,8 +572,8 @@ impl App {
         match again {
             Again::Edit(editing) => self.finish_edit(editing, None),
             Again::SendBack(edit) => {
-                self.copy_kept(&edit.copy, None);
-                vec![Effect::Keep(edit.copy)]
+                self.lost_edit(edit);
+                Vec::new()
             }
             Again::Read { id, .. } => self.answer_read(id, false),
             Again::Diff { id, .. } => self.close_diff(id),

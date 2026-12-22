@@ -1838,7 +1838,7 @@ edit-exited = The editor exited with { $status }
 # The remote path comes first, then any error and the path of the copy that F4 kept.
 edit-upload-failed = Upload failed
 edit-original-aside = The original file may still be on the host at "{ $path }".
-edit-temporary = Keep leaves your changes in a temporary file the system may remove:
+edit-temporary = Keep leaves a temporary copy the system may remove:
 edit-kept-stopped = The upload did not finish.
 edit-save-title = Save as a local file
 edit-save-failed = Could not save a local copy:

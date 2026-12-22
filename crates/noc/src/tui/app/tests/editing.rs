@@ -173,7 +173,7 @@ fn assert_copy_section(text: &str, after: &str, copy: &Path) {
     let rule = lines.next().unwrap();
     assert!(rule.contains("╟──") && rule.contains("──╢"), "{text}");
     for line in [
-        "Keep leaves your changes in a temporary file the system may remove:",
+        "Keep leaves a temporary copy the system may remove:",
         &copy.to_string_lossy(),
     ] {
         assert!(lines.next().unwrap().contains(line), "{text}");

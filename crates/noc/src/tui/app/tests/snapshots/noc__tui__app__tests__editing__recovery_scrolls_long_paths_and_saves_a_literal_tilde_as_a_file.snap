@@ -6,7 +6,7 @@ expression: terminal.backend()
 "║ ║ web:/home/deploy/~                                                       ▲ ║"
 "║ ║ Permission denied                                                        █ ║"
 "║ ╟──────────────────────────────────────────────────────────────────────────█ ║"
-"║ ║ Keep leaves your changes in a temporary file the system may remove:      █ ║"
+"║ ║ Keep leaves a temporary copy the system may remove:                      █ ║"
 "║ ║ ~/.cache/noc/edit-42-1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ░ ║"
 "║ ║ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ▼ ║"
 "╟ ╟──────────────────────────────────────────────────────────────────────────╢ ╢"

@@ -339,6 +339,13 @@ pub(super) struct CopyJob<'a> {
     pub(super) done: &'a mpsc::UnboundedSender<Done>,
 }
 
+fn local_endpoint() -> Endpoint<'static, LocalFs, Location> {
+    Endpoint {
+        vfs: &LocalFs,
+        report: &|path: &PathBuf| Location::Local(path.clone()),
+    }
+}
+
 impl Controls {
     /// Fetch one regular file for F4 or a comparison.
     pub(super) async fn download(
@@ -358,10 +365,7 @@ impl Controls {
             vfs: &fs,
             report: &there,
         };
-        let to = Endpoint {
-            vfs: &LocalFs,
-            report: &|path: &PathBuf| Location::Local(path.clone()),
-        };
+        let to = local_endpoint();
         let (events, incoming) = mpsc::unbounded_channel();
         let reporter = self.reporter(events);
         let work = async move {
@@ -372,36 +376,26 @@ impl Controls {
         finished(id, Some(outcome))
     }
 
+    /// Publish an edited copy on its host or at the local path chosen in Save as.
     pub(super) async fn send_back(
         self,
         id: u64,
         done: &mpsc::UnboundedSender<Done>,
         edit: &mut EditCopy,
-        host: HostLink,
+        host: Option<HostLink>,
         target: Location,
     ) -> Done {
-        let Location::Remote { host: name, path } = target else {
-            return finished(id, None);
-        };
-        let failed = |reason| Done::Job {
-            id,
-            event: JobEvent::EditFailed(reason),
-        };
         let before = match self.cancel.run_until_cancelled(edit.sending()).await {
             Some(Ok(before)) => before,
-            Some(Err(error)) => return failed(error),
+            Some(Err(reason)) => {
+                return Done::Job {
+                    id,
+                    event: JobEvent::EditFailed(reason),
+                };
+            }
             None => return finished(id, None),
         };
-        let fs = Rejoin::new(host);
-        let there = remote_location(name);
-        let from = Endpoint {
-            vfs: &LocalFs,
-            report: &|path: &PathBuf| Location::Local(path.clone()),
-        };
-        let to = Endpoint {
-            vfs: &fs,
-            report: &there,
-        };
+        let local = host.is_none();
         let (events, incoming) = mpsc::unbounded_channel();
         let reporter = self.reporter(events);
         let source = edit.path().clone();
@@ -409,16 +403,30 @@ impl Controls {
         let aside = &mut edit.aside;
         let work = async move {
             let mut reporter = reporter;
-            noc_ops::copy_edited(from, source, expected, to, path, aside, &mut reporter).await
+            let from = local_endpoint();
+            let outcome = match (host, target) {
+                (None, Location::Local(path)) => {
+                    let to = local_endpoint();
+                    noc_ops::copy_edited(from, source, expected, to, path, &mut None, &mut reporter)
+                        .await
+                }
+                (Some(link), Location::Remote { host, path }) => {
+                    let to = Endpoint {
+                        vfs: &Rejoin::new(link),
+                        report: &remote_location(host),
+                    };
+                    noc_ops::copy_edited(from, source, expected, to, path, aside, &mut reporter)
+                        .await
+                }
+                _ => return None,
+            };
+            Some(outcome)
         };
         let (outcome, ()) = tokio::join!(work, forward(incoming, id, done, |path| path));
-        if !outcome.aborted
-            && outcome.skipped == 0
-            && let Err(error) = edit.sent(before, &self.cancel).await
-        {
-            return failed(error);
+        if outcome.is_some_and(|outcome| !outcome.aborted && outcome.skipped == 0) {
+            edit.sent(before, &self.cancel, local).await;
         }
-        finished(id, Some(outcome))
+        finished(id, outcome)
     }
 }
 

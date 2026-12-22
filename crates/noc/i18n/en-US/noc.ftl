@@ -1803,6 +1803,8 @@ edit-copy-kept = Could not safely remove the edited copy
 edit-copy-unsent = The local changes may not have reached the host.
 edit-copy-unchecked = The upload succeeded. Verification of the local copy was cancelled.
 edit-copy-changed = The local copy changed while it was being sent back.
+edit-save-unchecked = The file was saved. Verification of the temporary copy was cancelled.
+edit-save-changed = The temporary copy changed while it was being saved.
 edit-exited = The editor exited with { $status }
 # The edited copy of a remote file could not go back; it stays where the user can find it. Over
 # the remote file, then why and where the copy is, under a line.
@@ -1811,6 +1813,7 @@ edit-kept = The changes did not go back to
 edit-kept-copy = They are in { $copy }
 # Why: the copy back stopped before its end, after a failure it reported or Abort.
 edit-kept-stopped = The copy back did not finish
+edit-original-aside = The original file may still be on the host at "{ $path }".
 # Why the editor did not run.
 edit-cannot-run = Cannot run { $program }: { $reason }
 # Why F4 cannot edit a symlink on a host: its SFTP server resolves paths without following

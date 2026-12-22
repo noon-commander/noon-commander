@@ -191,11 +191,11 @@ pub(crate) enum Effect {
         cancel: CancellationToken,
         pause: watch::Receiver<bool>,
     },
-    /// Return a single edited regular file to its host through a temporary name.
+    /// Publish an edited regular file on its host or at the local path of Save as….
     SendBack {
         id: u64,
         copy: PathBuf,
-        host: HostLink,
+        host: Option<HostLink>,
         target: Location,
         cancel: CancellationToken,
         pause: watch::Receiver<bool>,

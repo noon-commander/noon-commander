@@ -9,7 +9,7 @@ use std::process::ExitStatus;
 use noc_config::ConfigError;
 use noc_ssh::SshError;
 use noc_tools::ToolError;
-use noc_vfs::{Code, VfsError};
+use noc_vfs::{Code, RemotePath, VfsError};
 
 use super::panel::home_text;
 use crate::i18n::fl;
@@ -65,6 +65,11 @@ impl From<String> for Reason {
     fn from(text: String) -> Self {
         Self { text, code: None }
     }
+}
+
+pub(crate) fn original_aside(path: &RemotePath) -> String {
+    let path = super::cells::sanitize(path.as_bytes());
+    fl!("edit-original-aside", path = path)
 }
 
 /// Why a file system operation failed, with its code.

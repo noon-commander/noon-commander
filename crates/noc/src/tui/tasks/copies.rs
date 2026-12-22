@@ -171,8 +171,8 @@ impl Revision {
     }
 }
 
-/// The editor and a send-back job can outlive the UI request that started them. Only a verified
-/// unchanged or successfully uploaded revision is disposable, including at shutdown.
+/// The editor and a save can outlive the UI request that started them. Only a verified unchanged
+/// or successfully saved revision is disposable, including at shutdown.
 pub(in crate::tui) struct EditCopy {
     dir: CopyDir,
     original: Option<Revision>,
@@ -183,7 +183,7 @@ pub(in crate::tui) struct EditCopy {
 
 enum EditState {
     Unsent,
-    SentUnchecked,
+    Keep(Reason),
     Clean(Revision),
 }
 
@@ -212,9 +212,12 @@ impl EditCopy {
         Ok(revision)
     }
 
-    /// Retry starts on the last save, but still compares against the original download.
+    /// Edit and Retry start on the last save and still compare against the original download.
     pub(in crate::tui) async fn before(&mut self) -> Result<(), Reason> {
-        self.state = EditState::Unsent;
+        // The upload failure has already been reported. Shutdown during review needs the path too.
+        self.state = self.aside.as_ref().map_or(EditState::Unsent, |original| {
+            EditState::Keep(describe::original_aside(original.path()).into())
+        });
         if self.original.is_none() {
             self.original = Some(self.revision().await?);
         } else {
@@ -247,33 +250,28 @@ impl EditCopy {
         self.revision().await
     }
 
-    pub(super) async fn sent(
-        &mut self,
-        before: Revision,
-        cancel: &CancellationToken,
-    ) -> Result<(), Reason> {
-        let Some(now) = cancel.run_until_cancelled(self.revision()).await else {
-            // The upload succeeded. Report the retained copy once, even if shutdown takes it.
-            self.state = EditState::SentUnchecked;
-            return Ok(());
+    /// The destination is final. Retain an unverified copy and report it on discard, including
+    /// at shutdown. Offering another transfer could overwrite a later edit at the destination.
+    pub(super) async fn sent(&mut self, before: Revision, cancel: &CancellationToken, local: bool) {
+        self.state = match cancel.run_until_cancelled(self.revision()).await {
+            Some(Ok(now)) if now == before => EditState::Clean(before),
+            Some(Ok(_)) if local => EditState::Keep(fl!("edit-save-changed").into()),
+            Some(Ok(_)) => EditState::Keep(fl!("edit-copy-changed").into()),
+            Some(Err(reason)) => EditState::Keep(reason),
+            None if local => EditState::Keep(fl!("edit-save-unchecked").into()),
+            None => EditState::Keep(fl!("edit-copy-unchecked").into()),
         };
-        if now? != before {
-            return Err(fl!("edit-copy-changed").into());
-        }
-        self.state = EditState::Clean(before);
-        Ok(())
     }
 
-    async fn discard(&mut self, quitting: bool) -> Result<(), Reason> {
+    async fn discard(&mut self) -> Result<(), Option<Reason>> {
         let clean = match std::mem::replace(&mut self.state, EditState::Unsent) {
             EditState::Clean(clean) => clean,
-            EditState::SentUnchecked => return Err(fl!("edit-copy-unchecked").into()),
-            EditState::Unsent if quitting => return Err(fl!("edit-copy-unsent").into()),
-            EditState::Unsent => return Ok(()),
+            EditState::Keep(reason) => return Err(Some(reason)),
+            EditState::Unsent => return Err(None),
         };
         // A report may wait in the queue while another program changes the file again.
         if self.revision().await? != clean {
-            return Err(fl!("error-changed").into());
+            return Err(Some(fl!("error-changed").into()));
         }
         self.dir.files[0]
             .remove_unchanged(clean.metadata, clean.changed)
@@ -313,9 +311,8 @@ impl Tasks {
         self.reap_jobs();
         if let Some(edit) = self.edits.remove(&path) {
             let done = self.done.clone();
-            let quitting = self.copies.quit.is_cancelled();
             self.jobs.spawn(async move {
-                if let Err(reason) = edit.lock().await.discard(quitting).await {
+                if let Err(reason) = edit.lock().await.discard().await {
                     let _ = done.send(Done::CopyKept { path, reason });
                 }
             });

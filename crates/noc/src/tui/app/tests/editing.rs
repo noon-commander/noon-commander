@@ -180,7 +180,7 @@ fn abort_after_a_committed_upload_does_not_offer_to_send_the_copy_again() {
     assert_matches!(&effects[..], [Effect::Discard(path), ..] if *path == copy);
     assert!(app.jobs.is_empty());
     assert!(app.dialogs.is_empty());
-    app.copy_kept(&copy, fl!("edit-copy-unchecked").into());
+    app.copy_kept(&copy, Some(fl!("edit-copy-unchecked").into()));
     let text = screen_of(&mut app, 16);
     assert!(text.contains(&*copy.to_string_lossy()), "{text}");
     assert!(!text.contains("Retry"), "{text}");

@@ -275,9 +275,11 @@ impl App {
         }
     }
 
-    pub(crate) fn copy_kept(&mut self, path: &Path, reason: Reason) {
-        let path = home_text(path, &self.home);
-        self.show_problem(&Problem::new(fl!("edit-copy-kept"), reason.sanitized()).at(path));
+    pub(crate) fn copy_kept(&mut self, path: &Path, reason: Option<Reason>) {
+        if let Some(reason) = reason {
+            let path = home_text(path, &self.home);
+            self.show_problem(&Problem::new(fl!("edit-copy-kept"), reason.sanitized()).at(path));
+        }
     }
 
     /// Ends the edit of `editing`: panels on a local file's directory read it again, and so
@@ -335,7 +337,7 @@ impl App {
             id,
             copy,
             target: remote,
-            host: handle,
+            host: Some(handle),
             cancel,
             pause,
         }]

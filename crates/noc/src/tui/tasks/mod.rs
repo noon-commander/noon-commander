@@ -234,8 +234,11 @@ pub(crate) enum Done {
     Tree { id: u64, event: TreeEvent },
     /// The copy job owns no directory to clean up.
     CopyDirFailed { id: u64, reason: Reason },
-    /// The edited file could no longer be safely removed.
-    CopyKept { path: PathBuf, reason: Reason },
+    /// The edited file was kept. An unsent edit has no new error for the UI.
+    CopyKept {
+        path: PathBuf,
+        reason: Option<Reason>,
+    },
     /// What `diff` printed for [`Effect::Diff`] or [`Effect::ShowDiff`], laid out, or why it
     /// could not compare.
     Diffed {
@@ -348,7 +351,7 @@ pub(crate) enum JobEvent {
     Placed { source: Location, target: Location },
     /// The checksums of a checksum job that was not aborted, just before it is over.
     Sums(Vec<Sum<Location>>),
-    /// The edited file could not be verified before or after sending it back. The job is over.
+    /// The edited file could not be verified before saving it. The job is over.
     EditFailed(Reason),
     /// The job is over; `complete` if it did all it was asked, without skipping or aborting.
     Finished { complete: bool },
@@ -1707,7 +1710,7 @@ fn unsaved(report: Done) -> Option<String> {
     let (head, reason) = match report {
         Done::CopyKept { path, reason } => (
             fl!("edit-copy-kept") + "\n  " + &location_text(&Location::Local(path)),
-            reason,
+            reason.unwrap_or_else(|| fl!("edit-copy-unsent").into()),
         ),
         Done::Written {
             location,

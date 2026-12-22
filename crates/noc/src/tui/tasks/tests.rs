@@ -1718,13 +1718,32 @@ async fn owned_edit(tasks: &mut Tasks, copy: &Path) -> EditHandle {
     tasks.edit_copy(copy).unwrap()
 }
 
+fn save_as(copy: &Path, target: &Path) -> Effect {
+    Effect::SendBack {
+        id: 1,
+        copy: copy.to_owned(),
+        host: None,
+        target: Location::Local(target.to_owned()),
+        cancel: CancellationToken::new(),
+        pause: watch::channel(false).1,
+    }
+}
+
+async fn next_job_event(reports: &mut mpsc::UnboundedReceiver<Done>, id: u64) -> JobEvent {
+    next(reports, |done| match done {
+        Done::Job { id: job, event } if job == id && !event.is_progress() => Some(event),
+        _ => None,
+    })
+    .await
+}
+
 #[tokio::test]
 async fn f4_only_removes_verified_copies_and_leaves_editor_backups() {
     let tmp = tempfile::tempdir().unwrap();
     let (context, _runtime) = context_under(tmp.path());
-    let (done, _reports) = mpsc::unbounded_channel();
+    let (done, mut reports) = mpsc::unbounded_channel();
     let mut tasks = Tasks::start(context, done).await;
-    for backup in [false, true] {
+    for (ran, backup) in [(false, false), (true, false), (true, true)] {
         let dir = tmp.path().join("edit-1-2-web");
         let copy = dir.join("notes");
         let edit = owned_edit(&mut tasks, &copy).await;
@@ -1733,15 +1752,23 @@ async fn f4_only_removes_verified_copies_and_leaves_editor_backups() {
         if backup {
             std::fs::rename(&copy, dir.join("notes~")).unwrap();
             std::fs::write(&copy, "two").unwrap();
-            let mut edit = edit.lock().await;
-            assert!(edit.after(true).await.unwrap().is_some());
-            let sent = edit.sending().await.unwrap();
-            edit.sent(sent, &CancellationToken::new()).await.unwrap();
+            assert!(edit.lock().await.after(ran).await.unwrap().is_some());
+            let saved = tmp.path().join("saved");
+            tasks.run(vec![save_as(&copy, &saved)]);
+            assert_matches!(
+                next_job_event(&mut reports, 1).await,
+                JobEvent::Finished { complete: true }
+            );
+            wait_for_job(&mut tasks).await;
+            assert_eq!(std::fs::read(&saved).unwrap(), b"two");
+            assert_eq!(file_mode(&saved), 0o600);
+            assert!(copy.exists());
         } else {
-            assert_eq!(edit.lock().await.after(false).await.unwrap(), None);
+            assert_eq!(edit.lock().await.after(ran).await.unwrap(), None);
         }
         tasks.run(vec![Effect::Discard(copy.clone())]);
         wait_for_job(&mut tasks).await;
+        assert!(reports.is_empty());
         assert!(!copy.exists());
         assert_eq!(dir.exists(), backup);
         if backup {
@@ -1751,10 +1778,73 @@ async fn f4_only_removes_verified_copies_and_leaves_editor_backups() {
 }
 
 #[tokio::test]
+async fn f4_asks_before_a_local_overwrite_and_keeps_only_the_ordinary_permissions() {
+    use std::fs;
+
+    for choice in [noc_ops::Choice::Abort, noc_ops::Choice::Overwrite] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (context, _runtime) = context_under(tmp.path());
+        let (done, mut reports) = mpsc::unbounded_channel();
+        let mut tasks = Tasks::start(context, done).await;
+        let copy = tmp.path().join("edit/notes");
+        owned_edit(&mut tasks, &copy).await;
+        let target = tmp.path().join("saved");
+        fs::write(&target, b"old").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o4750)).unwrap();
+        tasks.run(vec![save_as(&copy, &target)]);
+        let event = next_job_event(&mut reports, 1).await;
+        let JobEvent::Exists { taken, .. } = event else {
+            panic!("expected an overwrite question, got {event:?}");
+        };
+        assert_eq!(taken.source, Location::Local(copy.clone()));
+        assert_eq!(taken.target, Location::Local(target.clone()));
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        let overwrite = choice == noc_ops::Choice::Overwrite;
+        taken.reply.send(Conflict::once(choice)).unwrap();
+        assert_matches!(
+            next_job_event(&mut reports, 1).await,
+            JobEvent::Finished { complete } if complete == overwrite
+        );
+        assert!(tasks.finish_jobs(Vec::new()).await);
+        if overwrite {
+            assert_eq!(fs::read(&target).unwrap(), b"one");
+            let mode = fs::metadata(target).unwrap().permissions().mode();
+            assert_eq!(mode & 0o7777, 0o750);
+            assert!(!copy.exists());
+        } else {
+            assert_eq!(fs::read(target).unwrap(), b"old");
+            assert_eq!(fs::read(copy).unwrap(), b"one");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_local_save_refuses_a_replacement_at_the_path_of_the_edit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (context, _runtime) = context_under(tmp.path());
+    let (done, mut reports) = mpsc::unbounded_channel();
+    let mut tasks = Tasks::start(context, done).await;
+    let copy = tmp.path().join("edit/notes");
+    owned_edit(&mut tasks, &copy).await;
+    let original = copy.with_extension("bak");
+    std::fs::rename(&copy, &original).unwrap();
+    std::fs::copy(&original, &copy).unwrap();
+    let target = tmp.path().join("saved");
+    tasks.run(vec![save_as(&copy, &target)]);
+    assert_matches!(
+        next_job_event(&mut reports, 1).await,
+        JobEvent::EditFailed(reason) if reason.text == fl!("error-changed")
+    );
+    assert!(tasks.finish_jobs(Vec::new()).await);
+    assert!(!target.exists());
+    assert!(original.exists() && copy.exists());
+}
+
+#[tokio::test]
 async fn an_editor_retry_uses_the_original_content_and_stamp_even_when_the_time_is_restored() {
     let tmp = tempfile::tempdir().unwrap();
     let (context, _runtime) = context_under(tmp.path());
-    let (done, _reports) = mpsc::unbounded_channel();
+    let (done, mut reports) = mpsc::unbounded_channel();
     let mut tasks = Tasks::start(context, done).await;
     let copy = tmp.path().join("edit/notes");
     let edit = owned_edit(&mut tasks, &copy).await;
@@ -1776,9 +1866,14 @@ async fn an_editor_retry_uses_the_original_content_and_stamp_even_when_the_time_
         retry.lock().await.after(true).await.unwrap(),
         Some(original)
     );
-    // Cancel following an editor error must preserve the changes even on quit.
+    // The editor already reported the error. Cancel must still tell the app which copy it kept.
     tasks.run(vec![Effect::Discard(copy.clone())]);
+    wait_for_job(&mut tasks).await;
+    let report = reports.try_recv().unwrap();
+    assert_matches!(&report, Done::CopyKept { path, reason: None } if path == &copy);
+    assert!(unsaved(report).unwrap().contains(&fl!("edit-copy-unsent")));
     assert!(tasks.finish_jobs(Vec::new()).await);
+    assert!(reports.is_empty());
     assert_eq!(std::fs::read(copy).unwrap(), b"two");
 }
 
@@ -1824,7 +1919,8 @@ async fn quitting_keeps_uncertain_edits_and_rechecks_those_waiting_for_removal()
     );
     let mut reported = BTreeSet::new();
     while let Ok(report) = reports.try_recv() {
-        if let Done::CopyKept { ref path, .. } = report {
+        if let Done::CopyKept { path, reason } = &report {
+            assert_eq!(reason.is_some(), path == &waiting);
             let path = path.clone();
             assert!(unsaved(report).unwrap().contains(&*path.to_string_lossy()));
             assert!(reported.insert(path));
@@ -1873,7 +1969,7 @@ async fn abort_before_an_upload_stops_the_read_and_keeps_the_edit() {
             1,
             &done,
             &mut edit,
-            Relink::new(host).link(),
+            Some(Relink::new(host).link()),
             Location::parse("web:notes"),
         ));
         assert!(futures_util::poll!(&mut send).is_pending());
@@ -1888,13 +1984,13 @@ async fn abort_before_an_upload_stops_the_read_and_keeps_the_edit() {
     }
     assert!(requests.is_empty());
     assert!(tasks.finish_jobs(Vec::new()).await);
-    assert_matches!(reports.try_recv(), Ok(Done::CopyKept { path, .. }) if path == copy);
+    assert_matches!(reports.try_recv(), Ok(Done::CopyKept { path, reason: None }) if path == copy);
     assert_eq!(std::fs::read(copy).unwrap(), b"two");
 }
 
 #[tokio::test]
-async fn aborting_the_check_after_upload_keeps_the_copy_and_reports_it_once_even_on_quit() {
-    for quitting in [false, true] {
+async fn aborting_the_check_after_publication_keeps_the_copy_and_reports_it_once_even_on_quit() {
+    for (local, quitting) in [(false, false), (false, true), (true, false), (true, true)] {
         let tmp = tempfile::tempdir().unwrap();
         let (context, _runtime) = context_under(tmp.path());
         let (done, mut reports) = mpsc::unbounded_channel();
@@ -1905,10 +2001,10 @@ async fn aborting_the_check_after_upload_keeps_the_copy_and_reports_it_once_even
             let mut edit = edit.lock().await;
             let before = edit.sending().await.unwrap();
             let cancel = CancellationToken::new();
-            let mut check = pin!(edit.sent(before, &cancel));
+            let mut check = pin!(edit.sent(before, &cancel, local));
             assert!(futures_util::poll!(&mut check).is_pending());
             cancel.cancel();
-            assert_matches!(check.now_or_never(), Some(Ok(())));
+            assert_matches!(check.now_or_never(), Some(()));
         }
         if !quitting {
             tasks.run(vec![Effect::Discard(copy.clone())]);
@@ -1916,10 +2012,49 @@ async fn aborting_the_check_after_upload_keeps_the_copy_and_reports_it_once_even
         assert!(tasks.finish_jobs(Vec::new()).await);
         assert_eq!(std::fs::read(&copy).unwrap(), b"one");
         let report = reports.try_recv().unwrap();
-        assert_matches!(&report, Done::CopyKept { path, .. } if path == &copy);
+        assert_matches!(&report, Done::CopyKept { path, reason: Some(_) } if path == &copy);
         let message = unsaved(report).unwrap();
-        assert!(message.contains(&fl!("edit-copy-unchecked")));
+        let reason = if local {
+            fl!("edit-save-unchecked")
+        } else {
+            fl!("edit-copy-unchecked")
+        };
+        assert!(message.contains(&reason));
         assert!(message.contains(&*copy.to_string_lossy()));
+        assert!(reports.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_failed_check_after_a_local_save_only_reports_the_retained_copy() {
+    for replaced in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (context, _runtime) = context_under(tmp.path());
+        let (done, mut reports) = mpsc::unbounded_channel();
+        let mut tasks = Tasks::start(context, done).await;
+        let copy = tmp.path().join("edit/notes");
+        let edit = owned_edit(&mut tasks, &copy).await;
+        let before = edit.lock().await.sending().await.unwrap();
+        let reason = if replaced {
+            let backup = copy.with_extension("bak");
+            std::fs::rename(&copy, &backup).unwrap();
+            std::fs::copy(backup, &copy).unwrap();
+            fl!("error-changed")
+        } else {
+            std::fs::write(&copy, "later edit").unwrap();
+            fl!("edit-save-changed")
+        };
+        edit.lock()
+            .await
+            .sent(before, &CancellationToken::new(), true)
+            .await;
+        tasks.run(vec![Effect::Discard(copy.clone())]);
+        assert!(tasks.finish_jobs(Vec::new()).await);
+        assert!(copy.exists());
+        assert_matches!(
+            reports.try_recv(),
+            Ok(Done::CopyKept { path, reason: Some(why) }) if path == copy && why.text == reason
+        );
         assert!(reports.is_empty());
     }
 }
@@ -1949,15 +2084,10 @@ async fn f4_returns_only_a_verified_regular_file_and_keeps_an_edit_made_during_u
             &dir,
             CancellationToken::new(),
         )]);
-        next(&mut reports, |done| match done {
-            Done::Job {
-                id: 1,
-                event: JobEvent::Finished { complete: true },
-            } => Some(()),
-            Done::Job { id: 1, event } if !event.is_progress() => panic!("{event:?}"),
-            _ => None,
-        })
-        .await;
+        assert_matches!(
+            next_job_event(&mut reports, 1).await,
+            JobEvent::Finished { complete: true }
+        );
         assert_eq!((file_mode(&dir), file_mode(&copy)), (0o700, 0o600));
         assert_eq!(fs::read(&copy).unwrap(), b"one");
         let edit = tasks.edit_copy(&copy).unwrap();
@@ -1967,16 +2097,12 @@ async fn f4_returns_only_a_verified_regular_file_and_keeps_an_edit_made_during_u
         tasks.run(vec![Effect::SendBack {
             id: 2,
             copy: copy.clone(),
-            host: host.clone(),
+            host: Some(host.clone()),
             target: Location::parse("web:notes"),
             cancel: CancellationToken::new(),
             pause: watch::channel(false).1,
         }]);
-        let event = next(&mut reports, |done| match done {
-            Done::Job { id: 2, event } if !event.is_progress() => Some(event),
-            _ => None,
-        })
-        .await;
+        let event = next_job_event(&mut reports, 2).await;
         let JobEvent::Exists { taken, .. } = event else {
             panic!("expected an overwrite question, got {event:?}");
         };
@@ -1992,21 +2118,23 @@ async fn f4_returns_only_a_verified_regular_file_and_keeps_an_edit_made_during_u
             .reply
             .send(Conflict::once(noc_ops::Choice::Overwrite))
             .unwrap();
-        let event = next(&mut reports, |done| match done {
-            Done::Job { id: 2, event } if !event.is_progress() => Some(event),
-            _ => None,
-        })
-        .await;
-        if changed {
-            assert_matches!(event, JobEvent::EditFailed(_));
-        } else {
-            assert_matches!(event, JobEvent::Finished { complete: true });
+        assert_matches!(
+            next_job_event(&mut reports, 2).await,
+            JobEvent::Finished { complete: true }
+        );
+        if !changed {
             assert_eq!(fs::read(&original).unwrap(), b"two");
             assert_eq!(file_mode(&original), 0o640);
         }
         // Quit before the event loop acts on the terminal report.
         assert!(tasks.finish_jobs(Vec::new()).await);
         if changed {
+            assert_matches!(
+                reports.try_recv(),
+                Ok(Done::CopyKept { path, reason: Some(reason) })
+                    if path == copy && reason.text == fl!("edit-copy-changed")
+            );
+            assert!(reports.is_empty());
             assert_eq!(fs::read(copy).unwrap(), b"new");
         } else {
             assert!(!dir.exists());

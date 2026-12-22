@@ -477,6 +477,7 @@ impl App {
                 }) = kept
                 {
                     let mut effects = self.reread_edited(&copy, &remote, &dir);
+                    self.copy_kept(&copy, None);
                     effects.push(Effect::Keep(copy));
                     return effects;
                 }

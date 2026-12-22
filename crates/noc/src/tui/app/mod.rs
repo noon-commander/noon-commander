@@ -1118,6 +1118,8 @@ struct Edits {
     sniffing: Option<Sniffing>,
     /// The running editor, if any, followed by the edits in terminal handover order.
     ready: VecDeque<Editing>,
+    /// Copies left in temporary storage during this run, for the question on quit.
+    kept: HashSet<PathBuf>,
 }
 
 /// The file `name` in `dir` that F4 is to edit, at `line`, while [`Effect::Sniff`] `id` reads
@@ -2146,13 +2148,19 @@ impl App {
             .with_input(self.search_opens(search::Slot::Help))
     }
 
-    /// Asks before quitting; Yes is the default unless jobs would stop.
+    /// Asks before quitting; No is the default with running jobs or edits left in temporary files.
     fn ask_quit(&mut self) {
-        let (message, default) = if self.jobs.is_empty() {
-            (fl!("quit-ask"), 0)
+        let mut message = if self.jobs.is_empty() {
+            fl!("quit-ask")
         } else {
-            (fl!("quit-jobs", count = self.jobs.len()), 1)
+            fl!("quit-jobs", count = self.jobs.len())
         };
+        let edits = self.edits.kept.len() + self.waiting_edits().count();
+        if edits > 0 {
+            let warning = fl!("quit-edits", count = edits);
+            message = [warning, message].join("\n\n");
+        }
+        let default = usize::from(!self.jobs.is_empty() || edits > 0);
         let buttons = vec![Button::Yes, Button::No];
         let dialog = Dialog::question(
             &fl!("quit-title"),

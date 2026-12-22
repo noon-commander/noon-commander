@@ -1474,6 +1474,10 @@ jobs-running-awaits = { $running }, { $awaits }
 # F10 and Z Z.
 quit-title = Quit
 quit-ask = Quit Noon Commander?
+quit-edits = { $count ->
+        [one] { $count } edited file was left in temporary storage. The system may remove it.
+       *[other] { $count } edited files were left in temporary storage. The system may remove them.
+    }
 quit-jobs = { $count ->
         [one] { $count } job is still running. Quit and stop it?
        *[other] { $count } jobs are still running. Quit and stop them?

@@ -162,6 +162,30 @@ fn sending_back() -> (App, PathBuf, u64) {
 }
 
 #[test]
+fn quitting_counts_each_kept_path_once_and_still_warns_about_running_jobs() {
+    let mut app = with_files(&["notes"]);
+    for path in ["/tmp/a/notes", "/tmp/b/notes", "/tmp/a/notes"] {
+        app.copy_kept(Path::new(path), None);
+    }
+    app.handle(action(Action::Down));
+    app.handle(action(Action::Delete));
+    delete_job(app.handle(action(Action::Confirm)));
+    app.handle(action(Action::Confirm));
+    app.handle(action(Action::Quit));
+    let text = screen_of(&mut app, 16);
+    assert!(
+        text.contains("2 edited files were left in temporary storage."),
+        "{text}"
+    );
+    assert!(
+        text.contains("1 job is still running. Quit and stop it?"),
+        "{text}"
+    );
+    app.handle(action(Action::Confirm));
+    assert!(!app.quits());
+}
+
+#[test]
 fn a_command_resuming_in_the_same_batch_as_a_download_keeps_both_terminal_requests() {
     let (mut app, _) = on_a_host();
     let (id, _, copy) = selected_copy(f4(&mut app));
@@ -213,11 +237,40 @@ fn abort_after_a_committed_upload_does_not_offer_to_send_the_copy_again() {
     assert_matches!(&effects[..], [Effect::Discard(path), ..] if *path == copy);
     assert!(app.jobs.is_empty());
     assert!(app.dialogs.is_empty());
+    app.ask_quit();
     app.copy_kept(&copy, Some(fl!("edit-copy-unchecked").into()));
     let text = screen_of(&mut app, 16);
     assert!(text.contains(&*copy.to_string_lossy()), "{text}");
     assert!(!text.contains("Retry"), "{text}");
     assert!(app.handle(action(Action::Confirm)).is_empty());
+    let text = screen_of(&mut app, 16);
+    assert!(
+        text.contains("1 edited file was left in temporary storage."),
+        "{text}"
+    );
+    assert!(text.contains("[ Yes ] { No }"), "{text}");
+    keys(&mut app, &["enter"]);
+    assert!(!app.quits() && app.dialogs.is_empty());
+}
+
+#[test]
+fn a_changed_copy_left_after_an_editor_error_counts_at_quit_without_another_error() {
+    let (mut app, _) = on_a_host();
+    let (id, _, copy) = selected_copy(f4(&mut app));
+    app.job_event(id, JobEvent::Finished { complete: true });
+    app.take_edit().unwrap();
+    app.edited(Err("Editor failed".to_owned().into()));
+    assert_matches!(one(keys(&mut app, &["esc"])), Effect::Discard(path) if path == copy);
+    app.copy_kept(&copy, None);
+    assert!(app.dialogs.is_empty());
+    keys(&mut app, &["f10"]);
+    let text = screen_of(&mut app, 16);
+    assert!(
+        text.contains("1 edited file was left in temporary storage."),
+        "{text}"
+    );
+    keys(&mut app, &["enter"]);
+    assert!(!app.quits());
 }
 
 #[test]

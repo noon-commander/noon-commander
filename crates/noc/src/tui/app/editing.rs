@@ -275,10 +275,33 @@ impl App {
         }
     }
 
+    /// The hosts of uploads waiting for Connect, before they have a job of their own.
+    pub(super) fn waiting_edits(&self) -> impl DoubleEndedIterator<Item = &String> {
+        self.pending.iter().filter_map(|again| match again {
+            Again::SendBack {
+                remote: Location::Remote { host, .. },
+                ..
+            } => Some(host),
+            _ => None,
+        })
+    }
+
     pub(crate) fn copy_kept(&mut self, path: &Path, reason: Option<Reason>) {
+        self.edits.kept.insert(path.to_owned());
+        // A cleanup result can arrive after F10. Show it before asking again with No selected.
+        let quitting = self
+            .dialogs
+            .iter()
+            .any(|o| matches!(o.purpose, Purpose::Quit));
+        if quitting {
+            self.dialogs.retain(|o| !matches!(o.purpose, Purpose::Quit));
+        }
         if let Some(reason) = reason {
             let path = home_text(path, &self.home);
             self.show_problem(&Problem::new(fl!("edit-copy-kept"), reason.sanitized()).at(path));
+        }
+        if quitting {
+            self.ask_quit();
         }
     }
 

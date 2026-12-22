@@ -1348,6 +1348,47 @@ fn notes_taken(app: &mut App, job: u64, source: &Location) -> oneshot::Receiver<
 }
 
 #[test]
+fn closing_the_preview_during_upload_reconnect_keeps_the_copy_question_waiting() {
+    let (mut app, connection) = on_a_host();
+    let (job, sources, ..) = copy_job(keys(&mut app, &["f5", "enter"]));
+    app.handle(action(Action::Confirm));
+    let mut decision = notes_taken(&mut app, job, &sources[0]);
+    let Effect::Read(read) = one(keys(&mut app, &["alt-n"])) else {
+        panic!("expected the source preview");
+    };
+    app.read(read.id, Ok(whole("notes\n")));
+    let (id, _, copy) = selected_copy(f4(&mut app));
+    app.job_event(id, JobEvent::Finished { complete: true });
+    assert_eq!(app.take_edit(), Some(copy.clone()));
+    app.closed("web", connection, Some("Broken pipe"));
+    let failed = ExitStatus::from_raw(1 << 8);
+    app.edited(edited_copy(Ok(Some(before_edit().was)), Ok(failed)));
+    let Effect::Connect { connection, .. } = one(keys(&mut app, &["alt-u"])) else {
+        panic!("expected Upload to connect");
+    };
+    keys(&mut app, &["esc"]);
+    assert_eq!(app.context(), Context::Panel);
+    assert_matches!(
+        decision.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    );
+
+    let (handle, _requests) = HostHandle::channel();
+    let effects = app.connected("web", connection, handle);
+    assert_matches!(
+        &effects[..],
+        [Effect::List { .. }, Effect::SendBack { copy: from, .. }] if *from == copy
+    );
+    assert!(screen_of(&mut app, 20).contains("File exists"));
+    assert_matches!(
+        one(keys(&mut app, &["enter"])),
+        Effect::Read(read) if read.location == sources[0]
+    );
+    keys(&mut app, &["esc", "alt-o"]);
+    assert_eq!(decision.try_recv(), Ok(Conflict::once(Choice::Overwrite)));
+}
+
+#[test]
 fn cancelling_rename_while_offline_returns_to_the_copy_question_only_on_reconnect() {
     let (mut app, connection) = on_a_host();
     let (job, sources, ..) = copy_job(keys(&mut app, &["f5", "enter"]));
@@ -1401,6 +1442,48 @@ fn abort_drops_the_held_overwrite_question_even_if_the_host_returns_while_confir
 }
 
 #[test]
+fn recovery_precedes_a_background_overwrite_question_held_during_the_edit() {
+    for lost in [None, Some("before"), Some("after")] {
+        let (mut app, connection) = on_a_host();
+        let (job, sources, ..) = copy_job(keys(&mut app, &["f5", "enter"]));
+        app.handle(action(Action::Confirm));
+        let (id, _, copy) = selected_copy(f4(&mut app));
+        app.job_event(id, JobEvent::Finished { complete: true });
+        assert_eq!(app.take_edit(), Some(copy.clone()));
+
+        if lost == Some("before") {
+            app.closed("web", connection, Some("Broken pipe"));
+        }
+        let mut decision = notes_taken(&mut app, job, &sources[0]);
+        if lost == Some("after") {
+            app.closed("web", connection, Some("Broken pipe"));
+        }
+        let status = ExitStatus::from_raw(1 << 8);
+        app.edited(edited_copy(Ok(Some(before_edit().was)), Ok(status)));
+        let text = screen_of(&mut app, 20);
+        assert!(text.contains("{ Edit } [ Upload ]"), "{text}");
+        keys(&mut app, &["enter"]);
+        assert_eq!(app.take_edit(), Some(copy.clone()));
+        assert!(app.edited(Ok(Some(before_edit()))).is_empty());
+        assert_matches!(one(keys(&mut app, &["alt-k"])), Effect::Keep(path) if path == copy);
+        assert_matches!(
+            decision.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        );
+        if lost.is_some() {
+            let Effect::Connect { connection, .. } = one(keys(&mut app, &["enter"])) else {
+                panic!("expected Retry for the waiting copy");
+            };
+            let (handle, _requests) = HostHandle::channel();
+            app.connected("web", connection, handle);
+        }
+        assert!(screen_of(&mut app, 20).contains("File exists"));
+        keys(&mut app, &["alt-o"]);
+        assert_eq!(decision.try_recv(), Ok(Conflict::once(Choice::Overwrite)));
+    }
+}
+
+#[test]
 fn a_save_before_an_editor_error_recovers_before_connection_in_either_order() {
     let failed = ExitStatus::from_raw(1 << 8);
     for lost_first in [true, false] {
@@ -1443,6 +1526,76 @@ fn a_save_before_an_editor_error_recovers_before_connection_in_either_order() {
                 if *from == copy && *target == remote
         );
     }
+}
+
+#[test]
+fn reviewing_a_saved_change_precedes_queued_editors_and_still_requires_upload() {
+    let (mut app, _) = on_a_host();
+    let pending = keys(&mut app, &["f4"]);
+    let dir = remote("web", "/home/deploy");
+    let effects = app.edit_file(app.shown(Side::Left), dir, b"notes", Some(7), None);
+    let (first, original, copy) = selected_copy(effects);
+    let (second, _, other) = selected_copy(answer_sniff(&mut app, pending, TEXT));
+    app.job_event(first, JobEvent::Finished { complete: true });
+    assert_eq!(app.take_edit(), Some(copy.clone()));
+    app.job_event(second, JobEvent::Finished { complete: true });
+    let error = ExitStatus::from_raw(1 << 8);
+    assert!(
+        app.edited(edited_copy(Ok(Some(before_edit().was)), Ok(error)))
+            .is_empty()
+    );
+    assert!(app.take_handover().is_none());
+    let (save, source, target) = sent_copy(keys(&mut app, &["alt-s", "enter"]));
+    assert_eq!((source, target), (copy.clone(), local("/notes")));
+    app.job_event(save, JobEvent::EditFailed("Disk full".to_owned().into()));
+    let text = screen_of(&mut app, 20);
+    for line in ["exit status: 1", "Disk full", "{ Edit } [ Upload ]"] {
+        assert!(text.contains(line), "missing {line}: {text}");
+    }
+    keys(&mut app, &["alt-e"]);
+    assert_matches!(
+        app.take_handover(),
+        Some(Handover::Edit { file, line: Some(7), copy: true }) if file == copy
+    );
+    app.edited(Err("Verification failed".to_owned().into()));
+    assert!(app.take_handover().is_none());
+    let text = screen_of(&mut app, 20);
+    assert!(
+        text.contains("Cannot edit") && !text.contains("Upload"),
+        "{text}"
+    );
+    keys(&mut app, &["enter"]);
+    assert_eq!(app.take_edit(), Some(copy.clone()));
+    assert!(app.edited(Ok(Some(before_edit()))).is_empty());
+    assert!(app.take_handover().is_none());
+    let (id, from, to) = sent_copy(keys(&mut app, &["alt-u"]));
+    assert_eq!((from, to), (copy, original));
+    assert!(app.take_handover().is_none());
+    app.job_event(id, JobEvent::Finished { complete: true });
+    assert_eq!(app.take_edit(), Some(other));
+}
+
+#[test]
+fn reverting_an_edit_in_recovery_leaves_another_job_waiting_for_its_host() {
+    let (mut app, connection) = on_a_host();
+    let dir = remote("web", "/home/deploy");
+    let (_, _, _, cancel) = delete_job(app.start_delete(dir, &[b"old".to_vec()]));
+    app.handle(action(Action::Confirm));
+    let (id, _, copy) = selected_copy(f4(&mut app));
+    app.job_event(id, JobEvent::Finished { complete: true });
+    app.take_edit().unwrap();
+    app.closed("web", connection, Some("Broken pipe"));
+    app.edited(edited_copy(
+        Ok(Some(before_edit().was)),
+        Ok(ExitStatus::from_raw(1 << 8)),
+    ));
+    assert!(keys(&mut app, &["enter"]).is_empty());
+    assert_eq!(app.take_edit(), Some(copy.clone()));
+    assert_matches!(one(app.edited(Ok(None))), Effect::Discard(path) if path == copy);
+    assert!(!cancel.is_cancelled());
+    assert_eq!(app.dialogs.len(), 1);
+    assert!(screen_of(&mut app, 20).contains("Lost the connection"));
+    assert_matches!(one(keys(&mut app, &["enter"])), Effect::Connect { .. });
 }
 
 #[test]

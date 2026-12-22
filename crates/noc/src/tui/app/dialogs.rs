@@ -367,6 +367,12 @@ impl App {
                     return self.connect_and_do(Again::SendBack(edit));
                 }
                 DialogEvent::Pressed(Button::SaveAs) => self.ask_save_edit(edit, recovery),
+                DialogEvent::Pressed(Button::ShowInPanel) => {
+                    let mut effects = self.show_edit_copy(edit.origin, &edit.copy);
+                    self.after_recovery(&edit, false);
+                    effects.insert(0, self.keep_edit(edit.copy));
+                    return effects;
+                }
                 _ => {
                     self.after_recovery(&edit, false);
                     return vec![self.keep_edit(edit.copy)];

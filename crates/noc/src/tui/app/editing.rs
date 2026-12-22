@@ -558,7 +558,13 @@ impl EditRecovery {
             Self::UploadFailed(_) if connected => (Button::Retry, Button::Edit),
             Self::UploadFailed(_) => (Button::Connect, Button::Edit),
         };
-        vec![first, second, Button::SaveAs, Button::Keep]
+        vec![
+            first,
+            second,
+            Button::SaveAs,
+            Button::ShowInPanel,
+            Button::Keep,
+        ]
     }
 }
 

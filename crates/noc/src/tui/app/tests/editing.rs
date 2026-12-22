@@ -310,6 +310,27 @@ fn a_quit_question_opened_during_inspection_cannot_hide_a_lost_edit() {
 }
 
 #[test]
+fn show_in_panel_after_ctrl_x_f4_opens_the_copy_opposite_the_original_file() {
+    let (mut app, _) = on_a_host();
+    app.active = Side::Right;
+    let effects = on_other(&mut app, Action::Edit);
+    assert_eq!(app.active, Side::Right);
+    let (id, _, copy) = selected_copy(answer_sniff(&mut app, effects, TEXT));
+    app.job_event(id, JobEvent::Finished { complete: true });
+    app.take_edit().unwrap();
+    let (id, ..) = sent_copy(app.edited(Ok(Some(before_edit()))));
+    app.job_event(id, JobEvent::Finished { complete: false });
+    let mut effects = keys(&mut app, &["alt-h"]);
+    assert_matches!(effects.remove(0), Effect::Keep(path) if path == copy);
+    answer(&mut app, effects, &Listing::Dir(vec![file("notes", 20)]));
+    assert_eq!(app.active, Side::Right);
+    assert_eq!(tab_numbers(&app, Side::Right), (vec![2, 3], 3));
+    assert_eq!(cursor_name(&app, Side::Right), "notes");
+    assert!(app.edits.kept.contains(&copy));
+    assert!(app.dialogs.is_empty());
+}
+
+#[test]
 fn recovery_waits_for_the_upload_and_shows_why_ssh_ended_in_any_order() {
     for closed in 0..=2 {
         let (mut app, copy, id) = sending_back();
@@ -938,7 +959,7 @@ fn an_unchanged_copy_goes_and_one_that_cannot_go_back_stays() {
     assert!(text.contains("The upload did not finish."), "{text}");
     assert!(text.contains(&*copy.to_string_lossy()), "{text}");
     assert!(
-        text.contains("{ Retry } [ Edit ] [ Save as… ] [ Keep ]"),
+        text.contains("{ Retry } [ Edit ] [ Save as… ] [ Show in panel ] [ Keep ]"),
         "{text}"
     );
     // Retry sends it again, and it goes once it went back.
@@ -968,7 +989,7 @@ fn an_unchanged_copy_goes_and_one_that_cannot_go_back_stays() {
     assert!(text.contains("Broken pipe"), "{text}");
     // Connect connects, and the copy goes back once the host is connected.
     assert!(
-        text.contains("{ Connect } [ Edit ] [ Save as… ] [ Keep ]"),
+        text.contains("{ Connect } [ Edit ] [ Save as… ] [ Show in panel ] [ Keep ]"),
         "{text}"
     );
     let Effect::Connect { connection, .. } = one(app.handle(action(Action::Confirm))) else {

@@ -5,7 +5,7 @@ use super::*;
 use crate::tui::help::Files;
 
 /// The files of the About page, with `log` for the file of the log.
-fn files(log: Result<PathBuf, String>) -> Files {
+pub(super) fn files(log: Result<PathBuf, String>) -> Files {
     Files {
         home: PathBuf::from("/home/me"),
         config: PathBuf::from("/home/me/.config/noc/config.toml"),

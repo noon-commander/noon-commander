@@ -813,6 +813,7 @@ dialog-all-to-clipboard = &All to clipboard
 dialog-save = &Save…
 dialog-upload = &Upload
 dialog-save-as = &Save as…
+dialog-show-in-panel = S&how in panel
 dialog-keep = &Keep
 
 ## Help screen (src/tui/help). Prefix: help-. One line per key: say what it does, briefly.

@@ -1,3 +1,5 @@
+use std::assert_matches;
+
 use super::*;
 
 #[test]
@@ -40,6 +42,92 @@ fn a_new_tab_shows_the_same_directory_at_once_and_closes_again() {
         "the last one stays"
     );
     assert!(!screen(&mut app).contains(" 1 srv "), "one tab has no bar");
+}
+
+#[test]
+fn a_kept_edit_opens_opposite_its_origin_even_after_focus_moved() {
+    let (mut app, _) = on_a_host();
+    let origin = app.shown(Side::Right);
+    app.handle(action(Action::ToggleHidden));
+    app.disconnect("web");
+
+    let effects = app.show_edit_copy(origin, Path::new("/run/noc/edit-7-web/.env"));
+    assert_eq!(app.shown(Side::Right), origin);
+    assert_eq!(tab_numbers(&app, Side::Left), (vec![1, 3], 3));
+    let [
+        Effect::List {
+            panel,
+            request,
+            host: None,
+        },
+    ] = &effects[..]
+    else {
+        panic!("expected one local listing, got {effects:?}");
+    };
+    assert_eq!(*panel, app.shown(app.active));
+    assert_eq!(request.location, local("/run/noc/edit-7-web"));
+    answer(
+        &mut app,
+        effects,
+        &Listing::Dir(vec![file(".env", 12), file(".env~", 9)]),
+    );
+    assert_eq!(cursor_name(&app, Side::Left), ".env");
+    assert!(!app.config.ui.show_hidden);
+
+    assert!(app.handle(action(Action::PrevTab)).is_empty());
+    assert_eq!(app.panel(Side::Left).not_connected(), Some("web"));
+    assert_eq!(cursor_name(&app, Side::Left), "notes");
+    assert!(app.hosts.is_empty());
+}
+
+#[test]
+fn showing_a_kept_edit_closes_the_log_the_file_and_find_after_ctrl_x() {
+    let (mut app, _) = on_a_host();
+    let origin = app.shown(Side::Left);
+    app.handle(action(Action::SwitchPanel));
+    let Effect::Find(search) = one(on_other(&mut app, Action::FindFile)) else {
+        panic!("expected a search");
+    };
+    let Effect::Read(read) = one(app.find_event(FindEvent::View {
+        location: search.location,
+        name: b"notes".to_vec(),
+        line: None,
+    })) else {
+        panic!("expected a read");
+    };
+    app.read(read.id, Ok(whole("notes\n")));
+    assert_matches!(one(app.handle(action(Action::Follow))), Effect::Poll(_));
+    app.about.files = Some(viewer::files(Ok(PathBuf::from("/run/noc/log"))));
+    let Effect::Read(log) = one(app.view_log()) else {
+        panic!("expected a read of the log");
+    };
+
+    let effects = app.show_edit_copy(origin, Path::new("/run/noc/edit-7-web/notes"));
+    assert!(log.cancel.is_cancelled() && search.cancel.is_cancelled());
+    assert_eq!(app.place(), (Mode::Normal, Context::Panel));
+    assert_eq!(app.active, Side::Right);
+    app.come_back();
+    assert!(app.returns.is_none());
+    assert_eq!(app.active, Side::Right);
+    answer(&mut app, effects, &Listing::Dir(vec![file("notes", 12)]));
+    assert_eq!(cursor_name(&app, Side::Right), "notes");
+    assert_eq!(app.shown(Side::Left), origin);
+}
+
+#[test]
+fn showing_a_kept_edit_leaves_the_question_from_the_viewer_in_front() {
+    let (mut app, _) = on_a_host();
+    let origin = app.shown(Side::Left);
+    app.ask_quit();
+    let question = app.dialogs.pop_front().unwrap();
+    let id = question.dialog.id();
+    app.view_for(remote("web", "/home/deploy/notes"), question);
+
+    app.show_edit_copy(origin, Path::new("/run/noc/edit-7-web/notes"));
+    assert_eq!(app.front(), Front::Dialog(id));
+    app.handle(action(Action::Cancel));
+    assert_eq!(app.front(), Front::Panels);
+    assert_eq!(app.active, Side::Right);
 }
 
 #[test]

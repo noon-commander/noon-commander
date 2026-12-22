@@ -1,12 +1,18 @@
 //! The tabs of a panel and the tab menu.
 
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::Path;
+
+use noc_vfs::Location;
+
+use crate::tui::find::FindEvent;
 use crate::tui::keymap::{Action, Resolved};
-use crate::tui::panel::place_text;
+use crate::tui::panel::{Destination, Panel, place_text};
 use crate::tui::search::Slot;
 use crate::tui::tab_menu::{TabMenu, TabMenuEvent};
 use crate::tui::tabs::{PanelId, Tab};
 
-use super::{App, Effect, Side};
+use super::{App, Effect, Front, Side, Source};
 
 impl App {
     /// Does what a tab action does on `side`.
@@ -48,13 +54,56 @@ impl App {
     fn new_tab(&mut self, side: Side) -> Vec<Effect> {
         self.end_search(side);
         let (panel, request) = self.panel(side).duplicate();
+        let id = self.push_tab(side, panel);
+        request.map_or_else(Vec::new, |request| self.route(id, request))
+    }
+
+    /// Shows the copy F4 kept in a new local tab opposite the panel that started the edit.
+    pub(super) fn show_edit_copy(&mut self, origin: PanelId, copy: &Path) -> Vec<Effect> {
+        let (Some(dir), Some(name)) = (copy.parent(), copy.file_name()) else {
+            return Vec::new();
+        };
+        let mut effects = Vec::new();
+        // Closing the log may uncover another file. Stop if a question comes back in front.
+        while matches!(self.front(), Front::Viewer | Front::Reading)
+            && self
+                .viewing
+                .as_ref()
+                .is_some_and(|v| matches!(v.source, Source::File(_)))
+        {
+            effects.extend(self.close_viewer());
+        }
+        // A viewer uncovered for a moment may have resumed a read or a poll.
+        effects.retain(|effect| match effect {
+            Effect::Read(read) => !read.cancel.is_cancelled(),
+            Effect::Poll(poll) => !poll.cancel.is_cancelled(),
+            _ => true,
+        });
+        if self.front() == Front::Find {
+            effects.extend(self.find_event(FindEvent::Closed));
+        }
+
+        let side = origin.side.other();
+        self.end_search(side);
+        self.active = side;
+        let name = name.as_bytes();
+        let show_hidden = self.config.ui.show_hidden || name.starts_with(b".");
+        let destination = Destination::onto_entry(Location::Local(dir.to_path_buf()), name);
+        let (mut panel, request) = Panel::at(destination, self.home.clone(), show_hidden);
+        panel.set_natural_sort(self.config.ui.natural_sort);
+        let id = self.push_tab(side, panel);
+        effects.extend(self.route(id, request));
+        effects
+    }
+
+    fn push_tab(&mut self, side: Side, panel: Panel) -> PanelId {
         self.last_tab += 1;
         let id = PanelId {
             side,
             tab: self.last_tab,
         };
         self.tabs_mut(side).push(Tab::new(id, panel));
-        request.map_or_else(Vec::new, |request| self.route(id, request))
+        id
     }
 
     /// The tab that shows on `side` now asks for its first listing if a workspace restored it

@@ -123,7 +123,9 @@ pub(crate) enum Button {
     Save,
     /// Send an edited copy after the editor reported an error.
     Upload,
+    /// Save an edited copy locally, show it in a new tab, or leave it where it is.
     SaveAs,
+    ShowInPanel,
     Keep,
     /// Send the job behind the panels, where it goes on.
     Background,
@@ -169,6 +171,7 @@ impl Button {
             Self::Save => fl!("dialog-save"),
             Self::Upload => fl!("dialog-upload"),
             Self::SaveAs => fl!("dialog-save-as"),
+            Self::ShowInPanel => fl!("dialog-show-in-panel"),
             Self::Keep => fl!("dialog-keep"),
             Self::Background => fl!("job-background"),
             Self::Pause => fl!("job-pause"),

@@ -1,6 +1,32 @@
 use super::*;
 
 #[test]
+fn clipping_the_first_button_keeps_save_as_from_pressing_upload() {
+    let buttons = vec![
+        Button::Edit,
+        Button::Upload,
+        Button::SaveAs,
+        Button::ShowInPanel,
+        Button::Keep,
+    ];
+    let mut dialog = Dialog::question("Upload failed", "", buttons, 0, Tone::Error);
+    for width in [38, 40, 80] {
+        let terminal = draw(&dialog, width, 12);
+        assert_eq!(dialog.shows_default(), width == 80, "width: {width}");
+        let at = crate::tui::mouse::find(terminal.backend().buffer(), "Save as…");
+        let event = dialog.pointer(Pointer {
+            press: Press::Click,
+            at,
+        });
+        assert_eq!(
+            event,
+            DialogEvent::Pressed(Button::SaveAs),
+            "width: {width}"
+        );
+    }
+}
+
+#[test]
 fn the_mouse_switches_check_boxes_edits_fields_and_presses_buttons() {
     let mut dialog = form();
     assert_eq!(

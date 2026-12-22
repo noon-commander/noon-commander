@@ -43,6 +43,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- On narrow screens, clicking a dialog button now triggers the action shown even when earlier buttons are entirely off screen.
 - In a large `f c` comparison, F6, F8 and `R` now keep your place after `G` or dragging the scroll bar, even if you scroll back up or more differences arrive ([ADR 0188](docs/adr/0188-diff-keeps-its-position-after-g.md)).
 - Quitting during `f c` now waits for temporary copies of remote files to be removed, even between downloads ([ADR 0181](docs/adr/0181-f-d-compares-trees-through-the-vfs.md)).
 - In `f c`, long lines keep their colors and count as one line even beyond 16 MiB or when scrolling back after a jump. The viewer also reads RGB colors such as `38:2::1:2:3` correctly ([ADR 0186](docs/adr/0186-diff-keeps-whole-lines.md)).

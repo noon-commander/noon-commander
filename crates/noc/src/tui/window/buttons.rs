@@ -72,6 +72,8 @@ pub(crate) fn button_spots(labels: &[Label], default: usize, area: Rect) -> Vec<
         let left = start.max(i32::from(area.x));
         let right = (start + width).min(i32::from(area.right()));
         let (Ok(left), Ok(right)) = (u16::try_from(left), u16::try_from(right)) else {
+            // A button entirely off screen still owns its index in the dialog.
+            spots.push(Rect::default());
             continue;
         };
         spots.push(Rect::new(left, area.y, right.saturating_sub(left), 1));

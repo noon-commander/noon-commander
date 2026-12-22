@@ -347,7 +347,7 @@ impl App {
             Purpose::ConflictRename { question } if ok => {
                 return self.rename_conflict(*question, dialog.text());
             }
-            Purpose::ConflictRename { question } => self.dialogs.push_front(*question),
+            Purpose::ConflictRename { question } => self.restore_conflict(*question),
             Purpose::EditHost { name, old, .. } if ok => {
                 return save_host(name, old.as_ref(), dialog);
             }

@@ -196,8 +196,8 @@ impl App {
         effects
     }
 
-    /// Views the file at `location` for `question`, about a taken name, which comes back in
-    /// front once the viewer closes.
+    /// Views the file at `location` for `question`, which waits for the viewer to close and
+    /// any lost hosts to reconnect.
     pub(super) fn view_for(&mut self, location: Location, question: Open) -> Vec<Effect> {
         let sizes = self.viewer_sizes(Some(&location));
         let viewer = Viewer::new(place_text(&location, &self.home), sizes);
@@ -956,7 +956,7 @@ impl App {
             self.results.push_front(*results);
         }
         if let Some(question) = viewing.question {
-            self.dialogs.push_front(*question);
+            self.restore_conflict(*question);
         }
         if visible {
             self.restore_input(viewing.covered.map_or_default(|input| *input));

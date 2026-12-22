@@ -339,6 +339,10 @@ fn esc_aborts_a_job_once_asked_and_its_questions_go_with_it() {
     let path = local("/srv/left/x");
     let error = "busy".to_owned();
     app.job_event(id, failed(path, error, reply));
+    assert!(
+        app.dialogs.is_empty(),
+        "a late failure cannot ask after Abort"
+    );
     app.job_event(id, JobEvent::Finished { complete: true });
     assert_eq!(
         app.context(),

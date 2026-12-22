@@ -650,8 +650,7 @@ enum Purpose {
         target: Location,
         free: Vec<u8>,
     },
-    /// The new name for Rename… in `question`, a [`Purpose::Conflict`], which comes back in
-    /// front if it is cancelled.
+    /// Rename… keeps the original [`Purpose::Conflict`] in case the user cancels the new name.
     ConflictRename { question: Box<Open> },
     /// F4 on the host `name`, whose settings were `old`. Use Current fills in `current`, the
     /// directory a panel shows on the host, if one does.
@@ -1204,7 +1203,7 @@ struct Job {
     /// Hosts it works on. It waits while one is lost, and goes on once the host connects
     /// again; it ends when the user gives the host up (ADR 0064).
     hosts: Vec<String>,
-    /// A failure waiting for a lost host. Only a question offering Retry can resume on its own.
+    /// A question waiting for a lost host. Only a failure offering Retry can resume on its own.
     held: Option<Box<Open>>,
     /// F5, F6, Shift+F5, or a link of one entry, by its kind, to its target, from the dialog
     /// typed in, until the job first reports: a failure that the target is the source or in it,

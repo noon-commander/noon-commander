@@ -114,8 +114,8 @@ impl App {
         if job.queued.is_some() {
             self.end_job(id);
         } else {
-            job.cancel.cancel();
-            job.view.abort();
+            job.abort();
+            self.dialogs.retain(|open| !open.asks_for(id));
         }
         Vec::new()
     }
@@ -376,8 +376,7 @@ impl App {
                         .working(place_text(&current, &self.home), target, counts, at);
                 }
             }
-            JobEvent::Exists { .. } | JobEvent::Failed { .. }
-                if job.cancel.is_cancelled() && matches!(job.then, Some(Then::Discard { .. })) => {}
+            JobEvent::Exists { .. } | JobEvent::Failed { .. } if job.cancel.is_cancelled() => {}
             JobEvent::Exists { at, taken } => match &job.then {
                 // The edited copy goes over the file it came from, unless that changed meanwhile;
                 // another name, as one Rename… gave it, is asked about as any.
@@ -411,10 +410,7 @@ impl App {
             } => {
                 job.view.failed(at);
                 // Before any work: Change… takes another target, as where the path shows it.
-                if !retry
-                    && !job.cancel.is_cancelled()
-                    && let Some((kind, target, typed)) = job.typed.take()
-                {
+                if !retry && let Some((kind, target, typed)) = job.typed.take() {
                     let _ = reply.send(Resolution::once(Decision::Abort));
                     let problem = Problem::new(kind.error(), reason.sanitized())
                         .at(place_text(&target, &self.home));
@@ -502,6 +498,32 @@ impl App {
         Some(job)
     }
 
+    pub(super) fn queue_conflict(&mut self, question: Open) {
+        if let Some(question) = self.ready_conflict(question) {
+            self.queue_over_log(question);
+        }
+    }
+
+    pub(super) fn restore_conflict(&mut self, question: Open) {
+        if let Some(question) = self.ready_conflict(question) {
+            self.dialogs.push_front(question);
+        }
+    }
+
+    /// A job can lose its host before the question arrives or while a preview or Rename is open.
+    fn ready_conflict(&mut self, question: Open) -> Option<Open> {
+        if let Some(job) = self.jobs.iter_mut().find(|job| question.asks_for(job.id)) {
+            if job.cancel.is_cancelled() {
+                return None;
+            }
+            if away_of(&self.hosts, &job.hosts).is_some() {
+                job.held = Some(Box::new(question));
+                return None;
+            }
+        }
+        Some(question)
+    }
+
     /// Lets the jobs on `host`, whose connection is lost, wait for its next one: a failure one
     /// of them asks about meanwhile, or asked about already, waits too.
     pub(super) fn hold_jobs(&mut self, host: &str) {
@@ -511,10 +533,12 @@ impl App {
                 continue;
             }
             job.view.away(Some(shown.clone()));
-            let id = job.id;
-            let asked = self.dialogs.iter().position(
-                |open| matches!(&open.purpose, Purpose::Failure { job, .. } if *job == id),
-            );
+            let asked = self.dialogs.iter().position(|open| {
+                matches!(
+                    open.purpose,
+                    Purpose::Failure { .. } | Purpose::Conflict { .. }
+                ) && open.asks_for(job.id)
+            });
             if let Some(open) = asked.and_then(|index| self.dialogs.remove(index)) {
                 job.held = Some(Box::new(open));
             }
@@ -533,7 +557,8 @@ impl App {
     /// one was lost.
     pub(super) fn resume_jobs(&mut self) {
         let now = Instant::now();
-        for job in &mut self.jobs {
+        for index in 0..self.jobs.len() {
+            let job = &mut self.jobs[index];
             if away_of(&self.hosts, &job.hosts).is_some() {
                 continue;
             }
@@ -547,6 +572,10 @@ impl App {
             {
                 job.view.answered(now);
                 let _ = reply.send(Resolution::once(Decision::Retry));
+            } else if matches!(job.then, Some(Then::Edit(_)))
+                || matches!(open.purpose, Purpose::Conflict { .. })
+            {
+                self.queue_over_log(*open);
             } else {
                 self.dialogs.push_back(*open);
             }
@@ -693,6 +722,15 @@ impl App {
         for job in &self.jobs {
             job.cancel.cancel();
         }
+    }
+}
+
+impl Job {
+    fn abort(&mut self) {
+        self.cancel.cancel();
+        self.view.abort();
+        // A host can reconnect before the worker reports that it stopped.
+        self.held = None;
     }
 }
 

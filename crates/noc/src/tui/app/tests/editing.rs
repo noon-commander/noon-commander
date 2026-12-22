@@ -210,6 +210,79 @@ fn only_the_edited_copy_is_read_only_in_the_upload_question() {
     assert_eq!(answer.try_recv(), Ok(Conflict::once(Choice::Overwrite)));
 }
 
+fn notes_taken(app: &mut App, job: u64, source: &Location) -> oneshot::Receiver<Conflict> {
+    let (reply, decision) = oneshot::channel();
+    let taken = TakenName {
+        source: source.clone(),
+        target: local("/notes"),
+        source_metadata: file("notes", 12).metadata,
+        target_metadata: file("notes", 20).metadata,
+        free: b"notes_2".to_vec(),
+        reply,
+    };
+    app.job_event(
+        job,
+        JobEvent::Exists {
+            at: Instant::now(),
+            taken: Box::new(taken),
+        },
+    );
+    decision
+}
+
+#[test]
+fn cancelling_rename_while_offline_returns_to_the_copy_question_only_on_reconnect() {
+    let (mut app, connection) = on_a_host();
+    let (job, sources, ..) = copy_job(keys(&mut app, &["f5", "enter"]));
+    let mut decision = notes_taken(&mut app, job, &sources[0]);
+    keys(&mut app, &["alt-r"]);
+    assert_eq!(app.context(), Context::DialogInput);
+    app.closed("web", connection, Some("Broken pipe"));
+    app.handle(action(Action::Cancel));
+    assert!(screen_of(&mut app, 20).contains("Broken pipe"));
+    assert_matches!(
+        decision.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    );
+    let Effect::Connect { connection, .. } = one(keys(&mut app, &["enter"])) else {
+        panic!("expected Retry to connect");
+    };
+    let (handle, _requests) = HostHandle::channel();
+    app.connected("web", connection, handle);
+    assert!(screen_of(&mut app, 20).contains("File exists"));
+    keys(&mut app, &["alt-o"]);
+    assert_eq!(decision.try_recv(), Ok(Conflict::once(Choice::Overwrite)));
+}
+
+#[test]
+fn abort_drops_the_held_overwrite_question_even_if_the_host_returns_while_confirming() {
+    for connected_first in [false, true] {
+        let (mut app, connection) = on_a_host();
+        let (job, sources, ..) = copy_job(keys(&mut app, &["f5", "enter"]));
+        let mut decision = notes_taken(&mut app, job, &sources[0]);
+        app.closed("web", connection, Some("Broken pipe"));
+        let Effect::Connect { connection, .. } = one(keys(&mut app, &["enter"])) else {
+            panic!("expected Retry to connect");
+        };
+        keys(&mut app, &["esc"]);
+        assert!(screen_of(&mut app, 20).contains("Abort the job?"));
+        if !connected_first {
+            keys(&mut app, &["alt-y"]);
+        }
+        let (handle, _requests) = HostHandle::channel();
+        app.connected("web", connection, handle);
+        if connected_first {
+            keys(&mut app, &["alt-y"]);
+        }
+        assert!(app.in_front().unwrap().cancel.is_cancelled());
+        assert!(app.dialogs.is_empty(), "connected first: {connected_first}");
+        assert_matches!(
+            decision.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        );
+    }
+}
+
 #[test]
 fn an_editor_failure_names_the_copy_and_retry_reopens_it_under_the_same_guard() {
     let (mut app, _) = on_a_host();

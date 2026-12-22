@@ -283,7 +283,7 @@ impl App {
             source: asked.source,
             reply: asked.reply,
         };
-        self.dialogs.push_back(Open {
+        self.queue_conflict(Open {
             dialog: dialog.with_focus_on_default(),
             purpose: Purpose::Conflict {
                 answer,
@@ -318,7 +318,7 @@ impl App {
             source: asked.source,
             reply: asked.reply,
         };
-        self.dialogs.push_back(Open {
+        self.queue_conflict(Open {
             dialog,
             purpose: Purpose::Conflict {
                 answer,
@@ -396,9 +396,8 @@ impl App {
         fl!("copy-exists-file", size = size, time = time)
     }
 
-    /// Takes a press in the question about a taken name in front that leaves it waiting: an item
-    /// views its file, over the windows, and Rename… asks for a new name; the question comes
-    /// back once they close. `None` for any other.
+    /// An item previews its file and Rename… asks for a new name. Both keep the question and
+    /// its focus for the return. `None` for any other press.
     pub(super) fn set_question_aside(&mut self, event: DialogEvent) -> Option<Vec<Effect>> {
         let Purpose::Conflict {
             answer,

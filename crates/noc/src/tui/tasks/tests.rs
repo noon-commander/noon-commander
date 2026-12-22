@@ -1095,6 +1095,18 @@ async fn a_wait_of_quitting_says_what_it_waits_for_once_it_takes_a_while() {
 }
 
 #[test]
+fn quitting_reports_where_an_interrupted_upload_may_have_left_the_original() {
+    let upload = |aside| Done::Job {
+        id: 1,
+        event: JobEvent::UploadFailed { aside },
+    };
+    let path = RemotePath::from("/srv/old\u{1b}[2J.noc-1-1");
+    let warning = unsaved(upload(Some(path))).unwrap();
+    assert!(warning.contains("/srv/old?[2J.noc-1-1"), "{warning}");
+    assert_eq!(unsaved(upload(None)), None);
+}
+
+#[test]
 fn quitting_tells_of_a_change_not_saved_but_not_of_a_read_or_the_recent_places() {
     let reason = || Reason {
         text: "cannot write /c/hosts.toml\nPermission\u{1b}[2J denied".to_owned(),
@@ -1875,6 +1887,50 @@ async fn an_editor_retry_uses_the_original_content_and_stamp_even_when_the_time_
     assert!(tasks.finish_jobs(Vec::new()).await);
     assert!(reports.is_empty());
     assert_eq!(std::fs::read(copy).unwrap(), b"two");
+}
+
+#[tokio::test]
+async fn an_exact_revert_after_an_unconfirmed_upload_still_needs_a_decision() {
+    use std::fs;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (context, _runtime) = context_under(tmp.path());
+    let (done, mut reports) = mpsc::unbounded_channel();
+    let mut tasks = Tasks::start(context, done).await;
+    let copy = tmp.path().join("edit/notes");
+    let edit = owned_edit(&mut tasks, &copy).await;
+    edit.lock().await.before().await.unwrap();
+    let backup = copy.with_extension("bak");
+    fs::rename(&copy, &backup).unwrap();
+    fs::write(&copy, b"two").unwrap();
+    let original = edit.lock().await.after(true).await.unwrap().unwrap();
+
+    let (host, requests) = HostHandle::channel();
+    drop(requests);
+    tasks.run(vec![Effect::SendBack {
+        id: 1,
+        copy: copy.clone(),
+        host: Some(Relink::new(host).link()),
+        target: Location::parse("web:notes"),
+        cancel: CancellationToken::new(),
+        pause: watch::channel(false).1,
+    }]);
+    let JobEvent::Failed { reply, .. } = next_job_event(&mut reports, 1).await else {
+        panic!("expected the connection to be unavailable");
+    };
+    reply
+        .send(Resolution::once(noc_ops::Decision::Abort))
+        .unwrap();
+    assert_matches!(
+        next_job_event(&mut reports, 1).await,
+        JobEvent::UploadFailed { aside: None }
+    );
+
+    edit.lock().await.before().await.unwrap();
+    fs::rename(backup, &copy).unwrap();
+    assert_eq!(edit.lock().await.after(true).await.unwrap(), Some(original));
+    assert!(tasks.finish_jobs(Vec::new()).await);
+    assert_eq!(fs::read(copy).unwrap(), b"one");
 }
 
 #[tokio::test]

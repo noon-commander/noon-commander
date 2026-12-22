@@ -422,6 +422,12 @@ impl App {
                 }
                 return self.job_finished(id, false);
             }
+            JobEvent::UploadFailed { aside } => {
+                if let Some(Then::Discard { edit, .. }) = &mut job.then {
+                    edit.aside = aside;
+                }
+                return self.job_finished(id, false);
+            }
             JobEvent::Finished { complete } => return self.job_finished(id, complete),
         }
         Vec::new()

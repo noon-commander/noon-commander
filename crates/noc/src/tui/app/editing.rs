@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::i18n::fl;
 use crate::tui::cells::{self};
-use crate::tui::describe::Reason;
+use crate::tui::describe::{self, Reason};
 use crate::tui::dialog::{Button, Dialog, Problem};
 use crate::tui::panel::{child, home_text, place_text, short_size};
 use crate::tui::tasks::HostLink;
@@ -324,6 +324,7 @@ impl App {
             remote,
             dir: editing.dir,
             was,
+            aside: None,
         })
     }
 
@@ -361,9 +362,11 @@ impl App {
 
     pub(super) fn keep_edit(&mut self, edit: Edited, why: &str) {
         let shown = cells::sanitize(edit.copy.as_os_str().as_bytes());
-        let reason = [why.to_owned(), fl!("edit-kept-copy", copy = shown)].join("\n");
-        let problem =
-            Problem::new(fl!("edit-kept"), reason).at(place_text(&edit.remote, &self.home));
+        let mut lines = vec![why.to_owned()];
+        lines.extend(edit.aside.as_ref().map(describe::original_aside));
+        lines.push(fl!("edit-kept-copy", copy = shown));
+        let problem = Problem::new(fl!("edit-kept"), lines.join("\n"))
+            .at(place_text(&edit.remote, &self.home));
         self.show_problem_way(&problem, Way::Again(Again::SendBack(edit)));
     }
 

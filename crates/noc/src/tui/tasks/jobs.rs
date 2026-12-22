@@ -425,6 +425,13 @@ impl Controls {
         let (outcome, ()) = tokio::join!(work, forward(incoming, id, done, |path| path));
         if outcome.is_some_and(|outcome| !outcome.aborted && outcome.skipped == 0) {
             edit.sent(before, &self.cancel, local).await;
+        } else if !local {
+            edit.unconfirmed = true;
+            let aside = edit.aside.as_ref().map(|original| original.path().clone());
+            return Done::Job {
+                id,
+                event: JobEvent::UploadFailed { aside },
+            };
         }
         finished(id, outcome)
     }

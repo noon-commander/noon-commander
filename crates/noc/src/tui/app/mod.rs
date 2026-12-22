@@ -1172,6 +1172,8 @@ struct Edited {
     dir: Location,
     /// What came from the host, for the overwrite check on every upload attempt.
     was: Stamp,
+    /// The worker keeps the metadata for restoring it. The dialog needs only the path.
+    aside: Option<RemotePath>,
 }
 
 /// How much the screen shows of a job.

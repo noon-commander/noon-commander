@@ -353,6 +353,8 @@ pub(crate) enum JobEvent {
     Sums(Vec<Sum<Location>>),
     /// The edited file could not be verified before saving it. The job is over.
     EditFailed(Reason),
+    /// The upload ended without confirmation. The original may still be under `aside`.
+    UploadFailed { aside: Option<RemotePath> },
     /// The job is over; `complete` if it did all it was asked, without skipping or aborting.
     Finished { complete: bool },
 }
@@ -1708,6 +1710,10 @@ fn unsaved(report: Done) -> Option<String> {
         (head + "\n  " + &location_text(location), reason)
     };
     let (head, reason) = match report {
+        Done::Job {
+            event: JobEvent::UploadFailed { aside: Some(path) },
+            ..
+        } => return Some(describe::original_aside(&path)),
         Done::CopyKept { path, reason } => (
             fl!("edit-copy-kept") + "\n  " + &location_text(&Location::Local(path)),
             reason.unwrap_or_else(|| fl!("edit-copy-unsent").into()),

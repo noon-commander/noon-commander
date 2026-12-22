@@ -176,6 +176,8 @@ impl Revision {
 pub(in crate::tui) struct EditCopy {
     dir: CopyDir,
     original: Option<Revision>,
+    /// A lost reply can leave the host with the submitted edit, even after a local revert.
+    pub(super) unconfirmed: bool,
     /// Only retrying the remote upload can restore an original moved aside on its host.
     pub(super) aside: Option<Original<RemotePath>>,
     state: EditState,
@@ -238,7 +240,7 @@ impl EditCopy {
         }
         let now = self.revision().await?;
         let original = self.original.as_ref().ok_or_else(|| fl!("error-changed"))?;
-        if now.stamp() == original.stamp() && now.digest == original.digest {
+        if !self.unconfirmed && now.stamp() == original.stamp() && now.digest == original.digest {
             self.state = EditState::Clean(now);
             return Ok(None);
         }
@@ -300,6 +302,7 @@ impl Tasks {
         let copy = Arc::new(tokio::sync::Mutex::new(EditCopy {
             dir,
             original: None,
+            unconfirmed: false,
             aside: None,
             state: EditState::Unsent,
         }));

@@ -87,6 +87,7 @@ pub(crate) enum Button {
     Skip,
     Retry,
     Abort,
+    StopAndRecover,
     /// Replace the file there.
     Overwrite,
     /// Give the file that would replace another a name of its own.
@@ -152,6 +153,7 @@ impl Button {
             Self::Skip => fl!("dialog-skip"),
             Self::Retry => fl!("dialog-retry"),
             Self::Abort => fl!("dialog-abort"),
+            Self::StopAndRecover => fl!("dialog-stop-and-recover"),
             Self::Overwrite => fl!("dialog-overwrite"),
             Self::Rename => fl!("dialog-rename"),
             Self::Change => fl!("dialog-change"),

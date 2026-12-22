@@ -617,6 +617,35 @@ fn a_quit_question_opened_during_inspection_cannot_hide_a_lost_edit() {
 }
 
 #[test]
+fn a_quiet_upload_from_a_preview_can_stop_without_answering_the_older_question() {
+    let (mut app, _, older) = host_preview_over_log();
+    let (id, _, copy) = selected_copy(f4(&mut app));
+    let inspection = keys(&mut app, &["f4"]);
+    app.job_event(id, JobEvent::Finished { complete: true });
+    assert_eq!(app.take_edit(), Some(copy.clone()));
+    let (upload, ..) = sent_copy(app.edited(Ok(Some(before_edit()))));
+    let (later, ..) = selected_copy(answer_sniff(&mut app, inspection, TEXT));
+    app.quiet("web", app.hosts["web"].connection(), Instant::now());
+    assert!(screen_of(&mut app, 24).contains("{ Stop and recover… }"));
+    assert_eq!(app.front(), Front::Job);
+    assert_eq!(app.context(), Context::Dialog);
+    let (x, y) = find(&mut app, "Stop and recover");
+    press(&mut app, Press::Click, x, y);
+    assert!(screen_of(&mut app, 20).contains("Stop sending the changes"));
+    keys(&mut app, &["alt-y"]);
+    assert!(app.in_front().unwrap().cancel.is_cancelled());
+    assert_eq!(app.in_front().unwrap().id, upload);
+    app.job_event(upload, JobEvent::Finished { complete: false });
+    assert_matches!(one(keys(&mut app, &["esc"])), Effect::Keep(path) if path == copy);
+    app.job_event(later, JobEvent::Finished { complete: false });
+    assert_eq!(app.context(), Context::Viewer);
+    assert_eq!(app.in_front().unwrap().id, older);
+    assert!(!app.in_front().unwrap().cancel.is_cancelled());
+    keys(&mut app, &["esc"]);
+    assert!(screen_of(&mut app, 24).contains("It changed while it was edited."));
+}
+
+#[test]
 fn closing_a_preview_while_the_disconnected_upload_stops_cannot_restore_overwrite() {
     let (mut app, copy, id) = host_preview_over_log();
     app.closed("web", app.hosts["web"].connection(), Some("Broken pipe"));
@@ -715,6 +744,93 @@ fn recovery_waits_for_the_upload_and_shows_why_ssh_ended_in_any_order() {
         assert!(app.dialogs.is_empty() && app.jobs.is_empty());
         assert_eq!(app.panel(Side::Left).not_connected(), Some("web"));
     }
+}
+
+#[test]
+fn a_quiet_upload_can_be_recovered_before_the_connection_timeout() {
+    let (mut app, copy, id) = sending_back();
+    let connection = app.hosts["web"].connection();
+    let since = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
+    app.quiet("web", connection, since);
+    let text = screen_of(&mut app, 20);
+    assert!(text.contains("{ Stop and recover… }"), "{text}");
+    keys(&mut app, &["alt-a"]);
+    assert!(screen_of(&mut app, 20).contains("Stop sending the changes"));
+    keys(&mut app, &["enter"]);
+    assert!(!app.jobs[0].cancel.is_cancelled(), "No by default");
+    app.heard("web", connection);
+    assert!(screen_of(&mut app, 20).contains("{ Abort }"));
+    app.quiet("web", connection, since);
+    let short = screen_of(&mut app, 12);
+    assert!(short.contains("{ Stop and recover… }"), "{short}");
+    let (x, y) = find(&mut app, "Stop and recover");
+    press(&mut app, Press::Click, x, y);
+    keys(&mut app, &["alt-y"]);
+    assert!(app.jobs[0].cancel.is_cancelled() && app.dialogs.is_empty());
+    app.job_event(id, JobEvent::Finished { complete: false });
+    let text = screen_of(&mut app, 20);
+    assert!(
+        text.contains("No answer for") && text.contains("{ Retry }"),
+        "{text}"
+    );
+    assert_matches!(app.hosts["web"], Host::Connected { .. });
+    let (_, source, target) = sent_copy(keys(&mut app, &["alt-s", "enter"]));
+    assert_eq!((source, target), (copy, local("/notes")));
+}
+
+#[test]
+fn stopping_an_upload_dismisses_a_conflict_that_arrived_during_confirmation() {
+    let (mut app, copy, id) = sending_back();
+    keys(&mut app, &["esc"]);
+    let mut answer = back_over(&mut app, id, &copy, file("notes", 40).metadata);
+    keys(&mut app, &["alt-y"]);
+    assert!(app.jobs[0].cancel.is_cancelled() && app.dialogs.is_empty());
+    assert_matches!(answer.try_recv(), Err(oneshot::error::TryRecvError::Closed));
+    app.job_event(id, JobEvent::Finished { complete: false });
+    assert!(screen_of(&mut app, 20).contains("Upload failed"));
+}
+
+#[test]
+fn a_timeout_during_stop_confirmation_leaves_the_copy_accessible() {
+    let (mut app, copy, id) = sending_back();
+    let connection = app.hosts["web"].connection();
+    app.quiet("web", connection, Instant::now());
+    keys(&mut app, &["esc"]);
+    app.silent("web", connection, 60);
+    keys(&mut app, &["alt-y"]);
+    assert!(app.jobs[0].cancel.is_cancelled());
+    app.job_event(id, JobEvent::Finished { complete: false });
+    assert!(screen_of(&mut app, 20).contains("Upload failed"));
+    let (save, _, target) = sent_copy(keys(&mut app, &["alt-s", "enter"]));
+    let mut overwrite = back_to(&mut app, save, &copy, target, file("notes", 12).metadata);
+    assert!(screen_of(&mut app, 24).contains("File exists"));
+    keys(&mut app, &["alt-o"]);
+    assert_eq!(overwrite.try_recv(), Ok(Conflict::once(Choice::Overwrite)));
+    app.job_event(save, JobEvent::Finished { complete: true });
+    assert!(screen_of(&mut app, 24).contains("Reconnect"));
+}
+
+#[test]
+fn waiting_and_explicitly_reconnecting_a_silent_upload_can_still_resume_it() {
+    let (mut app, copy, id) = sending_back();
+    let connection = app.hosts["web"].connection();
+    app.quiet("web", connection, Instant::now());
+    app.silent("web", connection, 60);
+    keys(&mut app, &["alt-w"]);
+    assert!(screen_of(&mut app, 20).contains("{ Stop and recover… }"));
+    app.silent("web", connection, 120);
+    let Effect::Connect { connection, .. } = one(keys(&mut app, &["enter"])) else {
+        panic!("expected Reconnect");
+    };
+    let (reply, mut decision) = oneshot::channel();
+    let path = remote("web", "/home/deploy/notes");
+    app.job_event(id, failed(path, "Connection closed".to_owned(), reply));
+    assert!(app.dialogs.is_empty() && !app.jobs[0].cancel.is_cancelled());
+    let (handle, _requests) = HostHandle::channel();
+    app.connected("web", connection, handle);
+    assert_eq!(decision.try_recv(), Ok(Resolution::once(Decision::Retry)));
+    let effects = app.job_event(id, JobEvent::Finished { complete: true });
+    assert_matches!(&effects[..], [Effect::Discard(path), ..] if *path == copy);
 }
 
 #[test]

@@ -773,6 +773,8 @@ dialog-no = &No
 dialog-retry = &Retry
 dialog-skip = &Skip
 dialog-abort = &Abort
+# Replaces Abort while an F4 upload waits for an SFTP reply. Keep the same letter.
+dialog-stop-and-recover = Stop &and recover…
 # Buttons of a taken name: replace the file there, give the new one a name of its own. They show
 # with Skip and Abort, or Cancel.
 dialog-overwrite = &Overwrite
@@ -1394,6 +1396,7 @@ job-abort-ask = Abort the job? What it has done is not undone.
 # The same, for a job that waits for other jobs to finish: Yes takes it away, No, the default,
 # lets it wait. Once it starts, the question above takes its place.
 job-abort-ask-waiting = Abort the job? It has not started yet.
+job-abort-edit = Stop sending the changes and open recovery options if the upload did not finish?
 # In place of what the job does while it waits for a host whose connection was lost.
 job-away = Waiting for { $host } to connect…
 # In place of what the job does while the SFTP server of a host it works on has sent nothing

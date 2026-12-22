@@ -16,7 +16,8 @@ use crate::tui::window::{
 };
 
 use super::{
-    Dialog, Focus, Part, PickerDraw, Text, draw_field, even_lines, label_spans, placeholder_line,
+    Button, Dialog, Focus, Part, PickerDraw, Text, draw_field, even_lines, label_spans,
+    placeholder_line,
 };
 
 impl Dialog {
@@ -358,6 +359,10 @@ impl Dialog {
         for (at, &part) in self.parts.iter().enumerate() {
             if index >= inner.height {
                 return None;
+            }
+            // On a short terminal the last progress row must leave recovery within mouse reach.
+            if index + 1 == inner.height && self.buttons == [Button::StopAndRecover] {
+                break;
             }
             let row = Rect::new(inner.x, inner.y + index, inner.width, 1);
             match part {

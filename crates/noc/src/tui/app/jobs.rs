@@ -114,6 +114,16 @@ impl App {
         if job.queued.is_some() {
             self.end_job(id);
         } else {
+            if let Some(Then::Discard {
+                recovery: None,
+                failure,
+                ..
+            }) = &mut job.then
+                && let Some((_, since)) = quiet_of(&self.hosts, &job.hosts)
+            {
+                let seconds = since.elapsed().as_secs();
+                *failure = Some(fl!("error-sftp-silent", seconds = seconds).into());
+            }
             job.abort();
             self.dialogs.retain(|open| !open.asks_for(id));
         }
@@ -563,7 +573,8 @@ impl App {
     /// (ADR 0099).
     pub(super) fn sync_quiet(&mut self) {
         for job in &mut self.jobs {
-            job.view.quiet(quiet_of(&self.hosts, &job.hosts));
+            job.view
+                .quiet(quiet_of(&self.hosts, &job.hosts), job.uploads_edit());
         }
     }
 
@@ -766,6 +777,8 @@ fn abort_question(job: &Job) -> Dialog {
         fl!("job-abort-ask-waiting")
     } else if job.kind == JobKind::Compare {
         fl!("diff-abort-ask")
+    } else if job.uploads_edit() {
+        fl!("job-abort-edit")
     } else {
         fl!("job-abort-ask")
     };

@@ -1226,7 +1226,7 @@ pub(crate) struct JobView {
     aborting: bool,
     /// Pause holds it, since then, until Resume.
     paused: Option<Instant>,
-    /// Its window stays in front, with Abort alone.
+    /// Its window stays in front, with a single button to stop the job.
     front: bool,
     /// The host it waits for, whose connection was lost.
     away: Option<String>,
@@ -1811,8 +1811,10 @@ impl JobView {
     /// is Abort, as in mc. The button pressed, if any.
     pub(crate) fn handle(&mut self, typed: Typed) -> Option<Button> {
         match self.dialog.handle_typed(typed, &mut Registers::default()) {
+            DialogEvent::Pressed(Button::StopAndRecover) | DialogEvent::Cancelled => {
+                Some(Button::Abort)
+            }
             DialogEvent::Pressed(button) => Some(button),
-            DialogEvent::Cancelled => Some(Button::Abort),
             DialogEvent::Pending | DialogEvent::Opened(_) => None,
         }
     }
@@ -1833,8 +1835,17 @@ impl JobView {
     }
 
     /// The SFTP server of `host`, shown as given, a host the job works on, has said nothing
-    /// since `since` while requests wait; `None` once it speaks (ADR 0099).
-    pub(crate) fn quiet(&mut self, quiet: Option<(String, Instant)>) {
+    /// since `since` while requests wait; `None` once it speaks (ADR 0099). An F4 upload offers
+    /// recovery while it waits.
+    pub(crate) fn quiet(&mut self, quiet: Option<(String, Instant)>, upload: bool) {
+        if self.front && upload && !self.aborting && self.quiet.is_some() != quiet.is_some() {
+            let button = if quiet.is_some() {
+                Button::StopAndRecover
+            } else {
+                Button::Abort
+            };
+            self.dialog.set_buttons(vec![button]);
+        }
         self.quiet = quiet;
     }
 

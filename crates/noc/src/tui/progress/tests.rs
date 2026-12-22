@@ -989,9 +989,13 @@ fn a_host_that_says_nothing_shows_with_its_time_in_place_of_what_the_job_does() 
     let at = |millis| start + Duration::from_millis(millis);
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
     view.working("/srv/a".to_owned(), None, copying(10, 10), start);
-    view.quiet(Some(("web".to_owned(), at(700))));
+    view.quiet(Some(("web".to_owned(), at(700))), false);
     let text = draw_at(&mut view, at(25_700));
     assert!(text.contains("web has not answered for 0:25"), "{text}");
+    assert!(
+        text.contains("{ Background } [ Pause ] [ Abort ]"),
+        "{text}"
+    );
     assert!(!text.contains("Copying"), "{text}");
     assert!(text.contains("/srv/a"), "the rest stays: {text}");
     let summary = view.summary(at(25_700));
@@ -1041,18 +1045,41 @@ fn a_host_that_says_nothing_shows_with_its_time_in_place_of_what_the_job_does() 
             start + secs(second),
         );
     }
-    view.quiet(Some(("web".to_owned(), start + secs(10))));
+    view.quiet(Some(("web".to_owned(), start + secs(10))), false);
     let timing = view.timing(start + secs(11)).unwrap();
     assert_eq!((timing.speed, timing.left), (None, None));
-    view.quiet(None);
+    view.quiet(None, false);
     assert!(view.timing(start + secs(12)).unwrap().speed.is_some());
 
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
     view.working("/srv/a".to_owned(), None, copying(10, 10), start);
-    view.quiet(Some(("web".to_owned(), start)));
-    view.quiet(None);
+    view.quiet(Some(("web".to_owned(), start)), false);
+    view.quiet(None, false);
     assert!(draw_at(&mut view, at(5_000)).contains("Copying"));
     assert_eq!(view.summary(at(5_000)).state, "10.0%");
+}
+
+#[test]
+fn only_a_quiet_edit_upload_offers_to_stop_and_recover() {
+    let start = Instant::now();
+    let quiet = || Some(("web".to_owned(), start));
+    let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
+    view.keep_in_front();
+    assert!(rows(&draw(&mut view)).contains(&"{ Abort }"));
+    view.quiet(quiet(), true);
+    let text = draw_at(&mut view, start + secs(5));
+    assert!(rows(&text).contains(&"{ Stop and recover… }"), "{text}");
+    for key in [
+        Resolved::Hotkey('a'),
+        Resolved::Action(Action::Confirm),
+        Resolved::Action(Action::Cancel),
+    ] {
+        assert_eq!(view.handle(Typed::from(key)), Some(Button::Abort));
+    }
+    view.quiet(None, true);
+    assert!(rows(&draw(&mut view)).contains(&"{ Abort }"));
+    view.quiet(quiet(), false);
+    assert!(rows(&draw(&mut view)).contains(&"{ Abort }"));
 }
 
 #[test]

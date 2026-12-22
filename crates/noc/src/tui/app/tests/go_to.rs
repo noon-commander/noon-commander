@@ -178,7 +178,7 @@ fn alt_c_opens_hosts_and_a_path_that_is_not_there_says_so() {
 #[test]
 fn a_directory_that_cannot_be_read_asks_what_to_do() {
     let mut app = loaded();
-    // Cancel, last, stays; Up would lead where the panel is.
+    // Cancel stays here. Going up would lead to the directory already shown.
     let effects = go_to_dir(&mut app, "left");
     assert!(fail(&mut app, effects, ListErrorKind::Denied).is_empty());
     let text = screen_of(&mut app, 12);
@@ -191,8 +191,11 @@ fn a_directory_that_cannot_be_read_asks_what_to_do() {
         ),
         "{text}"
     );
-    assert!(text.contains("{ Retry } [ Go to ] [ Cancel ]"), "{text}");
-    assert!(!text.contains(" Up "), "{text}");
+    assert!(
+        text.contains("{ Retry } [ Change path… ] [ Cancel ]"),
+        "{text}"
+    );
+    assert!(!text.contains("Go up to parent"), "{text}");
     app.handle(action(Action::Right));
     app.handle(action(Action::Right));
     assert!(app.handle(action(Action::Confirm)).is_empty());
@@ -222,7 +225,7 @@ fn a_directory_that_cannot_be_read_asks_what_to_do() {
         "{text}"
     );
 
-    // Go to opens Go to directory with the path, to mend it.
+    // Change path… opens Go to directory with the failed path.
     app.handle(action(Action::Cancel));
     let effects = go_to_dir(&mut app, "/nowhere/deep");
     fail(&mut app, effects, ListErrorKind::NotFound);
@@ -240,7 +243,7 @@ fn up_climbs_to_the_nearest_directory_that_is_there() {
     let effects = go_to_dir(&mut app, "/srv/x/y/z");
     answer(&mut app, effects, &Listing::Dir(Vec::new()));
 
-    // The directory of the panel is gone: Up is the default.
+    // The directory of the panel is gone: Go up to parent is the default.
     let effects = app.handle(action(Action::Reload));
     assert!(fail(&mut app, effects, ListErrorKind::NotFound).is_empty());
     let text = screen_of(&mut app, 12);
@@ -254,7 +257,7 @@ fn up_climbs_to_the_nearest_directory_that_is_there() {
         "{text}"
     );
     assert!(
-        text.contains("[ Retry ] { Up } [ Go to ] [ Cancel ]"),
+        text.contains("[ Retry ] { Go up to parent } [ Change path… ] [ Cancel ]"),
         "{text}"
     );
     let effects = app.handle(action(Action::Confirm));
@@ -280,7 +283,7 @@ fn up_climbs_to_the_nearest_directory_that_is_there() {
         "{text}"
     );
 
-    // Up again, by its letter, to /srv, on the directory it came from.
+    // Alt+u goes up again to /srv, on the directory it came from.
     let effects = app.handle(Resolved::Hotkey('u'));
     answer(&mut app, effects, &Listing::Dir(vec![dir("w"), dir("x")]));
     assert_eq!(app.panel(Side::Left).location(), &local("/srv"));
@@ -320,7 +323,7 @@ fn a_host_that_cannot_open_its_start_dir_names_it_for_up_and_go_to() {
         ),
         "{text}"
     );
-    assert!(text.contains(" Up "), "{text}");
+    assert!(text.contains("Go up to parent"), "{text}");
     let Effect::List { request, .. } = one(app.handle(Resolved::Hotkey('u'))) else {
         panic!("expected the parent");
     };
@@ -361,6 +364,10 @@ fn a_key_in_a_panel_not_connected_asks_to_connect() {
     assert!(app.handle(action(Action::Enter)).is_empty());
     let text = screen_of(&mut app, 12);
     assert!(text.contains("Not connected to web"), "{text}");
+    assert!(
+        text.contains("{ Connect } [ Switch to local ] [ Cancel ]"),
+        "{text}"
+    );
     let Effect::Connect { .. } = one(app.handle(action(Action::Confirm))) else {
         panic!("expected a connection");
     };
@@ -371,7 +378,7 @@ fn a_key_in_a_panel_not_connected_asks_to_connect() {
     app.handle(action(Action::Cancel));
     assert_eq!(app.panel(Side::Left).not_connected(), Some("web"));
 
-    // Local goes to the last local directory of the panel; Cancel stays.
+    // Switch to local goes to the last local directory of the panel; Cancel stays.
     app.handle(action(Action::Enter));
     assert!(app.handle(action(Action::Cancel)).is_empty());
     assert_eq!(app.panel(Side::Left).not_connected(), Some("web"));

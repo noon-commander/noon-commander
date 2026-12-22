@@ -1208,8 +1208,7 @@ pub(crate) struct Summary {
     pub(crate) current: String,
 }
 
-/// The window of a job, with Background, the default, Pause, and Abort: a dialog, which this
-/// wraps.
+/// The progress dialog of a job. By default, Enter sends the job to the background.
 #[derive(Debug)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -1307,7 +1306,7 @@ impl JobView {
         self.dialog.set_buttons(self.buttons());
     }
 
-    /// Its buttons: Abort alone in front; else Background, Pause or Resume
+    /// Its buttons: Abort alone in front; else Send to background, Pause or Resume
     /// ([`pause_button`](Self::pause_button)), and Abort.
     fn buttons(&self) -> Vec<Button> {
         if self.front {
@@ -1323,7 +1322,7 @@ impl JobView {
         .collect()
     }
 
-    /// Resume while paused, else Pause. A directory comparison offers only Background and Abort.
+    /// Resume while paused, else Pause. Directory comparisons cannot be paused.
     pub(crate) fn pause_button(&self) -> Option<Button> {
         if self.front || self.aborting || matches!(self.stage, Stage::Comparing { .. }) {
             None

@@ -6,7 +6,7 @@ fn clipping_the_first_button_keeps_save_as_from_pressing_upload() {
         Button::Edit,
         Button::Upload,
         Button::SaveAs,
-        Button::ShowInPanel,
+        Button::ShowInTab(1),
         Button::Keep,
     ];
     let mut dialog = Dialog::question("Upload failed", "", buttons, 0, Tone::Error);

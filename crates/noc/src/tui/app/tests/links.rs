@@ -127,7 +127,10 @@ fn a_link_on_another_machine_than_its_source_is_refused() {
         shows_problem(&text, "Cannot make a hard link at", Some("/"), reason),
         "{text}"
     );
-    assert!(text.contains("{ Change… } [ Cancel ]"), "{text}");
+    assert!(
+        text.contains("{ Change destination… } [ Cancel ]"),
+        "{text}"
+    );
 }
 
 #[test]

@@ -584,7 +584,7 @@ fn back_over(app: &mut App, id: u64, copy: &Path, there: Metadata) -> oneshot::R
     back_to(app, id, copy, remote("web", "/home/deploy/notes"), there)
 }
 
-/// As [`back_over`], at the destination chosen in Rename or Save as.
+/// As [`back_over`], at the destination chosen with `Use another name…` or `Save as…`.
 fn back_to(
     app: &mut App,
     id: u64,

@@ -129,7 +129,7 @@ fn f4_edits_a_copy_of_a_remote_file_and_sends_it_back() {
     assert_eq!(app.take_edit(), None, "not before the copy is there");
     let text = screen_of(&mut app, 12);
     assert!(
-        !text.contains("Background"),
+        !text.contains("Send to background"),
         "the editor would open later: {text}"
     );
 
@@ -173,7 +173,7 @@ fn assert_copy_section(text: &str, after: &str, copy: &Path) {
     let rule = lines.next().unwrap();
     assert!(rule.contains("╟──") && rule.contains("──╢"), "{text}");
     for line in [
-        "Your changes are in a temporary file:",
+        "Keep leaves your changes in a temporary file the system may remove:",
         &copy.to_string_lossy(),
     ] {
         assert!(lines.next().unwrap().contains(line), "{text}");
@@ -216,7 +216,7 @@ fn a_failed_upload_reports_the_cause_once_and_keeps_the_path_available_until_qui
     for line in [
         "Upload failed",
         "web:/home/deploy/notes",
-        "{ Retry } [ Edit ] [ Save as… ] [ Show in panel ] [ Keep ]",
+        "{ Retry upload } [ Edit ] [ Save as… ] [ Show in tab ] [ Keep ]",
     ] {
         assert!(text.contains(line), "missing {line}: {text}");
     }
@@ -235,7 +235,7 @@ fn a_failed_upload_reports_the_cause_once_and_keeps_the_path_available_until_qui
         "{text}"
     );
     assert!(text.contains("Quit Noon Commander?"), "{text}");
-    assert!(text.contains("[ Yes ] [ Show in panel ] { No }"), "{text}");
+    assert!(text.contains("[ Yes ] [ Show in tab ] { No }"), "{text}");
     keys(&mut app, &["enter"]);
     assert!(!app.quits());
     quit_with_copy(&mut app, &copy);
@@ -307,8 +307,8 @@ fn quitting_counts_each_kept_path_once_and_still_warns_about_running_jobs() {
         text.contains("1 job is still running. Quit and stop it?"),
         "{text}"
     );
-    assert!(text.contains("[ Yes ] [ Show in panel ] { No }"), "{text}");
-    let (x, y) = find(&mut app, "Show in panel");
+    assert!(text.contains("[ Yes ] [ Show in tabs ] { No }"), "{text}");
+    let (x, y) = find(&mut app, "Show in tabs");
     let effects = press(&mut app, Press::Click, x, y);
     assert!(!app.quits() && !stop.is_cancelled());
     assert_eq!(app.active, Side::Right);
@@ -342,7 +342,7 @@ fn quitting_after_the_last_copy_moved_ignores_a_cancelled_check_and_asks_as_usua
     );
     let text = screen_of(&mut app, 12);
     assert!(
-        !text.contains("temporary storage") && !text.contains("Show in panel"),
+        !text.contains("temporary storage") && !text.contains("Show in tab"),
         "{text}"
     );
     assert!(text.contains("{ Yes } [ No ]"), "{text}");
@@ -653,14 +653,12 @@ fn edit_in_recovery_opens_now_even_while_another_copy_waits_for_a_connection() {
 fn a_command_resuming_in_the_same_batch_as_a_download_keeps_both_terminal_requests() {
     let (mut app, web) = on_a_host();
     let (id, _, copy) = selected_copy(f4(&mut app));
-    let Effect::Connect { connection, .. } = one(app.connect("db")) else {
+    let dir = remote("db", "/srv");
+    assert!(app.run_in(&dir, "pwd".to_owned(), String::new()).is_empty());
+    assert!(screen_of(&mut app, 20).contains("{ Connect and run command } [ Cancel ]"));
+    let Effect::Connect { connection, .. } = one(keys(&mut app, &["enter"])) else {
         panic!("expected a connection");
     };
-    app.pending.push(Again::RunIn {
-        dir: remote("db", "/srv"),
-        command: "pwd".to_owned(),
-        prompt: String::new(),
-    });
     app.job_event(id, JobEvent::Finished { complete: true });
     let (handle, _requests) = HostHandle::channel();
     app.connected("db", connection, handle);
@@ -765,7 +763,7 @@ fn a_preview_that_outlives_the_upload_still_shows_connect_above_the_log() {
     keys(&mut app, &["f4"]);
     let text = screen_of(&mut app, 24);
     assert!(
-        text.contains("Cannot edit") && text.contains("{ Connect }"),
+        text.contains("Cannot edit") && text.contains("{ Connect and retry }"),
         "{text}"
     );
     keys(&mut app, &["esc"]);
@@ -779,7 +777,7 @@ fn a_preview_that_outlives_the_upload_still_shows_connect_above_the_log() {
 }
 
 #[test]
-fn show_in_panel_after_ctrl_x_f4_opens_the_copy_opposite_the_original_file() {
+fn show_in_tab_after_ctrl_x_f4_opens_the_copy_opposite_the_original_file() {
     let (mut app, _) = on_a_host();
     app.active = Side::Right;
     let effects = on_other(&mut app, Action::Edit);
@@ -833,7 +831,7 @@ fn recovery_waits_for_the_upload_and_shows_why_ssh_ended_in_any_order() {
         assert_eq!(text.matches("signal 15").count(), 1, "{text}");
         assert_copy_section(&text, "signal 15", &copy);
         assert!(
-            text.contains("Upload failed") && text.contains("{ Connect } [ Edit ]"),
+            text.contains("Upload failed") && text.contains("{ Connect and upload } [ Edit ]"),
             "{text}"
         );
         assert_matches!(one(keys(&mut app, &["esc"])), Effect::Keep(path) if path == copy);
@@ -866,7 +864,7 @@ fn a_quiet_upload_can_be_recovered_before_the_connection_timeout() {
     app.job_event(id, JobEvent::Finished { complete: false });
     let text = screen_of(&mut app, 20);
     assert!(
-        text.contains("No answer for") && text.contains("{ Retry }"),
+        text.contains("No answer for") && text.contains("{ Retry upload }"),
         "{text}"
     );
     assert_matches!(app.hosts["web"], Host::Connected { .. });
@@ -971,13 +969,13 @@ fn edit_after_a_failed_upload_reopens_the_same_line_and_waits_for_explicit_uploa
         assert!(screen_of(app, 20).contains("{ Edit } [ Upload ]"));
         keys(app, &["alt-u"])
     };
-    assert!(screen_of(&mut app, 20).contains("{ Retry } [ Edit ]"));
+    assert!(screen_of(&mut app, 20).contains("{ Retry upload } [ Edit ]"));
     let (id, from, to) = sent_copy(review(&mut app));
     assert_eq!(from, copy);
     assert_eq!(to, original);
     app.closed("web", connection, Some("Broken pipe"));
     app.job_event(id, JobEvent::Finished { complete: false });
-    assert!(screen_of(&mut app, 20).contains("{ Connect } [ Edit ]"));
+    assert!(screen_of(&mut app, 20).contains("{ Connect and upload } [ Edit ]"));
     assert_matches!(one(review(&mut app)), Effect::Connect { .. });
 }
 
@@ -1092,7 +1090,7 @@ fn a_failed_connect_returns_directly_to_the_edit_with_the_latest_reason() {
     let connection = app.hosts["web"].connection();
     app.closed("web", connection, Some("Broken pipe"));
     app.job_event(id, JobEvent::Finished { complete: false });
-    assert!(screen_of(&mut app, 20).contains("{ Connect }"));
+    assert!(screen_of(&mut app, 20).contains("{ Connect and upload }"));
     let Effect::Connect { connection, .. } = one(app.handle(action(Action::Confirm))) else {
         panic!("expected another connection");
     };
@@ -1104,7 +1102,7 @@ fn a_failed_connect_returns_directly_to_the_edit_with_the_latest_reason() {
     assert!(app.pending.is_empty());
     let text = screen_of(&mut app, 20);
     assert!(
-        text.contains("Connection refused") && text.contains("{ Connect }"),
+        text.contains("Connection refused") && text.contains("{ Connect and upload }"),
         "{text}"
     );
     let effects = keys(&mut app, &["esc"]);
@@ -1180,7 +1178,7 @@ fn cancelling_connect_in_a_panel_does_not_send_the_edit_on_a_later_connection() 
     assert!(stop.is_cancelled() && app.pending.is_empty());
     let (handle, _requests) = HostHandle::channel();
     assert!(app.connected("web", connection, handle).is_empty());
-    assert!(screen_of(&mut app, 20).contains("{ Connect }"));
+    assert!(screen_of(&mut app, 20).contains("{ Connect and upload }"));
     let effects = keys(&mut app, &["esc"]);
     assert_matches!(&effects[..], [Effect::Keep(path)] if *path == copy);
     let Effect::Connect { connection, .. } = one(keys(&mut app, &["shift-r"])) else {
@@ -1455,7 +1453,7 @@ fn abort_after_a_committed_upload_does_not_offer_to_send_the_copy_again() {
         text.contains("1 edited file was left in temporary storage."),
         "{text}"
     );
-    assert!(text.contains("[ Yes ] [ Show in panel ] { No }"), "{text}");
+    assert!(text.contains("[ Yes ] [ Show in tab ] { No }"), "{text}");
     keys(&mut app, &["enter"]);
     assert!(!app.quits() && app.dialogs.is_empty());
 }
@@ -1681,7 +1679,7 @@ fn a_save_before_an_editor_error_recovers_before_connection_in_either_order() {
             "The editor exited with exit status: 1",
             "Broken pipe",
             &copy.to_string_lossy(),
-            "{ Edit } [ Upload ] [ Save as… ] [ Show in panel ] [ Keep ]",
+            "{ Edit } [ Upload ] [ Save as… ] [ Show in tab ] [ Keep ]",
         ] {
             assert!(text.contains(line), "missing {line}: {text}");
         }
@@ -1842,7 +1840,7 @@ fn retrying_the_editor_uses_the_local_copy_and_only_needs_a_connection_to_send_i
     assert!(app.edited(Ok(Some(before_edit()))).is_empty());
     let text = screen_of(&mut app, 20);
     assert!(
-        text.contains("Upload failed") && text.contains("{ Connect }"),
+        text.contains("Upload failed") && text.contains("{ Connect and upload }"),
         "{text}"
     );
     assert_matches!(one(keys(&mut app, &["esc"])), Effect::Keep(path) if path == copy);
@@ -1869,7 +1867,7 @@ fn an_edited_copy_asks_before_it_goes_over_a_file_changed_meanwhile() {
             "On the host",
             "Cancel keeps the changes in",
             &copy.to_string_lossy(),
-            "[ Overwrite ] [ Rename… ] { Cancel }",
+            "[ Overwrite ] [ Use another name… ] { Cancel }",
         ];
         let mut rows = text.lines();
         for line in lines {
@@ -2099,10 +2097,10 @@ fn an_unchanged_copy_goes_and_one_that_cannot_go_back_stays() {
     assert!(text.contains("The upload did not finish."), "{text}");
     assert!(text.contains(&*copy.to_string_lossy()), "{text}");
     assert!(
-        text.contains("{ Retry } [ Edit ] [ Save as… ] [ Show in panel ] [ Keep ]"),
+        text.contains("{ Retry upload } [ Edit ] [ Save as… ] [ Show in tab ] [ Keep ]"),
         "{text}"
     );
-    // Retry sends it again, and it goes once it went back.
+    // Retry upload removes the temporary copy once the upload succeeds.
     let (id, source, target) = sent_copy(app.handle(action(Action::Confirm)));
     assert_eq!(source, copy);
     assert_eq!(target, remote("web", "/home/deploy/notes"));
@@ -2127,9 +2125,9 @@ fn an_unchanged_copy_goes_and_one_that_cannot_go_back_stays() {
     let text = screen_of(&mut app, 16);
     assert!(text.contains("Upload failed"), "{text}");
     assert!(text.contains("Broken pipe"), "{text}");
-    // Connect connects, and the copy goes back once the host is connected.
+    // Connect and upload sends the copy back as soon as the connection succeeds.
     assert!(
-        text.contains("{ Connect } [ Edit ] [ Save as… ] [ Show in panel ] [ Keep ]"),
+        text.contains("{ Connect and upload } [ Edit ] [ Save as… ] [ Show in tab ] [ Keep ]"),
         "{text}"
     );
     let Effect::Connect { connection, .. } = one(app.handle(action(Action::Confirm))) else {

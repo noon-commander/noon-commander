@@ -109,8 +109,8 @@ fn letters_stand_out_where_they_are_drawn() {
 }
 
 /// Asserts that what `dialog` acts on by a letter has one of its own: its combo boxes, its
-/// labelled fields, its check boxes, and its buttons but Cancel; and each choice of a combo
-/// box one of its own in the list.
+/// labelled fields, its check boxes, and its buttons except Cancel and Disconnect; and each
+/// choice of a combo box one of its own in the list.
 fn assert_letters(name: &str, dialog: &Dialog) {
     for labelled in &dialog.combo_boxes {
         let letters = labelled.combo.letters();
@@ -130,7 +130,8 @@ fn assert_letters(name: &str, dialog: &Dialog) {
     assert!(missing.is_empty(), "{name}: {missing:?} have no letter");
     for &button in &dialog.buttons {
         let none = button.label().letter().is_none();
-        assert_eq!(none, button == Button::Cancel, "{name}: {button:?}");
+        let escape = matches!(button, Button::Cancel | Button::Disconnect);
+        assert_eq!(none, escape, "{name}: {button:?}");
     }
     let letters = dialog.letters();
     let unique: std::collections::HashSet<char> = letters.iter().copied().collect();
@@ -164,36 +165,44 @@ fn every_element_of_the_transfer_dialog_has_a_letter_of_its_own() {
 fn the_buttons_of_every_question_have_a_letter_each() {
     let questions = [
         vec![Button::Yes, Button::No],
-        vec![Button::Yes, Button::ShowInPanel, Button::No],
-        vec![Button::Retry, Button::Skip, Button::Abort],
-        vec![Button::Retry, Button::Up, Button::GoTo, Button::Cancel],
+        vec![Button::Yes, Button::ShowInTab(2), Button::No],
+        vec![Button::Retry, Button::Skip, Button::AbortJob],
+        vec![
+            Button::Retry,
+            Button::Up,
+            Button::ChangePath,
+            Button::Cancel,
+        ],
         vec![Button::Overwrite, Button::Rename, Button::Cancel],
         vec![Button::Connect, Button::Local, Button::Cancel],
-        vec![Button::Connect, Button::Cancel],
-        vec![Button::Reconnect, Button::Wait, Button::Cancel],
-        vec![Button::Change, Button::Cancel],
+        vec![Button::ConnectAndRetry, Button::Cancel],
+        vec![Button::ConnectAndDelete, Button::Cancel],
+        vec![Button::ConnectAndRun, Button::Cancel],
+        vec![Button::Reconnect, Button::Wait, Button::Disconnect],
+        vec![Button::ChangeName, Button::Cancel],
+        vec![Button::ChangeDestination, Button::Cancel],
         vec![Button::Background, Button::Abort],
         vec![Button::StopAndRecover],
         vec![Button::Show, Button::Abort, Button::Ok],
         vec![
-            Button::Retry,
+            Button::RetryUpload,
             Button::Edit,
             Button::SaveAs,
-            Button::ShowInPanel,
+            Button::ShowInTab(1),
             Button::Keep,
         ],
         vec![
-            Button::Connect,
+            Button::ConnectAndUpload,
             Button::Edit,
             Button::SaveAs,
-            Button::ShowInPanel,
+            Button::ShowInTab(1),
             Button::Keep,
         ],
         vec![
             Button::Edit,
             Button::Upload,
             Button::SaveAs,
-            Button::ShowInPanel,
+            Button::ShowInTab(1),
             Button::Keep,
         ],
     ];

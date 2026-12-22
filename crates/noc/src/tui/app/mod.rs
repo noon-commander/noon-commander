@@ -589,7 +589,7 @@ impl Open {
         }
     }
 
-    /// The original question can expire while its Cancel waits for confirmation.
+    /// The original question can expire while the user confirms stopping the jobs.
     fn connection_question(&self) -> &Purpose {
         match &self.purpose {
             Purpose::Disconnect {
@@ -651,15 +651,15 @@ enum Purpose {
         reply: oneshot::Sender<Resolution>,
     },
     /// A taken name (ADR 0060): a new file was to go to `target`, where a file is, and `free`
-    /// is a name free beside it, which Rename… offers; `answer` says who waits for the answer.
+    /// is a name free beside it; `answer` says who waits for the answer.
     Conflict {
         answer: Answer,
         target: Location,
         free: Vec<u8>,
     },
-    /// Rename… keeps the original [`Purpose::Conflict`] in case the user cancels the new name.
+    /// Keep the original [`Purpose::Conflict`] in case the user cancels the new name.
     ConflictRename { question: Box<Open> },
-    /// F4 on the host `name`, whose settings were `old`. Use Current fills in `current`, the
+    /// F4 on the host `name`, whose settings were `old`. Use current dir fills in `current`, the
     /// directory a panel shows on the host, if one does.
     EditHost {
         name: String,
@@ -698,13 +698,12 @@ enum Purpose {
     /// Connecting to `host` failed for `reason`, or its connection was lost: Retry tries
     /// again for the panels that wait for it.
     Reconnect { host: String, reason: String },
-    /// A host's SFTP server says nothing while requests wait: Reconnect, Wait, or Cancel.
+    /// A host's SFTP server says nothing while requests wait: Reconnect, Wait, or Disconnect.
     Silent(Silence),
-    /// `panel` could not read a directory: Retry reads it again, Up goes to the nearest parent
-    /// that is there, Go to opens Go to directory with its path; Cancel stays.
+    /// `panel` could not read a directory. The user can retry, go up or change the path.
     ListFailed { panel: PanelId, failure: Failure },
     /// A key in `panel`, which is on a host that is not connected: Connect reads its directory
-    /// again, Local goes to the last local directory of the panel.
+    /// again, Switch to local goes to the last local directory of the panel or home.
     NotConnected { panel: PanelId },
     /// F10: Yes quits and stops running jobs. `None` when there were no copies to check.
     Quit { copies: Option<BTreeSet<PathBuf>> },
@@ -728,8 +727,8 @@ enum Purpose {
     Problem { way: Way },
     /// `diff` failed without output. Dismiss its viewer with the error.
     DiffFailed(u64),
-    /// The comparison `id` is to copy here what is on `hosts`: Copy copies, and with its box
-    /// checked, from them without asking until Noon Commander quits; Cancel stops the comparison.
+    /// The comparison `id` needs local copies from `hosts`. The check box grants permission
+    /// until quit. Cancel stops the comparison.
     DiffCopy { id: u64, hosts: Vec<String> },
     /// Something to read, such as an error.
     Info,
@@ -747,25 +746,22 @@ enum Answer {
         source: Location,
         reply: oneshot::Sender<Conflict>,
     },
-    /// `panel` renamed `from` in its row: Overwrite renames it, and the file there goes;
-    /// Rename… renames it to another name in its directory.
+    /// An in-place rename in `panel` can overwrite another file or use a different name.
     Rename { panel: PanelId, from: Location },
-    /// The dialog that saves a file: Overwrite writes `bytes` over the file there; Rename…
-    /// writes them under another name.
+    /// Save `bytes` over the existing file or under another name.
     Save { bytes: Vec<u8> },
 }
 
 /// What an error dialog offers besides Cancel, its first button and the default (ADR 0063).
 #[derive(Debug)]
 enum Way {
-    /// Retry does it again; where a host it needs is not connected, Connect connects, and
-    /// does it once the host is.
+    /// Retry the operation, connecting first if necessary.
     Again(Again),
-    /// Change… opens the dialog it came from again, with what was typed there.
+    /// Reopen the name or destination field with what was typed there.
     Change(Change),
 }
 
-/// What Retry does again after an error, or Connect once the hosts it needs are connected.
+/// What to retry after an error, once the hosts it needs are connected.
 #[derive(Debug)]
 enum Again {
     /// F8 deletes `names` in `dir`.
@@ -900,7 +896,7 @@ impl Again {
     }
 }
 
-/// The dialog that Change… opens again, with the text typed in it.
+/// The input to reopen after an error, with the text typed in it.
 #[derive(Debug)]
 enum Change {
     /// Shift+F6 on `from` in `panel`, the field holding `text`.
@@ -1420,7 +1416,7 @@ struct Viewing {
     reading: Option<Reading>,
     /// G and End show the last available lines before starting a new file read.
     read_after_draw: bool,
-    /// The read awaiting Retry or Connect. Covering the viewer changes `id`, not this.
+    /// The read awaiting a retry or connection. Covering the viewer changes `id`, not this.
     failed: Option<u64>,
     /// Until the replacement file can show the requested position.
     previous: Option<Box<PreviousFile>>,
@@ -1687,7 +1683,7 @@ pub(crate) struct App {
     jobs: Vec<Job>,
     /// How the jobs on each host reach it, through each of its connections in turn.
     links: HashMap<String, Relink>,
-    /// What waits for its hosts to connect, after Connect in an error, and runs once they are.
+    /// Operations to run once all their hosts are connected.
     pending: Vec<Again>,
     /// Instead of the panels.
     viewing: Option<Viewing>,
@@ -1813,7 +1809,7 @@ struct Spots {
     menu_bar: Vec<Rect>,
     /// The corner that says how many jobs run in the background, if it shows.
     jobs: Option<Rect>,
-    /// The comparison whose Copy button fit on the last frame, before window animations.
+    /// The comparison whose Copy locally button showed on the last frame, before window animations.
     diff_copy: Option<u64>,
     /// The glyphs at the end of quick search, while it shows.
     search: Option<GlyphSpots>,
@@ -2291,7 +2287,7 @@ impl App {
         if edits > 0 {
             let warning = fl!("quit-edits", count = edits);
             message = [warning, message].join("\n\n");
-            buttons.push(Button::ShowInPanel);
+            buttons.push(Button::ShowInTab(edits));
         }
         let default = if jobs > 0 || edits > 0 {
             buttons.len()

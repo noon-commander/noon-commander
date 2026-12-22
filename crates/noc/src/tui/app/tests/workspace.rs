@@ -284,9 +284,9 @@ fn the_workspaces_window_saves_restores_renames_and_deletes() {
         "{text}"
     );
     assert!(
-        text.contains("2Save")
+        text.contains("2Replace")
             && text.contains("6Rename")
-            && text.contains("7New")
+            && text.contains("7Save as")
             && text.contains("8Delete"),
         "{text}"
     );

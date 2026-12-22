@@ -352,7 +352,7 @@ impl App {
         }
     }
 
-    /// Uploads waiting for Connect, before they have a job of their own.
+    /// Uploads waiting for a connection, before they have a job of their own.
     pub(super) fn waiting_edits(&self) -> impl DoubleEndedIterator<Item = (&String, &PathBuf)> {
         self.pending.iter().filter_map(|again| match again {
             Again::SendBack(Edited {
@@ -532,7 +532,7 @@ impl App {
     pub(super) fn ask_save_edit(&mut self, edit: Edited, recovery: EditRecovery) {
         let panel = self.panel(edit.origin.side.other());
         let (mut dir, _) = self.last_local(panel);
-        // Show in panel can leave this panel on the very copy the user wants to save.
+        // Show in tab can leave this panel on the very copy the user wants to save.
         if dir.starts_with(&self.runtime_dir) {
             dir.clone_from(&self.home);
         }
@@ -595,14 +595,14 @@ impl EditRecovery {
     fn buttons(&self, connected: bool) -> Vec<Button> {
         let (first, second) = match self {
             Self::Review(_) => (Button::Edit, Button::Upload),
-            Self::UploadFailed(_) if connected => (Button::Retry, Button::Edit),
-            Self::UploadFailed(_) => (Button::Connect, Button::Edit),
+            Self::UploadFailed(_) if connected => (Button::RetryUpload, Button::Edit),
+            Self::UploadFailed(_) => (Button::ConnectAndUpload, Button::Edit),
         };
         vec![
             first,
             second,
             Button::SaveAs,
-            Button::ShowInPanel,
+            Button::ShowInTab(1),
             Button::Keep,
         ]
     }

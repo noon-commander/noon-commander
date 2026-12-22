@@ -78,7 +78,7 @@ pub(crate) enum SumsEvent {
 #[derive(Debug)]
 pub(crate) struct SumsWindow {
     rows: Vec<SumRow>,
-    /// It has View, which F3 presses.
+    /// It has View all, which F3 presses.
     view: bool,
     dialog: Dialog,
 }
@@ -95,7 +95,7 @@ impl SumsWindow {
         buttons: Vec<Button>,
         input: Input,
     ) -> Self {
-        let view = buttons.contains(&Button::View);
+        let view = buttons.contains(&Button::ViewAll);
         let mut dialog = Dialog::question(title, "", buttons, 0, Tone::Plain);
         if rows.len() > 1 && verdict.is_none() {
             let mut picker = Picker::new(input).on_rows().folded().bare();
@@ -163,7 +163,7 @@ impl SumsWindow {
 
     /// Takes a key as the dialog does: on the rows the motions move the cursor, past the last
     /// row or the first to the buttons, which they go through as Tab does, and `/` types in the
-    /// filter; Enter or Space presses the button with the focus, or To clipboard on the rows,
+    /// filter; Enter or Space presses the button with the focus, or Copy checksum on the rows,
     /// Alt and a letter its button; F3 views the checksums, and Esc closes the window.
     pub(crate) fn handle(&mut self, typed: Typed) -> SumsEvent {
         if typed.resolved == Resolved::Action(Action::View) {
@@ -183,10 +183,12 @@ impl SumsWindow {
     /// What `button` does.
     fn press(&self, button: Button) -> SumsEvent {
         match button {
-            Button::ToClipboard => self.selected().map_or(SumsEvent::Pending, SumsEvent::Copy),
+            Button::ToClipboard | Button::FirstToClipboard => {
+                self.selected().map_or(SumsEvent::Pending, SumsEvent::Copy)
+            }
             Button::AllToClipboard => SumsEvent::CopyAll,
-            Button::View => SumsEvent::View,
-            Button::Save => SumsEvent::Save,
+            Button::ViewAll => SumsEvent::View,
+            Button::Save | Button::SaveAll => SumsEvent::Save,
             _ => SumsEvent::Closed,
         }
     }
@@ -431,8 +433,8 @@ mod tests {
     const ALL: [Button; 5] = [
         Button::ToClipboard,
         Button::AllToClipboard,
-        Button::View,
-        Button::Save,
+        Button::ViewAll,
+        Button::SaveAll,
         Button::Ok,
     ];
 
@@ -469,7 +471,7 @@ mod tests {
             text: "The files differ.".to_owned(),
             good: false,
         };
-        let buttons = vec![Button::ToClipboard, Button::AllToClipboard, Button::Ok];
+        let buttons = vec![Button::FirstToClipboard, Button::AllToClipboard, Button::Ok];
         let mut window = window(rows, Some(verdict), buttons);
         assert_eq!(window.context(), Context::Dialog);
         assert_eq!(window.input(), None, "no filter");
@@ -606,7 +608,7 @@ mod tests {
         press(&mut window, Action::DeleteToStart);
         typed(&mut window, "skipped");
         assert_eq!(press(&mut window, Action::Confirm), SumsEvent::Copy(1));
-        // Nothing found: Copy has nothing to copy, the other buttons still work.
+        // Without a match, only Copy checksum has no effect.
         typed(&mut window, "zz");
         assert_eq!(press(&mut window, Action::Confirm), SumsEvent::Pending);
         assert!(draw(&mut window, 80, 18).contains(&fl!("picker-nothing")));
@@ -681,7 +683,7 @@ mod tests {
     #[test]
     fn arrows_choose_a_file_and_tab_goes_on_to_the_buttons() {
         let mut window = many();
-        // Enter and Space on a row press the default button, To clipboard.
+        // Enter and Space on a row press the default button, Copy checksum.
         assert_eq!(press(&mut window, Action::Confirm), SumsEvent::Copy(0));
         press(&mut window, Action::Down);
         assert_eq!(press(&mut window, Action::Toggle), SumsEvent::Copy(1));
@@ -765,7 +767,7 @@ mod tests {
         };
         assert_eq!(window.pointer(double), Some(Action::Confirm));
         assert_eq!(press(&mut window, Action::Confirm), SumsEvent::Copy(0));
-        let view = find(buffer, "View");
+        let view = find(buffer, "View all");
         assert_eq!(window.pointer(click(view)), Some(Action::Confirm));
         assert_eq!(press(&mut window, Action::Confirm), SumsEvent::View);
         let outside = ratatui::layout::Position::new(0, 0);

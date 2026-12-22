@@ -27,9 +27,9 @@ fkey-move = RenMov
 # Renames a workspace.
 fkey-rename = Rename
 # Saves the tabs of both panels as a new workspace.
-fkey-new = New
+fkey-new = Save as
 # Saves the tabs of both panels in place of the workspace under the cursor.
-fkey-save = Save
+fkey-save = Replace
 fkey-mkdir = Mkdir
 fkey-delete = Delete
 fkey-quit = Quit
@@ -40,7 +40,7 @@ fkey-edit-host = Edit
 # Closes a dialog.
 fkey-cancel = Cancel
 # Opens the pull-down menu.
-fkey-pulldown = PullDn
+fkey-pulldown = Menu
 # Closes the tab under the cursor in the tab menu.
 fkey-close-tab = Close
 
@@ -186,19 +186,21 @@ error-unsupported = The SFTP server cannot do this
 reconnect-title = Connection
 reconnect-failed = Cannot connect to { $host }
 reconnect-lost = Lost the connection to { $host }
-# A key in a panel on a host that is not connected, which shows none of its entries. Its
-# buttons: Connect reads the directory again, Local goes to the panel's last local directory.
+# A command needs the host of an offline panel. Connect reads the directory again.
+# Switch to local returns to the tab's last local directory, or home.
 reconnect-not-connected = Not connected to { $host }
 # The SFTP server of a host has sent nothing for ssh.sftp_timeout_secs, or a multiple of it,
-# while requests waited. Its buttons: Reconnect, Wait, Cancel.
+# while requests waited. Its buttons: Reconnect, Wait, Disconnect.
 reconnect-silent = { $host } has not answered for { $seconds ->
         [one] { $seconds } second
        *[other] { $seconds } seconds
     }
-reconnect-silent-hint = Wait if it is busy, as with a large file it writes as it closes it; Reconnect if the connection is gone. Jobs go on where they were; Cancel ends them.
+reconnect-silent-hint =
+    Wait if the server is busy, for example closing a large file.
+    Reconnect resumes jobs. Disconnect stops them.
 
 ## Disconnecting a host that jobs work on (src/tui/app): F8 in the location menu, Disconnect
-## host, or Cancel in Connection after a lost connection or about a host that says nothing. Yes
+## host, Cancel after a lost connection, or Disconnect after an SFTP timeout. Yes
 ## disconnects it and stops them; No, the default, keeps them. Prefix: disconnect-.
 
 disconnect-title = Disconnect
@@ -207,8 +209,8 @@ disconnect-jobs = { $count ->
        *[other] { $count } jobs are running on { $host }. Disconnect and stop them?
     }
 
-## The dialog after a directory could not be read (src/tui/app): Retry reads it again, Up goes
-## to the nearest parent that is there, Go to opens Go to directory with its path, Cancel stays.
+## The dialog after a directory could not be read (src/tui/app): Go up to parent skips missing
+## directories. Change path… opens Go to directory with the path that failed.
 ## Prefix: list-. The path, and why, go on lines of their own.
 
 list-failed = Cannot open the directory
@@ -762,7 +764,7 @@ config-formats-invalid = "{ $text }" is not auto, iso, or a language tag.
 ## In every dialog, as in mc and Far, an & marks the letter that Alt and it act on: it presses a
 ## button, switches a check box, picks a choice, or puts the focus in a field; the & of the prompt
 ## over a lone field marks the field's. && stands for &. Letters must differ within a dialog;
-## Cancel has none, as Esc and F10 cancel.
+## Cancel and its SFTP timeout label, Disconnect, have none. Esc and F10 do the same.
 
 dialog-ok = &OK
 dialog-cancel = Cancel
@@ -773,15 +775,17 @@ dialog-no = &No
 dialog-retry = &Retry
 dialog-skip = &Skip
 dialog-abort = &Abort
+dialog-abort-job = &Abort job
 # Replaces Abort while an F4 upload waits for an SFTP reply. Keep the same letter.
 dialog-stop-and-recover = Stop &and recover…
 # Buttons of a taken name: replace the file there, give the new one a name of its own. They show
 # with Skip and Abort, or Cancel.
 dialog-overwrite = &Overwrite
-dialog-rename = &Rename…
-# Buttons of an error, before Cancel: try again; connect to the host, which is not connected;
-# open again the dialog where it was typed, to change it.
-dialog-change = &Change…
+dialog-rename = Use anothe&r name…
+# Reopen the field with the previous input.
+dialog-change-name = &Change name…
+dialog-change-destination = &Change destination…
+dialog-change-path = Chan&ge path…
 # Title of error dialogs.
 dialog-error = Error
 # Why something failed, its errors each on a line of their own, then after the last the number
@@ -789,33 +793,47 @@ dialog-error = Error
 # Noon Commander found itself, the reason stands alone.
 dialog-reason-errno = { $reason } (errno { $code })
 dialog-reason-sftp = { $reason } (SFTP { $code })
-# Fills a field of a form with what a panel shows, such as the directory open on a host.
-dialog-use-current = &Use current
+# Fills Remote directory with the directory open on this host.
+dialog-use-current = &Use current dir
 # Buttons of a list of files found, as in mc's results of Find File: go to the file in the
 # panel, view it, edit it; search again, as the files may have changed.
-dialog-go-to = &Go to
+dialog-go-to = &Go to result
 dialog-view = &View
 dialog-edit = &Edit
 dialog-refresh = &Refresh
 # Button of the question before f c copies here what is on a host, with Cancel.
-dialog-copy = &Copy
+dialog-copy = &Copy locally
 # Buttons of a directory that could not be read: go to its nearest parent that is there.
-dialog-up = &Up
+dialog-up = Go &up to parent
 # Buttons of a panel on a host that is not connected: connect again, go to a local directory.
 dialog-connect = &Connect
-dialog-local = &Local
-# Buttons of a host whose SFTP server says nothing: connect again at once, keep waiting.
+dialog-local = Switch to &local
+# The operation runs as soon as the connection is ready.
+dialog-connect-retry = &Connect and retry
+dialog-connect-delete = &Connect and delete
+dialog-connect-run = &Connect and run command
+# The connection is still open, but the SFTP server has stopped replying.
 dialog-reconnect = &Reconnect
 dialog-wait = &Wait
+dialog-disconnect = Disconnect
 # Buttons of the checksums a job found: the checksum of the selected file on the clipboard;
-# every line, as sha256sum prints them, on the clipboard; a file of them. They show with View
-# and OK; five share a line of 72 cells: keep them short.
-dialog-to-clipboard = To &clipboard
-dialog-all-to-clipboard = &All to clipboard
+# every line, as sha256sum prints them, on the clipboard; a file of them. Five buttons share
+# a line of 72 cells. A comparison has no cursor and always copies the first checksum.
+dialog-to-clipboard = &Copy checksum
+dialog-first-to-clipboard = &Copy first checksum
+dialog-all-to-clipboard = Copy &all lines
+dialog-view-all = &View all
 dialog-save = &Save…
+dialog-save-all = &Save all…
+# Recovery of an edited copy. The quit warning can open several copies, each in its own tab.
+dialog-connect-upload = &Connect and upload
+dialog-retry-upload = &Retry upload
 dialog-upload = &Upload
 dialog-save-as = &Save as…
-dialog-show-in-panel = S&how in panel
+dialog-show-in-tab = { $count ->
+    [one] S&how in tab
+   *[other] S&how in tabs
+}
 dialog-keep = &Keep
 
 ## Help screen (src/tui/help). Prefix: help-. One line per key: say what it does, briefly.
@@ -1441,7 +1459,7 @@ job-paused = Paused for { $time }
 jobs-title = Jobs
 jobs-none = No jobs are running.
 # The button that brings the selected job to the front, in its window.
-jobs-show = &Show
+jobs-show = &Show progress
 # How far a job is, in the list, in a column of 9.
 jobs-state-waiting = waiting
 jobs-state-counting = counting
@@ -1456,7 +1474,7 @@ jobs-state-quiet = no answer
 # The time left of a job that moves data, in a column of 12, once it is known.
 jobs-left = ETA { $left }
 # The button that sends the job behind the panels, where it goes on.
-job-background = &Background
+job-background = Send to &background
 # The button that holds the job between operations, and in its place the one that lets it go on,
 # in the window of a job and in the list of jobs.
 job-pause = &Pause
@@ -1645,7 +1663,7 @@ copy-exists-older = Overwrite if older
 copy-exists-smaller = Overwrite if smaller
 copy-exists-larger = Overwrite if larger
 copy-exists-size-differs = Overwrite if the size differs
-# Rename…: the name of the new file, or a path, from the directory of the file there. It opens
+# Use another name…: a name or path relative to the directory of the existing file. It opens
 # with a name that is free there.
 copy-rename-title = Rename
 copy-rename-prompt = &New name:
@@ -1793,13 +1811,12 @@ diff-trouble = Not all compared: { $reason }
 # Over the path and why, each on a line of its own.
 diff-error = Cannot compare
 diff-not-installed = diff is not installed: cannot run { $program }. Get it from https://www.gnu.org/software/diffutils/, or set its path in Tools → Configuration.
-# A question titled diff-dialog, with Copy and Cancel, over the paths on a host, each on a line of
-# its own, which diff cannot compare where they are.
+# The Diff dialog lists the remote paths that need local copies, one per line.
 diff-ask-copy = { $count ->
     [one] diff cannot compare it where it is. Copy it here first?
    *[other] diff cannot compare them where they are. Copy them here first?
 }
-# A check box under the question: with it, Copy copies from the hosts named from then on without
+# A check box under the question: with it, the app copies from the hosts named from then on without
 # asking. $other is the second host, where there are two.
 diff-ask-remember = { $count ->
     [one] Copy from { $host } &without asking until Noon Commander quits
@@ -1821,7 +1838,7 @@ edit-exited = The editor exited with { $status }
 # The remote path comes first, then any error and the path of the copy that F4 kept.
 edit-upload-failed = Upload failed
 edit-original-aside = The original file may still be on the host at "{ $path }".
-edit-temporary = Your changes are in a temporary file:
+edit-temporary = Keep leaves your changes in a temporary file the system may remove:
 edit-kept-stopped = The upload did not finish.
 edit-save-title = Save as a local file
 edit-save-failed = Could not save a local copy:
@@ -1843,7 +1860,7 @@ edit-ask-remote = It is copied from { $host } first.
 # which changed on the host while it was edited: under the path of the file there. Then, each on
 # a line that views its file, the edited copy and the file there, with their sizes and times as
 # copy-exists-file writes them; then where the copy stays, the path on the next line. Buttons:
-# Overwrite, Rename… (puts the copy beside it), and Cancel, the default.
+# Overwrite, Use another name… (puts the copy beside it), and Cancel, the default.
 edit-changed = It changed while it was edited.
 edit-changed-edited = &Edited
 edit-changed-host = On the &host

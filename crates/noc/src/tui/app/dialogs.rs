@@ -372,11 +372,11 @@ impl App {
             }
             Purpose::RecoverEdit { edit, recovery } => match event {
                 DialogEvent::Pressed(Button::Edit) => self.review_edit(edit),
-                DialogEvent::Pressed(Button::Upload | Button::Retry | Button::Connect) => {
-                    return self.connect_and_do(Again::SendBack(edit));
-                }
+                DialogEvent::Pressed(
+                    Button::Upload | Button::RetryUpload | Button::ConnectAndUpload,
+                ) => return self.connect_and_do(Again::SendBack(edit)),
                 DialogEvent::Pressed(Button::SaveAs) => self.ask_save_edit(edit, recovery),
-                DialogEvent::Pressed(Button::ShowInPanel) => {
+                DialogEvent::Pressed(Button::ShowInTab(_)) => {
                     let listing = self.show_edit_copy(edit.origin, &edit.copy);
                     self.after_recovery(&edit, false);
                     let mut effects = self.keep_edit(edit.copy);
@@ -415,7 +415,7 @@ impl App {
             }
             Purpose::NotConnected { panel } => return self.not_connected_closed(panel, event),
             Purpose::Quit { copies } => {
-                if event == DialogEvent::Pressed(Button::ShowInPanel) {
+                if matches!(event, DialogEvent::Pressed(Button::ShowInTab(_))) {
                     // The first tab changes which panel is active.
                     let origin = self.shown(self.active);
                     return copies
@@ -490,14 +490,18 @@ impl App {
         self.show_problem(&problem);
     }
 
-    /// Shows `problem` in an error dialog, after the dialogs open before it, with `way` on
-    /// from it first, the default, and Cancel (ADR 0063). Where a host that `again` needs is
-    /// not connected, Connect takes the place of Retry.
+    /// Shows `problem` with `way` as the default and Cancel last (ADR 0063). Connecting can
+    /// start a destructive operation without a second prompt.
     pub(super) fn show_problem_way(&mut self, problem: &Problem, way: Way) {
         let first = match &way {
-            Way::Again(again) if self.host_away(again).is_some() => Button::Connect,
+            Way::Again(again) if self.host_away(again).is_some() => match again {
+                Again::Delete { .. } => Button::ConnectAndDelete,
+                Again::RunIn { .. } => Button::ConnectAndRun,
+                _ => Button::ConnectAndRetry,
+            },
             Way::Again(_) => Button::Retry,
-            Way::Change(_) => Button::Change,
+            Way::Change(Change::Transfer { .. }) => Button::ChangeDestination,
+            Way::Change(Change::Rename { .. } | Change::Mkdir { .. }) => Button::ChangeName,
         };
         // A preview can outlive its question while the log still covers earlier dialogs.
         let above = matches!(
@@ -522,8 +526,7 @@ impl App {
         }
     }
 
-    /// Says that `head` cannot be done at `location`, as its host is not connected, with
-    /// Connect, which connects and does `again` then.
+    /// Offers to connect and do `again` when the host of `location` is offline.
     pub(super) fn show_not_connected(&mut self, head: String, location: &Location, again: Again) {
         let problem =
             Problem::new(head, fl!("error-connection-closed")).at(place_text(location, &self.home));
@@ -626,15 +629,21 @@ impl App {
         }
     }
 
-    /// Does what the error dialog of `problem` offered, once `event` closed it: Retry, Connect,
-    /// or Change… as `way` says; Cancel ends an edit or gives up what the viewer waited for.
+    /// Follows the offered `way` out of an error. Cancel ends an edit or gives up what the
+    /// viewer waited for.
     fn problem_closed(&mut self, way: Way, event: DialogEvent) -> Vec<Effect> {
         match (way, event) {
             (Way::Again(again), DialogEvent::Pressed(Button::Retry)) => self.again(again),
-            (Way::Again(again), DialogEvent::Pressed(Button::Connect)) => {
-                self.connect_and_do(again)
-            }
-            (Way::Change(change), DialogEvent::Pressed(Button::Change)) => {
+            (
+                Way::Again(again),
+                DialogEvent::Pressed(
+                    Button::ConnectAndRetry | Button::ConnectAndDelete | Button::ConnectAndRun,
+                ),
+            ) => self.connect_and_do(again),
+            (
+                Way::Change(change),
+                DialogEvent::Pressed(Button::ChangeName | Button::ChangeDestination),
+            ) => {
                 self.change(change);
                 Vec::new()
             }

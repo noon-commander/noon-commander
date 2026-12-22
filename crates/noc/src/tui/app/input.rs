@@ -25,7 +25,7 @@ impl App {
             if !self.opening_diff_copy() {
                 return Some(self.handle_dialog(input));
             }
-            // Enter for Background must not authorize a download. Esc goes to the window below.
+            // Enter to hide progress must not authorize a download. Esc goes to the window below.
             if !matches!(
                 input,
                 Resolved::Action(

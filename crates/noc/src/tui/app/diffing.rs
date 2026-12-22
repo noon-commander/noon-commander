@@ -608,8 +608,7 @@ impl App {
         }
     }
 
-    /// Says that what `f c` was getting ready failed at `location`, for `reason`; Retry, or
-    /// Connect, resumes that step in the same viewer.
+    /// Says why `f c` failed at `location`. Retrying resumes that step in the same viewer.
     fn diff_failed(&mut self, id: u64, location: Location, reason: Reason) -> Vec<Effect> {
         let problem = Problem::new(fl!("diff-error"), reason.sanitized())
             .at(place_text(&location, &self.home));
@@ -618,7 +617,7 @@ impl App {
     }
 
     /// Asks over the viewer of the comparison `id` before `uncopied`, on `hosts`, is copied
-    /// here; Copy the default.
+    /// here; Copy locally is the default.
     fn ask_diff_copy(&mut self, id: u64, uncopied: &[Location], hosts: Vec<String>) {
         let question = if self.diffing.as_ref().is_some_and(|d| d.sides[0].directory) {
             fl!("diff-ask-pairs")

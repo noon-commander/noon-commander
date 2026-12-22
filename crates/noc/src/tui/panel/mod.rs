@@ -720,7 +720,7 @@ impl Panel {
                     self.jump = self.jumps.len();
                 }
                 let stranded = pending.location == self.location;
-                // A host by its name alone: Up, Go to and the message need the directory.
+                // Even for a bare host name, the error and its recovery options need a path.
                 let location = error.location.take().unwrap_or(pending.location);
                 let shown = match (&location, &self.location) {
                     // The title shows the directory, so a subdirectory needs only its name.

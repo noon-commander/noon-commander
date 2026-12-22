@@ -993,7 +993,7 @@ fn a_host_that_says_nothing_shows_with_its_time_in_place_of_what_the_job_does() 
     let text = draw_at(&mut view, at(25_700));
     assert!(text.contains("web has not answered for 0:25"), "{text}");
     assert!(
-        text.contains("{ Background } [ Pause ] [ Abort ]"),
+        text.contains("{ Send to background } [ Pause ] [ Abort ]"),
         "{text}"
     );
     assert!(!text.contains("Copying"), "{text}");
@@ -2446,7 +2446,7 @@ fn enter_sends_to_the_background_and_esc_aborts() {
     let typed = |resolved| Typed::from(resolved);
     let press = |view: &mut JobView, action| view.handle(typed(Resolved::Action(action)));
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
-    assert!(draw(&mut view).contains("{ Background } [ Pause ] [ Abort ]"));
+    assert!(draw(&mut view).contains("{ Send to background } [ Pause ] [ Abort ]"));
     assert_eq!(press(&mut view, Action::Confirm), Some(Button::Background));
     assert_eq!(press(&mut view, Action::Cancel), Some(Button::Abort));
     assert_eq!(press(&mut view, Action::Right), None);
@@ -2479,14 +2479,14 @@ fn enter_sends_to_the_background_and_esc_aborts() {
     assert_eq!(view.handle(typed(Resolved::Hotkey('x'))), None);
 
     view.keep_in_front();
-    for (hotkey, button) in [('b', "Background"), ('p', "Pause")] {
+    for (hotkey, button) in [('b', "Send to background"), ('p', "Pause")] {
         assert_eq!(
             view.handle(typed(Resolved::Hotkey(hotkey))),
             None,
             "no {button}"
         );
     }
-    assert!(!draw(&mut view).contains("Background"));
+    assert!(!draw(&mut view).contains("Send to background"));
     for action in [Action::Cancel, Action::Confirm, Action::Toggle] {
         assert_eq!(press(&mut view, action), Some(Button::Abort));
     }
@@ -2530,7 +2530,7 @@ fn pause_holds_the_clock_and_says_so_until_resume() {
     let later = start + secs(65) + Duration::from_millis(200);
     assert_eq!(view.next_tick(later), Some(start + secs(65) + secs(1) / 2));
     assert!(
-        text.contains("{ Background } [ Resume ] [ Abort ]"),
+        text.contains("{ Send to background } [ Resume ] [ Abort ]"),
         "{text}"
     );
     assert!(text.contains("Time: 0:05"), "{text}");
@@ -2556,7 +2556,7 @@ fn pause_holds_the_clock_and_says_so_until_resume() {
         view.pause(paused, start + secs(67));
         view.abort();
         let text = draw_at(&mut view, start + secs(67));
-        assert!(text.contains("{ Background } [ Abort ]"), "{text}");
+        assert!(text.contains("{ Send to background } [ Abort ]"), "{text}");
         assert_eq!(hotkey(&mut view, 'p'), None);
         assert_eq!(hotkey(&mut view, 'r'), None);
     }

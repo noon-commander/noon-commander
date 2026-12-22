@@ -29,7 +29,7 @@ fn diff_request(effects: Vec<Effect>) -> DiffRequest {
     }
 }
 
-/// Copy in the question that `effects`, none, wait for, before what is on a host is copied here.
+/// Presses Copy locally in the question that must precede the download.
 fn copy_first(app: &mut App, effects: &[Effect]) -> Vec<Effect> {
     assert!(effects.is_empty(), "{effects:?}");
     assert_matches!(
@@ -1644,7 +1644,7 @@ fn directory_comparison_dialog() {
     assert_eq!(app.context(), Context::Dialog);
     let first = screen_at(&mut app, 16, start);
     assert!(
-        first.contains("Scanning") && first.contains("{ Background } [ Abort ]"),
+        first.contains("Scanning") && first.contains("{ Send to background } [ Abort ]"),
         "{first}"
     );
     keys(&mut app, &["alt-p"]);
@@ -1695,7 +1695,7 @@ fn f_j_shows_only_the_walk_in_the_current_viewer_and_keeps_its_position() {
     for _ in 0..2 {
         assert!(keys(&mut app, &["f", "j"]).is_empty());
         assert_eq!(app.in_front().unwrap().id, request.id);
-        assert!(screen_of(&mut app, 16).contains("{ Background } [ Abort ]"));
+        assert!(screen_of(&mut app, 16).contains("{ Send to background } [ Abort ]"));
         keys(&mut app, &["enter"]);
         assert_eq!(on_top(&mut app, 80), top);
     }
@@ -1854,7 +1854,7 @@ fn a_background_walk_spins_in_the_title_even_before_the_first_difference() {
         let request = start_walk(&mut app, COMPARE);
         let start = Instant::now();
         screen_at(&mut app, 12, start);
-        let (x, y) = find(&mut app, "Background");
+        let (x, y) = find(&mut app, "Send to background");
         press(&mut app, Press::Click, x, y);
         assert_eq!(app.context(), Context::Viewer);
         let glyphs = app.theme.glyphs;
@@ -1871,7 +1871,7 @@ fn a_background_walk_spins_in_the_title_even_before_the_first_difference() {
             let title = frame.lines().next().unwrap();
             assert!(title.contains(&format!(" {dot} /srv/d")), "{frame}");
             assert!(
-                !frame.contains("Scanning") && !frame.contains("Background"),
+                !frame.contains("Scanning") && !frame.contains("Send to background"),
                 "{frame}"
             );
             assert_eq!(app.spin_due(at), turns.then_some(at + spinner::DOTS_FRAME));
@@ -2136,7 +2136,7 @@ fn enter_for_background_cannot_approve_a_download_before_its_question_shows() {
     app.config.animations.windows = true;
     let request = start_walk(&mut app, COMPARE);
     let start = Instant::now();
-    assert!(screen_at(&mut app, 18, start).contains("Background"));
+    assert!(screen_at(&mut app, 18, start).contains("{ Send to background }"));
     let (reply, mut answer) = oneshot::channel();
     app.tree_event(request.id, TreeEvent::Permission(reply));
     keys(&mut app, &["enter"]);
@@ -2146,11 +2146,12 @@ fn enter_for_background_cannot_approve_a_download_before_its_question_shows() {
     keys(&mut app, &["space"]);
     assert_matches!(answer.try_recv(), Err(oneshot::error::TryRecvError::Empty));
     let short = screen_at(&mut app, 5, start + Duration::from_secs(2));
-    assert!(!short.contains("{ Copy }"), "{short}");
+    assert!(!short.contains("{ Copy locally }"), "{short}");
     keys(&mut app, &["enter"]);
     assert_matches!(answer.try_recv(), Err(oneshot::error::TryRecvError::Empty));
     let shown = screen_at(&mut app, 18, start + Duration::from_secs(2));
     assert!(shown.contains("Download matching"), "{shown}");
+    assert!(shown.contains("{ Copy locally }"), "{shown}");
     keys(&mut app, &["enter"]);
     answer.try_recv().unwrap();
 }
@@ -2183,7 +2184,7 @@ fn closing_key_hints_still_cover_a_download_question() {
 fn esc_before_the_download_question_shows_still_asks_before_aborting() {
     let mut app = on_remote_and_local_dirs();
     let request = start_walk(&mut app, COMPARE);
-    assert!(screen_of(&mut app, 18).contains("Background"));
+    assert!(screen_of(&mut app, 18).contains("{ Send to background }"));
     let (reply, mut answer) = oneshot::channel();
     app.tree_event(request.id, TreeEvent::Permission(reply));
     keys(&mut app, &["esc"]);
@@ -2394,7 +2395,7 @@ fn a_copy_from_a_host_asks_first_and_stops_asking_for_it_until_quit_where_checke
         text.contains("Copy it here first?")
             && text.contains("web:/home/deploy/notes")
             && text.contains("Copy from web without asking")
-            && text.contains("{ Copy }"),
+            && text.contains("{ Copy locally }"),
         "{text}"
     );
     // Cancel copies nothing and remembers nothing, the box checked or not.
@@ -2404,7 +2405,7 @@ fn a_copy_from_a_host_asks_first_and_stops_asking_for_it_until_quit_where_checke
     );
     assert!(app.viewing.is_none());
     assert_eq!(app.context(), Context::Panel);
-    // Copy alone asks again next time.
+    // Copy locally with the box unchecked asks again next time.
     let effects = keys(&mut app, COMPARE);
     let (id, ..) = selected_copy(copy_first(&mut app, &effects));
     app.job_event(id, JobEvent::Finished { complete: false });
@@ -2481,7 +2482,7 @@ fn a_disconnected_panel_connects_in_the_viewer_and_goes_on_copying() {
     let effects = keys(&mut app, COMPARE);
     assert!(copy_first(&mut app, &effects).is_empty());
     let viewer = app.viewing.as_ref().unwrap().id;
-    assert!(screen_of(&mut app, 16).contains("{ Connect }"));
+    assert!(screen_of(&mut app, 16).contains("{ Connect and retry }"));
     let Effect::Connect { connection, .. } = one(app.handle(action(Action::Confirm))) else {
         panic!("expected a connection");
     };

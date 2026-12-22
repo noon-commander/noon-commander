@@ -81,7 +81,7 @@ fn f_hash_shows_the_checksum_of_a_file_and_copies_it() {
     assert_eq!(app.take_clipboard(), Some("ab".repeat(32)));
     assert_eq!(app.take_clipboard(), None, "copied once");
     let text = screen_of(&mut app, 20);
-    assert!(text.contains("{ To clipboard }"), "{text}");
+    assert!(text.contains("{ Copy checksum } [ Save… ]"), "{text}");
     assert!(!text.contains("clipboard."), "no status: {text}");
     app.handle(action(Action::Cancel));
     assert_eq!(app.context(), Context::Panel);
@@ -184,8 +184,12 @@ fn f_hash_compares_with_the_file_in_the_other_panel() {
     let text = screen_of(&mut app, 24);
     assert!(text.contains("✓ The files are the same."), "{text}");
     assert!(text.contains("/srv/sub/b"), "{text}");
+    assert!(
+        text.contains("{ Copy first checksum } [ Copy all lines ]"),
+        "{text}"
+    );
     assert!(!text.contains("Save"), "two places: {text}");
-    // A dialog, with both whole: no filter, no View.
+    // A dialog, with both whole: no filter, no View all.
     assert_eq!(app.place(), (Mode::Normal, Context::Dialog));
     assert!(
         !text.contains(&filter("")) && !text.contains("View"),
@@ -202,6 +206,8 @@ fn f_hash_compares_with_the_file_in_the_other_panel() {
     let sums = vec![sum("/srv/b", "b", Some(1)), sum("/srv/sub/b", "b", Some(2))];
     hashed(&mut app, id, sums);
     assert!(screen_of(&mut app, 24).contains("The files differ."));
+    keys(&mut app, &["alt-c"]);
+    assert_eq!(app.take_clipboard(), Some("01".repeat(32)));
 }
 
 #[test]
@@ -368,11 +374,12 @@ fn saves_that_wait_for_a_host_gone_meanwhile_say_so_and_give_way() {
         "The connection is closed".to_owned().into(),
     ));
     assert!(app.written(&location, closed).is_empty());
-    // The error of the first, then that the host is away for each after it, with Connect.
+    // The first save failed. Each waiting save also offers to reconnect and retry.
     assert_eq!(app.dialogs.len(), before + 3);
     assert_eq!(app.saving.len(), 0);
     let text = screen_of(&mut app, 24);
     assert!(text.contains("Cannot save the file"), "{text}");
+    assert!(text.contains("{ Connect and retry } [ Cancel ]"), "{text}");
 }
 
 #[test]
@@ -414,16 +421,16 @@ fn checksums_of_many_files_are_saved_as_sha256sum_writes_them() {
     hashed(&mut app, id, sums);
     let text = screen_of(&mut app, 24);
     assert!(text.contains("skipped"), "{text}");
-    // From the rows to Copy, then Copy all; View, Save.
-    app.handle(action(Action::Right));
-    app.handle(action(Action::Right));
-    app.handle(action(Action::Confirm));
+    assert!(
+        text.contains("{ Copy checksum } [ Copy all lines ] [ View all ] [ Save all… ]"),
+        "{text}"
+    );
+    // Two steps from the rows to Copy all lines, then two more to Save all… past View all.
+    keys(&mut app, &["right", "right", "enter"]);
     let all = app.take_clipboard().unwrap();
     let line = |byte: &str, name: &str| format!("{}  {name}\n", byte.repeat(32));
     assert_eq!(all, line("01", "sub/x") + &line("02", "a"));
-    app.handle(action(Action::Right));
-    app.handle(action(Action::Right));
-    app.handle(action(Action::Confirm));
+    keys(&mut app, &["right", "right", "enter"]);
     let text = screen_of(&mut app, 24);
     assert!(text.contains("SHA256SUMS"), "{text}");
     let written = |effects: Vec<Effect>| match one(effects) {
@@ -446,9 +453,8 @@ fn checksums_of_many_files_are_saved_as_sha256sum_writes_them() {
         (&local("/srv/SHA256SUMS"), &all, false)
     );
 
-    // Taken: the question of a copy, for one file, with Cancel the default; New views what
-    // would be written, Rename… writes under the free name it offers, and Overwrite over
-    // the file there.
+    // A conflict defaults to Cancel. New previews the checksums, Use another name… suggests a
+    // free name, and Overwrite replaces the existing file.
     assert!(
         app.written(&location, taken(None, 5, "SHA256SUMS_2"))
             .is_empty()
@@ -461,7 +467,7 @@ fn checksums_of_many_files_are_saved_as_sha256sum_writes_them() {
     assert!(text.contains("New") && text.contains("Existing"), "{text}");
     assert!(text.contains("5 bytes"), "{text}");
     assert!(
-        text.contains("[ Overwrite ] [ Rename… ] { Cancel }"),
+        text.contains("[ Overwrite ] [ Use another name… ] { Cancel }"),
         "{text}"
     );
     assert!(!text.contains("The rest"), "one file: {text}");
@@ -506,7 +512,7 @@ fn the_checksums_filter_finds_a_file_and_f3_views_them_all_then_comes_back() {
     assert_eq!(mode_of(&mut app), "NORMAL · Dialog");
     let text = screen_of(&mut app, 30);
     assert!(!text.contains(&filter("")), "folded: {text}");
-    assert!(text.contains("[ View ]"), "{text}");
+    assert!(text.contains("[ View all ]"), "{text}");
     keys(&mut app, &["/"]);
     assert_eq!(app.place(), (Mode::Insert, Context::Checksums));
     let text = screen_of(&mut app, 30);

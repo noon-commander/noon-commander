@@ -65,7 +65,7 @@ fn f8_asks_deletes_and_reads_the_directory_again() {
 
     // A failure waits for an answer: what failed, the path, and why, each on a line of its
     // own, with the code of the system; what to do about the failures after it; and Retry
-    // first, the default, then Skip and Abort.
+    // first, the default, then Skip and Abort job.
     let (reply, mut decision) = oneshot::channel();
     let failed = JobEvent::Failed {
         at: Instant::now(),
@@ -90,7 +90,7 @@ fn f8_asks_deletes_and_reads_the_directory_again() {
         "{text}"
     );
     assert!(text.contains("The rest: "), "{text}");
-    assert!(text.contains("{ Retry } [ Skip ] [ Abort ]"), "{text}");
+    assert!(text.contains("{ Retry } [ Skip ] [ Abort job ]"), "{text}");
     // Alt+t opens the list of the rest, where j goes down and Enter chooses.
     app.handle(Resolved::Hotkey('t'));
     assert!(
@@ -351,7 +351,7 @@ fn esc_aborts_a_job_once_asked_and_its_questions_go_with_it() {
     );
     assert!(decision.try_recv().is_err());
 
-    // Esc in a failure answers Abort.
+    // Esc in a failure answers Abort job.
     app.handle(action(Action::Delete));
     let (id, _, _, _) = delete_job(app.handle(action(Action::Confirm)));
     let (reply, mut decision) = oneshot::channel();
@@ -760,7 +760,7 @@ fn ctrl_x_j_lists_the_jobs_to_show_or_abort() {
     );
     assert!(text.contains("waiting"), "{text}");
     assert!(
-        text.contains("{ Show } [ Pause ] [ Abort ] [ OK ]"),
+        text.contains("{ Show progress } [ Pause ] [ Abort ] [ OK ]"),
         "{text}"
     );
 
@@ -782,8 +782,7 @@ fn ctrl_x_j_lists_the_jobs_to_show_or_abort() {
     assert!(screen_of(&mut app, 12).contains("[ Pause ]"));
 
     // Abort asks before it takes the waiting one away, as before it stops the running one.
-    // Right leaves the rows for Show, then goes to Pause and to Abort: `3l` goes there, as the
-    // dialog counts the moves.
+    // Right leaves the rows for Show progress, then goes to Pause and Abort. `3l` reaches Abort.
     keys(&mut app, &["j", "3", "l", "enter"]);
     assert!(screen_of(&mut app, 12).contains("It has not started yet."));
     app.handle(Resolved::Hotkey('y'));
@@ -795,11 +794,14 @@ fn ctrl_x_j_lists_the_jobs_to_show_or_abort() {
     // Aborting, it has no Pause, and the focus stays on Abort.
     let text = screen_of(&mut app, 12);
     assert!(text.contains("aborting"), "{text}");
-    assert!(text.contains("{ Show } [ Abort ] [ OK ]"), "{text}");
+    assert!(
+        text.contains("{ Show progress } [ Abort ] [ OK ]"),
+        "{text}"
+    );
     app.handle(Resolved::Hotkey('p'));
     assert!(!held(&app, first), "nothing to pause");
 
-    // Show brings it to the front, in place of the list.
+    // Show progress brings it to the front, in place of the list.
     app.handle(action(Action::Left));
     app.handle(action(Action::Confirm));
     assert!(app.jobs_list.is_none());
@@ -1018,17 +1020,18 @@ fn a_job_on_a_silent_host_goes_on_through_the_next_connection_after_reconnect() 
         "the next connection is new: {text}"
     );
 
-    // Cancel there asks before it stops the job; the server heard again takes both questions.
+    // F10 asks before disconnecting and stopping the job. A reply dismisses both questions.
     app.silent("web", connection, 60);
-    app.handle(action(Action::Cancel));
+    keys(&mut app, &["f10"]);
     assert!(screen_of(&mut app, 16).contains("1 job is running on web."));
     app.silent("web", connection, 120);
     assert_eq!(app.dialogs.len(), 1, "asked already");
     app.heard("web", connection);
     assert!(app.dialogs.is_empty());
-    // Yes disconnects the host, and the job ends.
+    // Disconnect also waits for Yes before stopping the job.
     app.silent("web", connection, 180);
-    app.handle(action(Action::Cancel));
+    keys(&mut app, &["right", "right", "enter"]);
+    assert!(!cancel.is_cancelled());
     app.handle(Resolved::Hotkey('y'));
     assert!(cancel.is_cancelled());
     assert!(app.jobs.is_empty());

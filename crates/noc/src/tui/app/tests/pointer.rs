@@ -146,7 +146,7 @@ fn the_mouse_runs_commands_of_the_pull_down_menu() {
     let (mut app, effects) = App::new(Path::new("/srv"), Path::new("/home/me"), &config());
     let dirs = (0..20).map(|n| dir(&format!("d{n:02}"))).collect();
     answer(&mut app, effects, &Listing::Dir(dirs));
-    let (x, y) = find(&mut app, "PullDn");
+    let (x, y) = find(&mut app, "9Menu");
     press(&mut app, Press::Click, x, y);
     assert_eq!(app.context(), Context::PullDown);
     let (x, y) = find(&mut app, "View");
@@ -201,7 +201,7 @@ fn the_mouse_chooses_in_menus_and_presses_the_buttons_of_windows() {
     app.handle(action(Action::Down));
     app.handle(action(Action::Delete));
     let (_, _, _, cancel) = delete_job(app.handle(action(Action::Confirm)));
-    let (x, y) = find(&mut app, "Background");
+    let (x, y) = find(&mut app, "Send to background");
     press(&mut app, Press::WheelDown, x, y);
     press(&mut app, Press::Click, x, y);
     assert!(app.in_front().is_none());

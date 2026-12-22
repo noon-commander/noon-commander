@@ -8,7 +8,7 @@ fn a_failure_shows_what_failed_the_path_and_why_under_a_line() {
         code: Some(Code::Os(13)),
     };
     let problem = Problem::new("Cannot read".to_owned(), reason).at(path.to_owned());
-    let buttons = vec![Button::Retry, Button::Skip, Button::Abort];
+    let buttons = vec![Button::Retry, Button::Skip, Button::AbortJob];
     let dialog = Dialog::failure(&problem, buttons, 0);
     insta::assert_snapshot!(draw(&dialog, 60, 12).backend());
 }
@@ -20,7 +20,7 @@ fn a_failure_of_a_job_asks_about_the_rest_between_lines() {
         code: Some(Code::Os(28)),
     };
     let problem = Problem::new("Cannot write to".to_owned(), reason).at("/mnt/a".to_owned());
-    let buttons = vec![Button::Retry, Button::Skip, Button::Abort];
+    let buttons = vec![Button::Retry, Button::Skip, Button::AbortJob];
     let rests = [
         "Ask each time".to_owned(),
         "Skip every failure".to_owned(),
@@ -51,7 +51,7 @@ fn a_status_of_sftp_follows_the_reason() {
         code: Some(Code::Sftp(3)),
     };
     let problem = Problem::new("Cannot delete".to_owned(), reason).at("web:/srv/a".to_owned());
-    let dialog = Dialog::failure(&problem, vec![Button::Retry, Button::Abort], 0);
+    let dialog = Dialog::failure(&problem, vec![Button::Retry, Button::AbortJob], 0);
     let text = draw(&dialog, 40, 10).backend().to_string();
     assert!(text.contains("Permission denied (SFTP 3)"), "{text}");
 }

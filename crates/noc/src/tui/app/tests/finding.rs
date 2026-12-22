@@ -79,6 +79,7 @@ fn f_slash_lists_the_files_then_searches_as_the_text_is_typed() {
         text.contains("src/run/main.rs") && !text.contains("stale"),
         "{text}"
     );
+    assert!(text.contains("{ Go to result }"), "{text}");
     // Tab goes to the files, whose globs search again.
     let effects = keys(&mut app, &["tab", "*", "."]);
     assert_eq!(effects.len(), 2);

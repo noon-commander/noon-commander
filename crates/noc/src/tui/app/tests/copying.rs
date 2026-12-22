@@ -200,7 +200,7 @@ fn a_taken_name_offers_skip_and_the_rest_only_where_entries_come_after_it() {
     let text = screen_of(&mut app, 16);
     assert!(!text.contains("The rest"), "{text}");
     assert!(
-        text.contains("[ Overwrite ] { Skip } [ Rename… ] [ Abort ]"),
+        text.contains("[ Overwrite ] { Skip } [ Use another name… ] [ Abort ]"),
         "{text}"
     );
     app.handle(action(Action::Confirm));
@@ -211,7 +211,7 @@ fn a_taken_name_offers_skip_and_the_rest_only_where_entries_come_after_it() {
     let mut answer = ask_taken(&mut app, id);
     let text = screen_of(&mut app, 16);
     assert!(
-        text.contains("[ Overwrite ] [ Rename… ] { Abort }"),
+        text.contains("[ Overwrite ] [ Use another name… ] { Abort }"),
         "{text}"
     );
     app.handle(action(Action::Confirm));
@@ -261,7 +261,7 @@ fn a_failure_offers_only_the_buttons_and_choices_that_do_something() {
     };
     let busy = Some(Code::Os(16));
     let (text, decision) = ask((1, 3), true, busy, false);
-    assert!(text.contains("{ Retry } [ Skip ] [ Abort ]"), "{text}");
+    assert!(text.contains("{ Retry } [ Skip ] [ Abort job ]"), "{text}");
     assert!(
         text.contains("The rest: ") && text.contains("Busy (errno 16)"),
         "{text}"
@@ -278,13 +278,13 @@ fn a_failure_offers_only_the_buttons_and_choices_that_do_something() {
     // At the last entry, no failures come after it.
     let (text, _) = ask((2, 3), true, busy, false);
     assert!(!text.contains("The rest"), "{text}");
-    assert!(text.contains("{ Retry } [ Skip ] [ Abort ]"), "{text}");
-    // For the only entry, Skip would do what Abort does.
+    assert!(text.contains("{ Retry } [ Skip ] [ Abort job ]"), "{text}");
+    // For the only entry, Skip would do what Abort job does.
     let (text, _) = ask((0, 1), true, busy, false);
-    assert!(text.contains("{ Retry } [ Abort ]"), "{text}");
+    assert!(text.contains("{ Retry } [ Abort job ]"), "{text}");
     // Where trying again would fail again, Skip is the default.
     let (text, decision) = ask((1, 3), false, None, false);
-    assert!(text.contains("{ Skip } [ Abort ]"), "{text}");
+    assert!(text.contains("{ Skip } [ Abort job ]"), "{text}");
     assert_eq!(decision, Ok(Resolution::once(Decision::Skip)));
 }
 
@@ -705,7 +705,7 @@ fn f6_into_itself_through_a_symlink_goes_back_to_its_dialog() {
     app.handle(action(Action::Move));
     retype(&mut app, "/srv/link");
     let (id, ..) = copy_job(app.handle(action(Action::Confirm)));
-    // As where the path shows it: Change… opens the dialog again, with what was typed.
+    // Change destination… opens the dialog again with the path as typed, through the symlink.
     let decision = fails_into_itself(&mut app, id, "/srv/link/left");
     assert_eq!(decision, Some(Decision::Abort), "the job ends");
     let text = screen_of(&mut app, 12);
@@ -714,7 +714,10 @@ fn f6_into_itself_through_a_symlink_goes_back_to_its_dialog() {
         shows_problem(&text, head, Some("/srv/link"), reason),
         "{text}"
     );
-    assert!(text.contains("{ Change… } [ Cancel ]"), "{text}");
+    assert!(
+        text.contains("{ Change destination… } [ Cancel ]"),
+        "{text}"
+    );
     app.job_event(id, JobEvent::Finished { complete: false });
     app.handle(action(Action::Confirm));
     assert_eq!(field_text(&app), "/srv/link");
@@ -732,8 +735,8 @@ fn f6_into_itself_through_a_symlink_goes_back_to_its_dialog() {
     app.job_event(id, report(local("/srv/left"), counts));
     assert_eq!(fails_into_itself(&mut app, id, "/srv/link/left/sub"), None);
     let text = screen_of(&mut app, 16);
-    assert!(text.contains("{ Skip } [ Abort ]"), "{text}");
-    assert!(!text.contains("Change…"), "{text}");
+    assert!(text.contains("{ Skip } [ Abort job ]"), "{text}");
+    assert!(!text.contains("Change destination…"), "{text}");
     app.handle(action(Action::Confirm));
     app.job_event(id, JobEvent::Finished { complete: false });
     app.handle(action(Action::Home));
@@ -745,7 +748,7 @@ fn f6_into_itself_through_a_symlink_goes_back_to_its_dialog() {
     let (id, sources, ..) = copy_job(app.handle(action(Action::Confirm)));
     assert_eq!(sources.len(), 2, "{sources:?}");
     assert_eq!(fails_into_itself(&mut app, id, "/srv/link/left"), None);
-    assert!(screen_of(&mut app, 16).contains("{ Skip } [ Abort ]"));
+    assert!(screen_of(&mut app, 16).contains("{ Skip } [ Abort job ]"));
     app.handle(action(Action::Confirm));
     app.job_event(id, JobEvent::Finished { complete: false });
     app.handle(action(Action::Home));
@@ -764,7 +767,7 @@ fn f6_into_itself_through_a_symlink_goes_back_to_its_dialog() {
     assert_eq!(fails(&mut app, id, denied, true), None);
     let text = screen_of(&mut app, 16);
     assert!(
-        text.contains("{ Retry }") && !text.contains("Change…"),
+        text.contains("{ Retry }") && !text.contains("Change destination…"),
         "{text}"
     );
     app.handle(action(Action::Cancel));
@@ -844,8 +847,11 @@ fn shift_f5_copies_the_entry_under_the_cursor_beside_it_under_a_new_name() {
         ),
         "{text}"
     );
-    // Change… opens the dialog again, with what was typed, to change it.
-    assert!(text.contains("{ Change… } [ Cancel ]"), "{text}");
+    // Change destination… opens the dialog again with the name as typed.
+    assert!(
+        text.contains("{ Change destination… } [ Cancel ]"),
+        "{text}"
+    );
     app.handle(action(Action::Confirm));
     assert_eq!(field_text(&app), "report.pdf");
     assert!(screen(&mut app).contains("Copy \"report.pdf\" to:"));

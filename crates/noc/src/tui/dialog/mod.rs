@@ -87,16 +87,20 @@ pub(crate) enum Button {
     Skip,
     Retry,
     Abort,
+    /// Stop the whole job at a failed entry.
+    AbortJob,
     StopAndRecover,
     /// Replace the file there.
     Overwrite,
     /// Give the file that would replace another a name of its own.
     Rename,
-    /// Open again the dialog where what an error is about was typed.
-    Change,
-    /// Take what the panel shows.
+    /// Reopen the input that led to an error.
+    ChangeName,
+    ChangeDestination,
+    ChangePath,
+    /// Fill in the remote directory from a panel on the host.
     UseCurrent,
-    /// Go to the row, as in mc's results of Find File; or to a path typed.
+    /// Go to the selected search result.
     GoTo,
     /// View the file of the row.
     View,
@@ -108,25 +112,37 @@ pub(crate) enum Button {
     Refresh,
     /// Go to the nearest parent directory that is there.
     Up,
-    /// Connect to the host again.
+    /// Connect and reload the panel.
     Connect,
+    /// Connect and carry out the pending operation.
+    ConnectAndRetry,
+    ConnectAndDelete,
+    ConnectAndRun,
     /// End a connection whose server says nothing, and connect again at once.
     Reconnect,
     /// Keep waiting for a server that says nothing.
     Wait,
+    /// Give up the silent connection, as Esc does.
+    Disconnect,
     /// Go to a local directory.
     Local,
     /// Put the checksum of the selected file on the clipboard.
     ToClipboard,
+    /// A comparison has no selection.
+    FirstToClipboard,
     /// Put every line of the checksums on the clipboard, as `sha256sum` prints them.
     AllToClipboard,
+    ViewAll,
     /// Save the checksums to a file.
     Save,
-    /// Send an edited copy after the editor reported an error.
+    SaveAll,
+    /// Send an edited copy after review or a failed upload.
     Upload,
+    RetryUpload,
+    ConnectAndUpload,
     /// Save an edited copy locally, show it in a new tab, or leave it where it is.
     SaveAs,
-    ShowInPanel,
+    ShowInTab(usize),
     Keep,
     /// Send the job behind the panels, where it goes on.
     Background,
@@ -139,7 +155,7 @@ pub(crate) enum Button {
 }
 
 impl Button {
-    /// Its name, with the letter that Alt and it press; Cancel has none, as Esc and F10 cancel.
+    /// Its name and Alt letter. Cancel and Disconnect use Esc and F10 instead.
     pub(crate) fn label(self) -> Label {
         Label::parse(&self.text())
     }
@@ -153,10 +169,13 @@ impl Button {
             Self::Skip => fl!("dialog-skip"),
             Self::Retry => fl!("dialog-retry"),
             Self::Abort => fl!("dialog-abort"),
+            Self::AbortJob => fl!("dialog-abort-job"),
             Self::StopAndRecover => fl!("dialog-stop-and-recover"),
             Self::Overwrite => fl!("dialog-overwrite"),
             Self::Rename => fl!("dialog-rename"),
-            Self::Change => fl!("dialog-change"),
+            Self::ChangeName => fl!("dialog-change-name"),
+            Self::ChangeDestination => fl!("dialog-change-destination"),
+            Self::ChangePath => fl!("dialog-change-path"),
             Self::UseCurrent => fl!("dialog-use-current"),
             Self::GoTo => fl!("dialog-go-to"),
             Self::View => fl!("dialog-view"),
@@ -165,15 +184,24 @@ impl Button {
             Self::Refresh => fl!("dialog-refresh"),
             Self::Up => fl!("dialog-up"),
             Self::Connect => fl!("dialog-connect"),
+            Self::ConnectAndRetry => fl!("dialog-connect-retry"),
+            Self::ConnectAndDelete => fl!("dialog-connect-delete"),
+            Self::ConnectAndRun => fl!("dialog-connect-run"),
             Self::Reconnect => fl!("dialog-reconnect"),
             Self::Wait => fl!("dialog-wait"),
+            Self::Disconnect => fl!("dialog-disconnect"),
             Self::Local => fl!("dialog-local"),
             Self::ToClipboard => fl!("dialog-to-clipboard"),
+            Self::FirstToClipboard => fl!("dialog-first-to-clipboard"),
             Self::AllToClipboard => fl!("dialog-all-to-clipboard"),
+            Self::ViewAll => fl!("dialog-view-all"),
             Self::Save => fl!("dialog-save"),
+            Self::SaveAll => fl!("dialog-save-all"),
             Self::Upload => fl!("dialog-upload"),
+            Self::RetryUpload => fl!("dialog-retry-upload"),
+            Self::ConnectAndUpload => fl!("dialog-connect-upload"),
             Self::SaveAs => fl!("dialog-save-as"),
-            Self::ShowInPanel => fl!("dialog-show-in-panel"),
+            Self::ShowInTab(count) => fl!("dialog-show-in-tab", count = count),
             Self::Keep => fl!("dialog-keep"),
             Self::Background => fl!("job-background"),
             Self::Pause => fl!("job-pause"),

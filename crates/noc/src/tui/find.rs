@@ -978,11 +978,11 @@ impl FindWindow {
 
     /// Takes a key as a dialog does: the fields edit, Tab and the motions move the focus, and
     /// over the rows they move their cursor; Enter in a field or on Options goes to the rows
-    /// while they show any, there and elsewhere presses Go to, the default, and Alt and a
+    /// while they show any. Elsewhere Enter presses Go to result, the default. Alt and a
     /// letter act on what has it. F3 and F4 view and edit the file of the row, and `R` searches
     /// again, as Refresh does; in the field of the text, the keys after Ctrl+s switch how it
     /// matches and whether case counts. `/` types in the filter of the rows, from a field in
-    /// Normal mode too, whose Enter presses Go to.
+    /// Normal mode too, whose Enter presses Go to result.
     pub(crate) fn handle(&mut self, typed: Typed, registers: &mut Registers) -> FindEvent {
         let before = self.settings();
         let (filter, cursor) = (self.filter(), self.rows_cursor());
@@ -2051,7 +2051,7 @@ mod tests {
             }
         );
         // Enter in the field goes to the rows, as mc's Find File shows what it found; Down there
-        // moves their cursor, and Enter presses Go to.
+        // moves their cursor, and Enter presses Go to result.
         assert_eq!(press(&mut window, Action::Confirm), FindEvent::Pending);
         assert_eq!(
             (window.mode(), window.context()),
@@ -2307,7 +2307,7 @@ mod tests {
         }
         window.restart(1, CancellationToken::new(), Duration::ZERO);
         window.found(1, hits());
-        // Back from Go to, where the Tabs went, to the rows that came since.
+        // Back from Go to result, where the Tabs went, to the rows that came since.
         press(&mut window, Action::PrevField);
         assert_eq!(
             (window.mode(), window.context()),
@@ -2343,8 +2343,8 @@ mod tests {
             "{screen}"
         );
         // Tab and Shift+Tab go through the stops as they show: the field of the files, the
-        // Options box, the filter, the rows under it, then Go to, which goes into the directory
-        // under the cursor, the first shown.
+        // Options box, the filter, the rows under it, then Go to result, which opens the first
+        // directory shown under the cursor.
         let place = |window: &FindWindow| (window.mode(), window.context());
         press(&mut window, Action::NextField);
         assert_eq!(place(&window), (Mode::Normal, Context::Find), "the rows");
@@ -2367,7 +2367,11 @@ mod tests {
         );
         press(&mut window, Action::NextField);
         press(&mut window, Action::NextField);
-        assert_eq!(place(&window), (Mode::Normal, Context::Find), "Go to");
+        assert_eq!(
+            place(&window),
+            (Mode::Normal, Context::Find),
+            "Go to result"
+        );
         assert_eq!(
             press(&mut window, Action::Confirm),
             FindEvent::Open {
@@ -2438,11 +2442,11 @@ mod tests {
         );
         assert!(screen.contains("# 2 files and 1 dir ─"), "{screen}");
         assert!(
-            screen.contains("{ Go to } [ View ] [ Edit ] [ Refresh ] [ Cancel ]"),
+            screen.contains("{ Go to result } [ View ] [ Edit ] [ Refresh ] [ Cancel ]"),
             "the buttons of Text too: {screen}"
         );
         to_rows(&mut window);
-        // Find.md first, then src/find, a directory, which Go to goes into, and F3 views none.
+        // Find.md first, then src/find, a directory, which Go to result opens and F3 skips.
         assert_eq!(
             press(&mut window, Action::Confirm),
             FindEvent::Go {
@@ -2494,7 +2498,7 @@ mod tests {
     #[test]
     fn another_tab_leaves_the_focus_on_the_button_it_is_on() {
         let mut window = window();
-        // Past the files, the Options box, the rows that show none, and Go to, to View.
+        // Past the files, the Options box, the empty rows and Go to result, to View.
         for _ in 0..4 {
             press(&mut window, Action::NextField);
         }
@@ -2969,7 +2973,7 @@ mod tests {
             let lines: Vec<&str> = screen.lines().collect();
             let buttons = lines
                 .iter()
-                .position(|line| line.contains("Cancel ]"))
+                .position(|line| line.contains("[ View ] [ Edit ]"))
                 .unwrap();
             lines[buttons - 1].to_owned()
         };

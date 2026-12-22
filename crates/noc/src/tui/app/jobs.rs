@@ -24,7 +24,8 @@ use super::{
 
 impl App {
     /// Gives a key to the job in front, if there is one, with its count: Abort asks before it
-    /// stops it, Background returns to the panels or viewer, Pause holds it, and Resume continues.
+    /// stops it, Send to background returns to the panels or viewer, and Pause and Resume hold
+    /// and continue it.
     pub(super) fn handle_job(&mut self, input: Resolved) -> bool {
         let typed = Typed {
             resolved: input,
@@ -425,7 +426,7 @@ impl App {
                         return Vec::new();
                     }
                 }
-                // Before any work: Change… takes another target, as where the path shows it.
+                // Before any work, the user can still change the destination.
                 if !retry && let Some((kind, target, typed)) = job.typed.take() {
                     let _ = reply.send(Resolution::once(Decision::Abort));
                     let problem = Problem::new(kind.error(), reason.sanitized())

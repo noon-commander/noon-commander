@@ -511,7 +511,12 @@ fn use_current_fills_in_the_directory_open_on_the_host() {
     };
     connect_web(&mut app, Side::Right, connection, "/var/www");
     edit_web(&mut app);
-    // Past the three fields and the check box, then OK, to Use Current.
+    let text = screen_of(&mut app, 20);
+    assert!(
+        text.contains("{ OK } [ Use current dir ] [ Cancel ]"),
+        "{text}"
+    );
+    // Past the three fields and the check box, then OK, to Use current dir.
     for _ in 0..5 {
         app.handle(action(Action::NextField));
     }
@@ -644,6 +649,7 @@ fn a_lost_connection_tones_down_its_panels_and_asks_to_retry() {
         shows_problem(&text, "Lost the connection to web", None, "Broken pipe"),
         "{text}"
     );
+    assert!(text.contains("{ Retry } [ Cancel ]"), "{text}");
     assert_eq!(app.dialogs.len(), 1);
     assert_eq!(app.panel(Side::Left).location(), &remote("web", ""));
     assert_eq!(
@@ -698,7 +704,10 @@ fn a_silent_server_asks_whether_to_reconnect_or_wait() {
         text.contains("web has not answered for 60 seconds"),
         "{text}"
     );
-    assert!(text.contains("{ Reconnect } [ Wait ] [ Cancel ]"), "{text}");
+    assert!(
+        text.contains("{ Reconnect } [ Wait ] [ Disconnect ]"),
+        "{text}"
+    );
     app.silent("web", connection, 120);
     assert_eq!(app.dialogs.len(), 1, "one question at a time");
 
@@ -758,9 +767,11 @@ fn a_silent_server_asks_whether_to_reconnect_or_wait() {
     let effects = app.connected("web", last, handle);
     answer(&mut app, effects, &Listing::Dir(vec![dir("www")]));
 
-    // Cancel disconnects the host; its panel stays, toned down.
+    // Esc disconnects the host; its panel stays, toned down.
     app.silent("web", last, 60);
-    app.handle(action(Action::Cancel));
+    keys(&mut app, &["alt-d"]);
+    assert_eq!(app.dialogs.len(), 1, "Disconnect has no letter");
+    keys(&mut app, &["esc"]);
     assert!(app.dialogs.is_empty());
     assert!(!app.hosts.contains_key("web"));
     assert_eq!(app.panel(Side::Left).not_connected(), Some("web"));

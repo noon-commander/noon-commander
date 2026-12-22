@@ -262,16 +262,16 @@ impl App {
                 }
             })
         };
-        let mut buttons = vec![Button::ToClipboard];
-        if rows.len() > 1 {
-            buttons.push(Button::AllToClipboard);
-        }
-        // Two files compared are on screen whole.
-        if rows.len() > 1 && !compared {
-            buttons.push(Button::View);
-        }
+        let many = rows.len() > 1;
+        let mut buttons = if compared {
+            vec![Button::FirstToClipboard, Button::AllToClipboard]
+        } else if many {
+            vec![Button::ToClipboard, Button::AllToClipboard, Button::ViewAll]
+        } else {
+            vec![Button::ToClipboard]
+        };
         if hashing.dir.is_some() {
-            buttons.push(Button::Save);
+            buttons.push(if many { Button::SaveAll } else { Button::Save });
         }
         buttons.push(Button::Ok);
         let lines = sums
@@ -297,9 +297,8 @@ impl App {
         });
     }
 
-    /// Gives a key to the window of checksums in front, if there is one: Copy puts a checksum
-    /// on the clipboard, View shows them all in the viewer, in its place, and Save asks where
-    /// to save them all.
+    /// Gives a key to the window of checksums in front. The filter only affects which checksum
+    /// is selected. Copy all lines, View all and Save all… include every computed checksum.
     pub(super) fn handle_results(&mut self, input: Resolved) -> Option<Vec<Effect>> {
         let results = self.results.front_mut()?;
         let typed = Typed {

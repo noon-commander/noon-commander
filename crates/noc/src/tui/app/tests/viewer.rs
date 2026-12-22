@@ -259,6 +259,7 @@ fn retry_after_a_lost_connection_uses_the_new_session_and_cancel_leaves_no_viewe
         app.closed("web", connection, Some("connection lost"));
         app.handle(action(Action::Cancel));
         app.read(request.id, Err("closed".to_owned().into()));
+        assert!(screen_of(&mut app, 16).contains("{ Connect and retry } [ Cancel ]"));
         let Effect::Connect { connection, .. } = one(app.handle(action(Action::Confirm))) else {
             panic!("expected Connect");
         };
@@ -282,8 +283,7 @@ fn retry_after_a_lost_connection_uses_the_new_session_and_cancel_leaves_no_viewe
 #[test]
 fn an_error_on_a_host_that_is_not_connected_offers_to_connect() {
     let (mut app, connection) = on_a_host();
-    // F8 on the host, whose connection is lost while it asks: Connect connects, and the
-    // user deletes again.
+    // If the connection drops during the F8 prompt, reconnecting resumes the confirmed delete.
     app.handle(action(Action::Down));
     app.handle(action(Action::Delete));
     app.closed("web", connection, Some("Broken pipe"));
@@ -292,7 +292,7 @@ fn an_error_on_a_host_that_is_not_connected_offers_to_connect() {
     let text = screen_of(&mut app, 16);
     assert!(text.contains("Cannot delete"), "{text}");
     assert!(text.contains("The connection is closed"), "{text}");
-    assert!(text.contains("{ Connect } [ Cancel ]"), "{text}");
+    assert!(text.contains("{ Connect and delete } [ Cancel ]"), "{text}");
     let Effect::Connect { connection, .. } = one(app.handle(action(Action::Confirm))) else {
         panic!("expected a connection");
     };
@@ -322,9 +322,9 @@ fn a_rename_changes_and_a_write_retries_and_cancel_does_nothing() {
     let panel = app.shown(Side::Left);
     let (from, to) = (local("/srv/a"), local("/srv/b"));
     let busy = || Err(Refused::Failed("Busy".to_owned().into()));
-    // A rename that failed: Change… opens its field again, with the name typed.
+    // A rename that failed: Change name… opens its field again, with the name typed.
     app.entry_renamed(panel, &from, &to, busy());
-    assert!(screen_of(&mut app, 16).contains("{ Change… } [ Cancel ]"));
+    assert!(screen_of(&mut app, 16).contains("{ Change name… } [ Cancel ]"));
     assert!(app.handle(action(Action::Confirm)).is_empty());
     assert_eq!(app.context(), Context::Rename);
     let typed = app

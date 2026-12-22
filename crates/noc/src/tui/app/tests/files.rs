@@ -206,7 +206,7 @@ fn alt_and_a_letter_act_on_a_dialog_while_its_field_takes_the_text() {
 fn a_directory_that_cannot_be_made_is_an_error_dialog() {
     let mut app = loaded();
     let panel = app.shown(Side::Left);
-    // A name that is taken: Change… opens F7 again with it, to change it.
+    // A name that is taken: Change name… opens F7 again with the name typed.
     let effects = app.created(
         panel,
         &local("/srv/left"),
@@ -228,7 +228,7 @@ fn a_directory_that_cannot_be_made_is_an_error_dialog() {
         ),
         "{text}"
     );
-    assert!(text.contains("{ Change… } [ Cancel ]"), "{text}");
+    assert!(text.contains("{ Change name… } [ Cancel ]"), "{text}");
     app.handle(action(Action::Confirm));
     assert_eq!(app.context(), Context::PathInput);
     let field = app.dialogs.front().map(|open| open.dialog.text());
@@ -397,7 +397,7 @@ fn shift_f6_renames_in_the_row_and_asks_before_replacing_a_file() {
         "{text}"
     );
     assert!(
-        text.contains("[ Overwrite ] [ Rename… ] { Cancel }"),
+        text.contains("[ Overwrite ] [ Use another name… ] { Cancel }"),
         "{text}"
     );
     assert!(app.handle(action(Action::Confirm)).is_empty(), "Cancel");

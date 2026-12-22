@@ -16,7 +16,7 @@ expression: screen(&mut window)
 "  ║   01234567 89abcdef 01234567 89abcdef                                    ║  "
 "  ║   01234567 89abcdef 01234567 89abcdef                                    ║  "
 "  ╟──────────────────────────────────────────────────────────────────────────╢  "
-"  ║     { To clipboard } [ All to clipboard ] [ View ] [ Save… ] [ OK ]      ║  "
+"  ║  { Copy checksum } [ Copy all lines ] [ View all ] [ Save all… ] [ OK ]  ║  "
 "  ╚══════════════════════════════════════════════════════════════════════════╝  "
 "                                                                                "
 "                                                                                "

@@ -224,8 +224,8 @@ fn a_directory_gone_asks_as_r_does() {
         "{text}"
     );
     assert!(
-        text.contains("{ Up }"),
-        "Up, as the panel has nothing to show: {text}"
+        text.contains("{ Go up to parent }"),
+        "the panel has nothing to show: {text}"
     );
 }
 

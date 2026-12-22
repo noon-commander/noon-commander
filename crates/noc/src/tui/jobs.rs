@@ -68,7 +68,7 @@ pub(crate) struct JobsList {
     selected: Option<u64>,
     /// Its row, for when it has gone: the row after it is selected then.
     row: usize,
-    /// The rows, and Show, the default, Pause or Resume of the selected job, Abort, and OK.
+    /// Rows of jobs with Show progress as the default, Pause or Resume, Abort, and OK.
     dialog: Dialog,
 }
 
@@ -127,7 +127,7 @@ impl JobsList {
 
     /// Takes a key as its dialog does: on the rows the motions choose a job, as many as a count
     /// says, and Tab, Left, and Right go to the buttons; Enter or Space presses the button with
-    /// the focus, or Show on the rows, Alt and a letter its button; Esc closes the list.
+    /// the focus, or Show progress on the rows, Alt and a letter its button; Esc closes the list.
     pub(crate) fn handle(&mut self, typed: Typed, rows: &[Row]) -> JobsEvent {
         let before = self.put_cursor(rows);
         let event = self.dialog.handle_typed(typed, &mut Registers::default());
@@ -428,7 +428,7 @@ mod tests {
         let hotkey = |list: &mut JobsList, c, rows: &[Row]| {
             list.handle(Typed::from(Resolved::Hotkey(c)), rows)
         };
-        assert!(draw(&mut list, &rows, 9).contains("{ Show } [ Pause ] [ Abort ] [ OK ]"));
+        assert!(draw(&mut list, &rows, 9).contains("{ Show progress } [ Pause ] [ Abort ] [ OK ]"));
         let pause = JobsEvent::Pause {
             id: 1,
             paused: true,
@@ -436,7 +436,11 @@ mod tests {
         assert_eq!(hotkey(&mut list, 'p', &rows), pause);
         assert_eq!(hotkey(&mut list, 'r', &rows), JobsEvent::Pending);
         press(&mut list, Action::Down, &rows);
-        assert!(draw(&mut list, &rows, 9).contains("{ Show } [ Resume ] [ Abort ] [ OK ]"));
+        let text = draw(&mut list, &rows, 9);
+        assert!(
+            text.contains("{ Show progress } [ Resume ] [ Abort ] [ OK ]"),
+            "{text}"
+        );
         let resume = JobsEvent::Pause {
             id: 2,
             paused: false,
@@ -444,7 +448,7 @@ mod tests {
         assert_eq!(hotkey(&mut list, 'r', &rows), resume);
         // A job that nothing would pause, as one that aborts, has neither.
         press(&mut list, Action::Down, &rows);
-        assert!(draw(&mut list, &rows, 9).contains("{ Show } [ Abort ] [ OK ]"));
+        assert!(draw(&mut list, &rows, 9).contains("{ Show progress } [ Abort ] [ OK ]"));
         assert_eq!(hotkey(&mut list, 'p', &rows), JobsEvent::Pending);
     }
 

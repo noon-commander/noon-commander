@@ -70,7 +70,7 @@ impl App {
         });
     }
 
-    /// Whether the dialog in front stays open after `event`: Use Current fills in a field, and
+    /// Whether the dialog in front stays open after `event`: Use current dir fills in a field, and
     /// OK on host settings that are not valid, or on an expected checksum that is none, shows
     /// why over it.
     pub(super) fn keeps_open(&mut self, event: DialogEvent) -> bool {
@@ -530,9 +530,8 @@ impl App {
         }
     }
 
-    /// Reports that `panel` could not read a directory, in a dialog with the ways out: OK,
-    /// Retry, Up where it leads elsewhere, Go to. A directory that is not there on the way up
-    /// is passed by. Each panel has one such dialog, the last failure's.
+    /// Reports that `panel` could not read a directory. Going up skips missing directories.
+    /// Each panel has one such dialog, the last failure's.
     fn list_failed(&mut self, panel: PanelId, failure: Failure) -> Vec<Effect> {
         if failure.climbing
             && failure.error.kind == ListErrorKind::NotFound
@@ -551,7 +550,7 @@ impl App {
         if up {
             buttons.push(Button::Up);
         }
-        buttons.extend([Button::GoTo, Button::Cancel]);
+        buttons.extend([Button::ChangePath, Button::Cancel]);
         // A panel left with nothing to show goes up; any other tries again.
         let first = if up && failure.stranded {
             Button::Up
@@ -595,7 +594,7 @@ impl App {
                 Some(parent) => self.climb(panel, parent),
                 None => Vec::new(),
             },
-            DialogEvent::Pressed(Button::GoTo) => {
+            DialogEvent::Pressed(Button::ChangePath) => {
                 self.ask_go_to_in(panel, &cd_text(failure.destination.location()));
                 Vec::new()
             }
@@ -883,7 +882,7 @@ impl App {
     }
 
     /// Asks what to do about `host`, whose SFTP server has kept requests waiting for `seconds`
-    /// without a byte (ADR 0099): Reconnect, the default, Wait, or Cancel. A question already
+    /// without a byte (ADR 0099): Reconnect, the default, Wait, or Disconnect. A question already
     /// open for it stays, as its answer is the same.
     pub(crate) fn silent(&mut self, host: &str, connection: u64, seconds: u64) {
         let asked = (self.dialogs.iter())
@@ -893,7 +892,7 @@ impl App {
         }
         let shown = cells::sanitize(host.as_bytes());
         let message = fl!("reconnect-silent", host = shown, seconds = seconds);
-        let buttons = vec![Button::Reconnect, Button::Wait, Button::Cancel];
+        let buttons = vec![Button::Reconnect, Button::Wait, Button::Disconnect];
         let dialog = Dialog::question(&fl!("reconnect-title"), &message, buttons, 0, Tone::Warning)
             .with_line()
             .with_text(Text::Wrap(fl!("reconnect-silent-hint")));
@@ -956,7 +955,7 @@ impl App {
     /// Does what the question of [`App::silent`] was answered with. Reconnect ends the
     /// connection and connects again at once, without asking, so the jobs on the host go on
     /// through the next one; Wait keeps it, and the question comes again after another timeout;
-    /// Cancel, as Esc, disconnects the host, and its jobs end.
+    /// Disconnect and Esc end the connection, asking first if that would stop jobs.
     pub(super) fn silent_closed(&mut self, silence: &Silence, event: DialogEvent) -> Vec<Effect> {
         let Silence {
             host,

@@ -306,9 +306,9 @@ impl App {
     }
 
     /// Asks what to do about `asked`, the file on a host that `copy`, the edited copy of it, is
-    /// to replace in the job `id`, as that file changed while it was edited: Overwrite, Rename…
-    /// to put the copy beside it, or Cancel, the default, which leaves the copy where it is, as
-    /// the question says. Its lines view the copy and the file there.
+    /// to replace in the job `id`, as that file changed while it was edited. Use another name…
+    /// puts the copy beside it. Cancel, the default, leaves the copy where it is. The two rows
+    /// preview the copy and the file on the host.
     fn ask_changed(&mut self, id: u64, asked: TakenName, copy: &Path) {
         let source = &asked.source_metadata;
         let edited = self.file_text(source.size, source.modified);
@@ -342,7 +342,7 @@ impl App {
 
     /// Asks what to do about `taken`, the file at `target`, where a rename or a save, as
     /// `answer` says, was to put a file of `new`, its size and time: the question of a job about
-    /// a taken name, for one file, with Overwrite, Rename…, and Cancel, the default.
+    /// a taken name, for one file, with Overwrite, Use another name…, and Cancel, the default.
     pub(super) fn ask_taken(
         &mut self,
         answer: Answer,
@@ -408,8 +408,8 @@ impl App {
         fl!("copy-exists-file", size = size, time = time)
     }
 
-    /// An item previews its file and Rename… asks for a new name. Both keep the question and
-    /// its focus for the return. `None` for any other press.
+    /// Previewing a file and asking for a new name both keep the question and its focus for
+    /// the return. `None` for any other press.
     pub(super) fn set_question_aside(&mut self, event: DialogEvent) -> Option<Vec<Effect>> {
         let Purpose::Conflict {
             answer,
@@ -494,7 +494,7 @@ impl App {
         Vec::new()
     }
 
-    /// Answers `question`, a [`Purpose::Conflict`], with Rename… to `text`, typed from the
+    /// Answers `question`, a [`Purpose::Conflict`], with the new name `text`, typed from the
     /// directory of the file there: a job copies there, and reads the directory it names again
     /// once it ends; a rename or a save goes there, and asks again if that name is taken too.
     pub(super) fn rename_conflict(&mut self, question: Open, text: &str) -> Vec<Effect> {
@@ -529,9 +529,8 @@ impl App {
     }
 
     /// Asks what to do about `problem`, a failure in the job `id`, which waits for `reply`:
-    /// Retry, the default, unless it would fail again, as `retry` says; Skip, unless the entry
-    /// is the `single` one, where it would do what Abort does; and Abort. Where `more` entries
-    /// come after it, a combo box asks about the failures after it too.
+    /// Retry if possible, Skip unless the entry is the only one, and Abort job. Where `more`
+    /// entries follow, a combo box asks about later failures.
     pub(super) fn failure_question(
         id: u64,
         problem: &Problem,
@@ -545,7 +544,7 @@ impl App {
         if !single {
             buttons.push(Button::Skip);
         }
-        buttons.push(Button::Abort);
+        buttons.push(Button::AbortJob);
         let mut dialog = Dialog::failure(problem, buttons, 0);
         if more {
             let mut rests = vec![fl!("copy-exists-ask"), fl!("failure-skip-all")];

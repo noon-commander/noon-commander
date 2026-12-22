@@ -426,7 +426,7 @@ async fn a_silent_host_given_up_fails_the_requests_that_wait() {
     host.signal("-STOP");
     let request = host.request();
     assert!(host.silent().await >= 1);
-    // Reconnect or Cancel: the app stops the task.
+    // Both Reconnect and Disconnect stop the task.
     host.give_up.cancel();
     assert_eq!(host.closed().await, None);
     // The request fails, so the job that made it can wait for Retry.
@@ -561,7 +561,7 @@ async fn a_host_opens_where_it_left_off_else_at_its_start_dir_else_at_home() {
     );
     let plain = task(&root, None);
     assert_eq!(opened(&plain, &fs, Some(&gone)).await, Ok(text(&root)));
-    // A start_dir that is not there fails at its path, for Up and Go to.
+    // A missing start_dir reports its path so the user can go up or change it.
     let absolute = text(&root.join("gone/deeper"));
     for (start_dir, path) in [
         ("missing", root.join("missing")),

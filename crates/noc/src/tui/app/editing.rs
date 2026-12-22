@@ -264,6 +264,27 @@ impl App {
         });
     }
 
+    pub(super) fn edit_holds_terminal(&mut self) -> bool {
+        if self.edits.holding.is_none() {
+            self.edits.holding = self.front_edit_index().map(|index| self.jobs[index].id);
+        }
+        self.edits.holding.is_some()
+            || self.waiting_edits().next().is_some()
+            || self.dialogs.iter().any(|open| {
+                matches!(
+                    open.purpose,
+                    Purpose::RecoverEdit { .. }
+                        | Purpose::SaveEdit { .. }
+                        | Purpose::Problem {
+                            way: Way::Again(Again::Edit(Editing {
+                                reviewing: true,
+                                ..
+                            })),
+                        }
+                )
+            })
+    }
+
     /// Opens the marked entries of the active panel, or the one under the cursor, or on `..` its
     /// directory, with the programs of the desktop, as vim's `gx`. On a host, the line of the
     /// mode says that only local files open so.

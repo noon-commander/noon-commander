@@ -494,8 +494,68 @@ fn editing_the_host_file_in_a_preview_keeps_inspection_and_download_errors_above
 }
 
 #[test]
+fn a_second_download_finishing_during_an_edit_cannot_take_its_result() {
+    let (mut app, ..) = host_preview_over_log();
+    let (first, _, a) = selected_copy(f4(&mut app));
+    let (second, _, b) = selected_copy(f4(&mut app));
+    app.job_event(first, JobEvent::Finished { complete: true });
+    assert_eq!(app.take_edit(), Some(a.clone()));
+    app.job_event(second, JobEvent::Finished { complete: true });
+    let (upload, source, _) = sent_copy(app.edited(Ok(Some(before_edit()))));
+    assert_eq!(source, a);
+    assert!(
+        app.take_handover().is_none(),
+        "the first upload has the keys"
+    );
+    let Effect::Read(log) = one(keys(&mut app, &["ctrl-\\"])) else {
+        panic!("expected the log");
+    };
+    assert!(app.take_handover().is_none(), "opening the log");
+    app.read(log.id, Ok(whole("log\n")));
+    keys(&mut app, &["esc"]);
+    let mut decision = back_over(&mut app, upload, &a, file("notes", 40).metadata);
+    let Effect::Read(preview) = one(keys(&mut app, &["alt-h"])) else {
+        panic!("expected the host file");
+    };
+    assert!(app.take_handover().is_none(), "previewing the changed file");
+    app.read(preview.id, Ok(whole("changed\n")));
+    keys(&mut app, &["esc", "alt-o"]);
+    assert_eq!(decision.try_recv(), Ok(Conflict::once(Choice::Overwrite)));
+    app.job_event(upload, JobEvent::Finished { complete: true });
+    assert_eq!(app.take_edit(), Some(b.clone()));
+    assert_matches!(one(app.edited(Ok(None))), Effect::Discard(path) if path == b);
+}
+
+#[test]
+fn edit_in_recovery_opens_now_even_while_another_copy_waits_for_a_connection() {
+    let (mut app, first, upload) = host_preview_over_log();
+    let (id, _, second) = selected_copy(f4(&mut app));
+    app.job_event(id, JobEvent::Finished { complete: true });
+    assert_eq!(app.take_edit(), Some(second.clone()));
+    app.closed("web", app.hosts["web"].connection(), Some("Broken pipe"));
+    app.job_event(upload, JobEvent::UploadFailed { aside: None });
+    assert!(app.edited(Ok(Some(before_edit()))).is_empty());
+    assert!(screen_of(&mut app, 24).contains(&*first.to_string_lossy()));
+    let Effect::Connect { connection, .. } = one(keys(&mut app, &["alt-c"])) else {
+        panic!("expected Connect for the first copy");
+    };
+    assert!(screen_of(&mut app, 24).contains(&*second.to_string_lossy()));
+    assert!(keys(&mut app, &["alt-e"]).is_empty());
+    assert_eq!(app.take_edit(), Some(second.clone()));
+    assert!(app.edited(Ok(Some(before_edit()))).is_empty());
+    assert!(screen_of(&mut app, 24).contains("{ Edit } [ Upload ]"));
+    assert_matches!(one(keys(&mut app, &["esc"])), Effect::Keep(path) if path == second);
+    let (handle, _requests) = HostHandle::channel();
+    let effects = app.connected("web", connection, handle);
+    assert_matches!(
+        &effects[..],
+        [Effect::List { .. }, Effect::SendBack { copy, .. }] if *copy == first
+    );
+}
+
+#[test]
 fn a_command_resuming_in_the_same_batch_as_a_download_keeps_both_terminal_requests() {
-    let (mut app, _) = on_a_host();
+    let (mut app, web) = on_a_host();
     let (id, _, copy) = selected_copy(f4(&mut app));
     let Effect::Connect { connection, .. } = one(app.connect("db")) else {
         panic!("expected a connection");
@@ -508,21 +568,51 @@ fn a_command_resuming_in_the_same_batch_as_a_download_keeps_both_terminal_reques
     app.job_event(id, JobEvent::Finished { complete: true });
     let (handle, _requests) = HostHandle::channel();
     app.connected("db", connection, handle);
-    assert_eq!(app.take_edit(), Some(copy));
-    app.edited(Ok(None));
+    assert_eq!(app.take_edit(), Some(copy.clone()));
+    app.closed("web", web, Some("Broken pipe"));
+    assert!(app.edited(Ok(Some(before_edit()))).is_empty());
+    assert!(app.take_handover().is_none(), "recovery first");
+    assert!(screen_of(&mut app, 20).contains("Upload failed"));
+    keys(&mut app, &["g", "<"]);
+    assert_matches!(app.take_handover(), Some(Handover::UserScreen));
+    let Effect::Connect { connection, .. } = one(keys(&mut app, &["alt-c"])) else {
+        panic!("expected Connect");
+    };
+    assert!(
+        app.take_handover().is_none(),
+        "the edit is waiting for Connect"
+    );
+    app.closed("web", connection, Some("Connection refused"));
+    assert!(app.take_handover().is_none(), "Connect failed");
+    keys(&mut app, &["alt-s"]);
+    assert!(
+        app.take_handover().is_none(),
+        "the save form stays in front"
+    );
+    let (save, source, _) = sent_copy(keys(&mut app, &["enter"]));
+    assert_eq!(source, copy);
+    assert!(
+        app.take_handover().is_none(),
+        "the copy is still being saved"
+    );
+    app.job_event(save, JobEvent::Finished { complete: true });
     assert_eq!(app.take_run().unwrap().command, "pwd");
     assert!(app.take_handover().is_none());
 }
 
 #[test]
 fn a_quit_question_opened_during_inspection_cannot_hide_a_lost_edit() {
-    let (mut app, _) = on_a_host();
+    let (mut app, connection) = on_a_host();
     let sniff = keys(&mut app, &["f4"]);
     keys(&mut app, &["f10"]);
     assert!(screen_of(&mut app, 16).contains("{ Yes }"));
     let (id, _, copy) = selected_copy(answer_sniff(&mut app, sniff, TEXT));
     app.job_event(id, JobEvent::Finished { complete: true });
-    assert_eq!(app.take_edit(), Some(copy));
+    assert_eq!(app.take_edit(), Some(copy.clone()));
+    app.closed("web", connection, Some("Broken pipe"));
+    assert!(app.edited(Ok(Some(before_edit()))).is_empty());
+    assert!(screen_of(&mut app, 20).contains("Upload failed"));
+    assert_matches!(one(keys(&mut app, &["esc"])), Effect::Keep(path) if path == copy);
     assert!(app.dialogs.is_empty() && !app.quits());
 }
 

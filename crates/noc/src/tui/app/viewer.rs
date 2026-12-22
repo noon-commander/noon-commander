@@ -365,6 +365,7 @@ impl App {
         self.last_job += 1;
         self.viewing = Some(Viewing {
             id: self.last_job,
+            opened: self.last_job,
             job: None,
             viewer,
             wait: Wait::default(),

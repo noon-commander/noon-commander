@@ -30,9 +30,10 @@ impl App {
             resolved: input,
             extra: self.extra,
         };
-        let Some(job) = self.jobs.iter_mut().find(|job| !job.background) else {
+        let Some(index) = self.front_job_index() else {
             return false;
         };
+        let job = &mut self.jobs[index];
         match job.view.handle(typed) {
             Some(Button::Abort) => {
                 let id = job.id;
@@ -157,9 +158,22 @@ impl App {
         }
     }
 
-    /// The job in front, in its window.
+    /// A later download must leave the controls of an upload or local save accessible. A
+    /// preview of its overwrite question or a log opened over it still takes precedence.
+    pub(super) fn front_edit_index(&self) -> Option<usize> {
+        let opened = self.viewing.as_ref().map_or(0, |viewing| viewing.opened);
+        self.jobs.iter().rposition(|job| {
+            job.id > opened && !job.background && matches!(job.then, Some(Then::Discard { .. }))
+        })
+    }
+
+    pub(super) fn front_job_index(&self) -> Option<usize> {
+        self.front_edit_index()
+            .or_else(|| self.jobs.iter().rposition(|job| !job.background))
+    }
+
     pub(super) fn in_front(&self) -> Option<&Job> {
-        self.jobs.iter().find(|job| !job.background)
+        self.front_job_index().map(|index| &self.jobs[index])
     }
 
     /// How much the screen shows of `job`: its window while it is in front, else its row while
@@ -474,6 +488,7 @@ impl App {
     fn end_job(&mut self, id: u64) -> Option<Job> {
         let index = self.jobs.iter().position(|job| job.id == id)?;
         let job = self.jobs.remove(index);
+        self.edits.holding.take_if(|held| *held == id);
         self.dialogs.retain(|open| !open.asks_for(job.id));
         let mut next = self.viewing.as_mut();
         while let Some(viewing) = next {

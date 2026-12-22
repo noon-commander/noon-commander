@@ -1127,6 +1127,8 @@ struct Edits {
     sniffing: Option<Sniffing>,
     /// The running editor, if any, followed by the edits in terminal handover order.
     ready: VecDeque<Editing>,
+    /// Once a write defers a program, opening the log or a preview must not release it.
+    holding: Option<u64>,
     /// Copies left in temporary storage during this run, for the question on quit.
     kept: HashSet<PathBuf>,
 }
@@ -1376,6 +1378,8 @@ enum Source {
 #[derive(Debug)]
 struct Viewing {
     id: u64,
+    /// Jobs started after the viewer opened can cover it. Its read id changes on reload.
+    opened: u64,
     /// The job `f j` brings back. Its id survives a change of read id under another viewer.
     job: Option<u64>,
     viewer: Viewer,
@@ -1396,7 +1400,7 @@ struct Viewing {
     finished: Option<Reading>,
     cancel: CancellationToken,
     /// The question about a taken name whose file it views, which waits for it to close; the
-    /// viewer is in front of every window but the dialogs until then.
+    /// viewer covers the older job, but an edit from this preview can start another upload.
     question: Option<Box<Open>>,
     /// It views the log of this run, in front of every window and of the dialogs open when it
     /// opened, by their ids, which stay as they were under it; a dialog that comes in front of
@@ -1651,8 +1655,7 @@ pub(crate) struct App {
     saving: HashMap<Location, VecDeque<(Vec<u8>, bool)>>,
     /// For the times in questions and in the command history.
     tz: TimeZone,
-    /// Running jobs: at most one in front, over the panels and the help and under the
-    /// dialogs, and any number in the background.
+    /// Running jobs. An upload from a preview can cover the job whose question it previews.
     jobs: Vec<Job>,
     /// How the jobs on each host reach it, through each of its connections in turn.
     links: HashMap<String, Relink>,
@@ -1968,6 +1971,15 @@ impl App {
 
     /// The next program to take the terminal, with the panels hidden.
     pub(crate) fn take_handover(&mut self) -> Option<Handover> {
+        // Hold queued programs, but let the user review one copy while another awaits Connect.
+        let explicit = match self.handovers.front()? {
+            Handover::UserScreen => true,
+            Handover::Edit { .. } => self.edits.ready.front().is_some_and(|edit| edit.reviewing),
+            Handover::Run(_) => false,
+        };
+        if !explicit && self.edit_holds_terminal() {
+            return None;
+        }
         let handover = self.handovers.pop_front()?;
         if matches!(handover, Handover::Edit { copy: true, .. }) {
             // F10 during inspection could have asked with Yes selected, before this edit.

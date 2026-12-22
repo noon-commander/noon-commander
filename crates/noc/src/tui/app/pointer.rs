@@ -69,7 +69,9 @@ impl App {
         let front = if self.history_window.is_some() {
             Front::History
         } else if self.viewer_over() {
-            if self.viewing.as_ref().is_some_and(Viewing::window_shown) {
+            if self.front_edit_index().is_some() {
+                Front::Job
+            } else if self.viewing.as_ref().is_some_and(Viewing::window_shown) {
                 Front::Reading
             } else {
                 Front::Viewer
@@ -281,10 +283,8 @@ impl App {
                 .front_mut()
                 .and_then(|results| results.window.pointer(pointer)),
             Front::Job => self
-                .jobs
-                .iter_mut()
-                .find(|job| !job.background)
-                .and_then(|job| job.view.pointer(pointer)),
+                .front_job_index()
+                .and_then(|index| self.jobs[index].view.pointer(pointer)),
             Front::Reading => self
                 .viewing
                 .as_mut()

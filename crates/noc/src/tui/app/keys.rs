@@ -44,7 +44,9 @@ impl App {
                 Context::CommandLine
             }
         } else if self.viewer_over() {
-            if self.viewing.as_ref().is_some_and(Viewing::window_shown) {
+            if self.front_edit_index().is_some()
+                || self.viewing.as_ref().is_some_and(Viewing::window_shown)
+            {
                 Context::Dialog
             } else {
                 Context::Viewer

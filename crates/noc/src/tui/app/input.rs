@@ -46,6 +46,10 @@ impl App {
             return Some(self.handle_command_line(input));
         }
         if self.viewer_over() {
+            if self.front_edit_index().is_some() {
+                self.handle_job(input);
+                return Some(Vec::new());
+            }
             return Some(self.handle_viewer(input));
         }
         if self.menu.is_some() {

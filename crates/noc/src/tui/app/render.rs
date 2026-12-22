@@ -356,11 +356,14 @@ impl App {
         stage: &mut Stage,
     ) {
         if self.viewer_over() {
+            if self.front_edit_index().is_some() {
+                self.render_job(frame, panels, spin, stage);
+            }
             self.render_dialogs(frame, panels, spin, stage);
             return;
         }
         let middle = |window| (window, Grows::FromMiddle);
-        let (theme, decor) = (&self.theme, self.decor);
+        let theme = &self.theme;
         if let Some(window) = &mut self.workspaces_window {
             let last = self.workspace.as_deref();
             stage.show(frame, middle(zoom::Window::Workspaces), |frame| {
@@ -390,17 +393,26 @@ impl App {
                 list.render(frame, panels, theme, &rows);
             });
         }
-        if let Some(job) = self.jobs.iter_mut().find(|job| !job.background) {
-            stage.show(frame, middle(zoom::Window::Job(job.id)), |frame| {
-                job.view.render(frame, panels, theme, (spin.at(), spin));
-            });
-        }
+        self.render_job(frame, panels, spin, stage);
         if let Some(results) = self.results.front_mut() {
             stage.show(frame, middle(zoom::Window::Results(results.id)), |frame| {
-                results.window.render(frame, panels, (theme, decor));
+                results
+                    .window
+                    .render(frame, panels, (&self.theme, self.decor));
             });
         }
         self.render_dialogs(frame, panels, spin, stage);
+    }
+
+    fn render_job(&mut self, frame: &mut Frame<'_>, panels: Rect, spin: &Spin, stage: &mut Stage) {
+        if let Some(index) = self.front_job_index() {
+            let job = &mut self.jobs[index];
+            let key = (zoom::Window::Job(job.id), Grows::FromMiddle);
+            stage.show(frame, key, |frame| {
+                job.view
+                    .render(frame, panels, &self.theme, (spin.at(), spin));
+            });
+        }
     }
 
     /// The command history and the dialog in front, over the one it is about if it is an error

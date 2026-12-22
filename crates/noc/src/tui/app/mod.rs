@@ -1,6 +1,6 @@
 //! State and drawing of the whole screen.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -171,6 +171,8 @@ pub(crate) enum Effect {
     Discard(PathBuf),
     /// Leave an unsent copy in place and release its handles.
     Keep(PathBuf),
+    /// Check the local paths before the quit dialog `id` counts the copies and offers their tabs.
+    CheckEdits { id: u64, paths: Vec<PathBuf> },
     /// Remove the temporary directories and their contents after a comparison.
     RemoveCopies(Vec<PathBuf>),
     /// Resolve the symlink at `location` through `host` for comparison `id` and pass the result
@@ -704,8 +706,8 @@ enum Purpose {
     /// A key in `panel`, which is on a host that is not connected: Connect reads its directory
     /// again, Local goes to the last local directory of the panel.
     NotConnected { panel: PanelId },
-    /// F10: Yes quits, and stops the jobs that run.
-    Quit,
+    /// F10: Yes quits and stops running jobs. `None` when there were no copies to check.
+    Quit { copies: Option<BTreeSet<PathBuf>> },
     /// Abort of the running job `job`: Yes stops it (ADR 0102).
     Abort { job: u64 },
     /// Disconnecting `host` would stop its jobs (ADR 0103). No restores any prompt held here.
@@ -1130,7 +1132,7 @@ struct Edits {
     /// Once a write defers a program, opening the log or a preview must not release it.
     holding: Option<u64>,
     /// Copies left in temporary storage during this run, for the question on quit.
-    kept: HashSet<PathBuf>,
+    kept: BTreeSet<PathBuf>,
 }
 
 /// The file `name` in `dir` that F4 is to edit, at `line`, while [`Effect::Sniff`] `id` reads
@@ -2007,9 +2009,11 @@ impl App {
             return None;
         }
         let handover = self.handovers.pop_front()?;
-        if matches!(handover, Handover::Edit { copy: true, .. }) {
+        if let Handover::Edit { file, copy, .. } = &handover
+            && (*copy || self.edits.kept.contains(file))
+        {
             // F10 during inspection could have asked with Yes selected, before this edit.
-            self.dialogs.retain(|o| !matches!(o.purpose, Purpose::Quit));
+            self.dismiss_quit();
         }
         self.frames.stage.settle();
         Some(handover)
@@ -2229,31 +2233,79 @@ impl App {
             .with_input(self.search_opens(search::Slot::Help))
     }
 
-    /// Asks before quitting; No is the default with running jobs or edits left in temporary files.
-    fn ask_quit(&mut self) {
-        let mut message = if self.jobs.is_empty() {
+    fn ask_quit(&mut self) -> Vec<Effect> {
+        let mut copies = self.edits.kept.clone();
+        copies.extend(self.waiting_edits().map(|(_, copy)| copy.clone()));
+        let (dialog, effects) = if copies.is_empty() {
+            (Self::quit_question(self.jobs.len(), 0), Vec::new())
+        } else {
+            let dialog = Dialog::notice(&fl!("quit-title"), &fl!("quit-checking-edits"));
+            let check = Effect::CheckEdits {
+                id: dialog.id(),
+                paths: copies.iter().cloned().collect(),
+            };
+            (dialog, vec![check])
+        };
+        self.dialogs.push_back(Open {
+            dialog,
+            purpose: Purpose::Quit {
+                copies: (!copies.is_empty()).then_some(copies),
+            },
+        });
+        effects
+    }
+
+    fn dismiss_quit(&mut self) -> bool {
+        let before = self.dialogs.len();
+        self.dialogs
+            .retain(|o| !matches!(o.purpose, Purpose::Quit { .. }));
+        self.dialogs.len() != before
+    }
+
+    /// Esc, a new copy or a resumed upload can retire this question before the check finishes.
+    pub(crate) fn edits_checked(&mut self, id: u64, missing: Vec<PathBuf>) {
+        let Some(Open {
+            dialog,
+            purpose: Purpose::Quit {
+                copies: Some(copies),
+            },
+        }) = self.dialogs.iter_mut().find(|open| open.dialog.id() == id)
+        else {
+            return;
+        };
+        for path in missing {
+            copies.remove(&path);
+            self.edits.kept.remove(&path);
+        }
+        dialog.replace_notice(Self::quit_question(self.jobs.len(), copies.len()));
+    }
+
+    /// No is the default with running jobs or edits left in temporary files.
+    fn quit_question(jobs: usize, edits: usize) -> Dialog {
+        let mut message = if jobs == 0 {
             fl!("quit-ask")
         } else {
-            fl!("quit-jobs", count = self.jobs.len())
+            fl!("quit-jobs", count = jobs)
         };
-        let edits = self.edits.kept.len() + self.waiting_edits().count();
+        let mut buttons = vec![Button::Yes];
         if edits > 0 {
             let warning = fl!("quit-edits", count = edits);
             message = [warning, message].join("\n\n");
+            buttons.push(Button::ShowInPanel);
         }
-        let default = usize::from(!self.jobs.is_empty() || edits > 0);
-        let buttons = vec![Button::Yes, Button::No];
-        let dialog = Dialog::question(
+        let default = if jobs > 0 || edits > 0 {
+            buttons.len()
+        } else {
+            0
+        };
+        buttons.push(Button::No);
+        Dialog::question(
             &fl!("quit-title"),
             &message,
             buttons,
             default,
             Tone::Warning,
-        );
-        self.dialogs.push_back(Open {
-            dialog,
-            purpose: Purpose::Quit,
-        });
+        )
     }
 
     fn tabs(&self, side: Side) -> &Tabs {

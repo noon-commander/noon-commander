@@ -1,0 +1,16 @@
+---
+source: crates/noc/src/tui/app/tests/editing.rs
+expression: terminal.backend()
+---
+"╔                                                                              ╗"
+"║ ╔══════════════════════════════════ Quit ══════════════════════════════════╗ ║"
+"║ ║ 1 edited file was left in temporary storage. The system may remove it.   ║ ║"
+"║ ║                                                                          ║ ║"
+"║ ║ Quit Noon Commander?                                                     ║ ║"
+"║ ╟──────────────────────────────────────────────────────────────────────────╢ ║"
+"║ ║                     [ Yes ] [ Show in panel ] { No }                     ║ ║"
+"╟ ╚══════════════════════════════════════════════════════════════════════════╝ ╢"
+"║                                                                              ║"
+"╚═ 0B in 0 files, 2 dirs ══════════════╝╚═ 0B in 0 files, 2 dirs ══════════════╝"
+"NORMAL · Dialog                                                                 "
+"1       2       3       4       5       6       7       8       9       10Cancel"

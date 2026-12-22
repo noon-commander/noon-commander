@@ -164,6 +164,7 @@ fn every_element_of_the_transfer_dialog_has_a_letter_of_its_own() {
 fn the_buttons_of_every_question_have_a_letter_each() {
     let questions = [
         vec![Button::Yes, Button::No],
+        vec![Button::Yes, Button::ShowInPanel, Button::No],
         vec![Button::Retry, Button::Skip, Button::Abort],
         vec![Button::Retry, Button::Up, Button::GoTo, Button::Cancel],
         vec![Button::Overwrite, Button::Rename, Button::Cancel],

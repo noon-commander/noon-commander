@@ -129,6 +129,8 @@ The panels group keys of noc's own under a first key, as vim groups its own unde
 
 During an F4 upload, Alt+a activates Abort or **Stop and recover…**. Esc asks the same question. In **Upload failed**, Alt+e always reopens the copy, even offline. Alt+r retries a failed upload or Alt+c connects first. After another edit or an editor error with saved changes, Alt+u sends the copy to the host. You can also move to a button and press Enter. The same dialog letters work on legacy terminals ([ADR 0190](adr/0190-recover-an-edit-after-a-failed-upload.md)).
 
+Alt+h activates **Show in panel** in both **Upload failed** and the quit warning. In the warning it cancels quitting and opens one tab per remaining copy in the other panel. Tab to the button and press Enter for the same result.
+
 ## Help (`help`, Normal mode)
 
 | Keys | Action | From | Vim-style keys | Without kitty | Why |

@@ -481,7 +481,7 @@ impl App {
                     )
                 {
                     let mut effects = self.reread_edited(&edit.copy, &edit.remote, &edit.dir);
-                    effects.push(self.keep_edit(edit.copy));
+                    effects.extend(self.keep_edit(edit.copy));
                     return effects;
                 }
             }

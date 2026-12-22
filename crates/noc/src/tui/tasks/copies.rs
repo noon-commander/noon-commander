@@ -7,13 +7,15 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use noc_ops::{Algorithm, Hasher, Original};
 use noc_vfs::{
-    LocalDir, LocalFs, LocalTempFile, Metadata, RemotePath, Vfs as _, VfsError, VfsPath as _,
+    LocalDir, LocalFs, LocalTempFile, Location, Metadata, RemotePath, Vfs as _, VfsError,
+    VfsPath as _,
 };
 use noc_viewer::Stamp;
 use tokio_util::sync::CancellationToken;
 
 use crate::i18n::fl;
 use crate::tui::describe::{self, Reason};
+use crate::tui::places;
 
 use super::{Done, Tasks};
 
@@ -265,7 +267,8 @@ impl EditCopy {
         };
     }
 
-    async fn discard(&mut self) -> Result<(), Option<Reason>> {
+    /// Return the directory only if cleanup removed it. An editor backup can keep it in use.
+    async fn discard(&mut self) -> Result<Option<Location>, Option<Reason>> {
         let clean = match std::mem::replace(&mut self.state, EditState::Unsent) {
             EditState::Clean(clean) => clean,
             EditState::Keep(reason) => return Err(Some(reason)),
@@ -280,17 +283,39 @@ impl EditCopy {
             .await
             .map_err(|error| describe::vfs_reason(&error))?;
         let dir = &self.dir;
-        // The editor may have left a backup.
         if let Err(error) = dir.opened.remove_empty_in(&dir.parent, &dir.path).await {
             tracing::debug!(path = %dir.path.display(), %error, "cannot remove");
+            return Ok(None);
         }
-        Ok(())
+        Ok(Some(Location::Local(dir.path.clone())))
     }
 }
 
 pub(in crate::tui) type EditHandle = Arc<tokio::sync::Mutex<EditCopy>>;
 
 impl Tasks {
+    pub(super) fn check_edits(&self, id: u64, paths: Vec<PathBuf>) {
+        let done = self.done.clone();
+        tokio::spawn(async move {
+            let mut missing = Vec::new();
+            let check = async {
+                for path in paths {
+                    if let Err(error) = tokio::fs::symlink_metadata(&path).await
+                        && matches!(
+                            error.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                        )
+                    {
+                        missing.push(path);
+                    }
+                }
+            };
+            // A slow or inaccessible runtime directory must not prevent quitting or hide edits.
+            let _ = tokio::time::timeout(places::VOLUME_TIMEOUT, check).await;
+            let _ = done.send(Done::EditsChecked { id, missing });
+        });
+    }
+
     pub(in crate::tui) fn edit_copy(&mut self, path: &Path) -> Result<EditHandle, Reason> {
         if let Some(copy) = self.edits.get(path) {
             return Ok(Arc::clone(copy));
@@ -315,9 +340,12 @@ impl Tasks {
         if let Some(edit) = self.edits.remove(&path) {
             let done = self.done.clone();
             self.jobs.spawn(async move {
-                if let Err(reason) = edit.lock().await.discard().await {
-                    let _ = done.send(Done::CopyKept { path, reason });
-                }
+                let report = match edit.lock().await.discard().await {
+                    Ok(Some(dir)) => Done::CopyDirRemoved(dir),
+                    Ok(None) => return,
+                    Err(reason) => Done::CopyKept { path, reason },
+                };
+                let _ = done.send(report);
             });
         } else if let Some(dir) = self.copies.take_file(&path) {
             self.jobs.spawn(remove_copies(vec![dir]));

@@ -431,6 +431,14 @@ impl Dialog {
         }
     }
 
+    /// The log may cover this dialog by id while its question is being prepared.
+    pub(crate) fn replace_notice(&mut self, question: Self) {
+        *self = Self {
+            id: self.id,
+            ..question
+        };
+    }
+
     /// A question in `tone` with `buttons`, of which `default` has the focus.
     pub(crate) fn question(
         title: &str,

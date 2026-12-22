@@ -239,6 +239,10 @@ pub(crate) enum Done {
         path: PathBuf,
         reason: Option<Reason>,
     },
+    /// A tab opened from Quit can still be showing the directory F4 just removed.
+    CopyDirRemoved(Location),
+    /// Only paths confirmed missing can be left out of the quit warning.
+    EditsChecked { id: u64, missing: Vec<PathBuf> },
     /// What `diff` printed for [`Effect::Diff`] or [`Effect::ShowDiff`], laid out, or why it
     /// could not compare.
     Diffed {
@@ -627,6 +631,7 @@ impl Tasks {
                 Effect::Keep(path) => {
                     self.edits.remove(&path);
                 }
+                Effect::CheckEdits { id, paths } => self.check_edits(id, paths),
                 Effect::RemoveCopies(dirs) => {
                     self.reap_jobs();
                     self.jobs.spawn(remove_copies(self.copies.take(&dirs)));

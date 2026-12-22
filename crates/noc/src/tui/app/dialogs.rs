@@ -42,6 +42,17 @@ impl App {
     /// field, Tab or Shift+Tab completes, Ctrl+d lists the matches, and the list of completions
     /// takes the keys while it shows; edits of the field filter it.
     pub(super) fn handle_dialog(&mut self, input: Resolved) -> Vec<Effect> {
+        // Enter on Cancel during a check must not confirm a Yes that has yet to appear.
+        if matches!(input, Resolved::Action(Action::Confirm | Action::Toggle))
+            && let Some(open) = self.dialog_in_front()
+            && let Purpose::Quit {
+                copies: Some(copies),
+            } = &open.purpose
+            && copies.is_empty()
+            && (!open.dialog.shows_default() || self.frame_due().is_some())
+        {
+            return Vec::new();
+        }
         if self.switch_completion(Completes::Field, input) {
             return Vec::new();
         }
@@ -366,14 +377,15 @@ impl App {
                 }
                 DialogEvent::Pressed(Button::SaveAs) => self.ask_save_edit(edit, recovery),
                 DialogEvent::Pressed(Button::ShowInPanel) => {
-                    let mut effects = self.show_edit_copy(edit.origin, &edit.copy);
+                    let listing = self.show_edit_copy(edit.origin, &edit.copy);
                     self.after_recovery(&edit, false);
-                    effects.insert(0, self.keep_edit(edit.copy));
+                    let mut effects = self.keep_edit(edit.copy);
+                    effects.extend(listing);
                     return effects;
                 }
                 _ => {
                     self.after_recovery(&edit, false);
-                    return vec![self.keep_edit(edit.copy)];
+                    return self.keep_edit(edit.copy);
                 }
             },
             Purpose::SaveEdit {
@@ -402,7 +414,18 @@ impl App {
                 return self.list_failed_closed(panel, failure, event);
             }
             Purpose::NotConnected { panel } => return self.not_connected_closed(panel, event),
-            Purpose::Quit => self.quit = yes,
+            Purpose::Quit { copies } => {
+                if event == DialogEvent::Pressed(Button::ShowInPanel) {
+                    // The first tab changes which panel is active.
+                    let origin = self.shown(self.active);
+                    return copies
+                        .into_iter()
+                        .flatten()
+                        .flat_map(|path| self.show_edit_copy(origin, &path))
+                        .collect();
+                }
+                self.quit = yes;
+            }
             Purpose::Abort { job } if yes => return self.abort_job(job),
             Purpose::Disconnect { host, held } => return self.disconnect_closed(&host, held, yes),
             Purpose::EditAnyway {

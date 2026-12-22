@@ -277,7 +277,7 @@ impl App {
     /// Takes the panels on `source` or in it, which a job or Shift+F6 moved or deleted, along:
     /// to the same place in where it was `placed`, or else up once a reading finds it gone. A
     /// panel already going elsewhere, not into `source`, keeps that newer request.
-    pub(super) fn take_along(
+    pub(crate) fn take_along(
         &mut self,
         source: &Location,
         placed: Option<&Location>,

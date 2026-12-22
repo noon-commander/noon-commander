@@ -173,7 +173,7 @@ impl App {
             Action::Shell | Action::Command | Action::CommandHistory => {
                 self.open_command_line(action);
             }
-            Action::Quit => self.ask_quit(),
+            Action::Quit => return self.ask_quit(),
             Action::Jobs => self.jobs_list = Some(JobsList::new()),
             Action::Help => self.help = Some(self.help_screen()),
             Action::SwitchPanel => self.active = self.active.other(),
@@ -216,7 +216,7 @@ impl App {
             Action::Select | Action::Unselect => self.ask_pattern(action == Action::Select),
             Action::Cancel if !self.panel(self.active).waits_for_listing() => {
                 // Ctrl+x may have given the keys back to a local panel before Connect.
-                let host = self.waiting_edits().next_back().cloned();
+                let host = self.waiting_edits().next_back().map(|(h, _)| h.clone());
                 if let Some(host) = host {
                     return self.ask_disconnect(&host);
                 }

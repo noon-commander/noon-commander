@@ -352,34 +352,30 @@ impl App {
         }
     }
 
-    /// The hosts of uploads waiting for Connect, before they have a job of their own.
-    pub(super) fn waiting_edits(&self) -> impl DoubleEndedIterator<Item = &String> {
+    /// Uploads waiting for Connect, before they have a job of their own.
+    pub(super) fn waiting_edits(&self) -> impl DoubleEndedIterator<Item = (&String, &PathBuf)> {
         self.pending.iter().filter_map(|again| match again {
             Again::SendBack(Edited {
                 remote: Location::Remote { host, .. },
+                copy,
                 ..
-            }) => Some(host),
+            }) => Some((host, copy)),
             _ => None,
         })
     }
 
-    pub(crate) fn copy_kept(&mut self, path: &Path, reason: Option<Reason>) {
+    pub(crate) fn copy_kept(&mut self, path: &Path, reason: Option<Reason>) -> Vec<Effect> {
         self.edits.kept.insert(path.to_owned());
         // A cleanup result can arrive after F10. Show it before asking again with No selected.
-        let quitting = self
-            .dialogs
-            .iter()
-            .any(|o| matches!(o.purpose, Purpose::Quit));
-        if quitting {
-            self.dialogs.retain(|o| !matches!(o.purpose, Purpose::Quit));
-        }
+        let quitting = self.dismiss_quit();
         if let Some(reason) = reason {
             let path = home_text(path, &self.home);
             self.show_problem(&Problem::new(fl!("edit-copy-kept"), reason.sanitized()).at(path));
         }
         if quitting {
-            self.ask_quit();
+            return self.ask_quit();
         }
+        Vec::new()
     }
 
     /// Local files refresh in place. After Edit in recovery, only Upload sends changes back.
@@ -398,7 +394,7 @@ impl App {
         let Some(EditChange { was, error }) = changed else {
             if let Some(path) = &editing.aside {
                 self.message = Some(Message::Warning(describe::original_aside(path)));
-                return vec![self.keep_edit(editing.file)];
+                return self.keep_edit(editing.file);
             }
             return vec![Effect::Discard(editing.file)];
         };
@@ -429,6 +425,8 @@ impl App {
         edit: Edited,
         save: Option<(Location, EditRecovery)>,
     ) -> Vec<Effect> {
+        // Connect may have finished while Quit was offering the copy that now goes back.
+        self.dismiss_quit();
         let (target, recovery, mut changes) = match save {
             Some((target, recovery)) => (target, Some(recovery), Vec::new()),
             None => (edit.remote.clone(), None, vec![edit.dir.clone()]),
@@ -533,7 +531,12 @@ impl App {
 
     pub(super) fn ask_save_edit(&mut self, edit: Edited, recovery: EditRecovery) {
         let panel = self.panel(edit.origin.side.other());
-        let dir = Location::Local(self.last_local(panel).0);
+        let (mut dir, _) = self.last_local(panel);
+        // Show in panel can leave this panel on the very copy the user wants to save.
+        if dir.starts_with(&self.runtime_dir) {
+            dir.clone_from(&self.home);
+        }
+        let dir = Location::Local(dir);
         let name = edit
             .copy
             .file_name()
@@ -556,9 +559,10 @@ impl App {
         });
     }
 
-    pub(super) fn keep_edit(&mut self, copy: PathBuf) -> Effect {
-        self.copy_kept(&copy, None);
-        Effect::Keep(copy)
+    pub(super) fn keep_edit(&mut self, copy: PathBuf) -> Vec<Effect> {
+        let mut effects = self.copy_kept(&copy, None);
+        effects.insert(0, Effect::Keep(copy));
+        effects
     }
 
     /// Reads `remote` again in the viewers on it, where the edited `copy` of it went back or

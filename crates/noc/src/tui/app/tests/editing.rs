@@ -180,6 +180,19 @@ fn assert_copy_section(text: &str, after: &str, copy: &Path) {
     }
 }
 
+fn quit_check(effects: Vec<Effect>) -> (u64, Vec<PathBuf>) {
+    let Effect::CheckEdits { id, paths } = one(effects) else {
+        panic!("expected a check of the temporary copies");
+    };
+    (id, paths)
+}
+
+fn quit_with_copy(app: &mut App, copy: &Path) {
+    let (id, paths) = quit_check(keys(app, &["f10"]));
+    assert_eq!(paths, [copy]);
+    app.edits_checked(id, Vec::new());
+}
+
 #[test]
 fn a_failed_upload_reports_the_cause_once_and_keeps_the_path_available_until_quit() {
     let (mut app, copy, id) = sending_back();
@@ -215,17 +228,18 @@ fn a_failed_upload_reports_the_cause_once_and_keeps_the_path_available_until_qui
     let effects = keys(&mut app, &["alt-k"]);
     assert_matches!(&effects[..], [Effect::Keep(path)] if *path == copy);
     assert!(app.dialogs.is_empty());
-    keys(&mut app, &["f10"]);
+    quit_with_copy(&mut app, &copy);
     let text = screen_of(&mut app, 18);
     assert!(
         text.contains("1 edited file was left in temporary storage."),
         "{text}"
     );
     assert!(text.contains("Quit Noon Commander?"), "{text}");
-    assert!(text.contains("[ Yes ] { No }"), "{text}");
+    assert!(text.contains("[ Yes ] [ Show in panel ] { No }"), "{text}");
     keys(&mut app, &["enter"]);
     assert!(!app.quits());
-    keys(&mut app, &["f10", "alt-y"]);
+    quit_with_copy(&mut app, &copy);
+    keys(&mut app, &["alt-y"]);
     assert!(app.quits());
 }
 
@@ -266,14 +280,24 @@ fn recovery_scrolls_long_paths_and_saves_a_literal_tilde_as_a_file() {
 #[test]
 fn quitting_counts_each_kept_path_once_and_still_warns_about_running_jobs() {
     let mut app = with_files(&["notes"]);
-    for path in ["/tmp/a/notes", "/tmp/b/notes", "/tmp/a/notes"] {
+    for path in [
+        "/tmp/b/notes",
+        "/tmp/a/notes",
+        "/tmp/b/notes",
+        "/tmp/c/gone",
+    ] {
         app.keep_edit(PathBuf::from(path));
     }
     app.handle(action(Action::Down));
     app.handle(action(Action::Delete));
-    delete_job(app.handle(action(Action::Confirm)));
+    let (_, _, _, stop) = delete_job(app.handle(action(Action::Confirm)));
     app.handle(action(Action::Confirm));
-    app.handle(action(Action::Quit));
+    let (id, paths) = quit_check(keys(&mut app, &["shift-z", "shift-z"]));
+    assert_eq!(
+        paths,
+        ["/tmp/a/notes", "/tmp/b/notes", "/tmp/c/gone"].map(PathBuf::from)
+    );
+    app.edits_checked(id, vec![PathBuf::from("/tmp/c/gone")]);
     let text = screen_of(&mut app, 16);
     assert!(
         text.contains("2 edited files were left in temporary storage."),
@@ -283,8 +307,77 @@ fn quitting_counts_each_kept_path_once_and_still_warns_about_running_jobs() {
         text.contains("1 job is still running. Quit and stop it?"),
         "{text}"
     );
-    app.handle(action(Action::Confirm));
-    assert!(!app.quits());
+    assert!(text.contains("[ Yes ] [ Show in panel ] { No }"), "{text}");
+    let (x, y) = find(&mut app, "Show in panel");
+    let effects = press(&mut app, Press::Click, x, y);
+    assert!(!app.quits() && !stop.is_cancelled());
+    assert_eq!(app.active, Side::Right);
+    assert_eq!(tab_numbers(&app, Side::Left), (vec![1], 1));
+    assert_eq!(tab_numbers(&app, Side::Right), (vec![2, 3, 4], 4));
+    answer(&mut app, effects, &Listing::Dir(vec![file("notes", 12)]));
+    for dir in ["/tmp/b", "/tmp/a"] {
+        assert_eq!(app.panel(app.active).location(), &local(dir));
+        assert_eq!(cursor_name(&app, app.active), "notes");
+        keys(&mut app, &["g", "shift-t"]);
+    }
+    let (_, paths) = quit_check(keys(&mut app, &["f10"]));
+    assert_eq!(paths.len(), 2);
+}
+
+#[test]
+fn quitting_after_the_last_copy_moved_ignores_a_cancelled_check_and_asks_as_usual() {
+    let mut app = loaded();
+    let path = PathBuf::from("/run/noc/edit-7-web/notes");
+    app.keep_edit(path.clone());
+    let (old, _) = quit_check(keys(&mut app, &["f10"]));
+    assert!(screen_of(&mut app, 12).contains("Checking temporary files…"));
+    let (new, _) = quit_check(keys(&mut app, &["esc", "f10"]));
+    app.edits_checked(old, vec![path.clone()]);
+    assert!(app.edits.kept.contains(&path));
+    app.edits_checked(new, vec![path]);
+    keys(&mut app, &["enter"]);
+    assert!(
+        !app.quits(),
+        "Enter on Cancel must not confirm an unseen Yes"
+    );
+    let text = screen_of(&mut app, 12);
+    assert!(
+        !text.contains("temporary storage") && !text.contains("Show in panel"),
+        "{text}"
+    );
+    assert!(text.contains("{ Yes } [ No ]"), "{text}");
+    keys(&mut app, &["enter"]);
+    assert!(app.quits() && app.edits.kept.is_empty());
+}
+
+#[test]
+fn the_quit_check_stays_under_the_log_and_shows_a_hidden_copy_in_its_own_tab() {
+    let mut app = loaded();
+    app.handle(action(Action::ToggleHidden));
+    let copy = PathBuf::from("/run/noc/edit-7-web/.env");
+    app.keep_edit(copy.clone());
+    let (id, _) = quit_check(keys(&mut app, &["f10"]));
+    app.about.files = Some(viewer::files(Ok(PathBuf::from("/run/noc/log"))));
+    let Effect::Read(log) = one(keys(&mut app, &["ctrl-\\"])) else {
+        panic!("expected the log");
+    };
+    app.read(log.id, Ok(whole("log\n")));
+    app.edits_checked(id, Vec::new());
+    assert_eq!(app.context(), Context::Viewer);
+    keys(&mut app, &["esc"]);
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+    terminal
+        .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
+        .unwrap();
+    insta::assert_snapshot!(terminal.backend());
+    let effects = keys(&mut app, &["alt-h"]);
+    answer(&mut app, effects, &Listing::Dir(vec![file(".env", 12)]));
+    assert!(!app.quits() && !app.config.ui.show_hidden);
+    assert_eq!(app.active, Side::Right);
+    assert_eq!(cursor_name(&app, app.active), ".env");
+    quit_with_copy(&mut app, &copy);
+    keys(&mut app, &["esc"]);
+    assert_eq!(app.context(), Context::Panel);
 }
 
 #[test]
@@ -1110,7 +1203,7 @@ fn an_edit_waiting_for_connect_warns_on_quit_and_can_be_cancelled_from_the_other
     };
     assert!(app.jobs.is_empty());
     assert!(!app.panel(app.active).waits_for_listing());
-    keys(&mut app, &["f10"]);
+    quit_with_copy(&mut app, &copy);
     let text = screen_of(&mut app, 16);
     assert!(
         text.contains("1 edited file was left in temporary storage."),
@@ -1118,9 +1211,91 @@ fn an_edit_waiting_for_connect_warns_on_quit_and_can_be_cancelled_from_the_other
     );
     keys(&mut app, &["enter"]);
     assert!(!app.quits() && !stop.is_cancelled());
+    quit_with_copy(&mut app, &copy);
+    let effects = keys(&mut app, &["alt-h"]);
+    answer(&mut app, effects, &Listing::Dir(vec![file("notes", 3)]));
+    assert_eq!(cursor_name(&app, app.active), "notes");
+    assert!(!stop.is_cancelled() && app.edits.kept.is_empty());
     keys(&mut app, &["esc"]);
     assert!(stop.is_cancelled() && app.pending.is_empty());
     assert_matches!(one(keys(&mut app, &["esc"])), Effect::Keep(path) if path == copy);
+}
+
+#[test]
+fn a_resumed_upload_dismisses_quit_but_a_failed_connection_waits_for_its_answer() {
+    for success in [true, false] {
+        let (mut app, copy, id) = sending_back();
+        app.disconnect("web");
+        app.job_event(id, JobEvent::Finished { complete: false });
+        let Effect::Connect { connection, .. } = one(keys(&mut app, &["alt-c"])) else {
+            panic!("expected Connect");
+        };
+        let (check, _) = quit_check(keys(&mut app, &["f10"]));
+        if success {
+            let (handle, _requests) = HostHandle::channel();
+            let effects = app.connected("web", connection, handle);
+            assert_matches!(
+                effects.last(),
+                Some(Effect::SendBack { copy: path, .. }) if *path == copy
+            );
+            app.edits_checked(check, Vec::new());
+            assert_eq!(app.front(), Front::Job);
+        } else {
+            app.edits_checked(check, Vec::new());
+            app.closed("web", connection, Some("Connection refused"));
+            assert_eq!(app.front(), Front::Dialog(check));
+            assert!(keys(&mut app, &["esc"]).is_empty());
+            assert!(screen_of(&mut app, 18).contains("Upload failed"));
+            assert_matches!(one(keys(&mut app, &["esc"])), Effect::Keep(path) if path == copy);
+        }
+        assert!(app.dialogs.is_empty() && !app.quits());
+    }
+}
+
+fn copy_shown_while_connecting() -> (App, PathBuf, u64) {
+    let (mut app, copy, id) = sending_back();
+    app.disconnect("web");
+    app.job_event(id, JobEvent::Finished { complete: false });
+    let Effect::Connect { connection, .. } = one(keys(&mut app, &["alt-c"])) else {
+        panic!("expected Connect");
+    };
+    quit_with_copy(&mut app, &copy);
+    let effects = keys(&mut app, &["alt-h"]);
+    answer(&mut app, effects, &Listing::Dir(vec![file("notes", 3)]));
+    (app, copy, connection)
+}
+
+#[test]
+fn save_as_starts_at_home_when_the_other_panel_shows_the_temporary_copy() {
+    let (mut app, copy, connection) = copy_shown_while_connecting();
+    app.closed("web", connection, Some("Connection refused"));
+    let (_, source, target) = sent_copy(keys(&mut app, &["alt-s", "enter"]));
+    assert_eq!(source, copy);
+    assert_eq!(target, local("/home/me/notes"));
+}
+
+#[test]
+fn a_tab_opened_while_connecting_goes_up_when_the_upload_removes_its_directory() {
+    let (mut app, copy, connection) = copy_shown_while_connecting();
+    let tab = app.shown(Side::Right);
+    let (handle, _requests) = HostHandle::channel();
+    let effects = app.connected("web", connection, handle);
+    let Some(Effect::SendBack { id, .. }) = effects.last() else {
+        panic!("expected the upload to resume");
+    };
+    let effects = app.job_event(*id, JobEvent::Finished { complete: true });
+    assert_matches!(&effects[..], [Effect::Discard(path), ..] if *path == copy);
+    let dir = Location::Local(copy.parent().unwrap().to_owned());
+    app.dir_changed(&dir);
+    let refresh = app.take_refreshes();
+    assert_eq!(listings(&refresh), [(Side::Right, dir.clone())]);
+    let effects = app.take_along(&dir, None);
+    assert!(fail(&mut app, refresh, ListErrorKind::NotFound).is_empty());
+    let up = fail(&mut app, effects, ListErrorKind::NotFound);
+    assert_eq!(listings(&up), [(Side::Right, local("/run/noc"))]);
+    answer(&mut app, up, &Listing::Dir(Vec::new()));
+    assert_eq!(app.shown(Side::Right), tab);
+    assert!(app.dialogs.is_empty());
 }
 
 /// Recovery on a lost host where a background delete waits for the connection too.
@@ -1269,7 +1444,8 @@ fn abort_after_a_committed_upload_does_not_offer_to_send_the_copy_again() {
     assert!(app.jobs.is_empty());
     assert!(app.dialogs.is_empty());
     app.ask_quit();
-    app.copy_kept(&copy, Some(fl!("edit-copy-unchecked").into()));
+    let (check, _) = quit_check(app.copy_kept(&copy, Some(fl!("edit-copy-unchecked").into())));
+    app.edits_checked(check, Vec::new());
     let text = screen_of(&mut app, 16);
     assert!(text.contains(&*copy.to_string_lossy()), "{text}");
     assert!(!text.contains("Retry"), "{text}");
@@ -1279,7 +1455,7 @@ fn abort_after_a_committed_upload_does_not_offer_to_send_the_copy_again() {
         text.contains("1 edited file was left in temporary storage."),
         "{text}"
     );
-    assert!(text.contains("[ Yes ] { No }"), "{text}");
+    assert!(text.contains("[ Yes ] [ Show in panel ] { No }"), "{text}");
     keys(&mut app, &["enter"]);
     assert!(!app.quits() && app.dialogs.is_empty());
 }
@@ -1294,7 +1470,7 @@ fn a_changed_copy_left_after_an_editor_error_counts_at_quit_without_another_erro
     assert_matches!(one(keys(&mut app, &["esc"])), Effect::Discard(path) if path == copy);
     app.copy_kept(&copy, None);
     assert!(app.dialogs.is_empty());
-    keys(&mut app, &["f10"]);
+    quit_with_copy(&mut app, &copy);
     let text = screen_of(&mut app, 16);
     assert!(
         text.contains("1 edited file was left in temporary storage."),

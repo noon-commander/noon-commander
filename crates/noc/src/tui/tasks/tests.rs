@@ -1780,6 +1780,12 @@ async fn f4_only_removes_verified_copies_and_leaves_editor_backups() {
         }
         tasks.run(vec![Effect::Discard(copy.clone())]);
         wait_for_job(&mut tasks).await;
+        if !backup {
+            assert_matches!(
+                reports.try_recv(),
+                Ok(Done::CopyDirRemoved(Location::Local(path))) if path == dir
+            );
+        }
         assert!(reports.is_empty());
         assert!(!copy.exists());
         assert_eq!(dir.exists(), backup);
@@ -1931,6 +1937,40 @@ async fn an_exact_revert_after_an_unconfirmed_upload_still_needs_a_decision() {
     assert_eq!(edit.lock().await.after(true).await.unwrap(), Some(original));
     assert!(tasks.finish_jobs(Vec::new()).await);
     assert_eq!(fs::read(copy).unwrap(), b"one");
+}
+
+#[tokio::test]
+async fn quit_only_excludes_copies_known_to_have_gone() {
+    use std::fs;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (context, _runtime) = context_under(tmp.path());
+    let (done, mut reports) = mpsc::unbounded_channel();
+    let mut tasks = Tasks::start(context, done).await;
+    let [kept, moved, deleted, unknown] =
+        ["kept", "moved", "deleted", "loop"].map(|name| tmp.path().join(name));
+    for path in [&kept, &moved, &deleted] {
+        fs::write(path, "changes").unwrap();
+    }
+    fs::rename(&moved, tmp.path().join("saved")).unwrap();
+    fs::remove_file(&deleted).unwrap();
+    // A symlink loop makes inspection fail even if the test runs as root.
+    std::os::unix::fs::symlink("loop", &unknown).unwrap();
+    let paths = vec![
+        moved.clone(),
+        kept.clone(),
+        unknown.join("notes"),
+        deleted.clone(),
+        kept.join("notes"),
+    ];
+    tasks.run(vec![Effect::CheckEdits { id: 7, paths }]);
+    let missing = next(&mut reports, |done| match done {
+        Done::EditsChecked { id: 7, missing } => Some(missing),
+        _ => None,
+    })
+    .await;
+    assert_eq!(missing, [moved, deleted, kept.join("notes")]);
+    assert_eq!(fs::read_to_string(kept).unwrap(), "changes");
 }
 
 #[tokio::test]

@@ -782,6 +782,23 @@ fn a_click_before_redraw_is_ignored_when_the_last_job_finishes() {
 }
 
 #[test]
+fn a_click_before_redraw_cannot_pause_the_next_job() {
+    let mut app = loaded();
+    let (first, ..) = delete_job(keys(&mut app, &["j", "f8", "enter"]));
+    let (second, ..) = delete_job(keys(&mut app, &["enter", "j", "f8", "enter"]));
+    keys(&mut app, &["enter", "f", "j"]);
+    let (x, y) = find(&mut app, "Pause");
+    app.job_event(first, JobEvent::Finished { complete: true });
+    press(&mut app, Press::Click, x, y);
+    assert_eq!(app.jobs[0].id, second);
+    assert!(!*app.jobs[0].pause.borrow());
+
+    let (x, y) = find(&mut app, "Pause");
+    press(&mut app, Press::Click, x, y);
+    assert!(*app.jobs[0].pause.borrow());
+}
+
+#[test]
 fn ctrl_x_j_lists_the_jobs_to_show_or_abort() {
     let mut app = loaded();
     app.parallel_jobs = 1;

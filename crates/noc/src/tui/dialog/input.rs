@@ -1,5 +1,7 @@
 //! Keys and the mouse in a dialog: answers, focus, and letters.
 
+use ratatui::layout::{Position, Rect};
+
 use crate::tui::combo_box::ComboEvent;
 use crate::tui::edit::Registers;
 use crate::tui::keymap::{Action, Extra, Mode, Resolved, Typed};
@@ -9,7 +11,7 @@ use crate::tui::search::Switch;
 #[cfg(test)]
 use crate::tui::title_tabs::TitleTabs;
 
-use super::{Dialog, DialogEvent, Focus, LabelledField, Part};
+use super::{Button, Dialog, DialogEvent, Focus, LabelledField, Part};
 
 impl Dialog {
     /// Handles an action or a typed character, as typed without a count or a register.
@@ -250,6 +252,22 @@ impl Dialog {
         tabs.chain(prompt).chain(stops).flatten().collect()
     }
 
+    fn spot_at(&self, at: Position) -> Option<(Focus, Rect)> {
+        self.spots
+            .borrow()
+            .iter()
+            .find(|(_, area)| area.contains(at))
+            .copied()
+    }
+
+    /// The enabled button drawn at `at`, until the buttons change.
+    pub(crate) fn button_at(&self, at: Position) -> Option<Button> {
+        let (Focus::Button(index), _) = self.spot_at(at)? else {
+            return None;
+        };
+        self.buttons.get(index).map(|button| button.action)
+    }
+
     /// Takes a press of the mouse, where the dialog was drawn last: a click opens the list of a
     /// combo box, puts the cursor in a field or on a row of the list, switches a check box,
     /// opens an item, or presses a button. A click on a row of the picker puts its cursor there,
@@ -298,13 +316,7 @@ impl Dialog {
         if self.picker_area.get().is_some_and(|area| area.contains(at)) {
             return self.press_picker(pointer);
         }
-        let spot = self
-            .spots
-            .borrow()
-            .iter()
-            .find(|(_, area)| area.contains(at))
-            .copied();
-        let Some((focus, area)) = spot else {
+        let Some((focus, area)) = self.spot_at(at) else {
             return DialogEvent::Pending;
         };
         if !matches!(press, Press::Click | Press::DoubleClick) {

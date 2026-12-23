@@ -12,7 +12,7 @@ use super::cells::{self, Align};
 use super::dialog::{Button, ButtonState, Dialog, DialogEvent};
 use super::edit::Registers;
 use super::keymap::{Action, Resolved, Typed};
-use super::mouse::{Pointer, Scroll};
+use super::mouse::{Pointer, Press, Scroll};
 use super::picker::{Body, MenuLine, Picker};
 use super::progress::{Shade, speed_room};
 use super::theme::Theme;
@@ -69,6 +69,8 @@ pub(crate) struct JobsList {
     selected: Option<u64>,
     /// Its row, for when it has gone: the row after it is selected then.
     row: usize,
+    /// The job whose row took the first click of a double click.
+    clicked: Option<u64>,
     /// Show progress is the default while there are jobs, OK while the list is empty.
     dialog: Dialog,
 }
@@ -82,6 +84,7 @@ impl JobsList {
         Self {
             selected: None,
             row: 0,
+            clicked: None,
             dialog,
         }
     }
@@ -206,11 +209,26 @@ impl JobsList {
 
     /// Takes a press of the mouse, where the list was drawn last, as its dialog does: a click
     /// chooses a job, a double click shows it, and one on a button returns Enter, which presses
-    /// it.
+    /// it. If the job ends before the next draw, its buttons may still look the same.
     pub(crate) fn pointer(&mut self, pointer: Pointer, rows: &[Row]) -> Option<Action> {
-        let before = self.put_cursor(rows);
+        let selected = self.selected;
+        let index = self.put_cursor(rows);
+        let current = rows.get(index).map(|row| row.id);
+        let first = self.clicked.take();
+        if pointer.press == Press::DoubleClick && first != current {
+            return None;
+        }
+        if selected != current && self.dialog.button_at(pointer.at) != Some(Button::Ok) {
+            return None;
+        }
         let event = self.dialog.pointer(pointer);
-        self.take_cursor(rows, before);
+        if pointer.press == Press::Click
+            && let Some(picker) = self.dialog.picker()
+            && picker.row_at(pointer.at)
+        {
+            self.select(rows, picker.cursor());
+            self.clicked = self.selected;
+        }
         match event {
             DialogEvent::Pressed(_) => Some(Action::Confirm),
             DialogEvent::Pending | DialogEvent::Opened(_) | DialogEvent::Cancelled => None,
@@ -226,7 +244,8 @@ impl JobsList {
         theme: &Theme,
         rows: &[Row],
     ) {
-        self.put_cursor(rows);
+        let index = self.put_cursor(rows);
+        self.select(rows, index);
         let colors = Colors::plain(theme);
         let lines: Vec<MenuLine> = (0..rows.len()).map(MenuLine::Row).collect();
         let body = Body {
@@ -291,7 +310,7 @@ mod tests {
 
     use super::*;
     use crate::tui::keymap::Extra;
-    use crate::tui::mouse::{Press, find};
+    use crate::tui::mouse::find;
 
     fn rows(ids: &[u64]) -> Vec<Row> {
         ids.iter()
@@ -321,12 +340,16 @@ mod tests {
         list.handle(Typed::from(Resolved::Action(action)), rows)
     }
 
-    fn draw(list: &mut JobsList, rows: &[Row], height: u16) -> String {
+    fn screen(list: &mut JobsList, rows: &[Row], height: u16) -> Terminal<TestBackend> {
         let mut terminal = Terminal::new(TestBackend::new(80, height)).unwrap();
         terminal
             .draw(|frame| list.render(frame, frame.area(), &Theme::terminal(), rows))
             .unwrap();
-        terminal.backend().to_string()
+        terminal
+    }
+
+    fn draw(list: &mut JobsList, rows: &[Row], height: u16) -> String {
+        screen(list, rows, height).backend().to_string()
     }
 
     #[test]
@@ -377,6 +400,80 @@ mod tests {
             .draw(|frame| list.render(frame, frame.area(), &theme, &[]))
             .unwrap();
         assert_eq!(list.pointer(click(Press::DoubleClick), &[]), None);
+    }
+
+    #[test]
+    fn a_double_click_can_only_show_the_job_that_took_the_first_click() {
+        let jobs = rows(&[1, 2, 3]);
+        let twice = |remaining: &[Row], redraw: bool| {
+            let mut list = JobsList::new();
+            let terminal = screen(&mut list, &jobs, 8);
+            let at = find(terminal.backend().buffer(), "file2");
+            let click = |press| Pointer { press, at };
+            assert_eq!(list.pointer(click(Press::Click), &jobs), None);
+            if redraw {
+                draw(&mut list, remaining, 8);
+            }
+            list.pointer(click(Press::DoubleClick), remaining)
+                .map(|action| press(&mut list, action, remaining))
+        };
+        for redraw in [false, true] {
+            assert_eq!(twice(&rows(&[1, 3]), redraw), None);
+            assert_eq!(twice(&jobs[1..], redraw), Some(JobsEvent::Show(2)));
+        }
+    }
+
+    #[test]
+    fn a_click_before_redraw_cannot_start_a_double_click_on_a_different_job() {
+        let jobs = rows(&[1, 2, 3]);
+        // Either the selected job or the one under the mouse ends before the first click.
+        for remaining in [rows(&[2, 3]), rows(&[1, 3])] {
+            let mut list = JobsList::new();
+            let terminal = screen(&mut list, &jobs, 9);
+            let at = find(terminal.backend().buffer(), "file2");
+            let click = |press| Pointer { press, at };
+            assert_eq!(list.pointer(click(Press::Click), &remaining), None);
+            let terminal = screen(&mut list, &remaining, 9);
+            assert_eq!(find(terminal.backend().buffer(), "file3"), at);
+            assert_eq!(list.pointer(click(Press::DoubleClick), &remaining), None);
+        }
+    }
+
+    #[test]
+    fn only_ok_still_works_when_the_job_ends_but_the_buttons_stay_the_same() {
+        let jobs = rows(&[1, 2]);
+        let remaining = &jobs[1..];
+        let mut list = JobsList::new();
+        let terminal = screen(&mut list, &jobs, 8);
+        let click = |label| Pointer {
+            press: Press::Click,
+            at: find(terminal.backend().buffer(), label),
+        };
+        assert_eq!(list.pointer(click("Abort"), remaining), None);
+        assert_eq!(list.dialog.focused_button(), None);
+        assert_eq!(list.pointer(click("OK"), remaining), Some(Action::Confirm));
+        assert_eq!(
+            press(&mut list, Action::Confirm, remaining),
+            JobsEvent::Closed
+        );
+    }
+
+    #[test]
+    fn a_button_click_follows_the_new_selection_when_a_job_above_ends() {
+        let mut list = JobsList::new();
+        press(&mut list, Action::Down, &rows(&[1, 2, 3, 4]));
+        let jobs = rows(&[1, 3, 4]);
+        let terminal = screen(&mut list, &jobs, 8);
+        let click = Pointer {
+            press: Press::Click,
+            at: find(terminal.backend().buffer(), "Abort"),
+        };
+        let remaining = &jobs[1..];
+        assert_eq!(list.pointer(click, remaining), Some(Action::Confirm));
+        assert_eq!(
+            press(&mut list, Action::Confirm, remaining),
+            JobsEvent::Abort(3)
+        );
     }
 
     #[test]

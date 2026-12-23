@@ -217,6 +217,27 @@ fn tab_puts_in_the_start_the_matches_share_which_ctrl_e_takes_out_as_in_vim() {
 }
 
 #[test]
+fn ok_follows_the_path_inserted_or_restored_by_completion() {
+    let mut app = loaded();
+    app.handle(action(Action::GoToDir));
+    let (generation, ..) = names_request(&keys(&mut app, &["tab"]));
+    assert!(!app.dialogs[0].dialog.button_enabled(Button::Ok));
+    let entries = names_of(&[("src", true), ("srv", true)]);
+    app.names(generation, Ok(entries), &[]);
+    assert_eq!(field(&app), "sr|");
+    assert!(app.dialogs[0].dialog.button_enabled(Button::Ok));
+    assert!(keys(&mut app, &["ctrl-e", "enter"]).is_empty());
+    assert_eq!(app.context(), Context::PathInput);
+    assert_eq!(field(&app), "|");
+    assert!(!app.dialogs[0].dialog.button_enabled(Button::Ok));
+
+    let (generation, ..) = names_request(&keys(&mut app, &["tab"]));
+    app.names(generation, Ok(names_of(&[("left", true)])), &[]);
+    let effects = keys(&mut app, &["enter"]);
+    assert_eq!(listings(&effects), [(Side::Left, local("/srv/left"))]);
+}
+
+#[test]
 fn enter_in_the_list_of_completions_keeps_the_match_and_the_next_confirms() {
     let mut app = loaded();
     app.handle(action(Action::GoToDir));
@@ -821,6 +842,7 @@ fn a_click_on_a_glyph_of_the_list_switches_it_as_the_keys_after_ctrl_s() {
     let (x, y) = find(&mut app, "Aa ~");
     press(&mut app, Press::Click, x + 3, y);
     assert_eq!(field(&app), "|", "what was typed");
+    assert!(!app.dialogs[0].dialog.button_enabled(Button::Ok));
     assert_eq!(app.context(), Context::Completion);
     assert_eq!(find(&mut app, "Aa ="), (x, y));
     press(&mut app, Press::DoubleClick, x + 3, y);
@@ -840,6 +862,7 @@ fn a_click_on_the_list_of_completions_puts_a_match_in_and_a_double_click_keeps_i
     let (x, y) = find(&mut app, "gamma/");
     press(&mut app, Press::Click, x, y);
     assert_eq!(field(&app), "gamma/|");
+    assert!(app.dialogs[0].dialog.button_enabled(Button::Ok));
     assert_eq!(app.context(), Context::Completion, "the list stays");
     let (x, y) = find(&mut app, "beta/");
     press(&mut app, Press::Click, x, y);

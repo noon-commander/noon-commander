@@ -383,6 +383,14 @@ pub(crate) enum DialogEvent {
     Cancelled,
 }
 
+/// What the field of a form needs before OK can be pressed.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Requirement {
+    /// Spaces can name a file or be part of a pattern.
+    NonEmpty,
+    NonBlank,
+}
+
 /// A modal dialog: tabs in its title, a message, combo boxes, text fields, check boxes, lines of
 /// text, a picker, and buttons, each of them optional but the buttons. Whoever opens it reads
 /// the tab that shows, the choices of the combo boxes, the fields, and the check boxes once it
@@ -402,6 +410,7 @@ pub(crate) struct Dialog {
     /// Each on a line of its own, the boxes lined up after the labels.
     combo_boxes: Vec<LabelledComboBox>,
     fields: Vec<LabelledField>,
+    requirement: Option<Requirement>,
     checks: Vec<Check>,
     items: Vec<Item>,
     texts: Vec<Text>,
@@ -560,6 +569,22 @@ impl Dialog {
         dialog.with_checks(checks)
     }
 
+    /// Require input in the single field of a form with OK and Cancel.
+    pub(crate) fn with_requirement(mut self, requirement: Requirement) -> Self {
+        self.requirement = Some(requirement);
+        self.update_ok();
+        self
+    }
+
+    fn update_ok(&mut self) {
+        let filled = match self.requirement {
+            Some(Requirement::NonEmpty) => !self.text().is_empty(),
+            Some(Requirement::NonBlank) => !self.text().trim().is_empty(),
+            None => return,
+        };
+        self.enable_buttons(|button| button != Button::Ok || filled);
+    }
+
     /// Text fields with their labels and the texts they open with, check boxes with their
     /// labels and states, and `buttons`, the first of them the default.
     pub(crate) fn fields(
@@ -714,6 +739,7 @@ impl Dialog {
             message_below_line: None,
             combo_boxes: Vec::new(),
             fields: Vec::new(),
+            requirement: None,
             checks: Vec::new(),
             items: Vec::new(),
             texts: Vec::new(),
@@ -829,6 +855,7 @@ impl Dialog {
     pub(crate) fn replace_before_cursor(&mut self, before: &str) {
         if let Some(first) = self.fields.first_mut() {
             first.field.editor.replace_before_cursor(before);
+            self.update_ok();
         }
     }
 
@@ -1072,6 +1099,7 @@ impl Dialog {
         }
         *field = Field::plain(text);
         self.focus = Focus::Field(index);
+        self.update_ok();
     }
 
     /// Labels field `index` `label`.
@@ -1087,6 +1115,7 @@ impl Dialog {
         if let Some(LabelledField { field: shown, .. }) = self.fields.get_mut(index) {
             field.set_mode(shown.mode());
             std::mem::swap(shown, field);
+            self.update_ok();
         }
     }
 
@@ -1183,6 +1212,7 @@ impl Dialog {
     pub(crate) fn paste(&mut self, text: &str, registers: &mut Registers) {
         if let Some(field) = self.focused_field_mut() {
             field.paste(text, registers);
+            self.update_ok();
         }
     }
 

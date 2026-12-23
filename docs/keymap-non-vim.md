@@ -135,7 +135,9 @@ On an SFTP timeout, **Disconnect** has no letter. Esc or F10 disconnects the hos
 
 When the list of jobs (f j) is empty, the focus skips **Show progress** and **Abort**. Alt+s and Alt+a do nothing. Enter, Space, Alt+o and Esc close the list ([ADR 0192](adr/0192-disabled-dialog-buttons.md)).
 
-Tab and Shift+Tab skip disabled buttons. Their Alt letters do nothing: Alt+a while the job is stopping, Alt+u in host settings without a current directory on that host, and Alt+o in **Use another name…** while the name is blank. In Find, Alt+g needs a current result; Alt+v and Alt+e need a file. In checksum results, Alt+c needs a checksum to copy. F3 still shows all computed checksums even if the filter hides every row, and does nothing if every file was skipped.
+Tab and Shift+Tab skip disabled buttons. Their Alt letters do nothing: Alt+a while the job is stopping, Alt+u in host settings without a current directory on that host, and Alt+o while a required field is empty. **Go to directory**, workspace names and **Use another name…** also need a character other than whitespace. File paths and selection patterns can consist of spaces alone.
+
+In Find, Alt+g needs a current result; Alt+v and Alt+e need a file. In checksum results, Alt+c needs a checksum to copy. F3 still shows all computed checksums even if the filter hides every row, and does nothing if every file was skipped.
 
 ## Help (`help`, Normal mode)
 

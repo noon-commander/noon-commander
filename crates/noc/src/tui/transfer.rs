@@ -5,7 +5,7 @@
 
 use noc_ops::LinkKind;
 
-use super::dialog::Dialog;
+use super::dialog::{Dialog, Requirement};
 use super::keymap::Action;
 use crate::i18n::fl;
 
@@ -106,6 +106,7 @@ pub(crate) fn dialog(
         None => vec![(fl!("transfer-preserve"), preserve)],
     };
     Dialog::form(&kind.title(), &kind.prompt(sources), text, &checks)
+        .with_requirement(Requirement::NonEmpty)
         .with_completion()
         .with_cursor(cursor)
 }

@@ -256,10 +256,12 @@ fn the_dialog_of_saving_takes_a_path_from_its_directory_and_completes_it_there()
         let (written, ..) = written(app.handle(action(Action::Confirm)));
         assert_eq!(written, local(location), "{typed}");
     }
-    // Nothing typed saves nothing.
+    // Enter waits for a name. Spaces are part of the name.
     app.ask_save(save(""));
     assert!(app.handle(action(Action::Confirm)).is_empty());
-    assert!(app.dialogs.is_empty());
+    assert_eq!(app.context(), Context::PathInput);
+    let (location, ..) = written(keys(&mut app, &["space", "enter"]));
+    assert_eq!(location, local("/data/ "));
 }
 
 #[test]

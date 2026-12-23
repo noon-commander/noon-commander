@@ -90,8 +90,11 @@ fn g_plus_and_g_minus_mark_and_unmark_by_pattern() {
     app.handle(action(Action::Select));
     app.handle(action(Action::DeleteToStart));
     app.handle(action(Action::Confirm));
-    assert!(screen(&mut app).contains(" 0 B in 1 file "));
+    assert_eq!(app.context(), Context::DialogInput);
+    assert_eq!(chosen_names(&app, Side::Left), ["docs.md"]);
     assert_eq!(app.pattern_options.pattern, "*");
+    keys(&mut app, &["space", "enter"]);
+    assert_eq!(app.pattern_options.pattern, " ");
 }
 
 /// The only effect, which must make a directory: where, and through which host.
@@ -167,12 +170,29 @@ fn f7_makes_a_directory_and_puts_the_cursor_on_it() {
     }
     assert_eq!(waits(&app), [false, false]);
 
-    // Esc and an empty name make nothing.
+    // Esc cancels, but an empty name leaves the field open.
     app.handle(action(Action::Mkdir));
     assert!(app.handle(action(Action::Cancel)).is_empty());
     app.handle(action(Action::Mkdir));
-    app.handle(action(Action::DeleteToStart));
+    assert!(screen(&mut app).contains("[ OK ] [ Cancel ]"));
     assert!(app.handle(action(Action::Confirm)).is_empty());
+    assert_eq!(app.place(), (Mode::Insert, Context::PathInput));
+    let (_, location, _) = create_dir(keys(&mut app, &["space", "alt-o"]));
+    assert_eq!(location, local("/srv/ "));
+}
+
+#[test]
+fn undo_redo_and_a_register_update_ok_in_a_required_field() {
+    let mut app = loaded();
+    keys(&mut app, &["f7", "x", "esc", "\"", "a", "x", "enter"]);
+    assert_eq!(app.place(), (Mode::Normal, Context::PathInput));
+    assert!(!app.dialogs[0].dialog.button_enabled(Button::Ok));
+    keys(&mut app, &["u"]);
+    assert!(app.dialogs[0].dialog.button_enabled(Button::Ok));
+    keys(&mut app, &["ctrl-r"]);
+    assert!(!app.dialogs[0].dialog.button_enabled(Button::Ok));
+    let (_, location, _) = create_dir(keys(&mut app, &["i", "ctrl-r", "a", "enter"]));
+    assert_eq!(location, local("/srv/x"));
 }
 
 #[test]

@@ -395,6 +395,8 @@ fn saving_locally_uses_the_guarded_copy_and_only_refreshes_the_destination() {
     keys(&mut app, &["alt-s"]);
     retype(&mut app, "");
     assert!(app.handle(action(Action::Confirm)).is_empty());
+    assert_eq!(app.context(), Context::PathInput);
+    assert!(keys(&mut app, &["ctrl-c"]).is_empty());
     assert!(screen_of(&mut app, 20).contains("Upload refused"));
 
     let effects = keys(&mut app, &["alt-s", "enter"]);

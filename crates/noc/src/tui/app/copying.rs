@@ -12,7 +12,7 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::i18n::fl;
 use crate::tui::cells::{self};
-use crate::tui::dialog::{Button, Dialog, DialogEvent, Problem, Text};
+use crate::tui::dialog::{Button, Dialog, DialogEvent, Problem, Requirement, Text};
 use crate::tui::label::{self};
 use crate::tui::panel::{self, child, location_text, place_text, stem_chars};
 use crate::tui::tabs::PanelId;
@@ -107,10 +107,7 @@ impl App {
     /// Where a typed target points: `host:path` on a host the app knows, its path from its home
     /// directory, or a path from `dir`, where the sources are: on `..` the parent of the
     /// panel's directory, so that a name alone renames that directory.
-    pub(super) fn resolve_target(&self, dir: &Location, text: &str) -> Option<Location> {
-        if text.is_empty() {
-            return None;
-        }
+    pub(super) fn resolve_target(&self, dir: &Location, text: &str) -> Location {
         let target = match Location::parse(text) {
             Location::Remote { host, .. } if self.hosts.contains_key(&host) => {
                 let path = &text[host.len() + 1..];
@@ -122,7 +119,7 @@ impl App {
             }
             _ => panel::resolve(dir, &self.home, text),
         };
-        Some(self.absolute(target))
+        self.absolute(target)
     }
 
     /// Starts copying or moving `names` from `dir` to `target`, or making links to them there,
@@ -443,14 +440,14 @@ impl App {
                 let name = String::from_utf8(free.clone()).unwrap_or_default();
                 let cursor = panel::stem_chars(&name, false);
                 let (title, prompt) = (fl!("copy-rename-title"), fl!("copy-rename-prompt"));
-                let dialog = Dialog::form(&title, &prompt, &name, &[]).with_cursor(cursor);
+                let dialog = Dialog::form(&title, &prompt, &name, &[])
+                    .with_requirement(Requirement::NonBlank)
+                    .with_cursor(cursor);
                 let question = Box::new(self.dialogs.pop_front()?);
-                let mut open = Open {
+                self.dialogs.push_front(Open {
                     dialog,
                     purpose: Purpose::ConflictRename { question },
-                };
-                open.update_rename_button();
-                self.dialogs.push_front(open);
+                });
                 Some(Vec::new())
             }
             _ => None,

@@ -77,15 +77,9 @@ impl App {
         };
         let current = match purpose {
             Purpose::EditHost { current, .. } => current,
-            // Without a name, OK does nothing; a rename takes a name in its directory alone.
-            Purpose::ConflictRename { question } => {
-                if event != DialogEvent::Pressed(Button::Ok) {
-                    return false;
-                }
+            // A rename must stay in the same directory.
+            Purpose::ConflictRename { question } if event == DialogEvent::Pressed(Button::Ok) => {
                 let text = dialog.text();
-                if text.trim().is_empty() {
-                    return true;
-                }
                 let renames = matches!(
                     question.purpose,
                     Purpose::Conflict {

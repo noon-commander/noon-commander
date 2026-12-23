@@ -465,6 +465,26 @@ fn a_suggested_name_that_cannot_be_edited_needs_a_name_before_ok() {
 }
 
 #[test]
+fn clearing_the_destination_keeps_the_transfer_dialog_open() {
+    for command in [
+        Action::Copy,
+        Action::Duplicate,
+        Action::Move,
+        Action::Symlink,
+        Action::RelativeSymlink,
+        Action::HardLink,
+    ] {
+        let mut app = two_directories();
+        app.handle(action(command));
+        assert!(keys(&mut app, &["ctrl-u", "alt-o", "enter"]).is_empty());
+        assert_eq!(app.context(), Context::PathInput, "{command:?}");
+        assert!(!app.dialogs[0].dialog.button_enabled(Button::Ok));
+        type_text(&mut app, " ");
+        assert!(app.dialogs[0].dialog.button_enabled(Button::Ok));
+    }
+}
+
+#[test]
 fn f5_takes_typed_targets_and_remembers_preserve() {
     let mut app = two_directories();
     let (handle, _requests) = HostHandle::channel();

@@ -43,6 +43,7 @@ impl Dialog {
         let action = match (resolved, self.focused_field_mut()) {
             (Resolved::Insert(c), Some(field)) => {
                 field.insert(c);
+                self.update_ok();
                 return DialogEvent::Pending;
             }
             (Resolved::Hotkey(_), _) | (Resolved::Insert(_), None) => {
@@ -50,6 +51,7 @@ impl Dialog {
             }
             (Resolved::Action(action), Some(field)) => {
                 if field.handle(action, extra, registers) {
+                    self.update_ok();
                     return DialogEvent::Pending;
                 }
                 // A secret has no Normal mode: Esc closes its dialog.

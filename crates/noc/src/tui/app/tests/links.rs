@@ -145,6 +145,10 @@ fn f_shift_s_changes_what_the_symlink_under_the_cursor_holds() {
         app.dialogs.front().map(|open| open.dialog.text()),
         Some("../data/target")
     );
+    assert!(keys(&mut app, &["ctrl-u", "enter"]).is_empty());
+    assert_eq!(app.context(), Context::PathInput);
+    type_text(&mut app, " ");
+    assert!(app.dialogs[0].dialog.button_enabled(Button::Ok));
     // Tab completes from the directory of the symlink, but no `~`, which it would hold as typed.
     retype(&mut app, "pl");
     let Effect::ListNames { dir, .. } = one(app.handle(action(Action::Complete))) else {

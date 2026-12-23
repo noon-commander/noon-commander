@@ -6,7 +6,7 @@
 use noc_vfs::Location;
 
 use super::describe::Reason;
-use super::dialog::{Dialog, Problem};
+use super::dialog::{Dialog, Problem, Requirement};
 use crate::i18n::fl;
 
 /// A file to save: what the dialog asks, and what goes in the file.
@@ -29,7 +29,9 @@ impl Save {
 }
 
 pub(crate) fn dialog(title: &str, name: &str) -> Dialog {
-    Dialog::form(title, &fl!("save-prompt"), name, &[]).with_completion()
+    Dialog::form(title, &fl!("save-prompt"), name, &[])
+        .with_requirement(Requirement::NonEmpty)
+        .with_completion()
 }
 
 /// The file at `path` was not saved, for `reason`.

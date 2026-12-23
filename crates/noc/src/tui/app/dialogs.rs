@@ -78,7 +78,6 @@ impl App {
             extra: self.extra,
         };
         let event = open.dialog.handle_typed(typed, &mut self.registers);
-        open.update_rename_button();
         let edited = matches!(event, DialogEvent::Pending)
             && filtering
                 .as_ref()
@@ -313,7 +312,7 @@ impl App {
                 host, stops, reply, ..
             } => self.answer_ssh(&host, stops, reply, dialog.answer(event)),
             Purpose::Pattern { panel, mark } if ok => self.mark_matching(panel, mark, dialog),
-            Purpose::Mkdir { panel } if ok && !dialog.text().is_empty() => {
+            Purpose::Mkdir { panel } if ok => {
                 let resolved = self.panel_of(panel).map(|p| p.resolve(dialog.text()));
                 if let Some(location) = resolved {
                     return self.create_dir(panel, self.absolute(location));
@@ -332,20 +331,18 @@ impl App {
                     self.copy_choices.preserve = transfer::preserve(dialog);
                 }
                 let target = match offered {
-                    Some((text, location)) if text == dialog.text() => Some(location),
+                    Some((text, location)) if text == dialog.text() => location,
                     _ => self.resolve_target(&dir, dialog.text()),
                 };
-                if let Some(target) = target {
-                    let typed = Change::Transfer {
-                        kind,
-                        panel,
-                        dir: dir.clone(),
-                        names: names.clone(),
-                        sources,
-                        text: dialog.text().to_owned(),
-                    };
-                    return self.start_transfer(kind, dir, &names, target, typed);
-                }
+                let typed = Change::Transfer {
+                    kind,
+                    panel,
+                    dir: dir.clone(),
+                    names: names.clone(),
+                    sources,
+                    text: dialog.text().to_owned(),
+                };
+                return self.start_transfer(kind, dir, &names, target, typed);
             }
             Purpose::Failure { job, reply, .. } => {
                 self.answered(job);
@@ -367,7 +364,7 @@ impl App {
                 other,
                 expect,
             } if ok => return self.start_checksum(dialog, dir, &names, other, expect),
-            Purpose::SaveFile { dir, bytes } if ok && !dialog.text().is_empty() => {
+            Purpose::SaveFile { dir, bytes } if ok => {
                 let location = self.absolute(panel::resolve(&dir, &self.home, dialog.text()));
                 return self.write_file(location, bytes, false);
             }
@@ -394,14 +391,14 @@ impl App {
                 edit,
                 recovery,
             } => {
-                if ok && !dialog.text().is_empty() {
+                if ok {
                     let target = panel::resolve(&dir, &self.home, dialog.text());
                     return self.send_back(edit, Some((target, recovery)));
                 }
                 self.recover_edit(edit, recovery, None);
             }
             Purpose::GoToDir { panel } if ok => return self.cd(panel, dialog.text()),
-            Purpose::Retarget { panel, link } if ok && !dialog.text().is_empty() => {
+            Purpose::Retarget { panel, link } if ok => {
                 return self.retarget(panel, link, dialog.text().as_bytes().to_vec());
             }
             Purpose::Workspace(question) => {

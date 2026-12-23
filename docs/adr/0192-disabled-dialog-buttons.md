@@ -2,13 +2,15 @@
 
 - Status: Accepted
 - Date: 2026-12-23
-- Amends: [ADR 0033](0033-letters-in-dialogs.md), [ADR 0058](0058-the-window-of-checksums-filters-and-views-them.md), [ADR 0073](0073-a-window-with-buttons-is-a-dialog.md), [ADR 0107](0107-the-list-of-jobs-pauses-the-selected-one.md), [ADR 0158](0158-the-search-of-a-tree-has-the-same-buttons-in-both-tabs-and-refresh.md)
+- Amends: [ADR 0033](0033-letters-in-dialogs.md), [ADR 0058](0058-the-window-of-checksums-filters-and-views-them.md), [ADR 0073](0073-a-window-with-buttons-is-a-dialog.md), [ADR 0107](0107-the-list-of-jobs-pauses-the-selected-one.md), [ADR 0125](0125-the-list-of-completions-filters-as-it-is-typed.md), [ADR 0129](0129-tab-puts-in-the-start-the-matches-share.md), [ADR 0158](0158-the-search-of-a-tree-has-the-same-buttons-in-both-tabs-and-refresh.md)
 
 ## Context
 
 The list of jobs (`f j`) can open empty or lose its last job while it is open. In both cases **Show progress** still looked like the default, and **Abort** still took the focus. Neither could act on a job.
 
 Find and the checksum results have a similar problem: a filter can hide every row. Removing buttons as the selection changes would move the remaining buttons under the pointer. Host settings also hid **Use current dir** unless a panel already showed a directory on that host, making the feature hard to discover.
+
+Enter in an empty required field closed the dialog without doing the work. In **Save as…** after an F4 upload failed, this took the user back to recovery.
 
 ## Decision
 
@@ -26,9 +28,18 @@ Find and the checksum results have a similar problem: a filter can hide every ro
 - In Find, disable **Go to result**, **View** and **Edit** until the cursor is on a result of the current search. This includes the wait while old results still show and a filter that hides every result. A directory enables **Go to result** alone among those three. **Refresh** and **Cancel** always work. Refreshing from a result button moves the focus to the rows so `R` still works. A double click can only open a result of the search that received the first click.
 - In checksum results, disable **Copy checksum** without a selected checksum and **Copy first checksum** if the first file was skipped. The filter affects only the selection. **Copy all lines**, **View all** (F3) and saving use every computed checksum, even those the filter hides. Disable these actions when there are no computed checksums. Keep the distinct button rows for a file, a comparison and a list.
 - In host settings, disable **Use current dir** unless a panel shows a directory on that host when the dialog opens.
-- In **Use another name…**, disable **OK** while the name is empty or contains only whitespace. Other validation still explains what is wrong when the user presses **OK**.
+
+### Required fields
+
+Disable **OK** until the field has the input its operation needs. Check the whole field when the form opens and whenever the text changes, including when completion inserts a match or restores the previous text.
+
+- **Go to directory**, saving or renaming a workspace, and **Use another name…** require at least one character other than whitespace.
+- Creating a directory, copying, duplicating, moving, creating or editing a link, saving checksums and **Save as…** in F4 recovery require a nonempty path. **Select** and **Unselect** require a nonempty pattern. Spaces alone can be a file name or a pattern.
+- An expected checksum and host settings are optional. Keep **OK** available for empty SSH replies and for validation that explains an error.
 
 ## Consequences
+
+With **OK** disabled, Enter from the field or a check box leaves the dialog open and the focus in place. The user can still cancel. Enter in a completion list still closes the list and keeps the text in the field. The next Enter confirms the dialog only if **OK** is enabled.
 
 Enter and Space close the empty list, as Esc already did. When the buttons change, clicks on their old positions are ignored until the next draw. A double click on a job that just disappeared cannot activate **OK**.
 

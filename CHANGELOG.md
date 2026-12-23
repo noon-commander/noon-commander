@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **OK** is disabled while a required path, name or selection pattern is empty. Enter leaves the dialog open so you can finish typing. **Go to directory** and workspace names also require a character other than whitespace. File names and selection patterns can still consist of spaces alone.
 - Dialog buttons say what happens next, including **Switch to local**, **Go up to parent**, **Connect and delete**, and **Disconnect** after an SFTP timeout. Checksum buttons distinguish the selected checksum from all lines. F9 reads **Menu**. In Workspaces, F2 reads **Replace** and F7 **Save as**. Shortcuts and defaults stay the same.
 - If the editor saves changes and then exits with an error, F4 shows the exit status in **Review changes** with **Edit** selected. Recovery stays available if the editor fails to reopen a verified change or if you restore the original after an unconfirmed upload. Choose **Upload** to send the changes, including those found by retrying a failed check of the copy.
 - Background overwrite questions wait for F4 recovery and for any lost connections they need.

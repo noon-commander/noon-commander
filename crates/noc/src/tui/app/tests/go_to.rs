@@ -50,15 +50,27 @@ fn g_d_goes_where_cd_would_and_back_with_a_dash() {
     answer(&mut app, effects, &Listing::Dir(Vec::new()));
     assert_eq!(app.panel(Side::Left).location(), &local("/srv/right"));
 
-    // `~`, an empty line, and where the panel is already.
+    // `~` and where the panel is already.
     let [Effect::List { request, .. }] = &go_to_dir(&mut app, "~/src")[..] else {
         panic!("expected a listing");
     };
     assert_eq!(request.location, local("/home/me/src"));
     app.panel_mut(Side::Left).cancel();
-    assert!(go_to_dir(&mut app, "").is_empty());
     assert!(go_to_dir(&mut app, ".").is_empty());
     assert_eq!(app.context(), Context::Panel);
+}
+
+#[test]
+fn go_to_directory_waits_for_a_nonblank_path() {
+    let mut app = loaded();
+    assert!(go_to_dir(&mut app, "").is_empty());
+    assert_eq!(app.place(), (Mode::Insert, Context::PathInput));
+    app.paste("  ");
+    assert!(keys(&mut app, &["alt-o", "enter"]).is_empty());
+    assert_eq!(app.place(), (Mode::Insert, Context::PathInput));
+    app.paste("left ");
+    let effects = keys(&mut app, &["enter"]);
+    assert_eq!(listings(&effects), [(Side::Left, local("/srv/left"))]);
 }
 
 #[test]

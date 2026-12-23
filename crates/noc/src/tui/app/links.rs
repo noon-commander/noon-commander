@@ -6,7 +6,7 @@ use noc_vfs::{FileKind, Location};
 use crate::i18n::fl;
 use crate::tui::cells::{self};
 use crate::tui::describe::Reason;
-use crate::tui::dialog::{Dialog, Problem};
+use crate::tui::dialog::{Dialog, Problem, Requirement};
 use crate::tui::panel::{Destination, child, place_text};
 use crate::tui::tabs::PanelId;
 
@@ -28,8 +28,9 @@ impl App {
             return;
         };
         let prompt = fl!("symlink-edit-prompt", name = prompt_name(&name));
-        let dialog =
-            Dialog::form(&fl!("symlink-edit-title"), &prompt, &text, &[]).with_completion();
+        let dialog = Dialog::form(&fl!("symlink-edit-title"), &prompt, &text, &[])
+            .with_requirement(Requirement::NonEmpty)
+            .with_completion();
         self.dialogs.push_back(Open {
             dialog,
             purpose: Purpose::Retarget { panel, link },

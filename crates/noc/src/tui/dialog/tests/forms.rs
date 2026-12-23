@@ -95,6 +95,30 @@ fn a_key_of_the_dialog_after_ctrl_o_leaves_insert_mode_on_and_g_g_and_g_go_to_th
 }
 
 #[test]
+fn missing_input_leaves_the_focus_on_the_field_or_check_box() {
+    let mut dialog = form().with_requirement(Requirement::NonEmpty);
+    dialog.handle(action(Action::DeleteToStart));
+    assert_eq!(
+        press_on(&mut dialog, Press::Click, "OK"),
+        DialogEvent::Pending
+    );
+    assert_eq!(dialog.focus, Focus::Field(0));
+    assert_eq!(dialog.handle(Resolved::Hotkey('o')), DialogEvent::Pending);
+    dialog.handle(action(Action::NextField));
+    assert_eq!(dialog.handle(action(Action::Confirm)), DialogEvent::Pending);
+    assert_eq!(dialog.focus, Focus::Check(0));
+    dialog.handle(action(Action::Toggle));
+    assert!(dialog.checked(0));
+    dialog.handle(action(Action::NextField));
+    dialog.handle(action(Action::NextField));
+    assert_eq!(dialog.focused_button(), Some(Button::Cancel));
+    assert_eq!(
+        dialog.handle(action(Action::Confirm)),
+        DialogEvent::Pressed(Button::Cancel)
+    );
+}
+
+#[test]
 fn check_boxes_switch_and_enter_presses_the_default_button() {
     let mut dialog = form();
     assert_eq!(dialog.handle(action(Action::Toggle)), DialogEvent::Pending);

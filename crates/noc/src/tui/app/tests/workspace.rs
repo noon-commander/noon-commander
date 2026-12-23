@@ -98,10 +98,14 @@ fn alt_shift_w_saves_the_tabs_of_both_panels_under_a_name() {
         one(app.handle(action(Action::Confirm))),
         Effect::Workspaces(WorkspaceChange::Save(_))
     );
-    // An empty name saves nothing.
+    // Clearing the name leaves the dialog open until it has a name again.
     app.handle(action(Action::SaveWorkspace));
     app.handle(action(Action::DeleteToStart));
     assert!(app.handle(action(Action::Confirm)).is_empty());
+    assert_eq!(app.context(), Context::DialogInput);
+    app.paste("  ");
+    assert!(keys(&mut app, &["alt-o", "enter"]).is_empty());
+    assert_eq!(app.context(), Context::DialogInput);
 }
 
 #[test]
@@ -252,6 +256,7 @@ fn the_workspaces_window_saves_restores_renames_and_deletes() {
     // a saves the tabs as a new workspace: the name starts empty.
     app.handle(action(Action::SaveWorkspace));
     assert_eq!(app.context(), Context::DialogInput);
+    assert!(!app.dialogs[0].dialog.button_enabled(Button::Ok));
     typed(&mut app, "srv");
     let effects = app.handle(action(Action::Confirm));
     let [Effect::Workspaces(WorkspaceChange::Save(saved))] = &effects[..] else {
@@ -293,7 +298,9 @@ fn the_workspaces_window_saves_restores_renames_and_deletes() {
 
     // F6: a new name in place; the one restored last follows it.
     app.handle(action(Action::Move));
-    app.handle(action(Action::DeleteToStart));
+    retype(&mut app, " ");
+    assert!(app.handle(action(Action::Confirm)).is_empty());
+    assert_eq!(app.context(), Context::DialogInput);
     typed(&mut app, "noc");
     let effects = app.handle(action(Action::Confirm));
     let [Effect::Workspaces(WorkspaceChange::Rename { from, to })] = &effects[..] else {

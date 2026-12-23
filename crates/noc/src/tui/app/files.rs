@@ -6,7 +6,7 @@ use crate::i18n::fl;
 use crate::tui::cd;
 use crate::tui::cells::{self};
 use crate::tui::describe::Reason;
-use crate::tui::dialog::{Dialog, Problem};
+use crate::tui::dialog::{Dialog, Problem, Requirement};
 use crate::tui::keymap::{Action, Resolved};
 use crate::tui::panel::{Panel, child, place_text};
 use crate::tui::search::Slot;
@@ -27,7 +27,9 @@ impl App {
     /// Opens Go to directory for `panel`, with `text` typed.
     pub(super) fn ask_go_to_in(&mut self, panel: PanelId, text: &str) {
         let (title, prompt) = (fl!("goto-title"), fl!("goto-prompt"));
-        let dialog = Dialog::form(&title, &prompt, text, &[]).with_completion();
+        let dialog = Dialog::form(&title, &prompt, text, &[])
+            .with_requirement(Requirement::NonBlank)
+            .with_completion();
         // First, as it may follow a dialog that just closed, ahead of others waiting.
         self.dialogs.push_front(Open {
             dialog,
@@ -67,7 +69,9 @@ impl App {
     /// Opens the dialog of F7 for `panel`, with `text` in its field.
     pub(super) fn ask_mkdir_in(&mut self, panel: PanelId, text: &str) {
         let (title, prompt) = (fl!("mkdir-title"), fl!("mkdir-prompt"));
-        let dialog = Dialog::form(&title, &prompt, text, &[]).with_completion();
+        let dialog = Dialog::form(&title, &prompt, text, &[])
+            .with_requirement(Requirement::NonEmpty)
+            .with_completion();
         self.dialogs.push_back(Open {
             dialog,
             purpose: Purpose::Mkdir { panel },
@@ -368,6 +372,7 @@ impl App {
         let options = &self.pattern_options;
         let checks = [(fl!("pattern-files-only"), options.files_only)];
         let dialog = Dialog::form(&title, &fl!("pattern-text"), &options.pattern, &checks)
+            .with_requirement(Requirement::NonEmpty)
             .with_search(0, self.search_opens(Slot::Mark));
         let panel = self.shown(self.active);
         self.dialogs.push_back(Open {
@@ -376,12 +381,8 @@ impl App {
         });
     }
 
-    /// Marks, or unmarks, what the dialog of `g +` or `g -` asked for. An empty pattern does
-    /// nothing.
+    /// Marks or unmarks what the dialog of `g +` or `g -` asked for.
     pub(super) fn mark_matching(&mut self, panel: PanelId, mark: bool, dialog: &Dialog) {
-        if dialog.text().is_empty() {
-            return;
-        }
         let options = PatternOptions {
             pattern: dialog.text().to_owned(),
             files_only: dialog.checked(0),

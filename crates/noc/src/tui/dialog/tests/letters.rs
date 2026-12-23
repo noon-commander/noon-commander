@@ -153,7 +153,7 @@ fn every_element_of_the_transfer_dialog_has_a_letter_of_its_own() {
     ];
     for kind in kinds {
         for sources in [&one, &many] {
-            let dialog = transfer::dialog(kind, sources, ("", 0), true);
+            let dialog = transfer::dialog(kind, sources, ("out", 3), true);
             let name = format!("{kind:?} {sources:?}");
             assert!(dialog.message.letter().is_some(), "{name}: the prompt");
             assert_letters(&name, &dialog);

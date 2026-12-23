@@ -5,7 +5,7 @@ use noc_config::{PanelSide, Workspace, Workspaces};
 use crate::i18n::fl;
 use crate::tui::cells::{self};
 use crate::tui::describe::Reason;
-use crate::tui::dialog::{Button, Dialog, DialogEvent, Problem};
+use crate::tui::dialog::{Button, Dialog, DialogEvent, Problem, Requirement};
 use crate::tui::keymap::Resolved;
 use crate::tui::label::{self};
 use crate::tui::search::Slot;
@@ -24,7 +24,8 @@ impl App {
             _ => String::new(),
         };
         let (title, prompt) = (fl!("workspaces-save-title"), fl!("workspaces-save-prompt"));
-        let dialog = Dialog::form(&title, &prompt, &name, &[]);
+        let dialog =
+            Dialog::form(&title, &prompt, &name, &[]).with_requirement(Requirement::NonBlank);
         self.dialogs.push_back(Open {
             dialog,
             purpose: Purpose::Workspace(WorkspaceQuestion::Save),
@@ -35,9 +36,6 @@ impl App {
     /// that a workspace has asks first, as W in the window does.
     fn save_workspace_as(&mut self, name: &str) -> Vec<Effect> {
         let name = name.trim();
-        if name.is_empty() {
-            return Vec::new();
-        }
         let workspace = self.workspace_named(name.to_owned());
         if self.workspaces.get(name).is_some() {
             let message = fl!(
@@ -193,7 +191,8 @@ impl App {
                 let shown = label::escape(&cells::sanitize(from.as_bytes()));
                 let title = fl!("workspaces-rename-title");
                 let prompt = fl!("workspaces-rename-prompt", name = shown);
-                let dialog = Dialog::form(&title, &prompt, &from, &[]);
+                let dialog = Dialog::form(&title, &prompt, &from, &[])
+                    .with_requirement(Requirement::NonBlank);
                 self.dialogs.push_back(Open {
                     dialog,
                     purpose: Purpose::Workspace(WorkspaceQuestion::Rename { from }),
@@ -218,7 +217,7 @@ impl App {
     /// workspace has asks first.
     fn rename_workspace(&mut self, from: String, to: &str) -> Vec<Effect> {
         let to = to.trim();
-        if to.is_empty() || to == from {
+        if to == from {
             return Vec::new();
         }
         if self.workspaces.get(to).is_some() {

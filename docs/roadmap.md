@@ -122,7 +122,7 @@
 - [x] Lists show the whole row under the cursor under their rows; `K` is the panels' alone ([ADR 0041](adr/0041-lists-always-show-the-whole-row.md))
 - [x] The tab menu and the zoxide window show no whole row: their paths nearly always fit ([ADR 0071](adr/0071-the-tab-menu-and-the-zoxide-window-show-no-whole-row.md))
 - [x] Every window with buttons is a dialog: the window of a read of the viewer, with Cancel alone, the window of a job, the list of jobs ([ADR 0073](adr/0073-a-window-with-buttons-is-a-dialog.md))
-- [x] Disabled buttons in job windows, Find, checksum results, host settings and the dialog for another name keep their place. The focus, shortcuts and mouse skip them ([ADR 0192](adr/0192-disabled-dialog-buttons.md)).
+- [x] Disabled buttons in job windows, Find, checksum results, host settings and forms with required fields keep their place. The focus, shortcuts and mouse skip them. Enter leaves the form open while required input is missing ([ADR 0192](adr/0192-disabled-dialog-buttons.md)).
 - [x] `g x` opens the marked entries, or the one under the cursor, externally, as vim's `gx`: `open` on macOS, `xdg-open` on Linux, local files only ([ADR 0026](adr/0026-open-externally.md))
 - [ ] `g x` on a host: a copy of the remote file in the runtime directory, which the desktop's program then opens, as F4 edits a copy
 - [ ] Restore panel state on start, with the tabs

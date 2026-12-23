@@ -1236,6 +1236,7 @@ struct Edited {
 /// Closing the editor successfully after Edit still requires an explicit Upload.
 #[derive(Debug)]
 enum EditRecovery {
+    UploadNotStarted(Reason),
     UploadFailed(Reason),
     Review(Option<Reason>),
 }

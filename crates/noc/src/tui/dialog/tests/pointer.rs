@@ -9,7 +9,7 @@ fn clipping_the_first_button_keeps_save_as_from_pressing_upload() {
         Button::ShowInTab(1),
         Button::Keep,
     ];
-    let mut dialog = Dialog::question("Upload failed", "", buttons, 0, Tone::Error);
+    let mut dialog = Dialog::question("Review changes", "", buttons, 0, Tone::Error);
     for width in [38, 40, 80] {
         let terminal = draw(&dialog, width, 12);
         assert_eq!(dialog.shows_default(), width == 80, "width: {width}");

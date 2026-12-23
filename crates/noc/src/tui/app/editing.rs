@@ -470,7 +470,7 @@ impl App {
             Location::Local(_) => None,
         };
         let reason = reason.unwrap_or_else(|| fl!("error-connection-closed"));
-        self.recover_edit(edit, EditRecovery::UploadFailed(reason.into()), None);
+        self.recover_edit(edit, EditRecovery::UploadNotStarted(reason.into()), None);
     }
 
     /// Keep the original recovery choices and any error across attempts to save a local copy.
@@ -500,7 +500,7 @@ impl App {
         let copy = home_text(&edit.copy, &self.home);
         let buttons = recovery.buttons(self.handle_for(&edit.remote).is_ok());
         let dialog = Dialog::question(
-            &fl!("edit-upload-failed"),
+            &recovery.title(),
             &lines.join("\n"),
             buttons,
             0,
@@ -585,18 +585,30 @@ impl App {
 }
 
 impl EditRecovery {
+    fn title(&self) -> String {
+        match self {
+            Self::UploadNotStarted(_) => fl!("edit-upload-not-started"),
+            Self::UploadFailed(_) => fl!("edit-upload-failed"),
+            Self::Review(_) => fl!("edit-review-changes"),
+        }
+    }
+
     fn reason(&self) -> Option<&Reason> {
         match self {
-            Self::UploadFailed(reason) => Some(reason),
+            Self::UploadNotStarted(reason) | Self::UploadFailed(reason) => Some(reason),
             Self::Review(error) => error.as_ref(),
         }
     }
 
     fn buttons(&self, connected: bool) -> Vec<Button> {
+        let retry = if connected {
+            Button::RetryUpload
+        } else {
+            Button::ConnectAndUpload
+        };
         let (first, second) = match self {
+            Self::UploadNotStarted(_) | Self::UploadFailed(_) => (retry, Button::Edit),
             Self::Review(_) => (Button::Edit, Button::Upload),
-            Self::UploadFailed(_) if connected => (Button::RetryUpload, Button::Edit),
-            Self::UploadFailed(_) => (Button::ConnectAndUpload, Button::Edit),
         };
         vec![
             first,

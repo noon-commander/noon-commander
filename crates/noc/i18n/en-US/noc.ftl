@@ -1836,6 +1836,8 @@ edit-save-unchecked = The file was saved. Verification of the temporary copy was
 edit-save-changed = The temporary copy changed while it was being saved.
 edit-exited = The editor exited with { $status }
 # The remote path comes first, then any error and the path of the copy that F4 kept.
+edit-review-changes = Review changes
+edit-upload-not-started = Upload not started
 edit-upload-failed = Upload failed
 edit-original-aside = The original file may still be on the host at "{ $path }".
 edit-temporary = Keep leaves a temporary copy the system may remove:

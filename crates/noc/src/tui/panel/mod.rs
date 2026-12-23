@@ -464,6 +464,8 @@ pub(crate) struct Panel {
     pending: Option<Pending>,
     /// The directory changed since it was read, which [`refresh`](Self::refresh) reads again.
     changed: bool,
+    /// The panel already reported that its directory is missing.
+    missing: bool,
     /// Whether reading the directory shown again lights what changed in it, as
     /// `ui.highlight_changes` says.
     lights: bool,
@@ -547,6 +549,7 @@ impl Panel {
             generation: 0,
             pending: None,
             changed: false,
+            missing: false,
             lights: false,
             changes: Changes::default(),
             listings: 0,
@@ -593,6 +596,7 @@ impl Panel {
             generation: 0,
             pending: None,
             changed: self.changed,
+            missing: self.missing,
             lights: self.lights,
             changes: Changes::default(),
             listings: self.listings,
@@ -651,7 +655,8 @@ impl Panel {
     }
 
     /// Takes the reply to a [`ListRequest`]; replies to older requests are dropped. On error the
-    /// panel keeps showing what it showed and returns the failure, for the app to report.
+    /// panel keeps its rows and returns the failure, except when a background listing finds the
+    /// same directory still missing.
     pub(crate) fn listed(
         &mut self,
         generation: u64,
@@ -660,6 +665,10 @@ impl Panel {
         let pending = self
             .pending
             .take_if(|pending| pending.generation == generation)?;
+        // Even a listing set aside during quick search proves the directory came back.
+        if result.is_ok() {
+            self.missing = false;
+        }
         match result {
             // Quick search goes by rows; it reads the directory again once it ends.
             Ok(_) if pending.quiet && self.search.is_some() => {
@@ -720,6 +729,13 @@ impl Panel {
                     self.jump = self.jumps.len();
                 }
                 let stranded = pending.location == self.location;
+                // A climb skips missing directories without showing a dialog.
+                if stranded && !pending.climbing && error.kind == ListErrorKind::NotFound {
+                    if pending.quiet && self.missing {
+                        return None;
+                    }
+                    self.missing = true;
+                }
                 // Even for a bare host name, the error and its recovery options need a path.
                 let location = error.location.take().unwrap_or(pending.location);
                 let shown = match (&location, &self.location) {

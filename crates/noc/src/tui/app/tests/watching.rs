@@ -207,12 +207,17 @@ fn hidden_tabs_read_a_directory_that_changed_once_they_show() {
     );
 }
 
+fn right_directory_missing(app: &mut App) {
+    app.dir_changed(&local("/srv/right"));
+    let effects = app.take_refreshes();
+    assert_eq!(listings(&effects), [(Side::Right, local("/srv/right"))]);
+    assert!(fail(app, effects, ListErrorKind::NotFound).is_empty());
+}
+
 #[test]
 fn a_directory_gone_asks_as_r_does() {
     let mut app = two_directories();
-    app.dir_changed(&local("/srv/right"));
-    let effects = app.take_refreshes();
-    assert!(fail(&mut app, effects, ListErrorKind::NotFound).is_empty());
+    right_directory_missing(&mut app);
     let text = screen_of(&mut app, 12);
     assert!(
         shows_problem(
@@ -227,6 +232,73 @@ fn a_directory_gone_asks_as_r_does() {
         text.contains("{ Go up to parent }"),
         "the panel has nothing to show: {text}"
     );
+}
+
+#[test]
+fn a_later_look_at_a_missing_directory_neither_reopens_the_dialog_nor_moves_its_focus() {
+    let mut app = two_directories();
+    right_directory_missing(&mut app);
+    keys(&mut app, &["tab"]);
+    right_directory_missing(&mut app);
+    assert_eq!(
+        app.dialogs[0].dialog.focused_button(),
+        Some(Button::ChangePath)
+    );
+    keys(&mut app, &["esc"]);
+    right_directory_missing(&mut app);
+    assert!(app.dialogs.is_empty());
+
+    // A successful listing in between makes it a new disappearance.
+    app.dir_changed(&local("/srv/right"));
+    let effects = app.take_refreshes();
+    answer(&mut app, effects, &Listing::Dir(vec![file("new", 1)]));
+    right_directory_missing(&mut app);
+    assert_eq!(app.dialogs[0].dialog.focused_button(), Some(Button::Up));
+}
+
+#[test]
+fn neither_a_new_tab_nor_the_one_revealed_reopens_the_missing_directory_dialog() {
+    let mut app = two_directories();
+    app.active = Side::Right;
+    right_directory_missing(&mut app);
+    keys(&mut app, &["esc"]);
+    assert!(app.handle(action(Action::NewTab)).is_empty());
+    right_directory_missing(&mut app);
+    assert!(app.dialogs.is_empty());
+
+    let effects = app.handle(action(Action::PrevTab));
+    assert_eq!(listings(&effects), [(Side::Right, local("/srv/right"))]);
+    assert!(fail(&mut app, effects, ListErrorKind::NotFound).is_empty());
+    assert!(app.dialogs.is_empty());
+}
+
+#[test]
+fn a_cancelled_climb_after_a_delete_leaves_the_missing_directory_to_report() {
+    let mut app = two_directories();
+    app.active = Side::Right;
+    let effects = app.take_along(&local("/srv/right"), None);
+    let up = fail(&mut app, effects, ListErrorKind::NotFound);
+    assert_eq!(listings(&up), [(Side::Right, local("/srv"))]);
+    assert!(app.dialogs.is_empty());
+    keys(&mut app, &["esc"]);
+
+    right_directory_missing(&mut app);
+    assert_eq!(app.dialogs.len(), 1);
+}
+
+#[test]
+fn reload_and_retry_still_report_a_missing_directory() {
+    let mut app = two_directories();
+    app.active = Side::Right;
+    right_directory_missing(&mut app);
+    keys(&mut app, &["esc"]);
+    let effects = app.handle(action(Action::Reload));
+    assert!(fail(&mut app, effects, ListErrorKind::NotFound).is_empty());
+    assert_eq!(app.dialogs[0].dialog.focused_button(), Some(Button::Up));
+    let retry = keys(&mut app, &["left", "enter"]);
+    assert_eq!(listings(&retry), [(Side::Right, local("/srv/right"))]);
+    assert!(fail(&mut app, retry, ListErrorKind::NotFound).is_empty());
+    assert_eq!(app.dialogs[0].dialog.focused_button(), Some(Button::Up));
 }
 
 #[test]

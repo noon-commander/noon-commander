@@ -124,8 +124,11 @@ impl App {
         if !std::mem::take(&mut tab.stale) || tab.panel.not_connected().is_some() {
             return Vec::new();
         }
-        let here = tab.panel.here();
-        let request = tab.panel.go(here);
+        // A change the watcher saw while the tab was hidden still calls for a quiet listing.
+        let request = tab.panel.refresh().unwrap_or_else(|| {
+            let here = tab.panel.here();
+            tab.panel.go(here)
+        });
         self.route(id, request)
     }
 

@@ -11,9 +11,9 @@ use std::future::Future;
 use std::io;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self as sync_mpsc, RecvTimeoutError, TryRecvError};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime};
 
 use noc_vfs::{Location, Metadata, Vfs as _, VfsError};
@@ -111,6 +111,9 @@ enum Seen {
     Gone,
     Denied,
 }
+
+/// A local directory's identity and what one `stat` saw.
+type Look = (Option<(u64, u64)>, Option<Seen>);
 
 /// Starts the task that watches the directories it is sent, all of them each time, and tells
 /// `done` of their changes. Returns where to send them.
@@ -324,7 +327,7 @@ fn spawn_thread(
 ) -> io::Result<()> {
     std::thread::Builder::new()
         .name("noc-watch".to_owned())
-        .spawn(move || watch_here(&watched, &notes, &stop, POLL, start_watcher))
+        .spawn(move || watch_here(&watched, &notes, &stop, POLL, start_watcher, look_here))
         .map(drop)
 }
 
@@ -336,25 +339,24 @@ fn spawn_thread(
 /// renamed, or a volume unmounted leaves behind, and starts again if not; and on a network file
 /// system whether it is as it was. One the system would not watch, as past its limits, it tries
 /// again as `stop` sends, and with [`RETRY`] at each look.
-fn watch_here<W, S>(
+fn watch_here<W>(
     watched: &Watched,
     notes: &mpsc::UnboundedSender<Note>,
     stop: &sync_mpsc::Receiver<()>,
     every: Duration,
-    start: S,
-) where
-    S: Fn(&Path, &Watched, &mpsc::UnboundedSender<Note>, &Arc<AtomicBool>) -> notify::Result<W>,
-{
+    start: impl Fn(&Path, Events) -> notify::Result<W>,
+    mut inspect: impl FnMut(&Path) -> Look,
+) {
     let Watched::Local { dir, network } = watched else {
         return;
     };
-    let lost = Arc::new(AtomicBool::new(false));
     let mut notifier = None;
     // The watcher it drops first lets go of what it took of the system for the next. A gone
     // directory is watched in a way: the looks see it come back.
     let mut rewatch = |watching: bool| {
         drop(notifier.take());
-        match start(dir, watched, notes, &lost) {
+        let lost = Arc::default();
+        let now = match start(dir, Events::new(watched, notes, &lost)) {
             Ok(started) => {
                 notifier = Some(started);
                 true
@@ -371,16 +373,17 @@ fn watch_here<W, S>(
                 }
                 false
             }
-        }
+        };
+        (now, lost)
     };
-    let mut watching = rewatch(true);
+    let (mut watching, mut lost) = rewatch(true);
     let mut seen = watching || *network;
     if notes.send(Note::Started(watched.clone(), seen)).is_err() {
         return;
     }
     // shortcut: a change between the panel's listing and these first looks goes unseen until
     // the next; upgrade by taking them with the listing if users hit it.
-    let (mut was, first) = look_here(dir);
+    let (mut was, first) = inspect(dir);
     let mut before = if *network { first } else { None };
     let mut nudged = false;
     loop {
@@ -396,16 +399,19 @@ fn watch_here<W, S>(
             break;
         };
         nudged |= more;
-        let (is, look) = look_here(dir);
-        // A look that cannot tell, as a mount that does not answer for a moment, is no change.
-        let other = look.is_some() && is != was;
-        if other {
+        // A removal during the look may be newer than its result. Leave it for the next look.
+        let removed = lost.load(Ordering::Relaxed);
+        let (is, look) = inspect(dir);
+        // A replacement may have the same inode. Keep the loss until a look can tell.
+        let mut changed = look.is_some() && (removed || is != was);
+        if changed {
             was = is;
         }
-        // Its inode may go to the directory made in its place: the watcher tells it went too.
-        let mut changed = lost.swap(false, Ordering::Relaxed) || other;
         if changed || !watching && (nudged || RETRY) {
-            let now = rewatch(watching);
+            // Inotify can still deliver events after its watcher is dropped.
+            drop(lost);
+            let (now, next) = rewatch(watching);
+            lost = next;
             // What changed while it was not watched shows once it is.
             changed |= now && !watching;
             watching = now;
@@ -428,6 +434,7 @@ fn watch_here<W, S>(
             return;
         }
     }
+    drop(lost);
     drop(notifier);
     let _ = notes.send(Note::Released);
 }
@@ -445,31 +452,43 @@ fn nudges(stop: &sync_mpsc::Receiver<()>) -> Option<bool> {
     }
 }
 
-/// A watcher of `dir` alone, not of its subdirectories, which tells `notes` of its changes as
-/// those of `key`, and sets `lost` once `dir` itself is removed or renamed.
-fn start_watcher(
-    dir: &Path,
-    key: &Watched,
-    notes: &mpsc::UnboundedSender<Note>,
-    lost: &Arc<AtomicBool>,
-) -> notify::Result<notify::RecommendedWatcher> {
-    let (changed, notes, lost, watched) = (
-        key.clone(),
-        notes.clone(),
-        Arc::clone(lost),
-        dir.to_path_buf(),
-    );
-    let handler = move |event: notify::Result<notify::Event>| match event {
-        Ok(event) => {
-            let gone = matches!(
-                event.kind,
-                EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
-            );
-            if gone && event.paths.contains(&watched) {
-                lost.store(true, Ordering::Relaxed);
-            }
-            let _ = notes.send(Note::Changed(changed.clone()));
+/// A separate flag for each watcher keeps late events from marking its replacement lost.
+struct Events {
+    watched: Watched,
+    notes: mpsc::UnboundedSender<Note>,
+    lost: Weak<AtomicBool>,
+}
+
+impl Events {
+    fn new(watched: &Watched, notes: &mpsc::UnboundedSender<Note>, lost: &Arc<AtomicBool>) -> Self {
+        Self {
+            watched: watched.clone(),
+            notes: notes.clone(),
+            lost: Arc::downgrade(lost),
         }
+    }
+
+    fn report(&self, event: &notify::Event) {
+        let Some(lost) = self.lost.upgrade() else {
+            return;
+        };
+        if matches!(
+            event.kind,
+            EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
+        ) && let Watched::Local { dir, .. } = &self.watched
+            && event.paths.contains(dir)
+        {
+            lost.store(true, Ordering::Relaxed);
+        }
+        // FSEvents can already be reporting changes inside a replacement at this path.
+        let _ = self.notes.send(Note::Changed(self.watched.clone()));
+    }
+}
+
+/// A watcher of `dir` alone, not of its subdirectories.
+fn start_watcher(dir: &Path, events: Events) -> notify::Result<notify::RecommendedWatcher> {
+    let handler = move |event: notify::Result<notify::Event>| match event {
+        Ok(event) => events.report(&event),
         Err(error) => tracing::debug!(%error, "cannot watch a directory"),
     };
     // Without access: reading changes nothing, and on Linux every listing opens the directory.
@@ -513,7 +532,7 @@ fn moved_on(last: &mut Option<Seen>, now: Seen) -> bool {
 /// How the local directory `dir` is, from one `stat`: which one it is, by its device and inode,
 /// which tell one directory from another at the same path; and what a look tells, `None` where
 /// that cannot be told.
-fn look_here(dir: &Path) -> (Option<(u64, u64)>, Option<Seen>) {
+fn look_here(dir: &Path) -> Look {
     match std::fs::metadata(dir) {
         Ok(metadata) => {
             let seen = Seen::Is(Some(metadata.len()), metadata.modified().ok());
@@ -548,10 +567,12 @@ fn seen(metadata: Result<Metadata, VfsError>) -> Option<Seen> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::OnceCell;
     use std::sync::Mutex;
     use std::sync::atomic::AtomicUsize;
 
     use noc_vfs::RemotePath;
+    use notify::event::{CreateKind, RemoveKind};
 
     use super::super::tests::{local_sftp, sharing};
     use super::*;
@@ -764,7 +785,8 @@ mod tests {
         let dir = tmp.path();
         let watched = local(&dir.to_string_lossy());
         let (notes, mut inbox) = mpsc::unbounded_channel();
-        let _notifier = start_watcher(dir, &watched, &notes, &Arc::default()).unwrap();
+        let lost = Arc::default();
+        let _notifier = start_watcher(dir, Events::new(&watched, &notes, &lost)).unwrap();
         let within = |seconds| Duration::from_secs(seconds);
 
         std::fs::write(dir.join("new"), b"new").unwrap();
@@ -831,7 +853,7 @@ mod tests {
         let every = Duration::from_millis(20);
         let watching = watched.clone();
         let thread = std::thread::spawn(move || {
-            watch_here(&watching, &notes, &stopped, every, start_watcher);
+            watch_here(&watching, &notes, &stopped, every, start_watcher, look_here);
         });
         assert!(matches!(next_note(inbox), Some(Note::Started(_, true))));
         std::thread::sleep(every * 10);
@@ -878,20 +900,18 @@ mod tests {
         let watched = local(&dir.to_string_lossy());
         let tries = AtomicUsize::new(0);
         // The system takes the third watcher alone.
-        let start =
-            move |_: &Path, _: &Watched, _: &mpsc::UnboundedSender<Note>, _: &Arc<AtomicBool>| {
-                match tries.fetch_add(1, Ordering::Relaxed) {
-                    2 => Ok(()),
-                    _ => Err(notify::Error::new(notify::ErrorKind::MaxFilesWatch)),
-                }
-            };
+        let start = move |_: &Path, _: Events| match tries.fetch_add(1, Ordering::Relaxed) {
+            2 => Ok(()),
+            _ => Err(notify::Error::new(notify::ErrorKind::MaxFilesWatch)),
+        };
         let (notes, mut inbox) = mpsc::unbounded_channel();
         let (nudge, nudged) = sync_mpsc::channel();
         let watching = watched.clone();
         // No looks of its own: it tries on nudges alone.
         let every = Duration::from_secs(3600);
-        let thread =
-            std::thread::spawn(move || watch_here(&watching, &notes, &nudged, every, start));
+        let thread = std::thread::spawn(move || {
+            watch_here(&watching, &notes, &nudged, every, start, look_here);
+        });
         assert!(matches!(
             next_note(&mut inbox),
             Some(Note::Started(_, false))
@@ -948,6 +968,43 @@ mod tests {
         thread.join().unwrap();
     }
 
+    const HERE: Look = (Some((1, 2)), Some(Seen::Is(Some(1), None)));
+    const GONE: Look = (None, Some(Seen::Gone));
+    const REMOVED: EventKind = EventKind::Remove(RemoveKind::Folder);
+
+    /// Run one look per step. Events come from the original watcher, even after its replacement.
+    fn changes(watched: &Watched, steps: &[(Look, Option<EventKind>)]) -> usize {
+        let first = OnceCell::new();
+        let start = |_: &Path, events: Events| {
+            first.get_or_init(|| events);
+            Ok(())
+        };
+        let (notes, mut inbox) = mpsc::unbounded_channel();
+        let (stop, stopped) = sync_mpsc::channel();
+        let mut stop = Some(stop);
+        let mut steps = steps.iter();
+        let inspect = |dir: &Path| {
+            let Some(&(look, event)) = steps.next() else {
+                stop.take();
+                return (None, None);
+            };
+            if let Some(kind) = event {
+                let event = notify::Event::new(kind).add_path(dir.to_owned());
+                first.get().unwrap().report(&event);
+            }
+            look
+        };
+        watch_here(watched, &notes, &stopped, Duration::ZERO, start, inspect);
+        let mut changes = 0;
+        while let Ok(note) = inbox.try_recv() {
+            if let Note::Changed(dir) = note {
+                assert_eq!(&dir, watched);
+                changes += 1;
+            }
+        }
+        changes
+    }
+
     #[test]
     fn a_directory_on_a_network_file_system_is_looked_at_and_gone_is_told_once() {
         let tmp = tempfile::tempdir().unwrap();
@@ -957,22 +1014,67 @@ mod tests {
             dir: dir.clone(),
             network: true,
         };
-        assert!(matches!(
-            look_here(&dir),
-            (Some(_), Some(Seen::Is(Some(_), Some(_))))
-        ));
-        let (notes, mut inbox) = mpsc::unbounded_channel();
-        let (stop, thread) = watching(&watched, notes, &mut inbox);
-
+        let here = look_here(&dir);
+        assert!(matches!(here, (Some(_), Some(Seen::Is(Some(_), Some(_))))));
         std::fs::remove_dir(&dir).unwrap();
-        assert_eq!(look_here(&dir), (None, Some(Seen::Gone)));
-        assert!(
-            matches!(next_note(&mut inbox), Some(Note::Changed(ref changed)) if *changed == watched)
-        );
-        drain(&mut inbox, Duration::from_millis(200));
-        assert!(!drain(&mut inbox, Duration::from_millis(200)), "told once");
+        let gone = look_here(&dir);
+        assert_eq!(gone, GONE);
+        let looks = [(here, None), (gone, None), (gone, None)];
+        assert_eq!(changes(&watched, &looks), 1);
+    }
 
-        drop(stop);
-        thread.join().unwrap();
+    #[test]
+    fn a_change_of_size_or_time_alone_is_seen_on_a_network_file_system() {
+        let share = Watched::Local {
+            dir: PathBuf::from("/share"),
+            network: true,
+        };
+        let larger = (HERE.0, Some(Seen::Is(Some(2), None)));
+        let later = (
+            HERE.0,
+            Some(Seen::Is(Some(2), Some(SystemTime::UNIX_EPOCH))),
+        );
+        let steps = [HERE, larger, larger, later, later].map(|look| (look, None));
+        assert_eq!(changes(&share, &steps), 2);
+        assert_eq!(changes(&local("/share"), &steps), 0);
+    }
+
+    #[test]
+    fn a_late_removal_from_the_old_watcher_is_ignored() {
+        let watched = local("/dist");
+        let steps = [
+            (HERE, None),
+            (GONE, None),
+            (HERE, None),
+            (HERE, Some(REMOVED)),
+            (HERE, None),
+        ];
+        assert_eq!(changes(&watched, &steps), 2);
+    }
+
+    #[test]
+    fn a_look_must_still_report_a_removal_after_the_watcher_did() {
+        let watched = local("/dist");
+        // The panel may have listed a replacement that disappeared before the next look.
+        for look in [HERE, GONE] {
+            let steps = [(HERE, None), (look, Some(REMOVED)), (GONE, None)];
+            assert_eq!(changes(&watched, &steps), 2);
+        }
+    }
+
+    #[test]
+    fn a_replacement_with_the_same_inode_is_seen_even_after_an_inconclusive_look() {
+        let watched = local("/dist");
+        let steps = [
+            (HERE, Some(REMOVED)),
+            ((None, None), None),
+            (HERE, Some(EventKind::Create(CreateKind::Folder))),
+            (HERE, None),
+        ];
+        assert_eq!(
+            changes(&watched, &steps),
+            3,
+            "removal, creation and rewatch"
+        );
     }
 }

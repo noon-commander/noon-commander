@@ -45,6 +45,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- When a directory shown in a panel disappears, the next check no longer reopens **Cannot open the directory** after Esc or resets the button you selected.
 - Find disables **Go to result**, **View** and **Edit** when there is no current result. On a directory, **Go to result** opens it and **View** and **Edit** are disabled.
 - In Find, focusing a result button keeps its target as more results arrive. A double click can no longer open a different file if a new search replaces the results between clicks.
 - Checksum results disable copying a skipped or missing selection. If every file was skipped, you can no longer copy, view or save an empty list of checksums.

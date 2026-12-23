@@ -727,8 +727,14 @@ fn a_silent_server_asks_whether_to_reconnect_or_wait() {
         text.contains("{ Reconnect } [ Wait ] [ Disconnect ]"),
         "{text}"
     );
+    assert!(text.contains("10Disconn"), "{text}");
     app.silent("web", connection, 120);
     assert_eq!(app.dialogs.len(), 1, "one question at a time");
+
+    keys(&mut app, &["ctrl-k"]);
+    assert!(screen_of(&mut app, 24).contains("10Cancel"));
+    keys(&mut app, &["f10"]);
+    assert!(screen_of(&mut app, 24).contains("10Disconn"));
 
     // Wait keeps the connection; the question comes again after another timeout.
     app.handle(action(Action::NextField));
@@ -776,6 +782,7 @@ fn a_silent_server_asks_whether_to_reconnect_or_wait() {
         app.dialogs.front().map(|open| &open.purpose),
         Some(Purpose::Reconnect { .. })
     );
+    assert!(screen_of(&mut app, 24).contains("10Cancel"));
     let Effect::Connect {
         connection: last, ..
     } = one(app.handle(action(Action::Confirm)))

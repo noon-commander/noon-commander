@@ -743,6 +743,13 @@ impl App {
         self.keymap.fkeys(mode, context).map(|action| {
             let action = action.filter(|action| self.supports(*action))?;
             let label = match (context, action) {
+                (Context::Dialog, Action::Cancel)
+                    if self
+                        .dialog_in_front()
+                        .is_some_and(|open| matches!(open.purpose, Purpose::Silent(_))) =>
+                {
+                    Some(fl!("fkey-disconnect"))
+                }
                 (Context::Workspaces, Action::Move) => Some(fl!("fkey-rename")),
                 (Context::Workspaces, Action::SaveWorkspace) => Some(fl!("fkey-new")),
                 (Context::Workspaces, Action::ReplaceWorkspace) => Some(fl!("fkey-save")),

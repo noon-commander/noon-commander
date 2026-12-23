@@ -1099,6 +1099,11 @@ fn a_job_on_a_silent_host_goes_on_through_the_next_connection_after_reconnect() 
     app.silent("web", connection, 60);
     keys(&mut app, &["f10"]);
     assert!(screen_of(&mut app, 16).contains("1 job is running on web."));
+    let (x, y) = find(&mut app, "10Cancel");
+    press(&mut app, Press::Click, x, y);
+    let (x, y) = find(&mut app, "10Disconn");
+    press(&mut app, Press::Click, x, y);
+    assert!(screen_of(&mut app, 16).contains("1 job is running on web."));
     app.silent("web", connection, 120);
     assert_eq!(app.dialogs.len(), 1, "asked already");
     app.heard("web", connection);

@@ -33,7 +33,7 @@ fkey-save = Replace
 fkey-mkdir = Mkdir
 fkey-delete = Delete
 fkey-quit = Quit
-# Closes the connection to the host under the cursor.
+# Disconnects the host under the cursor or the one in the SFTP timeout dialog.
 fkey-disconnect = Disconn
 # Edits the settings of the host under the cursor.
 fkey-edit-host = Edit

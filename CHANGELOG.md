@@ -48,7 +48,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Find disables **Go to result**, **View** and **Edit** when there is no current result. On a directory, **Go to result** opens it and **View** and **Edit** are disabled.
 - In Find, focusing a result button keeps its target as more results arrive. A double click can no longer open a different file if a new search replaces the results between clicks.
 - Checksum results disable copying a skipped or missing selection. If every file was skipped, you can no longer copy, view or save an empty list of checksums.
-- **Abort** is disabled while a job is stopping. Host settings keep **Use current dir** visible but disabled when neither panel shows a directory on that host. **Use another name…** disables **OK** while the name is blank.
+- While a job is stopping, **Abort** is disabled and the **Cancel** label for F10 disappears from the progress window. F10 still works in dialogs over the job.
+- Host settings keep **Use current dir** visible but disabled when neither panel shows a directory on that host. **Use another name…** disables **OK** while the name is blank.
 - When the list of jobs (`f j`) is empty, **Show progress** and **Abort** are dimmed and unavailable. Press Enter or Space on **OK** to close the list.
 - In the list of jobs, clicking **OK** just as the last job finishes no longer crashes the app, and clicking **Abort** no longer closes the list by mistake.
 - On narrow screens, clicking a dialog button now triggers the action shown even when earlier buttons are entirely off screen.

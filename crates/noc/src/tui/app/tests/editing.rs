@@ -851,8 +851,11 @@ fn a_quiet_upload_can_be_recovered_before_the_connection_timeout() {
     app.quiet("web", connection, since);
     let text = screen_of(&mut app, 20);
     assert!(text.contains("{ Stop and recover… }"), "{text}");
+    assert!(text.contains("10Cancel"), "{text}");
     keys(&mut app, &["alt-a"]);
-    assert!(screen_of(&mut app, 20).contains("Stop sending the changes"));
+    let text = screen_of(&mut app, 20);
+    assert!(text.contains("Stop sending the changes"), "{text}");
+    assert!(text.contains("10Cancel"), "{text}");
     keys(&mut app, &["enter"]);
     assert!(!app.jobs[0].cancel.is_cancelled(), "No by default");
     app.heard("web", connection);
@@ -864,8 +867,20 @@ fn a_quiet_upload_can_be_recovered_before_the_connection_timeout() {
     press(&mut app, Press::Click, x, y);
     keys(&mut app, &["alt-y"]);
     assert!(app.jobs[0].cancel.is_cancelled() && app.dialogs.is_empty());
+    let text = screen_of(&mut app, 5);
+    assert!(text.contains("Aborting…"), "{text}");
+    assert!(!text.contains("[ Abort ]"), "{text}");
+    let text = screen_of(&mut app, 12);
+    assert!(text.contains("Aborting…"), "{text}");
+    let (x, y) = find(&mut app, "[ Abort ]");
+    assert_eq!(app.fkey_actions()[9], None);
+    assert!(press(&mut app, Press::Click, x, y).is_empty());
+    assert_eq!(app.front(), Front::Job);
+    assert!(keys(&mut app, &["f10"]).is_empty());
+    assert_eq!(app.front(), Front::Job);
     app.job_event(id, JobEvent::Finished { complete: false });
     let text = screen_of(&mut app, 20);
+    assert!(text.contains("10Cancel"), "{text}");
     assert!(
         text.contains("No answer for") && text.contains("{ Retry upload }"),
         "{text}"
@@ -1457,6 +1472,7 @@ fn aborting_f4_never_opens_a_download_whose_success_was_already_queued() {
     let (mut app, _) = on_a_host();
     let (id, _, copy) = selected_copy(f4(&mut app));
     app.abort_job(id);
+    assert_eq!(app.fkey_actions()[9], None);
     let effects = app.job_event(id, JobEvent::Finished { complete: true });
     assert_matches!(&effects[..], [Effect::Discard(path)] if *path == copy);
     assert_eq!(app.take_edit(), None);

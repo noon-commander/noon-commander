@@ -558,7 +558,6 @@ impl App {
             | Action::Quit
             | Action::Redraw
             | Action::Disconnect
-            | Action::Cancel
             | Action::PullDown
             | Action::PullDownLast
             | Action::Mkdir
@@ -569,6 +568,12 @@ impl App {
             | Action::Rename
             | Action::View
             | Action::Edit => true,
+            Action::Cancel => {
+                self.front() != Front::Job
+                    || self
+                        .in_front()
+                        .is_some_and(|job| !job.cancel.is_cancelled())
+            }
             Action::ToggleWrap => self.viewing.is_some(),
             Action::ToggleRaw | Action::ToggleSplit => self.switchable_diff().is_some(),
             Action::EditHost => self.chosen_host().is_some(),

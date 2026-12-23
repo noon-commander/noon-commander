@@ -372,6 +372,27 @@ fn esc_aborts_a_job_once_asked_and_its_questions_go_with_it() {
 }
 
 #[test]
+fn f10_still_closes_a_dialog_over_a_stopping_job() {
+    let mut app = loaded();
+    let (id, ..) = delete_job(keys(&mut app, &["j", "f8", "enter"]));
+    let (x, y) = find(&mut app, "10Cancel");
+    press(&mut app, Press::Click, x, y);
+    assert!(screen_of(&mut app, 12).contains("Abort the job?"));
+    keys(&mut app, &["alt-y"]);
+    assert!(!screen_of(&mut app, 12).contains("10Cancel"));
+    assert!(press(&mut app, Press::Click, x, y).is_empty());
+    assert_eq!(app.front(), Front::Job);
+
+    app.show_error("Disk full");
+    let (x, y) = find(&mut app, "10Cancel");
+    press(&mut app, Press::Click, x, y);
+    assert_eq!(app.front(), Front::Job);
+    assert_eq!(app.fkey_actions()[9], None);
+    app.job_event(id, JobEvent::Finished { complete: false });
+    assert!(screen(&mut app).contains("10Quit"));
+}
+
+#[test]
 fn enter_sends_a_job_to_the_background_where_others_join_it() {
     let mut app = loaded();
     app.handle(action(Action::Down));

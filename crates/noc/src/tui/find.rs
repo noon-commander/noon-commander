@@ -2673,11 +2673,10 @@ mod tests {
         assert_eq!(window.handle(counted(3), registers), FindEvent::Pending);
     }
 
-    #[test]
-    fn another_tab_leaves_the_focus_on_the_button_it_is_on() {
+    fn switch_to_names(result: Finding, from: Button) -> FindWindow {
         let mut window = window_with(FindMode::Names, Decor::new(false));
         window.restart(1, CancellationToken::new(), Duration::ZERO);
-        window.found(1, vec![entry("Find.md", false, &[0..4])]);
+        window.found(1, vec![result]);
         window.finished(1, Ok(FindSummary::default()));
         assert_eq!(press(&mut window, Action::NextTab), FindEvent::Search);
         window.restart(2, CancellationToken::new(), Duration::ZERO);
@@ -2685,11 +2684,21 @@ mod tests {
         to_rows(&mut window);
         press(&mut window, Action::NextField);
         press(&mut window, Action::NextField);
+        if from == Button::Edit {
+            press(&mut window, Action::NextField);
+        }
+        assert_eq!(window.dialog.focused_button(), Some(from));
         let hotkey = Typed::from(Resolved::Hotkey('1'));
         assert_eq!(
             window.handle(hotkey, &mut Registers::default()),
             FindEvent::Pending
         );
+        window
+    }
+
+    #[test]
+    fn switching_to_a_tab_with_a_file_keeps_the_focus_on_view() {
+        let mut window = switch_to_names(entry("Find.md", false, &[0..4]), Button::View);
         assert_eq!(
             press(&mut window, Action::Confirm),
             FindEvent::View {
@@ -2699,6 +2708,20 @@ mod tests {
             },
             "View, by name too"
         );
+    }
+
+    #[test]
+    fn switching_to_a_tab_with_a_directory_moves_focus_from_view_or_edit_to_go_to_result() {
+        for from in [Button::View, Button::Edit] {
+            let mut window = switch_to_names(entry("src", true, &[]), from);
+            assert_eq!(window.dialog.focused_button(), Some(Button::GoTo));
+            assert_eq!(
+                press(&mut window, Action::Confirm),
+                FindEvent::Open {
+                    location: Location::Local("/src/noc/src".into())
+                }
+            );
+        }
     }
 
     #[test]

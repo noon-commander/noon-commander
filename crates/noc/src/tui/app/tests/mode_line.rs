@@ -129,6 +129,40 @@ fn the_hidden_cursor_rests_after_the_mode_or_the_message_in_its_place() {
 }
 
 #[test]
+fn ctrl_slash_shows_alt_on_the_mode_line_and_while_typing_there() {
+    for typed in [&[][..], &["/", "a"], &[":", "a"], &["f7"]] {
+        let mut app = with_files(&["a"]);
+        app.config.ui.which_key = false;
+        keys(&mut app, typed);
+        let before = mode_line(&mut app, 60);
+        let narrower = mode_line(&mut app, 56);
+        let mut state = KeyState::default();
+        key_hints::keys_with_hints(&mut app, &mut state, &["ctrl-/"]);
+        let line = mode_line(&mut app, 60);
+        assert_eq!(line.strip_suffix(" Alt").unwrap().trim_end(), narrower);
+        key_hints::keys_with_hints(&mut app, &mut state, &["ctrl-/"]);
+        assert_eq!(mode_line(&mut app, 60), line, "repeated in {typed:?}");
+        key_hints::keys_with_hints(&mut app, &mut state, &["esc"]);
+        assert_eq!(mode_line(&mut app, 60), before);
+    }
+}
+
+#[test]
+fn ctrl_slash_keeps_the_cursor_row_in_view_when_the_command_wraps() {
+    let mut app = loaded();
+    keys(&mut app, &[":"]);
+    app.paste(&format!("{}end", "x".repeat(48)));
+    let before = mode_line(&mut app, 20);
+    assert!(before.ends_with("end"));
+    let mut state = KeyState::default();
+    key_hints::keys_with_hints(&mut app, &mut state, &["ctrl-/"]);
+    let line = mode_line(&mut app, 20);
+    assert!(line.contains("end") && line.ends_with(" Alt"), "{line}");
+    key_hints::keys_with_hints(&mut app, &mut state, &["esc"]);
+    assert_eq!(mode_line(&mut app, 20), before);
+}
+
+#[test]
 fn the_command_line_takes_the_line_of_the_mode_while_it_has_the_keys() {
     let mut app = with_files(&["a"]);
     keys(&mut app, &["!", "l", "s"]);
@@ -178,6 +212,10 @@ fn the_prompt_says_who_is_where_as_a_shell_does() {
     );
     assert_eq!(prompt(&app, 30), "mac $ ", "then the directory");
     assert_eq!(prompt(&app, 6), "m» $ ");
+    let mut state = KeyState::default();
+    key_hints::keys_with_hints(&mut app, &mut state, &["l", "s", "ctrl-/"]);
+    assert!(mode_line(&mut app, 54).starts_with("alice@mac:~/sr»noc $ ls"));
+    key_hints::keys_with_hints(&mut app, &mut state, &["esc"]);
     let who = app.command_prompt(120).remove(0);
     assert_eq!(who.style, Style::new(), "only root stands out");
 

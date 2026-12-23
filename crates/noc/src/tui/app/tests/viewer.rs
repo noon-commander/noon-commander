@@ -883,7 +883,12 @@ fn a_second_command_row_covers_the_longest_line_without_losing_the_column() {
         typing.contains("/srv $ ls") && !typing.contains("right edge"),
         "{typing}"
     );
-    keys(&mut app, &["esc"]);
+    let mut state = KeyState::default();
+    key_hints::keys_with_hints(&mut app, &mut state, &["ctrl-/"]);
+    let pending = screen_of(&mut app, 12);
+    assert!(pending.contains(" Alt"));
+    assert_eq!(pending.replace(" Alt", "    "), typing);
+    key_hints::keys_with_hints(&mut app, &mut state, &["esc", "esc"]);
     assert_eq!(screen_of(&mut app, 12), before);
 }
 

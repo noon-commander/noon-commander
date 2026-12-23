@@ -670,6 +670,8 @@ pub(crate) enum Action {
     /// typed runs as it would have, or shows the keys that can follow it. Again while they
     /// show, it gives them the keys, as a list to filter and run from.
     KeyHints,
+    /// Adds Alt to the next key press (ADR 0193).
+    Alt,
     /// Quits Noon Commander.
     Quit,
     /// Redraws the whole screen.
@@ -919,6 +921,7 @@ impl Action {
         Self::PrevField,
         Self::Help,
         Self::KeyHints,
+        Self::Alt,
         Self::Quit,
         Self::Redraw,
         Self::ViewLog,

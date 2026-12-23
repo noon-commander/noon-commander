@@ -85,9 +85,9 @@ pub(crate) struct CommandLine {
     /// The first row shown, when the command has more rows than fit, and how many show.
     scroll: usize,
     page: usize,
-    /// The cursor, and the length of the text, the rows last scrolled for: they scroll to the
-    /// cursor again once either changes, and stay where the scroll bar put them until then.
-    followed: Option<(usize, usize)>,
+    /// Keep a manual scroll until the cursor moves, the text changes length, or the cursor
+    /// wraps to a different row, as when the Alt indicator takes part of the line.
+    followed: Option<(usize, usize, usize)>,
     /// The scroll bar of the last render, in the last column, when the rows did not fit.
     bar: Option<Bar>,
     /// The command of the history shown, counted from the newest, and what was typed before
@@ -585,7 +585,7 @@ impl CommandLine {
             (rows, at) = self.layout(&prompt_text, usize::from(width));
         }
         let (row, column) = at;
-        let followed = (self.editor.cursor(), self.editor.text().len());
+        let followed = (self.editor.cursor(), self.editor.text().len(), row);
         if self.followed != Some(followed) {
             if row < self.scroll {
                 self.scroll = row;

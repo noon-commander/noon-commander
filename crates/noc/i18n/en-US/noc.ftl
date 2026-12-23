@@ -57,6 +57,7 @@ mode-insert-visual = (insert) VISUAL
 # While the command that Ctrl+x runs in the other panel has the keys, which then come back:
 # the key as vim's showcmd writes it (^X), then the mode.
 mode-other = ({ $key }) { $mode }
+mode-alt = Alt
 
 ## What kind of window has the keys, after the mode on its line (src/tui/app), by the keys
 ## that work there: INSERT · Dialog, NORMAL · List. The panels go by the mode alone, and quick
@@ -1262,6 +1263,10 @@ help-tip-modes-fields = Text fields open in Insert mode, where characters are te
 help-tip-modes-close = Quick search and the command line close on Esc, as vim's search and command line do.
 help-tip-modes-line = The line above the F-key bar says the mode, NORMAL, INSERT, or VISUAL, and the window that has the keys, as INSERT · Dialog, or INSERT · Path field where Tab completes; quick search and the command line are typed there in its place, as in vim. (insert) is the one command of Normal mode after Ctrl+o. The cursor is a bar in Insert mode.
 help-tip-modes-alt = Alt and a key stand for Esc and the key in Insert and Visual mode and in the panels, but on a password, and in the dialogs and the pull-down menu, where Alt and a highlighted letter act on what has it.
+help-tip-modes-ctrl-slash =
+    Press Ctrl+/ to add Alt to the next key. For example, Ctrl+/ 2 works like Alt+2.
+    Alt appears above the F-key bar. Repeating Ctrl+/ keeps it there. Esc or Ctrl+[ cancels.
+    Without the kitty keyboard protocol, try Ctrl+7 or Ctrl+_ if Ctrl+/ does not work.
 help-tip-modes-cancel = Ctrl+c closes or cancels in every mode.
 help-tip-counts = Counts and registers
 help-tip-counts-count = In Normal mode, a count goes before a command: 5j goes five rows down, 3G to the third row, 2g t to the second tab, and d3w deletes three words.
@@ -1304,6 +1309,7 @@ help-modes-match = Match case: a and A are different letters.
 help-key-hints = The keys that can be typed now and what they do, in a list to filter and run from
 help-key-hints-run = Close the list and run the command, with the count typed before Ctrl+k
 help-key-hints-close = Close the list
+help-alt = Add Alt to the next key. Esc or Ctrl+[ cancels
 help-register = The register for the next command: a … z, which text fields share, and A … Z to append to it
 
 ## Key hints, as which-key shows them (src/tui/which_key): the keys that can follow those

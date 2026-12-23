@@ -168,19 +168,18 @@ impl App {
     pub(crate) fn render(&mut self, frame: &mut Frame<'_>, at: Instant, tz: &TimeZone) {
         self.spots = Spots::default();
         let always = self.config.ui.menu_bar == MenuBar::Always;
-        let bar_height = u16::from(always);
         let screen = frame.area();
         let mut stage = std::mem::take(&mut self.frames.stage);
         let scene = (screen, self.viewing.is_some());
         let on = (self.config.animations.windows, self.frames.for_time);
         stage.begin(on, scene, &self.theme, at);
+        let line = self.line_space(screen);
         let prompt = self.command_prompt(screen.width);
         let prompt_text = cells::text_of(&prompt);
-        let line_height = self.line_height(&prompt_text, screen);
-        let [menu_bar, panels, command_line, key_bar] = Layout::vertical([
-            Constraint::Length(bar_height),
+        let [menu_bar, panels, mut command_line, key_bar] = Layout::vertical([
+            Constraint::Length(u16::from(always)),
             Constraint::Fill(1),
-            Constraint::Length(line_height),
+            Constraint::Length(self.line_height(&prompt_text, line)),
             Constraint::Length(1),
         ])
         .areas(screen);
@@ -239,6 +238,7 @@ impl App {
             }
         }
         self.spots.fkeys = self.render_fkeys(frame, key_bar);
+        command_line.width = line.width;
         self.render_command_line(frame, command_line, &prompt);
         if always {
             self.spots.menu_bar = pulldown::render_idle(frame, menu_bar, &self.theme);
@@ -598,6 +598,15 @@ impl App {
         Some(row)
     }
 
+    /// Leave room for Alt when wrapping the command and placing completions. The prompt stays put.
+    fn line_space(&self, mut screen: Rect) -> Rect {
+        if let Some(alt) = &self.alt {
+            let width = u16::try_from(cells::width(alt) + 1).unwrap_or(u16::MAX);
+            screen.width = screen.width.saturating_sub(width);
+        }
+        screen
+    }
+
     /// The rows above the F-key bar on `screen`, as vim's command line: the command line's,
     /// after `prompt`, while it has the keys; else the line of the mode and of the command
     /// typed.
@@ -622,6 +631,14 @@ impl App {
                 self.spots.search = panel.render_search(frame, area, &self.theme);
             }
             _ => self.park = self.render_mode(frame, area),
+        }
+        if let Some(alt) = &self.alt
+            && area.height > 0
+        {
+            let width = frame.area().right() - area.right();
+            let slot = Rect::new(area.right(), area.bottom() - 1, width, 1);
+            let label = Line::styled(alt.as_str(), Style::new().bold()).right_aligned();
+            frame.render_widget(label, slot);
         }
     }
 

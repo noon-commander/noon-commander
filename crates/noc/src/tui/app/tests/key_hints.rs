@@ -21,7 +21,7 @@ fn key_hints_show_every_key_of_the_panel_over_it_until_a_dialog_hides_them() {
 }
 
 /// Feeds `keys` to the app as the event loop does, with the key hints, which `state` keeps.
-fn keys_with_hints(app: &mut App, state: &mut KeyState, keys: &[&str]) -> Vec<Effect> {
+pub(super) fn keys_with_hints(app: &mut App, state: &mut KeyState, keys: &[&str]) -> Vec<Effect> {
     let mut effects = Vec::new();
     for key in keys {
         let combination = crokey::parse(key).unwrap().normalized();
@@ -30,6 +30,23 @@ fn keys_with_hints(app: &mut App, state: &mut KeyState, keys: &[&str]) -> Vec<Ef
         app.set_hints(state);
     }
     effects
+}
+
+#[test]
+fn ctrl_slash_replaces_the_hints_and_clears_after_the_next_key() {
+    let mut app = loaded();
+    let mut state = KeyState::default();
+    keys_with_hints(&mut app, &mut state, &["ctrl-x"]);
+    app.keymap().show_hints(&mut state, app.key_place());
+    keys_with_hints(&mut app, &mut state, &["ctrl-/", "ctrl-/"]);
+    assert!(app.hints.is_none());
+    assert!(mode_line(&mut app, 60).ends_with("^X Alt"));
+    keys_with_hints(&mut app, &mut state, &["1"]);
+    assert_eq!(mode_line(&mut app, 60), "NORMAL");
+    keys_with_hints(&mut app, &mut state, &["ctrl-/"]);
+    app.handle(action(Action::Mkdir));
+    app.set_hints(&state);
+    assert_eq!(mode_line(&mut app, 60), "INSERT · Path field");
 }
 
 #[test]

@@ -39,6 +39,7 @@ pub(super) const PRESET: Preset = &[
         Context::Global,
         Bound::Keys(&[
             (Action::KeyHints, &["ctrl-k"]),
+            (Action::Alt, &["ctrl-/"]),
             (Action::Register, &["\""]),
             (Action::UserScreen, &["g <"]),
             (Action::Redraw, &["ctrl-l"]),

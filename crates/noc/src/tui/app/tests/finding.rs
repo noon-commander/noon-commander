@@ -161,6 +161,17 @@ fn enter_on_a_file_found_goes_there_and_the_jump_list_keeps_where_the_panel_was(
 }
 
 #[test]
+fn ctrl_slash_r_refreshes_find_like_alt_r_while_typing_the_pattern() {
+    let mut app = loaded();
+    keys(&mut app, &["f", "/", "a"]);
+    for shortcut in [&["alt-r"][..], &["ctrl-/", "r"]] {
+        let effects = keys(&mut app, shortcut);
+        assert_eq!(find_request(&effects).query.lines().pattern, "a");
+        assert_eq!(app.place(), (Mode::Insert, Context::FindInput));
+    }
+}
+
+#[test]
 fn refreshing_from_view_keeps_the_result_keys_available() {
     let mut app = with_files(&["a1", "b2"]);
     found_main(&mut app);

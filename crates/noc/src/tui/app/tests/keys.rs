@@ -227,13 +227,32 @@ fn a_command_the_keymap_gives_up_gives_up_the_operator_of_the_field() {
 }
 
 #[test]
+fn ctrl_slash_with_an_unbound_key_uses_esc_then_the_key_where_esc_left_it() {
+    let mut app = loaded();
+    keys(&mut app, &["j", ":", "ctrl-/", "k"]);
+    assert!(app.command_line.is_none());
+    assert_eq!(cursor_name(&app, Side::Left), "");
+    keys(&mut app, &["ctrl-/", "ctrl-w", "l"]);
+    assert_eq!(app.active, Side::Right, "Ctrl stays with the key");
+    keys(&mut app, &["j", "ctrl-/", "x"]);
+    assert!(screen(&mut app).contains("Move \"left\" to:"));
+
+    let mut app = loaded();
+    keys(&mut app, &["j", "/", "r", "ctrl-/", "r"]);
+    assert_eq!(app.place(), (Mode::Insert, Context::Rename));
+}
+
+#[test]
 fn alt_and_a_key_do_nothing_on_a_password() {
     let mut app = loaded();
-    let (password, _answer) = ask(1, PromptKind::Secret, "deploy@web's password: ");
+    let (password, answer) = ask(1, PromptKind::Secret, "deploy@web's password: ");
     app.ask(password);
     assert!(keys(&mut app, &["alt-:", "alt-x"]).is_empty());
+    assert!(keys(&mut app, &["ctrl-/", ":", "ctrl-/", "x"]).is_empty());
     assert_eq!(app.context(), Context::DialogInput, "still asking");
     assert!(app.command_line.is_none());
+    keys(&mut app, &["a", "enter"]);
+    assert_eq!(answer.try_recv(), Ok(Some("a".to_owned())));
 }
 
 #[test]

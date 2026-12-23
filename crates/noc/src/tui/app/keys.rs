@@ -254,10 +254,12 @@ impl App {
     /// panels.
     pub(crate) fn key(&mut self, keys: &mut KeyState, key: KeyEvent, now: Instant) -> Vec<Effect> {
         self.message = None;
+        let place = self.key_place();
+        let key = self.keymap.modified(keys, place, key);
         let split = if self.typing_secret() {
             None
         } else {
-            self.keymap.alt_as_esc(keys, self.key_place(), key)
+            self.keymap.alt_as_esc(keys, place, key)
         };
         let (first, then) = match split {
             Some(plain) => (KeyEvent::from(KeyCode::Esc), Some(plain)),

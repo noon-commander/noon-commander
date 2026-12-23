@@ -231,6 +231,8 @@ fn alt_and_a_digit_show_the_tab_of_that_number_and_alt_0_the_last() {
     assert_eq!(tab_numbers(&app, Side::Right), (vec![2, 5], 5));
     keys(&mut app, &["ctrl-x", "alt-1"]);
     assert_eq!(tab_numbers(&app, Side::Right), (vec![2, 5], 2));
+    keys(&mut app, &["ctrl-x", "ctrl-/", "2"]);
+    assert_eq!(tab_numbers(&app, Side::Right), (vec![2, 5], 5));
     assert_eq!(tab_numbers(&app, Side::Left), (vec![1, 3, 4], 1));
     assert_eq!(app.active, Side::Left);
 }
@@ -251,6 +253,10 @@ fn a_tab_keeps_its_visual_mode_while_another_shows() {
     assert_eq!(app.place(), (Mode::Visual, Context::Panel), "back again");
     assert_eq!(app.panel(Side::Left).visual_size(), Some(2));
     assert_eq!(cursor_name(&app, Side::Left), "b");
+    keys(&mut app, &["ctrl-/", "ctrl-/", "0"]);
+    assert_eq!(tab_numbers(&app, Side::Left), (vec![1, 3], 3));
+    keys(&mut app, &["ctrl-/", "1"]);
+    assert_eq!(app.panel(Side::Left).visual_size(), Some(2));
     // So it does while the other panel has the keys.
     keys(&mut app, &["alt-0", "ctrl-w", "w", "ctrl-w", "w", "alt-1"]);
     assert_eq!(app.place(), (Mode::Visual, Context::Panel));

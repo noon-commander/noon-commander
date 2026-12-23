@@ -138,6 +138,7 @@
 - [x] Terminal title: the active panel's directory, the terminal's own title back on quitting; `ui.terminal_title`
 - [x] Key hints, as which-key: the keys that can follow `g`, Ctrl+w, …; `ui.which_key`, `ui.which_key_delay_ms`
 - [x] Ctrl+k lists the keys that can be typed now over whatever is in front, every sequence whole, which what is typed filters and Enter runs from ([ADR 0092](adr/0092-ctrl-k-lists-the-keys-at-once.md))
+- [x] Ctrl+/ adds Alt to the next key in every mode. `Alt` appears at once above the F-key bar, including on the command line and in quick search ([ADR 0193](adr/0193-ctrl-slash-stands-for-alt.md)).
 - [x] One keymap, vim's, in its modes, with mc's F-keys, in place of two presets chosen by `ui.keymap`, one modelled on mc ([ADR 0022](adr/0022-vim-modes.md)): Normal, Insert, and Visual mode in the panels, the lists, the dialogs, and the text fields; vim's motions, operators, registers, counts, and undo in text fields; Visual mode and a jump list (Ctrl+o, Ctrl+i) in the panels, where Tab goes to the other panel if the terminal tells it from Ctrl+i; the mode and the command typed on a line above the F-key bar, and the cursor's shape
 - [x] Quick search typed on the line of the mode, as vim's search ([ADR 0093](adr/0093-quick-search-on-the-line-of-the-mode.md))
 - [x] `K` shows the whole name in two rows of the status lines, without a frame of its own ([ADR 0094](adr/0094-k-shows-the-whole-name-on-the-status-line.md))

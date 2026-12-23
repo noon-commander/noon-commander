@@ -42,10 +42,9 @@ struct Row {
 }
 
 impl Row {
-    /// Whether Enter runs it: not a command that takes the character typed after it, as `f`
-    /// does, which the list has no key for, nor the tab of a digit, whose key says which.
+    /// Enter can only run a command that needs no further key or digit from its binding.
     fn runs(&self) -> bool {
-        !self.action.takes_char() && self.action != Action::GoToTab
+        !self.action.takes_char() && !matches!(self.action, Action::GoToTab | Action::Alt)
     }
 }
 
@@ -331,6 +330,14 @@ mod tests {
         );
         press(&mut window, Action::NormalMode);
         assert_eq!(press(&mut window, Action::Cancel), KeyHintsEvent::Closed);
+    }
+
+    #[test]
+    fn ctrl_slash_explains_how_to_type_alt_but_cannot_run_alone() {
+        let mut window = window((Mode::Normal, Context::Panel), Extra::default());
+        filter(&mut window, "'ctrl+/");
+        assert_eq!(keys(&window), ["Ctrl+/, Ctrl+7"]);
+        assert_eq!(press(&mut window, Action::Confirm), KeyHintsEvent::Pending);
     }
 
     #[test]

@@ -620,6 +620,50 @@ fn the_list_of_completions_is_vims_pop_up_menu_and_passes_other_keys_to_the_fiel
 }
 
 #[test]
+fn ctrl_slash_adds_alt_to_one_key_and_only_legacy_takes_ctrl_7_too() {
+    for keyboard in [Keyboard::Legacy, Keyboard::Kitty] {
+        let keymap = Keymap::new(keyboard);
+        let mut state = KeyState::default();
+        assert_eq!(
+            feed(&keymap, &mut state, TYPING, &["ctrl-/", "shift-o", "/"]),
+            [
+                Typed::from(Resolved::Hotkey('O')),
+                Typed::from(Resolved::Insert('/'))
+            ]
+        );
+        assert_eq!(feed(&keymap, &mut state, TYPING, &["ctrl-7"]), []);
+        assert_eq!(state.alt_pending(), keyboard == Keyboard::Legacy);
+        assert_eq!(feed(&keymap, &mut state, TYPING, &["ctrl-7"]), []);
+        let expected = match keyboard {
+            Keyboard::Legacy => hotkeys("r"),
+            Keyboard::Kitty => inserts("r"),
+        };
+        assert_eq!(feed(&keymap, &mut state, TYPING, &["r"]), expected);
+    }
+}
+
+#[test]
+fn ctrl_slash_waits_without_hints_or_a_deadline_and_esc_gives_up_the_command() {
+    let keymap = Keymap::default();
+    let mut state = KeyState::default();
+    for cancel in ["esc", "ctrl-["] {
+        feed(&keymap, &mut state, PANEL, &["ctrl-x", "2", "g", "ctrl-/"]);
+        assert!(state.alt_pending());
+        assert_eq!(state.deadline(), None);
+        assert_eq!(keymap.hints_due(&state, Duration::ZERO), None);
+        assert_eq!(feed(&keymap, &mut state, PANEL, &[cancel]), []);
+        assert!(state.take_dropped());
+        assert_eq!(
+            feed(&keymap, &mut state, PANEL, &["j"]),
+            actions(&[Action::Down])
+        );
+    }
+    feed(&keymap, &mut state, PANEL, &["ctrl-/"]);
+    assert_eq!(feed(&keymap, &mut state, TYPING, &["x"]), inserts("x"));
+    assert!(!state.alt_pending(), "the field has the keys now");
+}
+
+#[test]
 fn alt_and_a_key_stand_for_esc_and_the_key_in_insert_mode_and_the_panels() {
     let keymap = Keymap::default();
     let state = KeyState::default();
@@ -727,6 +771,9 @@ fn the_pull_down_menu_runs_letters_with_alt_and_moves_with_hjkl() {
 fn dialogs_take_alt_and_a_letter_as_their_hotkeys_in_every_mode() {
     for place in [
         (Mode::Normal, Context::Dialog),
+        (Mode::Normal, Context::ComboBox),
+        (Mode::Normal, Context::Help),
+        (Mode::Normal, Context::PullDown),
         FIELD,
         TYPING,
         SELECTING,
@@ -740,6 +787,7 @@ fn dialogs_take_alt_and_a_letter_as_their_hotkeys_in_every_mode() {
             hotkeys("cO1"),
             "{place:?}"
         );
+        assert_eq!(typed(place, &["ctrl-/", "r"]), hotkeys("r"), "{place:?}");
     }
     // In a field, the letter alone is text.
     assert_eq!(typed(TYPING, &["c"]), inserts("c"));
@@ -756,6 +804,7 @@ fn alt_and_a_digit_show_a_tab_in_the_panels_with_the_digit() {
         ..Extra::default()
     };
     for place in [PANEL, VISUAL_PANEL] {
+        assert_eq!(typed(place, &["ctrl-/", "2"]), typed(place, &["alt-2"]));
         assert_eq!(
             typed(place, &["alt-2"]),
             with(Action::GoToTab, digit('2')),

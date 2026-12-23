@@ -66,10 +66,10 @@ fn go_to_directory_waits_for_a_nonblank_path() {
     assert!(go_to_dir(&mut app, "").is_empty());
     assert_eq!(app.place(), (Mode::Insert, Context::PathInput));
     app.paste("  ");
-    assert!(keys(&mut app, &["alt-o", "enter"]).is_empty());
+    assert!(keys(&mut app, &["alt-o", "ctrl-/", "o", "enter"]).is_empty());
     assert_eq!(app.place(), (Mode::Insert, Context::PathInput));
     app.paste("left ");
-    let effects = keys(&mut app, &["enter"]);
+    let effects = keys(&mut app, &["ctrl-/", "o"]);
     assert_eq!(listings(&effects), [(Side::Left, local("/srv/left"))]);
 }
 

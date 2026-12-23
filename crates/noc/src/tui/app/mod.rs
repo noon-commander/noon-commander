@@ -1775,6 +1775,8 @@ pub(crate) struct App {
     /// What the pending command has typed so far, as the event loop's key state has it, for
     /// vim's `showcmd`.
     showcmd: String,
+    /// The Alt indicator after Ctrl+/, including while a field takes the line of the mode.
+    alt: Option<String>,
     /// The count, the register, and the character that came with the key being handled.
     extra: Extra,
     /// What yanks and deletes keep, which every text field and the command line share.
@@ -1959,6 +1961,7 @@ impl App {
             hints: None,
             key_hints: None,
             showcmd: String::new(),
+            alt: None,
             extra: Extra::default(),
             registers: Registers::default(),
             spots: Spots::default(),
@@ -2208,14 +2211,13 @@ impl App {
     /// Shows the key hints that `keys` has, if any, and what its pending command has typed,
     /// from the next render.
     pub(crate) fn set_hints(&mut self, keys: &KeyState) {
-        self.hints = self.keymap.hints_of(keys, self.key_place());
+        let place = self.key_place();
+        self.hints = self.keymap.hints_of(keys, place);
         // Keys typed where the keys no longer go, as under a dialog that opened, are forgotten
         // at the next key.
-        self.showcmd = if keys.place() == Some(self.key_place()) {
-            keys.showcmd()
-        } else {
-            String::new()
-        };
+        let here = keys.place() == Some(place);
+        self.showcmd = if here { keys.showcmd() } else { String::new() };
+        self.alt = (here && keys.alt_pending()).then(|| fl!("mode-alt"));
     }
 
     /// Whether the mouse is on: `ui.mouse`.

@@ -286,6 +286,7 @@ fn tips() -> Vec<Entry> {
                 fl!("help-tip-modes-close"),
                 fl!("help-tip-modes-line"),
                 fl!("help-tip-modes-alt"),
+                fl!("help-tip-modes-ctrl-slash"),
                 fl!("help-tip-modes-cancel"),
             ],
         ),
@@ -1702,6 +1703,7 @@ pub(crate) fn describe(context: Context, action: Action) -> Option<String> {
     let text = match (context, action) {
         (Context::Panel | Context::Viewer, Action::Help) => fl!("help-help"),
         (Context::Global, Action::KeyHints) => fl!("help-key-hints"),
+        (Context::Global, Action::Alt) => fl!("help-alt"),
         (Context::Global, Action::UserScreen) => fl!("help-user-screen"),
         (Context::Global, Action::Redraw) => fl!("help-redraw"),
         (Context::Global, Action::ViewLog) => fl!("help-view-log"),

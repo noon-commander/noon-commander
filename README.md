@@ -92,7 +92,15 @@ Configuration lives in `~/.config/noc/`, following the XDG layout on macOS too. 
 
 ### The Option key on macOS
 
-Alt and the highlighted letter pick a command of the pull-down menu or a control of a dialog; in Insert mode, Visual mode, and the panels, Alt and a key also stand for Esc and the key, as in vim. On macOS the Option key types characters such as `ø` instead, unless the terminal sends it as Alt:
+If your terminal does not send Alt, press Ctrl+/, release it, then press the key. In a panel, `Ctrl+/ 2` selects the second tab like Alt+2, and `Ctrl+x Ctrl+/ 2` selects it in the other panel. In Find, `Ctrl+/ r` presses **Refresh** like Alt+r.
+
+`Alt` appears above the F-key bar. There is no timeout. Pressing Ctrl+/ again keeps Alt ready and preserves your input and selection. Esc or Ctrl+[ cancels the pending command.
+
+If Ctrl+/ does nothing or starts quick search, try Ctrl+7 or Ctrl+_ (Ctrl+Shift+- on a US keyboard). Without the kitty keyboard protocol, noc accepts the byte `0x1F` that these shortcuts can share.
+
+Both ways of typing Alt have the same effect. For example, in quick search Alt+r has no shortcut of its own, so `Ctrl+/ r` acts like Esc then `r`: it leaves quick search and starts renaming.
+
+On macOS, Option normally types characters such as `ø`. To use Option as Alt for shortcuts, including the highlighted letters in menus and dialogs, set your terminal to send Alt:
 
 - Terminal.app: Settings → Profiles → Keyboard → Use Option as Meta key.
 - iTerm2: Settings → Profiles → Keys → Left Option key: Esc+.
@@ -100,7 +108,7 @@ Alt and the highlighted letter pick a command of the pull-down menu or a control
 - kitty: `macos_option_as_alt yes`.
 - Alacritty: `option_as_alt = "Both"` under `[window]`.
 
-Without it, the arrows and Enter run the commands of the pull-down menu and press the buttons of dialogs.
+You can also use the arrows and Enter to choose menu commands and press dialog buttons.
 
 ## Contributing
 

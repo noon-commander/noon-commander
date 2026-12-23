@@ -128,14 +128,13 @@ impl Bound {
 /// A built-in preset: each mode and context with its bindings.
 type Preset = &'static [(Mode, Context, Bound)];
 
-/// Whether the terminal tells Ctrl+i from Tab. Both send the same byte, unless the terminal
-/// speaks the kitty keyboard protocol, which reports Ctrl+i apart.
+/// Whether the terminal tells Ctrl+i from Tab and Ctrl+/ from Ctrl+7.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Keyboard {
-    /// Ctrl+i arrives as Tab, and Tab does what Ctrl+i does, as in vim.
+    /// Ctrl+i arrives as Tab, and Ctrl+/ as Ctrl+7.
     #[default]
     Legacy,
-    /// The kitty keyboard protocol: Tab and Ctrl+i do what the preset binds each to.
+    /// The kitty keyboard protocol reports the keys of the preset separately.
     Kitty,
 }
 
@@ -212,6 +211,8 @@ pub(crate) struct KeyState {
     other: Option<Sequence>,
     /// An action that waits for the character typed after it, and the keys that typed it.
     awaiting: Option<(Action, Sequence)>,
+    /// The modifier typed separately from the key it goes with.
+    modifier: Option<KeyModifiers>,
     /// A command was given up since the app last asked: by Esc, or by a key that cannot go on
     /// with it. The app gives up its part too, such as an operator that waits in a text field.
     dropped: bool,
@@ -231,6 +232,10 @@ impl KeyState {
     /// Where the keys typed last went.
     pub(crate) fn place(&self) -> Option<Place> {
         self.place
+    }
+
+    pub(crate) fn alt_pending(&self) -> bool {
+        self.modifier == Some(KeyModifiers::ALT)
     }
 
     /// What the pending command has typed so far, as vim's `showcmd` shows it, in the order it
@@ -284,8 +289,7 @@ impl KeyState {
         self.operator = waits;
     }
 
-    /// Forgets the whole command: the keys, the counts, the register, Ctrl+x, and what waits
-    /// for a character.
+    /// Forgets the whole command, including Ctrl+x, Ctrl+/, and what waits for a character.
     fn reset(&mut self) {
         self.clear();
         self.count = None;
@@ -293,6 +297,7 @@ impl KeyState {
         self.register = None;
         self.other = None;
         self.awaiting = None;
+        self.modifier = None;
     }
 
     /// Gives up the whole command, and says so to the app.
@@ -328,7 +333,7 @@ impl KeyState {
 
     /// Whether anything of a command is typed.
     fn pending(&self) -> bool {
-        !self.keys.is_empty() || self.waits_with() || self.awaiting.is_some()
+        !self.keys.is_empty() || self.waits_with() || self.awaiting.is_some() || self.alt_pending()
     }
 }
 
@@ -384,7 +389,7 @@ impl Keymap {
         let mut keymap = Self::of(preset::PRESET);
         if keyboard == Keyboard::Legacy {
             for bindings in keymap.bindings.values_mut() {
-                bindings.keys = tab_as_ctrl_i(std::mem::take(&mut bindings.keys));
+                bindings.keys = legacy_bindings(std::mem::take(&mut bindings.keys));
             }
         }
         keymap
@@ -449,6 +454,31 @@ impl Keymap {
             .is_some_and(|own| own.lookup(keys) != Lookup::Unknown)
     }
 
+    fn alt_prefix(&self, place: Place, key: KeyCombination) -> bool {
+        key.modifiers == KeyModifiers::CONTROL
+            && self.lookup(place, &[key]) == Lookup::Exact(Action::Alt)
+    }
+
+    /// Apply Ctrl+/ before the app decides whether Alt means Esc and the key. A repeat keeps
+    /// waiting: Alt with Ctrl+/ would close the command line and lose what was typed.
+    pub(crate) fn modified(
+        &self,
+        state: &mut KeyState,
+        place: Place,
+        mut event: KeyEvent,
+    ) -> KeyEvent {
+        if let Some(modifier) = state.modifier
+            && state.place == Some(place)
+        {
+            let key = KeyCombination::from(event);
+            if key != ESC && key != CTRL_BRACKET && !self.alt_prefix(place, key) {
+                state.modifier = None;
+                event.modifiers |= modifier;
+            }
+        }
+        event
+    }
+
     /// Feeds one key press, typed where `place` says. Returns what to do now; nothing while a
     /// command waits for its next key. A change of place forgets a pending command, and closes
     /// the hints.
@@ -460,8 +490,22 @@ impl Keymap {
         now: Instant,
     ) -> Vec<Typed> {
         let place = place.into();
-        if state.hinting && state.place() == Some(place) {
-            let key = KeyCombination::from(event);
+        let event = self.modified(state, place, event);
+        if state.place() != Some(place) {
+            state.reset();
+            state.hinting = false;
+            state.place = Some(place);
+        }
+        let key = KeyCombination::from(event);
+        // A modifier can come between the keys of a command, even before its argument.
+        if self.alt_prefix(place, key) {
+            state.modifier = Some(KeyModifiers::ALT);
+            state.deadline = None;
+            state.since = None;
+            state.hinting = false;
+            return Vec::new();
+        }
+        if state.hinting {
             let mut keys = state.keys.clone();
             keys.push(key);
             let continues = !state.keys.is_empty() && self.lookup(place, &keys) != Lookup::Unknown;
@@ -495,11 +539,6 @@ impl Keymap {
         now: Instant,
     ) -> Vec<Typed> {
         let Place { mode, context, .. } = place;
-        if state.place() != Some(place) {
-            state.reset();
-            state.hinting = false;
-            state.place = Some(place);
-        }
         let key = KeyCombination::from(event);
         if let Some((action, _)) = state.awaiting.take() {
             return Self::argument(state, action, event);
@@ -1171,6 +1210,7 @@ const CTRL_BRACKET: KeyCombination =
 const CTRL_H: KeyCombination = KeyCombination::one_key(KeyCode::Char('h'), KeyModifiers::CONTROL);
 const TAB: KeyCombination = KeyCombination::one_key(KeyCode::Tab, KeyModifiers::NONE);
 const CTRL_I: KeyCombination = KeyCombination::one_key(KeyCode::Char('i'), KeyModifiers::CONTROL);
+const CTRL_7: KeyCombination = KeyCombination::one_key(KeyCode::Char('7'), KeyModifiers::CONTROL);
 
 /// The same key without Alt, if `event` has Alt: any key but Esc, Enter and the arrows too, as an
 /// Esc and a quick key arrive without the kitty keyboard protocol.
@@ -1211,8 +1251,8 @@ fn parse_sequence(text: &str) -> Option<Sequence> {
 /// The bindings of a context as a terminal without the kitty keyboard protocol sends their keys:
 /// Ctrl+i arrives as Tab, so Tab does what Ctrl+i does, right before it in the help, and nothing
 /// where Ctrl+i does nothing. Ctrl+i keeps its own bindings, for a terminal that reports it
-/// apart without having said so.
-fn tab_as_ctrl_i(bound: Vec<(Sequence, Action)>) -> Vec<(Sequence, Action)> {
+/// apart without having said so. Ctrl+/ can arrive as Ctrl+7, the byte 0x1F (ADR 0193).
+fn legacy_bindings(bound: Vec<(Sequence, Action)>) -> Vec<(Sequence, Action)> {
     let mut legacy = Vec::with_capacity(bound.len());
     for (sequence, action) in bound {
         if sequence.contains(&TAB) {
@@ -1226,6 +1266,9 @@ fn tab_as_ctrl_i(bound: Vec<(Sequence, Action)>) -> Vec<(Sequence, Action)> {
             legacy.push((tab, action));
         }
         legacy.push((sequence, action));
+        if action == Action::Alt {
+            legacy.push((vec![CTRL_7], action));
+        }
     }
     legacy
 }

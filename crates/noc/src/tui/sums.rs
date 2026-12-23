@@ -66,7 +66,7 @@ pub(crate) struct Verdict {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SumsEvent {
     Pending,
-    /// Copy the checksum of row `0`, by its index among all.
+    /// Copy the checksum of the selected file, by its index among all.
     Copy(usize),
     CopyAll,
     View,
@@ -78,16 +78,14 @@ pub(crate) enum SumsEvent {
 #[derive(Debug)]
 pub(crate) struct SumsWindow {
     rows: Vec<SumRow>,
-    /// It has View all, which F3 presses.
-    view: bool,
+    has_sums: bool,
     dialog: Dialog,
 }
 
 impl SumsWindow {
-    /// The window titled `title` for `rows`, with `buttons`, the first of them the default,
-    /// with the focus. Several files without a verdict get a picker whose filter matches as
-    /// `input` says, as it was last; it opens on the rows. With a verdict, which only one file
-    /// or two compared have, each file shows whole.
+    /// Several files without a verdict get a picker whose filter matches as `input` says, as it
+    /// was last. It opens on the rows, where Enter copies only the selected checksum. Otherwise
+    /// each file shows whole and the focus starts on Copy, or OK if the first file was skipped.
     pub(crate) fn new(
         title: &str,
         rows: Vec<SumRow>,
@@ -95,9 +93,14 @@ impl SumsWindow {
         buttons: Vec<Button>,
         input: Input,
     ) -> Self {
-        let view = buttons.contains(&Button::ViewAll);
-        let mut dialog = Dialog::question(title, "", buttons, 0, Tone::Plain);
-        if rows.len() > 1 && verdict.is_none() {
+        let list = rows.len() > 1 && verdict.is_none();
+        let default = if list || rows.first().is_some_and(|row| row.hex.is_some()) {
+            0
+        } else {
+            buttons.iter().position(|&b| b == Button::Ok).unwrap_or(0)
+        };
+        let mut dialog = Dialog::question(title, "", buttons, default, Tone::Plain);
+        if list {
             let mut picker = Picker::new(input).on_rows().folded().bare();
             picker.set_rows(rows.iter().map(texts).collect());
             dialog = dialog.with_picker(picker);
@@ -123,7 +126,13 @@ impl SumsWindow {
                 dialog = dialog.with_line().with_text(Text::Callout(kind, text));
             }
         }
-        Self { rows, view, dialog }
+        let mut window = Self {
+            has_sums: rows.iter().any(|row| row.hex.is_some()),
+            rows,
+            dialog,
+        };
+        window.update_buttons();
+        window
     }
 
     /// Where keys go: the dialog's, and the picker of several files has keys of its own.
@@ -150,30 +159,44 @@ impl SumsWindow {
         self.dialog.picker().map(Picker::input)
     }
 
+    pub(crate) fn can_view(&self) -> bool {
+        self.dialog.button_enabled(Button::ViewAll)
+    }
+
     /// The file under the cursor, by its index among all; none while the filter shows none.
     /// Without a picker, the first: the one file, or that of the active panel.
     fn selected(&self) -> Option<usize> {
         match self.dialog.picker() {
-            Some(picker) => (picker.shown(0..self.rows.len()))
-                .get(picker.cursor())
-                .copied(),
+            Some(picker) => picker.selected_index(),
             None => (!self.rows.is_empty()).then_some(0),
         }
     }
 
-    /// Takes a key as the dialog does: on the rows the motions move the cursor, past the last
-    /// row or the first to the buttons, which they go through as Tab does, and `/` types in the
-    /// filter; Enter or Space presses the button with the focus, or Copy checksum on the rows,
-    /// Alt and a letter its button; F3 views the checksums, and Esc closes the window.
+    fn update_buttons(&mut self) {
+        let selected = self.selected().is_some_and(|i| self.rows[i].hex.is_some());
+        self.dialog.enable_buttons(|button| match button {
+            Button::ToClipboard | Button::FirstToClipboard => selected,
+            Button::AllToClipboard | Button::ViewAll | Button::Save | Button::SaveAll => {
+                self.has_sums
+            }
+            _ => true,
+        });
+    }
+
+    /// On the rows the motions move the cursor, `/` types in the filter, and Tab reaches the
+    /// enabled buttons. Enter or Space presses the focused button, or copies the selected
+    /// checksum if there is one. Alt and a letter press its button; F3 presses View all.
     pub(crate) fn handle(&mut self, typed: Typed) -> SumsEvent {
         if typed.resolved == Resolved::Action(Action::View) {
-            return if self.view {
+            return if self.can_view() {
                 SumsEvent::View
             } else {
                 SumsEvent::Pending
             };
         }
-        match self.dialog.handle_typed(typed, &mut Registers::default()) {
+        let event = self.dialog.handle_typed(typed, &mut Registers::default());
+        self.update_buttons();
+        match event {
             DialogEvent::Pressed(button) => self.press(button),
             DialogEvent::Cancelled => SumsEvent::Closed,
             DialogEvent::Pending | DialogEvent::Opened(_) => SumsEvent::Pending,
@@ -204,27 +227,33 @@ impl SumsWindow {
         let Some(picker) = self.dialog.picker_mut() else {
             return;
         };
-        let action = match scroll {
-            Scroll::By(Motion::Up) => Action::Up,
-            Scroll::By(Motion::Down) => Action::Down,
-            Scroll::By(Motion::PageUp) => Action::PageUp,
-            Scroll::By(Motion::PageDown) => Action::PageDown,
-            Scroll::By(_) => return,
-            Scroll::To(top) => {
-                picker.scroll_to(top);
-                return;
+        match scroll {
+            Scroll::To(top) => picker.scroll_to(top),
+            Scroll::By(motion) => {
+                let action = match motion {
+                    Motion::Up => Action::Up,
+                    Motion::Down => Action::Down,
+                    Motion::PageUp => Action::PageUp,
+                    Motion::PageDown => Action::PageDown,
+                    _ => return,
+                };
+                picker.handle(Resolved::Action(action));
             }
-        };
-        picker.handle(Resolved::Action(action));
+        }
+        self.update_buttons();
     }
 
     /// Takes a press of the mouse, where the window was drawn last, as the dialog does: a click
     /// chooses a file, or switches how the filter matches on its glyphs, and one on a button
     /// returns Enter, which presses it.
     pub(crate) fn pointer(&mut self, pointer: Pointer) -> Option<Action> {
-        match self.dialog.pointer(pointer) {
-            DialogEvent::Pressed(_) => Some(Action::Confirm),
-            DialogEvent::Pending | DialogEvent::Opened(_) | DialogEvent::Cancelled => None,
+        let event = self.dialog.pointer(pointer);
+        self.update_buttons();
+        match event {
+            DialogEvent::Pressed(button) if self.dialog.button_enabled(button) => {
+                Some(Action::Confirm)
+            }
+            _ => None,
         }
     }
 
@@ -403,6 +432,10 @@ mod tests {
         window.handle(Typed::from(Resolved::Action(action)))
     }
 
+    fn hotkey(window: &mut SumsWindow, letter: char) -> SumsEvent {
+        window.handle(Typed::from(Resolved::Hotkey(letter)))
+    }
+
     fn typed(window: &mut SumsWindow, text: &str) {
         for c in text.chars() {
             window.handle(Typed::from(Resolved::Insert(c)));
@@ -481,6 +514,66 @@ mod tests {
         assert_eq!(press(&mut window, Action::Confirm), SumsEvent::CopyAll);
         press(&mut window, Action::Up);
         insta::assert_snapshot!(draw(&mut window, 80, 16));
+    }
+
+    #[test]
+    fn a_comparison_without_the_first_checksum_opens_on_ok() {
+        let rows = vec![
+            row("first", None, Mark::Skipped),
+            row("second", Some(ABC), Mark::Mismatch),
+        ];
+        let verdict = Verdict {
+            text: "The files differ.".to_owned(),
+            good: false,
+        };
+        let buttons = vec![Button::FirstToClipboard, Button::AllToClipboard, Button::Ok];
+        let mut window = window(rows, Some(verdict), buttons);
+        assert_eq!(hotkey(&mut window, 'c'), SumsEvent::Pending);
+        assert_eq!(hotkey(&mut window, 'a'), SumsEvent::CopyAll);
+        assert_eq!(press(&mut window, Action::View), SumsEvent::Pending);
+        assert_eq!(press(&mut window, Action::Confirm), SumsEvent::Closed);
+    }
+
+    #[test]
+    fn a_skipped_file_has_no_checksum_to_copy_or_save() {
+        let buttons = vec![Button::ToClipboard, Button::Save, Button::Ok];
+        let mut window = window(vec![row("a", None, Mark::Skipped)], None, buttons);
+        assert_eq!(hotkey(&mut window, 'c'), SumsEvent::Pending);
+        assert_eq!(hotkey(&mut window, 's'), SumsEvent::Pending);
+        assert_eq!(press(&mut window, Action::Confirm), SumsEvent::Closed);
+    }
+
+    #[test]
+    fn when_every_file_was_skipped_only_ok_is_enabled() {
+        let rows = vec![row("a", None, Mark::Skipped), row("b", None, Mark::Skipped)];
+        let mut window = window(rows, None, ALL.to_vec());
+        let screen = draw(&mut window, 80, 18);
+        for button in ALL {
+            assert!(screen.contains(&button.label().text), "{screen}");
+        }
+        for letter in ['c', 'a', 'v', 's'] {
+            assert_eq!(hotkey(&mut window, letter), SumsEvent::Pending, "{letter}");
+        }
+        assert_eq!(press(&mut window, Action::View), SumsEvent::Pending, "F3");
+        assert_eq!(press(&mut window, Action::Confirm), SumsEvent::Pending);
+        press(&mut window, Action::NextField);
+        assert_eq!(press(&mut window, Action::Confirm), SumsEvent::Closed);
+    }
+
+    #[test]
+    fn enter_follows_the_filter_even_when_the_first_file_was_skipped() {
+        let rows = vec![
+            row("first", None, Mark::Skipped),
+            row("second", Some(ABC), Mark::None),
+        ];
+        let mut window = window(rows, None, ALL.to_vec());
+        assert_eq!(press(&mut window, Action::Confirm), SumsEvent::Pending);
+        assert_eq!(press(&mut window, Action::View), SumsEvent::View);
+        press(&mut window, Action::QuickSearch);
+        typed(&mut window, "^second");
+        assert_eq!(press(&mut window, Action::Confirm), SumsEvent::Pending);
+        press(&mut window, Action::SearchRegex);
+        assert_eq!(press(&mut window, Action::Confirm), SumsEvent::Copy(1));
     }
 
     #[test]
@@ -601,29 +694,45 @@ mod tests {
         let screen = draw(&mut window, 80, 18);
         assert!(screen.contains("║ > sub"), "{screen}");
         assert!(!screen.contains("dir/a.txt"), "{screen}");
+        press(&mut window, Action::DeleteToStart);
+        typed(&mut window, "skipped");
+        assert_eq!(window.selected(), Some(1));
+        assert_eq!(press(&mut window, Action::Confirm), SumsEvent::Pending);
+        assert_eq!(hotkey(&mut window, 'c'), SumsEvent::Pending);
         // By its checksum, which shows shortened.
         press(&mut window, Action::DeleteToStart);
         typed(&mut window, "0a78160f");
         assert_eq!(press(&mut window, Action::Confirm), SumsEvent::Copy(2));
-        press(&mut window, Action::DeleteToStart);
-        typed(&mut window, "skipped");
-        assert_eq!(press(&mut window, Action::Confirm), SumsEvent::Copy(1));
         // Without a match, only Copy checksum has no effect.
         typed(&mut window, "zz");
+        assert_eq!(window.selected(), None);
         assert_eq!(press(&mut window, Action::Confirm), SumsEvent::Pending);
+        assert_eq!(hotkey(&mut window, 'c'), SumsEvent::Pending);
+        assert_eq!(hotkey(&mut window, 's'), SumsEvent::Save);
+        assert_eq!(press(&mut window, Action::View), SumsEvent::View);
         assert!(draw(&mut window, 80, 18).contains(&fl!("picker-nothing")));
-        // Tab leaves the filter for the buttons, past the rows, which show none.
+        // Tab skips both the empty rows and the disabled Copy checksum.
         assert_eq!(press(&mut window, Action::NextField), SumsEvent::Pending);
         assert_eq!(window.mode(), Mode::Normal);
-        press(&mut window, Action::NextField);
         assert_eq!(press(&mut window, Action::Confirm), SumsEvent::CopyAll);
         // `/` on the buttons types in the filter again.
         press(&mut window, Action::QuickSearch);
         assert_eq!(window.mode(), Mode::Insert);
-        assert!(draw(&mut window, 80, 18).contains("║ > skippedzz"));
+        assert!(draw(&mut window, 80, 18).contains("║ > 0a78160fzz"));
         press(&mut window, Action::NormalMode);
         assert_eq!(window.mode(), Mode::Normal);
         assert_eq!(press(&mut window, Action::Cancel), SumsEvent::Closed);
+    }
+
+    #[test]
+    fn paging_before_the_filtered_list_is_redrawn_keeps_copy_available() {
+        let mut window = many();
+        draw(&mut window, 80, 18);
+        press(&mut window, Action::QuickSearch);
+        typed(&mut window, "sub");
+        press(&mut window, Action::PageDown);
+        draw(&mut window, 80, 18);
+        assert_eq!(press(&mut window, Action::Confirm), SumsEvent::Copy(2));
     }
 
     #[test]
@@ -686,19 +795,18 @@ mod tests {
         // Enter and Space on a row press the default button, Copy checksum.
         assert_eq!(press(&mut window, Action::Confirm), SumsEvent::Copy(0));
         press(&mut window, Action::Down);
-        assert_eq!(press(&mut window, Action::Toggle), SumsEvent::Copy(1));
+        assert_eq!(press(&mut window, Action::Toggle), SumsEvent::Pending);
+        assert_eq!(press(&mut window, Action::Confirm), SumsEvent::Pending);
         // The motions stay in the rows, at the last one and the first.
         press(&mut window, Action::End);
         press(&mut window, Action::Down);
-        assert_eq!(press(&mut window, Action::Confirm), SumsEvent::Copy(2));
+        assert_eq!(press(&mut window, Action::Toggle), SumsEvent::Copy(2));
         press(&mut window, Action::Home);
         press(&mut window, Action::Up);
         assert_eq!(press(&mut window, Action::Confirm), SumsEvent::Copy(0));
         // Tab, or Right, goes on to the buttons, through which the motions go.
         press(&mut window, Action::Down);
         press(&mut window, Action::NextField);
-        assert_eq!(press(&mut window, Action::Confirm), SumsEvent::Copy(1));
-        press(&mut window, Action::Down);
         assert_eq!(press(&mut window, Action::Confirm), SumsEvent::CopyAll);
         press(&mut window, Action::Down);
         assert_eq!(press(&mut window, Action::Confirm), SumsEvent::View);
@@ -732,19 +840,18 @@ mod tests {
     #[test]
     fn alt_and_a_letter_press_its_button() {
         let mut window = many();
-        press(&mut window, Action::Down);
+        press(&mut window, Action::End);
         press(&mut window, Action::QuickSearch);
-        let mut hotkey = |c| window.handle(Typed::from(Resolved::Hotkey(c)));
         assert_eq!(
-            hotkey('c'),
-            SumsEvent::Copy(1),
+            hotkey(&mut window, 'c'),
+            SumsEvent::Copy(2),
             "while the filter takes text too"
         );
-        assert_eq!(hotkey('a'), SumsEvent::CopyAll);
-        assert_eq!(hotkey('v'), SumsEvent::View);
-        assert_eq!(hotkey('s'), SumsEvent::Save);
-        assert_eq!(hotkey('o'), SumsEvent::Closed);
-        assert_eq!(hotkey('x'), SumsEvent::Pending);
+        assert_eq!(hotkey(&mut window, 'a'), SumsEvent::CopyAll);
+        assert_eq!(hotkey(&mut window, 'v'), SumsEvent::View);
+        assert_eq!(hotkey(&mut window, 's'), SumsEvent::Save);
+        assert_eq!(hotkey(&mut window, 'o'), SumsEvent::Closed);
+        assert_eq!(hotkey(&mut window, 'x'), SumsEvent::Pending);
         let letters: Vec<_> = ALL.iter().filter_map(|b| b.label().letter()).collect();
         assert_eq!(letters, ['c', 'a', 'v', 's', 'o']);
     }
@@ -770,6 +877,10 @@ mod tests {
         let view = find(buffer, "View all");
         assert_eq!(window.pointer(click(view)), Some(Action::Confirm));
         assert_eq!(press(&mut window, Action::Confirm), SumsEvent::View);
+        assert_eq!(window.pointer(click(find(buffer, "dir/b.txt"))), None);
+        assert_eq!(press(&mut window, Action::Confirm), SumsEvent::Pending);
+        window.scroll(Scroll::By(Motion::Down));
+        assert_eq!(press(&mut window, Action::Confirm), SumsEvent::Copy(2));
         let outside = ratatui::layout::Position::new(0, 0);
         assert_eq!(window.pointer(click(outside)), None);
     }

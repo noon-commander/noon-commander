@@ -55,15 +55,13 @@ impl App {
             (fl!("host-run"), sftp.run.as_ref().map_or_default(run_text)),
         ];
         let checks = [(fl!("host-remember-dir"), sftp.remember_dir)];
-        let mut buttons = vec![Button::Ok, Button::Cancel];
-        if current.is_some() {
-            buttons.insert(1, Button::UseCurrent);
-        }
+        let buttons = vec![Button::Ok, Button::UseCurrent, Button::Cancel];
         let title = fl!("host-edit-title", host = cells::sanitize(name.as_bytes()));
-        let dialog = Dialog::fields(&title, &fields, &checks, buttons)
+        let mut dialog = Dialog::fields(&title, &fields, &checks, buttons)
             .with_placeholder(HOST_START_DIR, &fl!("host-start-dir-placeholder"))
             .with_placeholder(HOST_OTHER_DIR, &fl!("host-other-dir-placeholder"))
             .with_placeholder(HOST_RUN, &run_text(&self.config.shell.run));
+        dialog.enable_buttons(|button| button != Button::UseCurrent || current.is_some());
         self.dialogs.push_back(Open {
             dialog,
             purpose: Purpose::EditHost { name, old, current },

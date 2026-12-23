@@ -697,6 +697,9 @@ impl Dialog {
     pub(crate) fn focus_default(&mut self) {
         if self.buttons.get(self.default).is_some_and(|b| !b.disabled) {
             self.focus = Focus::Button(self.default);
+        } else if self.picker().is_some_and(|picker| picker.len() > 0) {
+            // Keep the result keys available while Find refreshes the rows.
+            self.focus = Focus::Picker;
         } else {
             self.focus_first();
         }
@@ -927,17 +930,38 @@ impl Dialog {
         self.set_button_states(buttons.into_iter().map(Button::enabled).collect(), default);
     }
 
+    /// Updates a fixed row of buttons without changing what Enter on a row or in a field means.
+    pub(crate) fn enable_buttons(&mut self, enabled: impl Fn(Button) -> bool) {
+        let mut changed = false;
+        for button in &mut self.buttons {
+            let disabled = !enabled(button.action);
+            changed |= button.disabled != disabled;
+            button.disabled = disabled;
+        }
+        if changed {
+            self.buttons_changed();
+        }
+    }
+
+    pub(crate) fn button_enabled(&self, action: Button) -> bool {
+        self.buttons.contains(&action.enabled())
+    }
+
+    pub(crate) fn focused_button(&self) -> Option<Button> {
+        let Focus::Button(index) = self.focus else {
+            return None;
+        };
+        let button = self.buttons.get(index)?;
+        (!button.disabled).then_some(button.action)
+    }
+
     /// Keep the focus on the same action, else its replacement (Resume for Pause). If that
     /// button is disabled, give the focus to the default.
     pub(crate) fn set_button_states(&mut self, buttons: Vec<ButtonState>, default: usize) {
         if self.buttons == buttons && self.default == default {
             return;
         }
-        // A click still targets the previous layout until the next draw. A double click on a
-        // vanished row must not press the new default.
-        self.spots
-            .get_mut()
-            .retain(|(focus, _)| !matches!(focus, Focus::Button(_)));
+        // A double click on a vanished row must not press the new default.
         if self.buttons.get(self.default) != buttons.get(default) {
             self.picker_area.set(None);
             self.clicked = None;
@@ -951,6 +975,14 @@ impl Dialog {
         }
         self.buttons = buttons;
         self.default = default;
+        self.buttons_changed();
+    }
+
+    fn buttons_changed(&mut self) {
+        // A click still targets the previous buttons until the next draw.
+        self.spots
+            .get_mut()
+            .retain(|(focus, _)| !matches!(focus, Focus::Button(_)));
         if let Focus::Button(index) = self.focus
             && self.buttons.get(index).is_none_or(|b| b.disabled)
         {

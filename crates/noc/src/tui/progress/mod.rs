@@ -8,7 +8,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 
 use super::cells;
-use super::dialog::{Button, Dialog, DialogEvent, Text};
+use super::dialog::{Button, ButtonState, Dialog, DialogEvent, Text};
 use super::edit::Registers;
 use super::keymap::{Action, Typed};
 use super::mouse::Pointer;
@@ -1303,23 +1303,27 @@ impl JobView {
     /// Leaves Abort the only button, for a job that must stay in front.
     pub(crate) fn keep_in_front(&mut self) {
         self.front = true;
-        self.dialog.set_buttons(self.buttons());
+        self.update_buttons();
     }
 
     /// Its buttons: Abort alone in front; else Send to background, Pause or Resume
     /// ([`pause_button`](Self::pause_button)), and Abort.
-    fn buttons(&self) -> Vec<Button> {
-        if self.front {
-            return vec![Button::Abort];
+    fn update_buttons(&mut self) {
+        let buttons = [
+            (!self.front).then_some(Button::Background.enabled()),
+            self.pause_button().map(Button::enabled),
+            Some(self.abort_button()),
+        ];
+        self.dialog
+            .set_button_states(buttons.into_iter().flatten().collect(), 0);
+    }
+
+    pub(crate) fn abort_button(&self) -> ButtonState {
+        if self.aborting {
+            Button::Abort.disabled()
+        } else {
+            Button::Abort.enabled()
         }
-        [
-            Some(Button::Background),
-            self.pause_button(),
-            Some(Button::Abort),
-        ]
-        .into_iter()
-        .flatten()
-        .collect()
     }
 
     /// Resume while paused, else Pause. Directory comparisons cannot be paused.
@@ -1344,7 +1348,7 @@ impl JobView {
         self.doing = activity;
         self.stage = Stage::Comparing { current, counts };
         if first {
-            self.dialog.set_buttons(self.buttons());
+            self.update_buttons();
             self.go_on(Instant::now());
         }
     }
@@ -1469,7 +1473,7 @@ impl JobView {
                 self.go_on(now);
             }
         }
-        self.dialog.set_buttons(self.buttons());
+        self.update_buttons();
     }
 
     /// Its time goes on at `now`: that of its work as it works, that of its counting as it
@@ -1811,7 +1815,7 @@ impl JobView {
     pub(crate) fn handle(&mut self, typed: Typed) -> Option<Button> {
         match self.dialog.handle_typed(typed, &mut Registers::default()) {
             DialogEvent::Pressed(Button::StopAndRecover) | DialogEvent::Cancelled => {
-                Some(Button::Abort)
+                (!self.aborting).then_some(Button::Abort)
             }
             DialogEvent::Pressed(button) => Some(button),
             DialogEvent::Pending | DialogEvent::Opened(_) => None,
@@ -1851,7 +1855,7 @@ impl JobView {
     /// Shows that the job was asked to stop.
     pub(crate) fn abort(&mut self) {
         self.aborting = true;
-        self.dialog.set_buttons(self.buttons());
+        self.update_buttons();
     }
 
     /// Draws the window as it is at `now`; until how far the job is is known, its gauge is a

@@ -78,6 +78,7 @@ impl App {
             extra: self.extra,
         };
         let event = open.dialog.handle_typed(typed, &mut self.registers);
+        open.update_rename_button();
         let edited = matches!(event, DialogEvent::Pending)
             && filtering
                 .as_ref()

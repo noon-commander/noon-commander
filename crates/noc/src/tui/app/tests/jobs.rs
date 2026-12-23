@@ -827,7 +827,7 @@ fn ctrl_x_j_lists_the_jobs_to_show_or_abort() {
     assert!(screen_of(&mut app, 12).contains("What it has done is not undone."));
     app.handle(Resolved::Hotkey('y'));
     assert!(cancel.is_cancelled());
-    // Aborting, it has no Pause, and the focus stays on Abort.
+    // Pause disappears and disabling Abort returns the focus to Show progress.
     let text = screen_of(&mut app, 12);
     assert!(text.contains("aborting"), "{text}");
     assert!(
@@ -838,11 +838,12 @@ fn ctrl_x_j_lists_the_jobs_to_show_or_abort() {
     assert!(!held(&app, first), "nothing to pause");
 
     // Show progress brings it to the front, in place of the list.
-    app.handle(action(Action::Left));
     app.handle(action(Action::Confirm));
     assert!(app.jobs_list.is_none());
     assert!(app.in_front().is_some());
     assert!(screen_of(&mut app, 12).contains("Aborting…"));
+    app.handle(action(Action::Confirm));
+    assert_eq!(app.context(), Context::Panel);
 }
 
 #[test]

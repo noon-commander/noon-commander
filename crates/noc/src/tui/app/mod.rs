@@ -574,6 +574,14 @@ struct Open {
 }
 
 impl Open {
+    fn update_rename_button(&mut self) {
+        if matches!(self.purpose, Purpose::ConflictRename { .. }) {
+            let named = !self.dialog.text().trim().is_empty();
+            self.dialog
+                .enable_buttons(|button| button != Button::Ok || named);
+        }
+    }
+
     /// Whether it is a question of the job `id` or about it, or the new name for one.
     fn asks_for(&self, id: u64) -> bool {
         match &self.purpose {
@@ -2074,7 +2082,10 @@ impl App {
             (_, Context::DialogInput | Context::PathInput | Context::Completion) => {
                 let filtering = self.take_completion(Completes::Field);
                 match (self.dialogs.front_mut(), &mut self.configuration) {
-                    (Some(open), _) => open.dialog.paste(text, &mut self.registers),
+                    (Some(open), _) => {
+                        open.dialog.paste(text, &mut self.registers);
+                        open.update_rename_button();
+                    }
                     (None, Some(configuration)) => configuration.paste(text, &mut self.registers),
                     (None, None) => {}
                 }

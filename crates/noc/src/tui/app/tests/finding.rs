@@ -32,6 +32,7 @@ fn f_slash_lists_the_files_then_searches_as_the_text_is_typed() {
     assert!(request.query.lines().walk.hidden, "as the panels show them");
     assert_eq!(request.max_results, 10_000);
     let (first, cancel) = (request.generation, request.cancel.clone());
+    assert_eq!(&app.fkey_actions()[2..4], &[None, None]);
     assert_eq!(
         app.place(),
         (Mode::Insert, Context::FindInput),
@@ -55,6 +56,7 @@ fn f_slash_lists_the_files_then_searches_as_the_text_is_typed() {
     assert!(cancel.is_cancelled(), "the search before stops");
     let generation = request.generation;
     app.found(first, vec![Finding::Hit(Hit::File(b"stale".to_vec()))]);
+    assert_eq!(&app.fkey_actions()[2..4], &[None, None]);
     app.found(
         generation,
         findings(vec![
@@ -66,6 +68,7 @@ fn f_slash_lists_the_files_then_searches_as_the_text_is_typed() {
             },
         ]),
     );
+    assert!(app.fkey_actions()[2..4].iter().all(Option::is_some));
     app.find_ended(generation, Ok(FindSummary::default()));
     let text = screen_of(&mut app, 24);
     assert!(
@@ -84,6 +87,7 @@ fn f_slash_lists_the_files_then_searches_as_the_text_is_typed() {
     let effects = keys(&mut app, &["tab", "*", "."]);
     assert_eq!(effects.len(), 2);
     assert_eq!(find_request(&effects[1..]).query.lines().globs, ["*."]);
+    assert_eq!(&app.fkey_actions()[2..4], &[None, None], "stale rows");
     // Esc leaves Insert mode in the field, and again closes the dialog, which stops the
     // search.
     let cancel = find_request(&effects[1..]).cancel.clone();
@@ -154,6 +158,27 @@ fn enter_on_a_file_found_goes_there_and_the_jump_list_keeps_where_the_panel_was(
     assert_eq!(cursor_name(&app, Side::Left), "main.rs");
     keys(&mut app, &["ctrl-o"]);
     assert_eq!(app.panel(Side::Left).heading().0, local("/srv"));
+}
+
+#[test]
+fn refreshing_from_view_keeps_the_result_keys_available() {
+    let mut app = with_files(&["a1", "b2"]);
+    found_main(&mut app);
+    // Past Go to result to View.
+    let first = keys(&mut app, &["tab", "tab", "shift-r"]);
+    let generation = find_request(&first).generation;
+    assert_eq!(app.place(), (Mode::Normal, Context::Find));
+    assert!(keys(&mut app, &["enter", "e"]).is_empty());
+    let next = keys(&mut app, &["shift-r"]);
+    let fresh = find_request(&next).generation;
+    assert_ne!(fresh, generation);
+    app.found(fresh, findings(vec![Hit::File(b"new.rs".to_vec())]));
+    let effects = keys(&mut app, &["e"]);
+    answer_sniff(&mut app, effects, TEXT);
+    assert_matches!(
+        app.take_handover(),
+        Some(Handover::Edit { file, .. }) if file == Path::new("/srv/new.rs")
+    );
 }
 
 #[test]
@@ -313,6 +338,8 @@ fn files_and_dirs_find_names_with_fd_and_enter_opens_a_directory() {
     // Enter in the field goes to the rows, and Enter there into the directory.
     keys(&mut app, &["enter"]);
     assert_eq!(app.place(), (Mode::Normal, Context::Find));
+    assert_eq!(&app.fkey_actions()[2..4], &[None, None], "a directory");
+    assert!(keys(&mut app, &["f3", "f4"]).is_empty());
     let effects = keys(&mut app, &["enter"]);
     assert_eq!(app.context(), Context::Panel);
     let [Effect::List { request, .. }] = &effects[..] else {

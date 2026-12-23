@@ -422,16 +422,22 @@ fn rename_offers_a_free_name_and_takes_a_path() {
     assert!(screen_of(&mut app, 16).contains("The rest: "));
     assert!(answer.try_recv().is_err());
 
-    // Without a name, OK does nothing.
+    // Clearing the name also retires the last frame's click target.
     app.handle(Resolved::Hotkey('r'));
-    app.dialogs[0].dialog.set_text(0, "");
-    app.handle(action(Action::Confirm));
-    assert!(screen(&mut app).contains("New name:"));
+    let (x, y) = find(&mut app, "{ OK }");
+    retype(&mut app, "");
+    press(&mut app, Press::Click, x, y);
+    assert_eq!(app.context(), Context::DialogInput);
+    assert!(screen(&mut app).contains("[ OK ] [ Cancel ]"));
+    keys(&mut app, &["space", "alt-o", "enter"]);
+    assert!(screen(&mut app).contains("[ OK ] [ Cancel ]"));
     assert!(answer.try_recv().is_err());
 
     // A path goes from the directory of the file there, by name; that directory is read
     // again once the job ends.
-    app.dialogs[0].dialog.set_text(0, "../kept/b");
+    app.handle(action(Action::DeleteToStart));
+    app.paste("../kept/b");
+    assert!(screen(&mut app).contains("{ OK } [ Cancel ]"));
     app.handle(action(Action::Confirm));
     let renamed = Conflict::once(Choice::Rename(b"/srv/right/kept/b".to_vec()));
     assert_eq!(answer.try_recv(), Ok(renamed));
@@ -441,6 +447,21 @@ fn rename_offers_a_free_name_and_takes_a_path() {
         "{:?}",
         job.changes
     );
+}
+
+#[test]
+fn a_suggested_name_that_cannot_be_edited_needs_a_name_before_ok() {
+    let (mut app, id) = copying();
+    let mut answer = ask_taken(&mut app, id);
+    let Purpose::Conflict { free, .. } = &mut app.dialogs[0].purpose else {
+        panic!("expected a conflict");
+    };
+    *free = vec![0xff];
+    keys(&mut app, &["alt-r", "enter"]);
+    assert!(screen(&mut app).contains("[ OK ] [ Cancel ]"));
+    keys(&mut app, &["b", "alt-o"]);
+    let renamed = Conflict::once(Choice::Rename(b"/srv/right/left/b".to_vec()));
+    assert_eq!(answer.try_recv(), Ok(renamed));
 }
 
 #[test]

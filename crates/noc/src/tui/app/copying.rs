@@ -445,10 +445,12 @@ impl App {
                 let (title, prompt) = (fl!("copy-rename-title"), fl!("copy-rename-prompt"));
                 let dialog = Dialog::form(&title, &prompt, &name, &[]).with_cursor(cursor);
                 let question = Box::new(self.dialogs.pop_front()?);
-                self.dialogs.push_front(Open {
+                let mut open = Open {
                     dialog,
                     purpose: Purpose::ConflictRename { question },
-                });
+                };
+                open.update_rename_button();
+                self.dialogs.push_front(open);
                 Some(Vec::new())
             }
             _ => None,

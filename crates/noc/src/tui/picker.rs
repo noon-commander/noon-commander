@@ -494,6 +494,11 @@ impl Picker {
         self.cursor
     }
 
+    /// The row under the cursor, by its index before filtering and ranking.
+    pub(crate) fn selected_index(&self) -> Option<usize> {
+        self.order.get(self.cursor).copied()
+    }
+
     pub(crate) fn set_cursor(&mut self, row: usize) {
         self.cursor = row;
     }
@@ -548,6 +553,9 @@ impl Picker {
             })
             .collect();
         scored.sort_by_key(|&(_, score)| Reverse(score));
+        if scored.len() < self.order.len() {
+            self.forget_rows();
+        }
         self.order = scored.into_iter().map(|(index, _)| index).collect();
     }
 
@@ -697,7 +705,15 @@ impl Picker {
 
     /// Shows the lines from the cursor again at the next render, as for a new listing.
     pub(crate) fn unsettle(&mut self) {
+        self.forget_rows();
         self.window.unsettle();
+    }
+
+    /// A scroll or click before the next draw must not select a row that disappeared.
+    pub(crate) fn forget_rows(&mut self) {
+        self.rows_drawn.clear();
+        self.drawn.rows.clear();
+        self.bar = None;
     }
 
     /// Moves the lines of the last render as `shift` moves the window, with the line of the

@@ -135,6 +135,8 @@ On an SFTP timeout, **Disconnect** has no letter. Esc or F10 disconnects the hos
 
 When the list of jobs (f j) is empty, the focus skips **Show progress** and **Abort**. Alt+s and Alt+a do nothing. Enter, Space, Alt+o and Esc close the list ([ADR 0192](adr/0192-disabled-dialog-buttons.md)).
 
+Tab and Shift+Tab skip disabled buttons. Their Alt letters do nothing: Alt+a while the job is stopping, Alt+u in host settings without a current directory on that host, and Alt+o in **Use another name…** while the name is blank. In Find, Alt+g needs a current result; Alt+v and Alt+e need a file. In checksum results, Alt+c needs a checksum to copy. F3 still shows all computed checksums even if the filter hides every row, and does nothing if every file was skipped.
+
 ## Help (`help`, Normal mode)
 
 | Keys | Action | From | Vim-style keys | Without kitty | Why |
@@ -303,4 +305,4 @@ When the list of jobs (f j) is empty, the focus skips **Show progress** and **Ab
 | Keys | Action | From | Vim-style keys | Without kitty | Why |
 | ---- | ------ | ---- | -------------- | ------------- | --- |
 | F3 | `view` | mc | — | Same | View the lines of the checksums, as F3 views a file ([ADR 0058](adr/0058-the-window-of-checksums-filters-and-views-them.md)). |
-| Tab<br>Ctrl+i<br>Shift+Tab | `next_field`<br>`next_field`<br>`prev_field` | noc | — | Same | In Insert mode, while the filter takes text: the rows under it, or the first button while it hides them all, or the last button, as Tab goes through the fields of a dialog in the order they show ([ADR 0153](adr/0153-the-filter-of-a-picker-in-a-dialog-is-a-stop-of-the-focus.md)). vim's Tab is Ctrl+i, which goes forward through the jump list. |
+| Tab<br>Ctrl+i<br>Shift+Tab | `next_field`<br>`next_field`<br>`prev_field` | noc | — | Same | From the filter in Insert mode, Tab moves to the rows, or to the first enabled button if the filter hides every row. Shift+Tab moves to the last button ([ADR 0153](adr/0153-the-filter-of-a-picker-in-a-dialog-is-a-stop-of-the-focus.md)). vim's Tab is Ctrl+i, which goes forward through the jump list. |

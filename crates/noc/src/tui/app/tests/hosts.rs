@@ -504,6 +504,25 @@ fn f4_on_a_host_shows_shell_run_until_it_gets_a_run_of_its_own() {
 }
 
 #[test]
+fn use_current_stays_visible_but_is_skipped_without_a_directory_on_the_host() {
+    let mut app = at_slash();
+    edit_web(&mut app);
+    let text = screen_of(&mut app, 20);
+    assert!(
+        text.contains("{ OK } [ Use current dir ] [ Cancel ]"),
+        "{text}"
+    );
+    assert!(!app.dialogs[0].dialog.letters().contains(&'u'));
+    // Past the three fields, the check box and OK, straight to Cancel.
+    typed(&mut app, "/srv");
+    for _ in 0..5 {
+        app.handle(action(Action::NextField));
+    }
+    assert!(app.handle(action(Action::Confirm)).is_empty());
+    assert!(app.dialogs.is_empty());
+}
+
+#[test]
 fn use_current_fills_in_the_directory_open_on_the_host() {
     let mut app = at_slash();
     let Effect::Connect { connection, .. } = one(enter_host(&mut app, Side::Right, 1)) else {

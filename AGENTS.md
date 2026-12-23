@@ -88,6 +88,12 @@ Two-panel, Midnight Commander-style terminal file manager for macOS and Linux. A
 - Mouse: a widget translates a press into the key it stands for (Enter, Esc) and sends it down the keyboard path. Release the mouse on editor hand-off, exit, and panic (ADR 0018).
 - Widgets never match raw keys. They receive `Action`s from the keymap.
 
+### Dialog buttons
+
+- Hide actions that the operation does not support or that duplicate another choice (Skip for the only entry). Replace mutually exclusive actions in place (Pause and Resume).
+- Disable a regular action when its input or selection is missing or the request is already in progress. Keep actions that explain invalid input enabled. Use `Dialog::enable_buttons` for a fixed row and `Dialog::set_button_states` when the actions or default change (ADR 0192).
+- Keep focus on the same action while it is available. Disabled buttons keep their space, take no focus, keys or clicks, and show no hot letter. Direct shortcuts must obey the same rules. Never redirect a disabled default to a different action on Enter, Space or a double click.
+
 ### Text
 
 - User-facing text lives only in Fluent files, `en-US`, read with `fl!`: `crates/noc/i18n/`, the viewer's in `crates/noc-viewer/i18n/`. A crate with its own text has its own loader, which `noc::i18n::select` selects too. clap `--help` and logs stay outside Fluent.

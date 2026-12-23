@@ -9,7 +9,7 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
 use super::cells::{self, Align};
-use super::dialog::{Button, Dialog, DialogEvent};
+use super::dialog::{Button, ButtonState, Dialog, DialogEvent};
 use super::edit::Registers;
 use super::keymap::{Action, Resolved, Typed};
 use super::mouse::{Pointer, Scroll};
@@ -43,6 +43,7 @@ pub(crate) struct Row {
     pub(crate) current: String,
     /// Pause or Resume, where either does something.
     pub(crate) pause: Option<Button>,
+    pub(crate) abort: ButtonState,
 }
 
 /// What a key did in the list.
@@ -110,13 +111,13 @@ impl JobsList {
         }
         if let Some(row) = rows.get(index) {
             let buttons = [
-                Some(Button::Show),
-                row.pause,
-                Some(Button::Abort),
-                Some(Button::Ok),
+                Some(Button::Show.enabled()),
+                row.pause.map(Button::enabled),
+                Some(row.abort),
+                Some(Button::Ok.enabled()),
             ];
-            let buttons = buttons.into_iter().flatten().map(Button::enabled).collect();
-            self.dialog.set_button_states(buttons, 0);
+            self.dialog
+                .set_button_states(buttons.into_iter().flatten().collect(), 0);
         } else {
             self.select(rows, 0);
             let buttons = vec![
@@ -311,6 +312,7 @@ mod tests {
                 },
                 current: format!("/srv/file{id}"),
                 pause: None,
+                abort: Button::Abort.enabled(),
             })
             .collect()
     }
@@ -511,6 +513,7 @@ mod tests {
         let mut rows = rows(&[1, 2, 3]);
         rows[0].pause = Some(Button::Pause);
         rows[1].pause = Some(Button::Resume);
+        rows[2].abort = Button::Abort.disabled();
         let mut list = JobsList::new();
         let hotkey = |list: &mut JobsList, c, rows: &[Row]| {
             list.handle(Typed::from(Resolved::Hotkey(c)), rows)
@@ -533,10 +536,13 @@ mod tests {
             paused: false,
         };
         assert_eq!(hotkey(&mut list, 'r', &rows), resume);
-        // A job that nothing would pause, as one that aborts, has neither.
+        assert_eq!(hotkey(&mut list, 'a', &rows), JobsEvent::Abort(2));
+        // A job that aborts has neither Pause nor Resume, and Abort is disabled.
         press(&mut list, Action::Down, &rows);
         assert!(draw(&mut list, &rows, 9).contains("{ Show progress } [ Abort ] [ OK ]"));
         assert_eq!(hotkey(&mut list, 'p', &rows), JobsEvent::Pending);
+        assert_eq!(hotkey(&mut list, 'a', &rows), JobsEvent::Pending);
+        assert_eq!(hotkey(&mut list, 's', &rows), JobsEvent::Show(3));
     }
 
     #[test]

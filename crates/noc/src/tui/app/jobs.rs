@@ -157,6 +157,7 @@ impl App {
                     left: summary.left,
                     current: summary.current,
                     pause: job.view.pause_button(),
+                    abort: job.view.abort_button(),
                 }
             })
             .collect()

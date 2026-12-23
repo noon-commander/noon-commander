@@ -527,6 +527,7 @@ fn the_checksums_filter_finds_a_file_and_f3_views_them_all_then_comes_back() {
     assert_eq!(app.place(), (Mode::Normal, Context::Checksums));
     keys(&mut app, &["enter"]);
     assert_eq!(app.take_clipboard(), None, "sub/y was skipped");
+    assert!(app.fkey_actions()[2].is_some(), "F3 still views all sums");
     keys(&mut app, &["/", "ctrl-u", "a", "enter"]);
     assert_eq!(app.take_clipboard(), Some("02".repeat(32)));
     // F3 shows every line in the viewer, in place of the window.
@@ -553,6 +554,22 @@ fn the_checksums_filter_finds_a_file_and_f3_views_them_all_then_comes_back() {
     assert_eq!(app.context(), Context::Panel);
     let opens = app.search_opens(Slot::Checksums).way();
     assert_ne!(opens, first, "as Ctrl+s Ctrl+s left it");
+}
+
+#[test]
+fn all_skipped_results_offer_no_f3_and_leave_the_clipboard_alone() {
+    let mut app = on_files();
+    app.handle(action(Action::Home));
+    app.handle(action(Action::Down));
+    app.handle(action(Action::Checksum));
+    let (id, _, _) = checksum_job(app.handle(action(Action::Confirm)));
+    let sums = vec![sum("/srv/sub/x", "x", None), sum("/srv/sub/y", "y", None)];
+    hashed(&mut app, id, sums);
+    assert_eq!(app.context(), Context::Checksums);
+    assert_eq!(app.fkey_actions()[2], None);
+    keys(&mut app, &["alt-a", "alt-s", "f3"]);
+    assert_eq!(app.context(), Context::Checksums);
+    assert_eq!(app.take_clipboard(), None);
 }
 
 #[test]

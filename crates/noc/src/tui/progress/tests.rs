@@ -1083,6 +1083,28 @@ fn only_a_quiet_edit_upload_offers_to_stop_and_recover() {
 }
 
 #[test]
+fn stopping_a_quiet_upload_leaves_no_active_button_even_if_the_host_replies() {
+    let now = Instant::now();
+    let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
+    view.keep_in_front();
+    view.quiet(Some(("web".to_owned(), now)), true);
+    view.abort();
+    assert!(rows(&draw(&mut view)).contains(&"[ Abort ]"));
+    view.quiet(None, true);
+    let style = style_of(&mut view, now, "[ Abort ]");
+    assert_eq!(style.fg, mc_colors().disabled.fg);
+    for key in [
+        Resolved::Hotkey('a'),
+        Resolved::Action(Action::NextField),
+        Resolved::Action(Action::Confirm),
+        Resolved::Action(Action::Toggle),
+        Resolved::Action(Action::Cancel),
+    ] {
+        assert_eq!(view.handle(Typed::from(key)), None);
+    }
+}
+
+#[test]
 fn the_time_left_counts_down_by_the_clock_near_the_forecast() {
     let before = |then, shown, smooth| {
         let left = Left {
@@ -2551,22 +2573,31 @@ fn pause_holds_the_clock_and_says_so_until_resume() {
     );
     assert_ne!(style_of(&mut view, start + secs(67), "█").fg, faint);
 
-    // While it aborts, a pause would do nothing: Pause goes, and Resume too.
-    for paused in [false, true] {
-        view.pause(paused, start + secs(67));
-        view.abort();
-        let text = draw_at(&mut view, start + secs(67));
-        assert!(text.contains("{ Send to background } [ Abort ]"), "{text}");
-        assert_eq!(hotkey(&mut view, 'p'), None);
-        assert_eq!(hotkey(&mut view, 'r'), None);
-    }
-
     // While it counts, a pause leaves the gauge still.
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
     view.scanning(found(3), start);
     assert!(view.shining().is_some());
     view.pause(true, start);
     assert!(view.shining().is_none());
+}
+
+#[test]
+fn aborting_moves_focus_from_pause_or_resume_to_send_to_background() {
+    for paused in [false, true] {
+        let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());
+        view.pause(paused, Instant::now());
+        let enter = Typed::from(Resolved::Action(Action::Confirm));
+        view.handle(Typed::from(Resolved::Action(Action::Right)));
+        assert_eq!(view.handle(enter), view.pause_button());
+        let abort = Typed::from(Resolved::Hotkey('a'));
+        assert_eq!(view.handle(abort), Some(Button::Abort));
+        view.abort();
+        let text = draw(&mut view);
+        assert!(text.contains("{ Send to background } [ Abort ]"), "{text}");
+        assert_eq!(view.dialog.letters(), ['b']);
+        assert_eq!(view.handle(abort), None);
+        assert_eq!(view.handle(enter), Some(Button::Background));
+    }
 }
 
 #[test]

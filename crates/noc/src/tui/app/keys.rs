@@ -515,7 +515,16 @@ impl App {
 
     /// Whether the app does something for `action` now; the F-key bar shows only those.
     pub(super) fn supports(&self, action: Action) -> bool {
-        if self.context() == Context::Workspaces {
+        let context = self.context();
+        if matches!(context, Context::Find | Context::FindInput)
+            && matches!(action, Action::View | Action::Edit)
+        {
+            return self.find.as_ref().is_some_and(FindWindow::has_file);
+        }
+        if context == Context::Checksums && action == Action::View {
+            return self.results.front().is_some_and(|r| r.window.can_view());
+        }
+        if context == Context::Workspaces {
             // F2, F6, and F8 save in place of, rename, and delete the workspace under the
             // cursor; F7 saves a new one.
             let chosen = self
@@ -527,8 +536,7 @@ impl App {
         if action == Action::CloseTab {
             return self.tab_menu_closes();
         }
-        if matches!(action, Action::Edit | Action::SystemOpen) && self.context() == Context::Viewer
-        {
+        if matches!(action, Action::Edit | Action::SystemOpen) && context == Context::Viewer {
             let Some(viewing) = &self.viewing else {
                 return false;
             };
@@ -539,7 +547,7 @@ impl App {
             };
         }
         // F3 in the location menu views the ssh_config of the host under the cursor.
-        if action == Action::View && self.context() == Context::LocationMenu {
+        if action == Action::View && context == Context::LocationMenu {
             return self
                 .menu
                 .as_ref()

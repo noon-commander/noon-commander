@@ -36,7 +36,7 @@ use super::decor::Decor;
 use super::dialog::{Button, Dialog, DialogEvent, Field};
 use super::edit::Registers;
 use super::keymap::{Action, Context, Mode, Resolved, Typed};
-use super::mouse::Pointer;
+use super::mouse::{Pointer, Press};
 use super::panel::child;
 use super::picker::{Body, MenuLine, Picker, Waiting};
 use super::search::{Case, Input, Kind, Way};
@@ -320,7 +320,11 @@ pub(crate) struct FindWindow {
     /// The search whose results the rows show: the last one's until the next one finds
     /// something or ends.
     shown: u64,
+    /// The search whose row took the first click of a double click.
+    clicked: Option<u64>,
     rows: Vec<FileRow>,
+    /// The active picker's rows in display order, so moving the cursor needs no new list.
+    visible: Vec<Item>,
     /// The file whose lines come next, by its index in `rows`.
     current: Option<usize>,
     /// How the search that the rows show goes.
@@ -418,7 +422,9 @@ impl FindWindow {
             max_per_file,
             generation: 0,
             shown: 0,
+            clicked: None,
             rows: Vec::new(),
+            visible: Vec::new(),
             current: None,
             state: State::Searching,
             cursor: None,
@@ -442,6 +448,7 @@ impl FindWindow {
             },
         };
         window.relabel();
+        window.update_buttons();
         window
     }
 
@@ -535,6 +542,7 @@ impl FindWindow {
         }
         self.generation = generation;
         self.searched = Some(self.query());
+        self.update_buttons();
     }
 
     /// The wait for the end of the search, while it searches.
@@ -702,6 +710,11 @@ impl FindWindow {
         self.dialog.picker().map(Picker::input)
     }
 
+    /// F3 and F4 both need a file from the current search.
+    pub(crate) fn has_file(&self) -> bool {
+        self.dialog.button_enabled(Button::View)
+    }
+
     /// The kind of the field with the focus, if it searches: the text's, the globs', or the
     /// filter's while it takes the keys.
     pub(crate) fn search_focused(&self) -> Option<Kind> {
@@ -780,15 +793,6 @@ impl FindWindow {
         items
     }
 
-    /// The rows the filter shows, in their order.
-    fn shown_items(&self) -> Vec<Item> {
-        let items = self.items();
-        match self.dialog.picker() {
-            Some(picker) => picker.shown(items),
-            None => items,
-        }
-    }
-
     /// What the filter of the rows has, and how it matches.
     fn filter(&self) -> Option<(String, Input)> {
         let picker = self.dialog.picker()?;
@@ -822,8 +826,8 @@ impl FindWindow {
             .collect()
     }
 
-    /// The index of the row under the cursor among `items`.
-    fn cursor_in(&self, items: &[Item]) -> usize {
+    /// Where the saved cursor falls among the rows the filter shows.
+    fn visible_cursor(&self) -> usize {
         let Some((path, line)) = &self.cursor else {
             return 0;
         };
@@ -831,7 +835,7 @@ impl FindWindow {
             return 0;
         };
         let line = line.filter(|&line| line < self.rows[file].lines.len());
-        items
+        self.visible
             .iter()
             .position(|&item| item == (file, line))
             .unwrap_or(0)
@@ -847,30 +851,39 @@ impl FindWindow {
     fn put_cursor(&mut self) {
         let items = self.items();
         let texts = self.texts(&items);
-        let Some(picker) = self.dialog.picker_mut() else {
-            return;
+        if let Some(picker) = self.dialog.picker_mut() {
+            picker.set_rows(texts);
+        }
+        self.update_visible(items);
+    }
+
+    fn update_visible(&mut self, items: Vec<Item>) {
+        self.visible = match self.dialog.picker() {
+            Some(picker) if !picker.text().is_empty() => picker.shown(items),
+            _ => items,
         };
-        picker.set_rows(texts);
-        let shown = picker.shown(items);
-        let cursor = self.cursor_in(&shown);
+        let cursor = self.visible_cursor();
         if let Some(picker) = self.dialog.picker_mut() {
             picker.set_cursor(cursor);
         }
+        self.update_buttons();
     }
 
-    /// Keeps the row that the cursor of the rows is on, if it moved from `before`, or wherever it
-    /// is without it.
+    /// Keep the chosen row as more results arrive. Focusing a result button chooses its target
+    /// too: a directory arriving before a file must not turn View into Go to result.
     fn take_cursor(&mut self, before: Option<usize>) {
-        let index = self.rows_cursor();
-        if before == Some(index) {
+        let on_result = matches!(
+            self.dialog.focused_button(),
+            Some(Button::GoTo | Button::View | Button::Edit)
+        );
+        if before == Some(self.rows_cursor()) && !on_result {
             return;
         }
         self.cursor = self.file_cursor();
+        self.update_buttons();
     }
 
-    /// After a key or a press: if the filter changed from `filter`, the rows it shows now, with
-    /// the cursor on the first, as in the lists; else the row that the cursor of the rows is
-    /// on, if it moved from `before`, or wherever it is without it. The picker matched them
+    /// A change to the filter puts the cursor on the first match. The picker matched the rows
     /// already, but with no texts if the filter had none.
     fn follow(&mut self, filter: Option<&(String, Input)>, before: Option<usize>) {
         let now = self.filter();
@@ -883,6 +896,10 @@ impl FindWindow {
             |filter: Option<&(String, Input)>| filter.is_none_or(|(text, _)| text.is_empty());
         if empty(now.as_ref()) != empty(filter) {
             self.put_cursor();
+        } else if empty(filter) {
+            self.update_buttons();
+        } else {
+            self.update_visible(self.items());
         }
     }
 
@@ -892,8 +909,7 @@ impl FindWindow {
         if self.stale() {
             return None;
         }
-        let shown = self.shown_items();
-        let &(file, line) = shown.get(self.rows_cursor())?;
+        let &(file, line) = self.visible.get(self.rows_cursor())?;
         let row = &self.rows[file];
         let line = match line {
             Some(line) => Some(row.lines[line].number),
@@ -902,6 +918,17 @@ impl FindWindow {
         let lines =
             !matches!(&self.searched, Some(FindQuery::Lines(query)) if query.reading.null_data);
         Some((row, line.filter(|_| lines)))
+    }
+
+    fn update_buttons(&mut self) {
+        let chosen = self.chosen();
+        let go_to = chosen.is_some();
+        let file = chosen.is_some_and(|(row, _)| !row.dir());
+        self.dialog.enable_buttons(|button| match button {
+            Button::GoTo => go_to,
+            Button::View | Button::Edit => file,
+            _ => true,
+        });
     }
 
     /// The directory of the file at `path`, and its name.
@@ -920,16 +947,17 @@ impl FindWindow {
     /// What `button` does to the row under the cursor: go to its file, or into a directory
     /// found by name, view it, or edit it.
     fn press(&self, button: Button) -> FindEvent {
+        if !self.dialog.button_enabled(button) {
+            return FindEvent::Pending;
+        }
         let Some((row, line)) = self.chosen() else {
             return FindEvent::Pending;
         };
         let (location, name) = self.place(&row.path);
-        let dir = row.dir();
         match button {
-            Button::GoTo if dir => FindEvent::Open {
+            Button::GoTo if row.dir() => FindEvent::Open {
                 location: child(&location, &name),
             },
-            Button::View | Button::Edit if dir => FindEvent::Pending,
             Button::GoTo => FindEvent::Go { location, name },
             Button::View => FindEvent::View {
                 location,
@@ -947,7 +975,7 @@ impl FindWindow {
 
     /// Keeps the exact match for Cancel if the viewer cannot open the next file.
     pub(crate) fn file_cursor(&self) -> Option<FindCursor> {
-        let (file, line) = *self.shown_items().get(self.rows_cursor())?;
+        let &(file, line) = self.visible.get(self.rows_cursor())?;
         Some((self.rows[file].path.clone(), line))
     }
 
@@ -961,9 +989,8 @@ impl FindWindow {
     /// it from its first line that matched, as F3 on its row does: `] f` and `[ f` in the
     /// viewer. No further than the last file or the first; `None` from there.
     pub(crate) fn step_file(&mut self, forward: bool, count: usize) -> Option<FindEvent> {
-        let shown = self.shown_items();
-        let &(file, _) = shown.get(self.rows_cursor())?;
-        let files = (shown.iter())
+        let &(file, _) = self.visible.get(self.rows_cursor())?;
+        let files = (self.visible.iter())
             .filter(|&&(index, line)| line.is_none() && !self.rows[index].dir())
             .map(|&(index, _)| index);
         let to = if forward {
@@ -1048,6 +1075,7 @@ impl FindWindow {
         std::mem::swap(&mut self.searched, &mut other.searched);
         if let Some(picker) = self.dialog.picker_mut() {
             std::mem::swap(picker, &mut other.picker);
+            picker.forget_rows();
             let left = &other.picker;
             picker.set_input(left.input());
             if picker.mode() != left.mode() {
@@ -1118,8 +1146,12 @@ impl FindWindow {
     /// click on a row chooses it, the one under the cursor too, whose cursor then stays on it as
     /// more rows come before it.
     pub(crate) fn pointer(&mut self, pointer: Pointer) -> FindEvent {
+        if pointer.press == Press::DoubleClick && self.clicked != Some(self.shown) {
+            return FindEvent::Pending;
+        }
         let before = self.settings();
         let row = (self.dialog.picker()).is_some_and(|picker| picker.row_at(pointer.at));
+        self.clicked = (row && pointer.press == Press::Click).then_some(self.shown);
         let (filter, cursor) = (self.filter(), self.rows_cursor());
         let event = self.dialog.pointer(pointer);
         self.follow(filter.as_ref(), (!row).then_some(cursor));
@@ -1256,7 +1288,7 @@ impl FindWindow {
     /// icon, in whose place the dots turn while it searches on. Its title stays still: what it
     /// waits for answers its fields.
     pub(crate) fn render(&mut self, frame: &mut Frame<'_>, area: Rect, theme: &Theme, spin: &Spin) {
-        let shown = self.shown_items();
+        let shown = &self.visible;
         let colors = Colors::plain(theme);
         let outdated = self.stale();
         // The field, not `wait()`, which would hold all of `self` while the dialog draws.
@@ -1275,7 +1307,7 @@ impl FindWindow {
         // Zero would say it found nothing before it knows.
         let count = match skeleton {
             Some(_) => fl!("find-searching"),
-            None => self.count(&shown),
+            None => self.count(shown),
         };
         // The blanks around a label on the frame, and the icon with a blank after it.
         let room = width.saturating_sub(4).min(cells::width(&count));
@@ -1333,7 +1365,7 @@ fn pattern_label<'a>(flags: impl Iterator<Item = &'a str>) -> String {
     fl!("find-pattern", flags = flags.collect::<Vec<_>>().join(" "))
 }
 
-/// The buttons, the same in either mode, so that a switch leaves the focus where it is.
+/// The same buttons in either mode, so a switch keeps the focus on an action still available.
 fn buttons() -> Vec<Button> {
     vec![
         Button::GoTo,
@@ -1539,7 +1571,6 @@ mod tests {
     use crate::tui::glyphs::Glyphs;
     use crate::tui::keymap::Extra;
     use crate::tui::label::Label;
-    use crate::tui::mouse::Press;
     use crate::tui::spinner;
 
     /// The text for ripgrep and for fd, the globs, and the filter as they open the first time,
@@ -1609,6 +1640,13 @@ mod tests {
     fn press(window: &mut FindWindow, action: Action) -> FindEvent {
         let typed = Typed::from(Resolved::Action(action));
         window.handle(typed, &mut Registers::default())
+    }
+
+    fn enabled(window: &FindWindow) -> Vec<Button> {
+        buttons()
+            .into_iter()
+            .filter(|&button| window.dialog.button_enabled(button))
+            .collect()
     }
 
     fn typed(window: &mut FindWindow, text: &str) {
@@ -1919,12 +1957,7 @@ mod tests {
     #[test]
     fn alt_and_the_numbers_choose_the_mode_and_the_letters_reach_the_fields() {
         let mut window = window();
-        let letters = window.dialog.letters();
-        assert_eq!(
-            letters,
-            ['1', '2', 'p', 'l', 'o', 'g', 'v', 'e', 'r'],
-            "each its own"
-        );
+        assert_eq!(window.dialog.letters(), ['1', '2', 'p', 'l', 'o', 'r']);
         let hotkey = |window: &mut FindWindow, c| {
             window.handle(Typed::from(Resolved::Hotkey(c)), &mut Registers::default())
         };
@@ -1954,15 +1987,13 @@ mod tests {
         );
         assert_eq!(
             window.dialog.letters(),
-            ['1', '2', 'p', 'x', 'o', 'g', 'v', 'e', 'r'],
+            ['1', '2', 'p', 'x', 'o', 'r'],
             "the fields of fd, the same buttons"
         );
         assert_eq!(hotkey(&mut window, 'l'), FindEvent::Pending, "no Glob");
-        assert_eq!(
-            hotkey(&mut window, 'v'),
-            FindEvent::Pending,
-            "nothing found to view"
-        );
+        for letter in ['g', 'v', 'e'] {
+            assert_eq!(hotkey(&mut window, letter), FindEvent::Pending);
+        }
         // Alt+r searches again while typing, the focus staying in the field.
         assert_eq!(hotkey(&mut window, 'r'), FindEvent::Search);
         assert_eq!(
@@ -2109,13 +2140,50 @@ mod tests {
 
     /// The rows the filter shows: the path of each, and the number of its line.
     fn shown(window: &FindWindow) -> Vec<(String, Option<u64>)> {
-        (window.shown_items().into_iter())
-            .map(|(file, line)| {
+        (window.visible.iter())
+            .map(|&(file, line)| {
                 let row = &window.rows[file];
                 let path = String::from_utf8_lossy(&row.path).into_owned();
                 (path, line.map(|line| row.lines[line].number))
             })
             .collect()
+    }
+
+    #[test]
+    fn result_buttons_require_a_visible_row_of_the_current_search() {
+        let mut window = window();
+        let empty = [Button::Refresh, Button::Cancel];
+        assert_eq!(enabled(&window), empty);
+        window.restart(1, CancellationToken::new(), Duration::ZERO);
+        window.found(1, vec![file("a.rs")]);
+        assert_eq!(enabled(&window), buttons(), "before the search ends");
+        assert_eq!(
+            window.dialog.letters(),
+            ['1', '2', 'p', 'l', 'o', 'g', 'v', 'e', 'r']
+        );
+        press(&mut window, Action::QuickSearch);
+        filtered(&mut window, "az");
+        assert_eq!(enabled(&window), empty);
+        assert_eq!(press(&mut window, Action::Confirm), FindEvent::Pending);
+        window.found(1, vec![file("az.rs")]);
+        assert_eq!(enabled(&window), buttons());
+        let at = text_at(&mut window, "Go to result").unwrap();
+        window.restart(2, CancellationToken::new(), Duration::from_secs(1));
+        window.found(1, vec![file("az-old.rs")]);
+        assert_eq!(enabled(&window), empty, "the old rows still show");
+        let click = Pointer {
+            press: Press::Click,
+            at,
+        };
+        assert_eq!(window.pointer(click), FindEvent::Pending);
+        for key in [Action::View, Action::Edit, Action::Confirm, Action::Toggle] {
+            assert_eq!(press(&mut window, key), FindEvent::Pending);
+        }
+        window.found(2, vec![file("other.rs")]);
+        assert_eq!(enabled(&window), empty, "still filtered");
+        press(&mut window, Action::DeleteToStart);
+        assert_eq!(enabled(&window), buttons());
+        assert_matches!(press(&mut window, Action::Confirm), FindEvent::Go { .. });
     }
 
     #[test]
@@ -2279,6 +2347,42 @@ mod tests {
     }
 
     #[test]
+    fn a_double_click_cannot_open_a_result_of_a_different_search() {
+        for label in ["Cargo.toml", "handle_find"] {
+            let mut window = window();
+            window.restart(1, CancellationToken::new(), Duration::ZERO);
+            window.found(1, hits());
+            let at = text_at(&mut window, label).unwrap();
+            let click = |press| Pointer { press, at };
+            window.restart(2, CancellationToken::new(), Duration::from_secs(1));
+            assert_eq!(window.pointer(click(Press::Click)), FindEvent::Pending);
+            window.found(2, vec![file("z.rs")]);
+            draw(&mut window, 80);
+            assert_eq!(
+                window.pointer(click(Press::DoubleClick)),
+                FindEvent::Pending
+            );
+        }
+    }
+
+    #[test]
+    fn a_click_before_the_new_results_are_drawn_cannot_start_a_double_click() {
+        let mut window = window();
+        window.restart(1, CancellationToken::new(), Duration::ZERO);
+        window.found(1, vec![file("old.rs")]);
+        let at = text_at(&mut window, "old.rs").unwrap();
+        let click = |press| Pointer { press, at };
+        window.restart(2, CancellationToken::new(), Duration::ZERO);
+        window.found(2, vec![file("new.rs")]);
+        assert_eq!(window.pointer(click(Press::Click)), FindEvent::Pending);
+        assert_eq!(text_at(&mut window, "new.rs"), Some(at));
+        assert_eq!(
+            window.pointer(click(Press::DoubleClick)),
+            FindEvent::Pending
+        );
+    }
+
+    #[test]
     fn a_click_on_the_row_under_the_cursor_keeps_it_there_as_rows_come_before_it() {
         let mut window = window();
         window.restart(1, CancellationToken::new(), Duration::ZERO);
@@ -2305,10 +2409,13 @@ mod tests {
         for _ in 0..3 {
             press(&mut window, Action::NextField);
         }
+        assert_eq!(press(&mut window, Action::Confirm), FindEvent::Search);
         window.restart(1, CancellationToken::new(), Duration::ZERO);
         window.found(1, hits());
-        // Back from Go to result, where the Tabs went, to the rows that came since.
-        press(&mut window, Action::PrevField);
+        // From Refresh, past Edit, View and Go to result to the rows that came since.
+        for _ in 0..4 {
+            press(&mut window, Action::PrevField);
+        }
         assert_eq!(
             (window.mode(), window.context()),
             (Mode::Normal, Context::Find)
@@ -2320,6 +2427,75 @@ mod tests {
             (window.mode(), window.context()),
             (Mode::Insert, Context::FindInput),
             "the files"
+        );
+    }
+
+    #[test]
+    fn a_result_button_keeps_its_file_as_a_directory_arrives_before_it() {
+        for (tabs, button) in [(1, Button::GoTo), (2, Button::View), (3, Button::Edit)] {
+            let mut window = window_with(FindMode::Names, Decor::new(false));
+            window.restart(1, CancellationToken::new(), Duration::ZERO);
+            window.found(1, vec![entry("src/a.rs", false, &[])]);
+            to_rows(&mut window);
+            for _ in 0..tabs {
+                press(&mut window, Action::NextField);
+            }
+            let expected = window.press(button);
+            assert_ne!(expected, FindEvent::Pending);
+            window.found(1, vec![entry("src", true, &[])]);
+            assert_eq!(press(&mut window, Action::Confirm), expected);
+        }
+    }
+
+    #[test]
+    fn the_result_buttons_follow_clicks_the_wheel_and_the_scroll_bar() {
+        let mut window = window_with(FindMode::Names, Decor::new(false));
+        window.restart(1, CancellationToken::new(), Duration::ZERO);
+        let rows = (0..60)
+            .map(|n| entry(&format!("row{n:02}"), n == 1 || n >= 30, &[]))
+            .collect();
+        window.found(1, rows);
+        let click = |at| Pointer {
+            press: Press::Click,
+            at,
+        };
+        let view = text_at(&mut window, "[ View ]").unwrap();
+        let dir = text_at(&mut window, "row01").unwrap();
+        assert_eq!(window.pointer(click(dir)), FindEvent::Pending);
+        let directory = [Button::GoTo, Button::Refresh, Button::Cancel];
+        assert_eq!(enabled(&window), directory);
+        assert_eq!(window.pointer(click(view)), FindEvent::Pending);
+        for label in ["[ View ]", "[ Edit ]"] {
+            let at = text_at(&mut window, label).unwrap();
+            assert_eq!(window.pointer(click(at)), FindEvent::Pending);
+        }
+        press(&mut window, Action::Down);
+        assert_eq!(enabled(&window), buttons(), "the rows kept the focus");
+        // Tab to View. Scrolling onto a directory leaves the focus on Go to result.
+        press(&mut window, Action::NextField);
+        press(&mut window, Action::NextField);
+        window.wheel(Action::Down, 36);
+        assert_eq!(enabled(&window), directory);
+        window.scroll_to(8);
+        assert_eq!(enabled(&window), buttons());
+        assert_matches!(press(&mut window, Action::Confirm), FindEvent::Go { .. });
+    }
+
+    #[test]
+    fn a_scroll_before_the_shorter_list_is_drawn_keeps_its_result_usable() {
+        let mut window = window();
+        window.restart(1, CancellationToken::new(), Duration::ZERO);
+        let rows = (0..60).map(|n| file(&format!("row{n:02}"))).collect();
+        window.found(1, rows);
+        draw(&mut window, 80);
+        press(&mut window, Action::QuickSearch);
+        filtered(&mut window, "row42");
+        window.wheel(Action::Down, 10);
+        draw(&mut window, 80);
+        assert_eq!(enabled(&window), buttons());
+        assert_matches!(
+            press(&mut window, Action::View),
+            FindEvent::View { name, .. } if name == b"row42"
         );
     }
 
@@ -2446,7 +2622,7 @@ mod tests {
             "the buttons of Text too: {screen}"
         );
         to_rows(&mut window);
-        // Find.md first, then src/find, a directory, which Go to result opens and F3 skips.
+        // Find.md first, then src/find, a directory, which Go to result opens and F3 and F4 skip.
         assert_eq!(
             press(&mut window, Action::Confirm),
             FindEvent::Go {
@@ -2455,7 +2631,9 @@ mod tests {
             }
         );
         press(&mut window, Action::Down);
-        assert_eq!(press(&mut window, Action::View), FindEvent::Pending);
+        for key in [Action::View, Action::Edit] {
+            assert_eq!(press(&mut window, key), FindEvent::Pending);
+        }
         assert_eq!(
             press(&mut window, Action::Confirm),
             FindEvent::Open {
@@ -2497,19 +2675,21 @@ mod tests {
 
     #[test]
     fn another_tab_leaves_the_focus_on_the_button_it_is_on() {
-        let mut window = window();
-        // Past the files, the Options box, the empty rows and Go to result, to View.
-        for _ in 0..4 {
-            press(&mut window, Action::NextField);
-        }
-        let hotkey = Typed::from(Resolved::Hotkey('1'));
-        assert_eq!(
-            window.handle(hotkey, &mut Registers::default()),
-            FindEvent::Search
-        );
+        let mut window = window_with(FindMode::Names, Decor::new(false));
         window.restart(1, CancellationToken::new(), Duration::ZERO);
         window.found(1, vec![entry("Find.md", false, &[0..4])]);
         window.finished(1, Ok(FindSummary::default()));
+        assert_eq!(press(&mut window, Action::NextTab), FindEvent::Search);
+        window.restart(2, CancellationToken::new(), Duration::ZERO);
+        window.found(2, hits());
+        to_rows(&mut window);
+        press(&mut window, Action::NextField);
+        press(&mut window, Action::NextField);
+        let hotkey = Typed::from(Resolved::Hotkey('1'));
+        assert_eq!(
+            window.handle(hotkey, &mut Registers::default()),
+            FindEvent::Pending
+        );
         assert_eq!(
             press(&mut window, Action::Confirm),
             FindEvent::View {
@@ -2541,6 +2721,13 @@ mod tests {
             (window.mode(), window.context()),
             (Mode::Insert, Context::FindInput)
         );
+        assert_eq!(hotkey(&mut window, '2'), FindEvent::Pending);
+        to_rows(&mut window);
+        press(&mut window, Action::NextField);
+        press(&mut window, Action::NextField);
+        assert_eq!(hotkey(&mut window, '1'), FindEvent::Pending);
+        assert_eq!(window.search_focused(), Some(Kind::PATTERN_FD));
+        assert_eq!(press(&mut window, Action::Confirm), FindEvent::Pending);
     }
 
     #[test]
@@ -3000,7 +3187,7 @@ mod tests {
             "{screen}"
         );
         assert_eq!(press(&mut window, Action::View), FindEvent::Pending);
-        to_rows(&mut window);
+        assert_eq!(enabled(&window), [Button::Refresh, Button::Cancel]);
         assert_eq!(press(&mut window, Action::Confirm), FindEvent::Pending);
     }
 

@@ -389,3 +389,26 @@ fn disabling_the_focused_button_moves_past_it_for_keys_letters_and_clicks() {
         assert_eq!(dialog.focus, Focus::Button(0));
     }
 }
+
+#[test]
+fn a_fixed_button_row_keeps_its_default_when_it_becomes_unavailable() {
+    let mut dialog = Dialog::form("Rename", "Name:", "", &[]);
+    let terminal = draw(&dialog, 40, 12);
+    let at = crate::tui::mouse::find(terminal.backend().buffer(), "OK");
+    let click = Pointer {
+        press: Press::Click,
+        at,
+    };
+    dialog.enable_buttons(|_| true);
+    assert_eq!(dialog.pointer(click), DialogEvent::Pressed(Button::Ok));
+    dialog.enable_buttons(|button| button != Button::Ok);
+    assert_eq!(dialog.focus, Focus::Field(0));
+    assert_eq!(dialog.pointer(click), DialogEvent::Pending);
+    assert_eq!(dialog.handle(action(Action::Confirm)), DialogEvent::Pending);
+    dialog.enable_buttons(|_| true);
+    assert_eq!(dialog.focus, Focus::Field(0));
+    assert_eq!(
+        dialog.handle(action(Action::Confirm)),
+        DialogEvent::Pressed(Button::Ok)
+    );
+}

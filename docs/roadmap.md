@@ -122,6 +122,7 @@
 - [x] Lists show the whole row under the cursor under their rows; `K` is the panels' alone ([ADR 0041](adr/0041-lists-always-show-the-whole-row.md))
 - [x] The tab menu and the zoxide window show no whole row: their paths nearly always fit ([ADR 0071](adr/0071-the-tab-menu-and-the-zoxide-window-show-no-whole-row.md))
 - [x] Every window with buttons is a dialog: the window of a read of the viewer, with Cancel alone, the window of a job, the list of jobs ([ADR 0073](adr/0073-a-window-with-buttons-is-a-dialog.md))
+- [x] Disabled buttons in job windows, Find, checksum results, host settings and the dialog for another name keep their place. The focus, shortcuts and mouse skip them ([ADR 0192](adr/0192-disabled-dialog-buttons.md)).
 - [x] `g x` opens the marked entries, or the one under the cursor, externally, as vim's `gx`: `open` on macOS, `xdg-open` on Linux, local files only ([ADR 0026](adr/0026-open-externally.md))
 - [ ] `g x` on a host: a copy of the remote file in the runtime directory, which the desktop's program then opens, as F4 edits a copy
 - [ ] Restore panel state on start, with the tabs
@@ -208,7 +209,7 @@
 - [x] Static Linux binaries for x86-64 and 64-bit ARM in each release, linked with musl ([ADR 0089](adr/0089-static-linux-binaries-with-musl.md))
 - [x] AUR packages `noon-commander`, `noon-commander-bin`, and `noon-commander-git`, updated by each release ([ADR 0090](adr/0090-aur-packages.md)); CI builds `noon-commander` from each commit, with no tag ([ADR 0167](adr/0167-ci-builds-the-aur-package-without-a-tag.md))
 - [x] Pause and Resume in the window of a job, which hold it between two chunks or two entries, with its clock; `--slow-jobs` in debug builds ([ADR 0104](adr/0104-pause-holds-a-job-between-its-steps.md))
-- [x] Tabs in the title of a window, which Alt and their numbers, `g t`, `g T`, Ctrl+PgDn, Ctrl+PgUp, and a click switch without moving the focus: the modes of the search of a tree, in place of its combo box, each keeping what it found ([ADR 0156](adr/0156-tabs-in-the-title-of-a-window.md), [ADR 0157](adr/0157-each-tab-of-the-search-of-a-tree-keeps-what-it-found.md))
+- [x] Tabs in the title of a window, which Alt and their numbers, `g t`, `g T`, Ctrl+PgDn, Ctrl+PgUp, and a click switch, keeping the focus where possible: the modes of the search of a tree, in place of its combo box, each keeping what it found ([ADR 0156](adr/0156-tabs-in-the-title-of-a-window.md), [ADR 0157](adr/0157-each-tab-of-the-search-of-a-tree-keeps-what-it-found.md))
 - [ ] Combo boxes that take typed text, filtering their list or giving a value of their own
 - [ ] A window for a save that takes long, as Reading is for the viewer, with Cancel: a write that hangs, and the saves to the same file behind it, no longer wait unseen ([ADR 0137](adr/0137-a-save-writes-under-a-temporary-name.md))
 - [ ] Letters of other keyboard layouts as their keys in Normal and Visual mode, from the key the kitty keyboard protocol reports for the place on a standard keyboard, once crossterm reads it ([crossterm#1074](https://github.com/crossterm-rs/crossterm/pull/1074)); letters and digits at least, and whether Shift with a sign, as `;` for `:`, goes by the standard layout

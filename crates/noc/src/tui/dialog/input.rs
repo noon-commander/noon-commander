@@ -71,7 +71,7 @@ impl Dialog {
         }
         match action {
             Action::Confirm => match self.focus {
-                Focus::Button(index) => DialogEvent::Pressed(self.buttons[index]),
+                Focus::Button(index) => self.press_button(index),
                 Focus::Item(index) => DialogEvent::Opened(index),
                 // As mc's and Far's Find File show what they found after Enter.
                 Focus::ComboBox(_) | Focus::Field(_)
@@ -84,7 +84,7 @@ impl Dialog {
                     DialogEvent::Pending
                 }
                 Focus::ComboBox(_) | Focus::Field(_) | Focus::Check(_) | Focus::Picker => {
-                    DialogEvent::Pressed(self.buttons[self.default])
+                    self.press_button(self.default)
                 }
             },
             Action::Toggle => match self.focus {
@@ -96,11 +96,11 @@ impl Dialog {
                     self.checks[index].on.toggle();
                     DialogEvent::Pending
                 }
-                Focus::Button(index) => DialogEvent::Pressed(self.buttons[index]),
+                Focus::Button(index) => self.press_button(index),
                 Focus::Item(index) => DialogEvent::Opened(index),
                 Focus::Field(_) => DialogEvent::Pending,
                 // Space on a row takes it, as Enter does.
-                Focus::Picker => DialogEvent::Pressed(self.buttons[self.default]),
+                Focus::Picker => self.press_button(self.default),
             },
             Action::Cancel => DialogEvent::Cancelled,
             Action::NextTab | Action::PrevTab => {
@@ -124,6 +124,13 @@ impl Dialog {
                 self.focus_end(matches!(action, Action::End | Action::PageDown));
                 DialogEvent::Pending
             }
+            _ => DialogEvent::Pending,
+        }
+    }
+
+    fn press_button(&self, index: usize) -> DialogEvent {
+        match self.buttons.get(index) {
+            Some(button) if !button.disabled => DialogEvent::Pressed(button.action),
             _ => DialogEvent::Pending,
         }
     }
@@ -204,14 +211,14 @@ impl Dialog {
                 Focus::Check(index) => self.checks[index].label.has(c),
                 Focus::Item(index) => self.items[index].label.has(c),
                 Focus::Picker => false,
-                Focus::Button(index) => self.buttons[index].label().has(c),
+                Focus::Button(index) => self.buttons[index].action.label().has(c),
             })
         };
         let Some(stop) = found else {
             return DialogEvent::Pending;
         };
         if let Focus::Button(index) = stop {
-            return DialogEvent::Pressed(self.buttons[index]);
+            return self.press_button(index);
         }
         self.give_up();
         self.focus_on(stop, Mode::Insert);
@@ -236,7 +243,7 @@ impl Dialog {
             Focus::Check(index) => self.checks[index].label.letter(),
             Focus::Item(index) => self.items[index].label.letter(),
             Focus::Picker => None,
-            Focus::Button(index) => self.buttons[index].label().letter(),
+            Focus::Button(index) => self.buttons[index].action.label().letter(),
         });
         tabs.chain(prompt).chain(stops).flatten().collect()
     }
@@ -317,7 +324,7 @@ impl Dialog {
             Focus::Picker => {}
             // The first click pressed it, or opened it.
             Focus::Button(_) | Focus::Item(_) if press == Press::DoubleClick => {}
-            Focus::Button(index) => return DialogEvent::Pressed(self.buttons[index]),
+            Focus::Button(index) => return self.press_button(index),
             Focus::Item(index) => return DialogEvent::Opened(index),
         }
         DialogEvent::Pending
@@ -357,17 +364,16 @@ impl Dialog {
         if let (Some(action), Some(_), Some(picker)) = (action, switch, &mut self.picker) {
             picker.handle(Resolved::Action(action));
         }
-        if row && pointer.press == Press::DoubleClick && !self.buttons.is_empty() {
+        if row && pointer.press == Press::DoubleClick {
             if let (Some(first), Some(picker)) = (first, &mut self.picker) {
                 picker.set_cursor(first);
             }
-            return DialogEvent::Pressed(self.buttons[self.default]);
+            return self.press_button(self.default);
         }
         DialogEvent::Pending
     }
 
-    /// Where the focus can be: the combo boxes, the fields that are not disabled, the check
-    /// boxes, the items, and the picker, top to bottom, then the buttons.
+    /// Where the focus can be, top to bottom, then along the buttons, skipping disabled controls.
     pub(super) fn stops(&self) -> Vec<Focus> {
         self.parts
             .iter()
@@ -379,7 +385,13 @@ impl Dialog {
                 Part::Picker => self.picker.as_ref().map(|_| Focus::Picker),
                 Part::Field(_) | Part::Text(_) | Part::Separator | Part::Line => None,
             })
-            .chain((0..self.buttons.len()).map(Focus::Button))
+            .chain(
+                self.buttons
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, button)| !button.disabled)
+                    .map(|(index, _)| Focus::Button(index)),
+            )
             .collect()
     }
 
@@ -449,6 +461,10 @@ impl Dialog {
         {
             self.focus_on(stop, Mode::Insert);
         }
+    }
+
+    pub(crate) fn focus_first(&mut self) {
+        self.focus_end(false);
     }
 
     /// Moves the focus to the first stop, or the last, past rows that show none; a field it

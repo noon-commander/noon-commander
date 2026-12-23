@@ -133,6 +133,8 @@ Alt+h activates **Show in tab** in both F4 recovery and the quit warning. In the
 
 On an SFTP timeout, **Disconnect** has no letter. Esc or F10 disconnects the host, asking first if it has jobs.
 
+When the list of jobs (f j) is empty, the focus skips **Show progress** and **Abort**. Alt+s and Alt+a do nothing. Enter, Space, Alt+o and Esc close the list ([ADR 0192](adr/0192-disabled-dialog-buttons.md)).
+
 ## Help (`help`, Normal mode)
 
 | Keys | Action | From | Vim-style keys | Without kitty | Why |

@@ -6,6 +6,7 @@ use ratatui::text::{Line, Span};
 
 use crate::tui::cells;
 use crate::tui::label::Label;
+use crate::tui::theme::Theme;
 
 use super::Colors;
 
@@ -14,32 +15,35 @@ fn brackets(default: bool) -> (&'static str, &'static str) {
     if default { ("{ ", " }") } else { ("[ ", " ]") }
 }
 
-/// Buttons, centered: the default one bold in `{ }`, the one with the focus in its color, each
-/// with its letter set apart.
+/// Buttons, centered: the default bold in `{ }`, the focused one in its color, and disabled
+/// buttons faint, with no letter set apart.
 pub(crate) fn button_line(
-    labels: &[Label],
+    labels: &[(Label, bool)],
     default: usize,
     focus: Option<usize>,
-    colors: Colors,
+    (colors, theme): (Colors, &Theme),
 ) -> Line<'static> {
     let mut spans = Vec::new();
-    for (index, label) in labels.iter().enumerate() {
+    for (index, (label, disabled)) in labels.iter().enumerate() {
         if index > 0 {
             spans.push(Span::raw(" "));
         }
         let focused = focus == Some(index);
-        let mut style = if focused {
+        let mut style = if *disabled {
+            colors.button.patch(theme.disabled)
+        } else if focused {
             colors.focused
         } else {
             colors.button
         };
-        if index == default {
+        let default = index == default && !disabled;
+        if default {
             style = style.add_modifier(Modifier::BOLD);
         }
-        let (open, close) = brackets(index == default);
+        let (open, close) = brackets(default);
         spans.push(Span::styled(open, style));
-        let hotkey = colors.hotkey_style(focused);
-        spans.extend(label.spans(style, Some(hotkey), colors.mark));
+        let hotkey = (!disabled).then(|| colors.hotkey_style(focused));
+        spans.extend(label.spans(style, hotkey, colors.mark));
         spans.push(Span::styled(close, style));
     }
     Line::from(spans).centered()
@@ -47,12 +51,12 @@ pub(crate) fn button_line(
 
 /// Where the buttons of `labels`, as [`button_line`] draws them with the one at `default` the
 /// default, are when it is drawn on `area`, which centers it.
-pub(crate) fn button_spots(labels: &[Label], default: usize, area: Rect) -> Vec<Rect> {
+pub(crate) fn button_spots(labels: &[(Label, bool)], default: usize, area: Rect) -> Vec<Rect> {
     let widths: Vec<i32> = labels
         .iter()
         .enumerate()
-        .map(|(index, label)| {
-            let (open, close) = brackets(index == default);
+        .map(|(index, (label, disabled))| {
+            let (open, close) = brackets(index == default && !disabled);
             let cells = cells::width(open) + cells::width(&label.text) + cells::width(close);
             i32::try_from(cells).unwrap_or(i32::MAX)
         })

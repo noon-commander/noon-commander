@@ -128,7 +128,7 @@ fn assert_letters(name: &str, dialog: &Dialog) {
         .map(|label| label.text.as_str())
         .collect();
     assert!(missing.is_empty(), "{name}: {missing:?} have no letter");
-    for &button in &dialog.buttons {
+    for &ButtonState { action: button, .. } in &dialog.buttons {
         let none = button.label().letter().is_none();
         let escape = matches!(button, Button::Cancel | Button::Disconnect);
         assert_eq!(none, escape, "{name}: {button:?}");

@@ -725,6 +725,42 @@ fn jobs_wait_their_turn() {
 }
 
 #[test]
+fn f_j_with_no_jobs_accepts_only_ok() {
+    let mut app = loaded();
+    assert!(keys(&mut app, &["f", "j", "enter"]).is_empty());
+    assert_eq!(app.context(), Context::Panel);
+
+    keys(&mut app, &["f", "j"]);
+    for button in ["Show progress", "Abort"] {
+        let (x, y) = find(&mut app, button);
+        assert!(press(&mut app, Press::Click, x, y).is_empty());
+    }
+    let (x, y) = find(&mut app, "{ OK }");
+    press(&mut app, Press::Click, x, y);
+    assert_eq!(app.context(), Context::Panel);
+}
+
+#[test]
+fn a_click_before_redraw_is_ignored_when_the_last_job_finishes() {
+    // Without Pause, OK takes the old index of Abort and its own old index is out of bounds.
+    for button in ["Abort", "OK"] {
+        let mut app = loaded();
+        let (id, ..) = delete_job(keys(&mut app, &["j", "f8", "enter"]));
+        keys(&mut app, &["enter", "f", "j"]);
+        let (x, y) = find(&mut app, button);
+        app.job_event(id, JobEvent::Finished { complete: true });
+        assert!(press(&mut app, Press::Click, x, y).is_empty());
+        let text = screen_of(&mut app, 12);
+        assert!(
+            text.contains("[ Show progress ] [ Abort ] { OK }"),
+            "{button}: {text}"
+        );
+        keys(&mut app, &["enter"]);
+        assert_eq!(app.context(), Context::Panel);
+    }
+}
+
+#[test]
 fn ctrl_x_j_lists_the_jobs_to_show_or_abort() {
     let mut app = loaded();
     app.parallel_jobs = 1;

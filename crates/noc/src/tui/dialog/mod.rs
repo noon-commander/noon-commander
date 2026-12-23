@@ -154,7 +154,27 @@ pub(crate) enum Button {
     Show,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ButtonState {
+    action: Button,
+    disabled: bool,
+}
+
 impl Button {
+    pub(crate) fn enabled(self) -> ButtonState {
+        ButtonState {
+            action: self,
+            disabled: false,
+        }
+    }
+
+    pub(crate) fn disabled(self) -> ButtonState {
+        ButtonState {
+            action: self,
+            disabled: true,
+        }
+    }
+
     /// Its name and Alt letter. Cancel and Disconnect use Esc and F10 instead.
     pub(crate) fn label(self) -> Label {
         Label::parse(&self.text())
@@ -388,7 +408,7 @@ pub(crate) struct Dialog {
     /// The combo boxes, the fields, the check boxes, the items, the lines of text, the picker,
     /// and the separators under the message, top to bottom, in the order they were added.
     parts: Vec<Part>,
-    buttons: Vec<Button>,
+    buttons: Vec<ButtonState>,
     /// The button that Enter in the field activates, and that starts with the focus otherwise;
     /// drawn bold in `{ … }`.
     default: usize,
@@ -675,7 +695,11 @@ impl Dialog {
     }
 
     pub(crate) fn focus_default(&mut self) {
-        self.focus = Focus::Button(self.default);
+        if self.buttons.get(self.default).is_some_and(|b| !b.disabled) {
+            self.focus = Focus::Button(self.default);
+        } else {
+            self.focus_first();
+        }
     }
 
     fn new(title: &str, message: &str, buttons: Vec<Button>) -> Self {
@@ -691,7 +715,7 @@ impl Dialog {
             items: Vec::new(),
             texts: Vec::new(),
             parts: Vec::new(),
-            buttons,
+            buttons: buttons.into_iter().map(Button::enabled).collect(),
             default: 0,
             focus: Focus::Button(0),
             width: window::WIDTH,
@@ -898,19 +922,40 @@ impl Dialog {
         self
     }
 
-    /// Puts `buttons` in place of the buttons, the first the default; the focus on one of them
-    /// stays on it where it is still there, else on the one in its place, as Resume in that of
-    /// Pause.
     pub(crate) fn set_buttons(&mut self, buttons: Vec<Button>) {
-        let last = buttons.len().saturating_sub(1);
+        let default = self.default.min(buttons.len().saturating_sub(1));
+        self.set_button_states(buttons.into_iter().map(Button::enabled).collect(), default);
+    }
+
+    /// Keep the focus on the same action, else its replacement (Resume for Pause). If that
+    /// button is disabled, give the focus to the default.
+    pub(crate) fn set_button_states(&mut self, buttons: Vec<ButtonState>, default: usize) {
+        if self.buttons == buttons && self.default == default {
+            return;
+        }
+        // A click still targets the previous layout until the next draw. A double click on a
+        // vanished row must not press the new default.
+        self.spots
+            .get_mut()
+            .retain(|(focus, _)| !matches!(focus, Focus::Button(_)));
+        if self.buttons.get(self.default) != buttons.get(default) {
+            self.picker_area.set(None);
+            self.clicked = None;
+        }
         if let Focus::Button(index) = &mut self.focus {
-            let focused = self.buttons.get(*index).copied();
-            *index = focused
-                .and_then(|focused| buttons.iter().position(|&button| button == focused))
-                .unwrap_or((*index).min(last));
+            *index = self
+                .buttons
+                .get(*index)
+                .and_then(|old| buttons.iter().position(|b| b.action == old.action))
+                .unwrap_or_else(|| (*index).min(buttons.len().saturating_sub(1)));
         }
         self.buttons = buttons;
-        self.default = self.default.min(last);
+        self.default = default;
+        if let Focus::Button(index) = self.focus
+            && self.buttons.get(index).is_none_or(|b| b.disabled)
+        {
+            self.focus_default();
+        }
     }
 
     /// The index of the choice of combo box `index`.

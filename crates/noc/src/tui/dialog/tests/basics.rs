@@ -357,3 +357,35 @@ fn a_button_in_the_place_of_the_one_with_the_focus_takes_it() {
         "Resume in the place of Pause"
     );
 }
+
+#[test]
+fn disabling_the_focused_button_moves_past_it_for_keys_letters_and_clicks() {
+    let buttons = vec![Button::Retry, Button::Skip, Button::Abort];
+    let mut dialog = Dialog::question("Job", "", buttons, 1, Tone::Plain);
+    dialog.set_button_states(
+        vec![
+            Button::Retry.enabled(),
+            Button::Skip.disabled(),
+            Button::Abort.enabled(),
+        ],
+        0,
+    );
+    assert_eq!(dialog.focus, Focus::Button(0));
+    assert_eq!(dialog.letters(), ['r', 'a']);
+    assert_eq!(dialog.handle(Resolved::Hotkey('s')), DialogEvent::Pending);
+    assert_eq!(
+        press_on(&mut dialog, Press::Click, "Skip"),
+        DialogEvent::Pending
+    );
+    assert_eq!(dialog.focus, Focus::Button(0));
+    for (forward, back) in [
+        (Action::NextField, Action::PrevField),
+        (Action::Right, Action::Left),
+        (Action::End, Action::Home),
+    ] {
+        dialog.handle(action(forward));
+        assert_eq!(dialog.focus, Focus::Button(2));
+        dialog.handle(action(back));
+        assert_eq!(dialog.focus, Focus::Button(0));
+    }
+}

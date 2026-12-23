@@ -68,7 +68,7 @@ pub(crate) struct JobsList {
     selected: Option<u64>,
     /// Its row, for when it has gone: the row after it is selected then.
     row: usize,
-    /// Rows of jobs with Show progress as the default, Pause or Resume, Abort, and OK.
+    /// Show progress is the default while there are jobs, OK while the list is empty.
     dialog: Dialog,
 }
 
@@ -97,23 +97,36 @@ impl JobsList {
         self.selected = rows.get(index).map(|row| row.id);
     }
 
-    /// Gives the picker a row for each of `rows`, with the cursor on the selected job, and the
-    /// buttons Pause or Resume of that job; the row it is on.
+    /// Updates the rows and buttons before drawing or taking input. Returns the selected row.
     fn put_cursor(&mut self, rows: &[Row]) -> usize {
         let index = self.index(rows);
         if let Some(picker) = self.dialog.picker_mut() {
+            let first = picker.len() == 0 && !rows.is_empty();
             picker.set_rows(vec![Vec::new(); rows.len()]);
             picker.set_cursor(index);
+            if first {
+                self.dialog.focus_first();
+            }
         }
-        let pause = rows.get(index).and_then(|row| row.pause);
-        let buttons = [
-            Some(Button::Show),
-            pause,
-            Some(Button::Abort),
-            Some(Button::Ok),
-        ];
-        self.dialog
-            .set_buttons(buttons.into_iter().flatten().collect());
+        if let Some(row) = rows.get(index) {
+            let buttons = [
+                Some(Button::Show),
+                row.pause,
+                Some(Button::Abort),
+                Some(Button::Ok),
+            ];
+            let buttons = buttons.into_iter().flatten().map(Button::enabled).collect();
+            self.dialog.set_button_states(buttons, 0);
+        } else {
+            self.select(rows, 0);
+            let buttons = vec![
+                Button::Show.disabled(),
+                Button::Abort.disabled(),
+                Button::Ok.enabled(),
+            ];
+            self.dialog.set_button_states(buttons, 2);
+            self.dialog.focus_default();
+        }
         index
     }
 
@@ -147,10 +160,8 @@ impl JobsList {
             (Button::Pause, Some(id)) => JobsEvent::Pause { id, paused: true },
             (Button::Resume, Some(id)) => JobsEvent::Pause { id, paused: false },
             (Button::Abort, Some(id)) => JobsEvent::Abort(id),
-            (Button::Show | Button::Pause | Button::Resume | Button::Abort, None) => {
-                JobsEvent::Pending
-            }
-            _ => JobsEvent::Closed,
+            (Button::Ok, _) => JobsEvent::Closed,
+            _ => JobsEvent::Pending,
         }
     }
 
@@ -279,6 +290,7 @@ mod tests {
 
     use super::*;
     use crate::tui::keymap::Extra;
+    use crate::tui::mouse::{Press, find};
 
     fn rows(ids: &[u64]) -> Vec<Row> {
         ids.iter()
@@ -319,8 +331,83 @@ mod tests {
     fn shows_each_job_and_the_buttons() {
         let mut list = JobsList::new();
         insta::assert_snapshot!(draw(&mut list, &rows(&[1, 2]), 8));
-        let text = draw(&mut list, &[], 8);
-        assert!(text.contains("No jobs are running"), "{text}");
+    }
+
+    #[test]
+    fn only_ok_is_active_in_an_empty_list() {
+        let mut list = JobsList::new();
+        let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
+        let theme = Theme::terminal();
+        terminal
+            .draw(|frame| list.render(frame, frame.area(), &theme, &[]))
+            .unwrap();
+        insta::assert_snapshot!(terminal.backend());
+        let buffer = terminal.backend().buffer();
+        for label in ["[ Show progress ]", "[ Abort ]"] {
+            let at = find(buffer, label);
+            for x in at.x..at.x + u16::try_from(label.len()).unwrap() {
+                assert_eq!(buffer[(x, at.y)].modifier, theme.disabled.add_modifier);
+            }
+        }
+        assert_eq!(list.dialog.letters(), ['o']);
+        for letter in ['s', 'a'] {
+            let typed = Typed::from(Resolved::Hotkey(letter));
+            assert_eq!(list.handle(typed, &[]), JobsEvent::Pending);
+        }
+        for action in [Action::Confirm, Action::Toggle, Action::Cancel] {
+            assert_eq!(press(&mut list, action, &[]), JobsEvent::Closed);
+        }
+    }
+
+    #[test]
+    fn a_double_click_does_not_press_ok_if_the_last_job_ends_between_clicks() {
+        let mut list = JobsList::new();
+        let jobs = rows(&[1]);
+        let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
+        let theme = Theme::terminal();
+        terminal
+            .draw(|frame| list.render(frame, frame.area(), &theme, &jobs))
+            .unwrap();
+        let at = find(terminal.backend().buffer(), "Copy");
+        let click = |press| Pointer { press, at };
+        assert_eq!(list.pointer(click(Press::Click), &jobs), None);
+        terminal
+            .draw(|frame| list.render(frame, frame.area(), &theme, &[]))
+            .unwrap();
+        assert_eq!(list.pointer(click(Press::DoubleClick), &[]), None);
+    }
+
+    #[test]
+    fn the_last_job_leaves_the_focus_on_ok_until_rows_return() {
+        let mut list = JobsList::new();
+        let jobs = rows(&[1, 2]);
+        press(&mut list, Action::Down, &jobs);
+        press(&mut list, Action::Left, &jobs);
+        let mut terminal = Terminal::new(TestBackend::new(38, 8)).unwrap();
+        let theme = Theme::terminal();
+        terminal
+            .draw(|frame| list.render(frame, frame.area(), &theme, &jobs))
+            .unwrap();
+        let at = find(terminal.backend().buffer(), "Copy");
+        let double = Pointer {
+            press: Press::DoubleClick,
+            at,
+        };
+        assert_eq!(list.pointer(double, &[]), None);
+        terminal
+            .draw(|frame| list.render(frame, frame.area(), &theme, &[]))
+            .unwrap();
+        let click = |text| Pointer {
+            press: Press::Click,
+            at: find(terminal.backend().buffer(), text),
+        };
+        assert_eq!(list.pointer(click("Abort"), &[]), None);
+        assert_eq!(list.pointer(click("OK"), &[]), Some(Action::Confirm));
+        let jobs = rows(&[3, 4]);
+        assert_eq!(list.pointer(click("OK"), &jobs), None);
+        assert_eq!(list.dialog.letters(), ['s', 'a', 'o']);
+        press(&mut list, Action::Down, &jobs);
+        assert_eq!(press(&mut list, Action::Confirm, &jobs), JobsEvent::Show(4));
     }
 
     #[test]
@@ -401,7 +488,7 @@ mod tests {
         press(&mut list, Action::End, &rows);
         assert_eq!(press(&mut list, Action::Confirm, &rows), JobsEvent::Show(3));
         assert_eq!(press(&mut list, Action::Cancel, &rows), JobsEvent::Closed);
-        assert_eq!(press(&mut list, Action::Confirm, &[]), JobsEvent::Pending);
+        assert_eq!(press(&mut list, Action::Confirm, &[]), JobsEvent::Closed);
     }
 
     #[test]

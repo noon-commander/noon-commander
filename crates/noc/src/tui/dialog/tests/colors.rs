@@ -109,6 +109,6 @@ fn a_warning_has_its_title_the_colors_of_warnings_and_ok() {
     let dialog = Dialog::warning("Checksum", "There are no files to hash.");
     assert_eq!(dialog.tone(), Tone::Warning);
     assert_eq!(dialog.title, "Checksum");
-    assert_eq!(dialog.buttons, vec![Button::Ok]);
+    assert_eq!(dialog.buttons, vec![Button::Ok.enabled()]);
     assert_eq!(dialog.focus, Focus::Button(0));
 }

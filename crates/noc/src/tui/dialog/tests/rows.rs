@@ -89,6 +89,22 @@ fn rows_without_a_filter_are_a_stop_whose_motions_move_their_cursor() {
 }
 
 #[test]
+fn a_disabled_default_does_nothing_on_a_row() {
+    let mut dialog = with_rows(1);
+    dialog.set_button_states(vec![Button::Ok.disabled(), Button::Cancel.enabled()], 0);
+    dialog.handle(action(Action::Confirm));
+    assert_eq!(dialog.focus, Focus::Picker);
+    for key in [Action::Confirm, Action::Toggle] {
+        assert_eq!(dialog.handle(action(key)), DialogEvent::Pending);
+    }
+    let terminal = draw_rows(&mut dialog, None);
+    let at = crate::tui::mouse::find(terminal.backend().buffer(), "row 0");
+    let press = Press::DoubleClick;
+    assert_eq!(dialog.pointer(Pointer { press, at }), DialogEvent::Pending);
+    assert!(!dialog.shows_default());
+}
+
+#[test]
 fn the_cursors_row_without_the_focus_keeps_its_colors_on_a_background_of_its_own() {
     let theme = Theme::mc_classic();
     let draw = |dialog: &mut Dialog| {

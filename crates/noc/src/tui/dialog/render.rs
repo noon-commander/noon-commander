@@ -6,7 +6,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::text::{Line, Span};
 
 use crate::tui::cells;
-use crate::tui::label::{self, Label};
+use crate::tui::label;
 use crate::tui::picker::{Body, ShownRow, draw_label};
 use crate::tui::spinner::{Shine, Spin};
 use crate::tui::theme::Theme;
@@ -218,7 +218,11 @@ impl Dialog {
             index += 1;
         }
         if index < inner.height {
-            let labels: Vec<Label> = self.buttons.iter().map(|button| button.label()).collect();
+            let labels: Vec<_> = self
+                .buttons
+                .iter()
+                .map(|button| (button.action.label(), button.disabled))
+                .collect();
             let focus = match self.focus {
                 Focus::Button(index) => Some(index),
                 Focus::ComboBox(_)
@@ -227,9 +231,13 @@ impl Dialog {
                 | Focus::Item(_)
                 | Focus::Picker => None,
             };
-            let line = button_line(&labels, self.default, focus, colors);
+            let line = button_line(&labels, self.default, focus, style);
             let buttons = button_spots(&labels, self.default, row(index));
-            spots.extend((0..).map(Focus::Button).zip(buttons));
+            for (index, area) in buttons.into_iter().enumerate() {
+                if !self.buttons[index].disabled {
+                    spots.push((Focus::Button(index), area));
+                }
+            }
             frame.render_widget(line, row(index));
         }
     }
@@ -361,7 +369,7 @@ impl Dialog {
                 return None;
             }
             // On a short terminal the last progress row must leave recovery within mouse reach.
-            if index + 1 == inner.height && self.buttons == [Button::StopAndRecover] {
+            if index + 1 == inner.height && self.buttons == [Button::StopAndRecover.enabled()] {
                 break;
             }
             let row = Rect::new(inner.x, inner.y + index, inner.width, 1);

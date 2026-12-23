@@ -44,6 +44,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- When the list of jobs (`f j`) is empty, **Show progress** and **Abort** are dimmed and unavailable. Press Enter or Space on **OK** to close the list.
+- In the list of jobs, clicking **OK** just as the last job finishes no longer crashes the app, and clicking **Abort** no longer closes the list by mistake.
 - On narrow screens, clicking a dialog button now triggers the action shown even when earlier buttons are entirely off screen.
 - In a large `f c` comparison, F6, F8 and `R` now keep your place after `G` or dragging the scroll bar, even if you scroll back up or more differences arrive ([ADR 0188](docs/adr/0188-diff-keeps-its-position-after-g.md)).
 - Quitting during `f c` now waits for temporary copies of remote files to be removed, even between downloads ([ADR 0181](docs/adr/0181-f-d-compares-trees-through-the-vfs.md)).

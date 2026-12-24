@@ -2047,78 +2047,107 @@ async fn wait_for_job(tasks: &mut Tasks) {
         .unwrap();
 }
 
-#[tokio::test]
-async fn abort_before_an_upload_stops_the_read_and_keeps_the_edit() {
-    let tmp = tempfile::tempdir().unwrap();
-    let (context, _runtime) = context_under(tmp.path());
-    let (done, mut reports) = mpsc::unbounded_channel();
-    let mut tasks = Tasks::start(context, done.clone()).await;
-    let copy = tmp.path().join("edit/notes");
-    let edit = owned_edit(&mut tasks, &copy).await;
-    edit.lock().await.before().await.unwrap();
-    std::fs::write(&copy, b"two").unwrap();
-    let (host, requests) = HostHandle::channel();
-    let cancel = CancellationToken::new();
-    {
-        let mut edit = edit.lock().await;
-        let mut send = pin!(controls(cancel.clone()).send_back(
-            1,
-            &done,
-            &mut edit,
-            Some(Relink::new(host).link()),
-            Location::parse("web:notes"),
-        ));
-        assert!(futures_util::poll!(&mut send).is_pending());
-        cancel.cancel();
-        assert_matches!(
-            send.now_or_never(),
-            Some(Done::Job {
-                event: JobEvent::Finished { complete: false },
-                ..
-            })
-        );
-    }
-    assert!(requests.is_empty());
-    assert!(tasks.finish_jobs(Vec::new()).await);
-    assert_matches!(reports.try_recv(), Ok(Done::CopyKept { path, reason: None }) if path == copy);
-    assert_eq!(std::fs::read(copy).unwrap(), b"two");
+fn with_one_blocking_thread(test: impl Future<Output = ()>) {
+    tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(test);
 }
 
-#[tokio::test]
-async fn aborting_the_check_after_publication_keeps_the_copy_and_reports_it_once_even_on_quit() {
-    for (local, quitting) in [(false, false), (false, true), (true, false), (true, true)] {
+async fn abort_during_read<F: Future>(read: F, cancel: &CancellationToken) -> F::Output {
+    // Hold the only blocking thread across both polls. A ready read wins over cancellation.
+    let (started, ready) = oneshot::channel();
+    let (release, wait) = oneshot::channel::<()>();
+    let worker = tokio::task::spawn_blocking(move || {
+        started.send(()).unwrap();
+        let _ = wait.blocking_recv();
+    });
+    ready.await.unwrap();
+    let mut read = pin!(read);
+    assert!(futures_util::poll!(&mut read).is_pending());
+    cancel.cancel();
+    let result = read.now_or_never().expect("read ignored cancellation");
+    drop(release);
+    worker.await.unwrap();
+    result
+}
+
+#[test]
+fn abort_before_an_upload_stops_the_read_and_keeps_the_edit() {
+    with_one_blocking_thread(async {
         let tmp = tempfile::tempdir().unwrap();
         let (context, _runtime) = context_under(tmp.path());
         let (done, mut reports) = mpsc::unbounded_channel();
-        let mut tasks = Tasks::start(context, done).await;
+        let mut tasks = Tasks::start(context, done.clone()).await;
         let copy = tmp.path().join("edit/notes");
         let edit = owned_edit(&mut tasks, &copy).await;
+        edit.lock().await.before().await.unwrap();
+        std::fs::write(&copy, b"two").unwrap();
+        let (host, requests) = HostHandle::channel();
+        let cancel = CancellationToken::new();
         {
             let mut edit = edit.lock().await;
-            let before = edit.sending().await.unwrap();
-            let cancel = CancellationToken::new();
-            let mut check = pin!(edit.sent(before, &cancel, local));
-            assert!(futures_util::poll!(&mut check).is_pending());
-            cancel.cancel();
-            assert_matches!(check.now_or_never(), Some(()));
+            let send = controls(cancel.clone()).send_back(
+                1,
+                &done,
+                &mut edit,
+                Some(Relink::new(host).link()),
+                Location::parse("web:notes"),
+            );
+            assert_matches!(
+                abort_during_read(send, &cancel).await,
+                Done::Job {
+                    event: JobEvent::Finished { complete: false },
+                    ..
+                }
+            );
         }
-        if !quitting {
-            tasks.run(vec![Effect::Discard(copy.clone())]);
-        }
+        assert!(requests.is_empty());
         assert!(tasks.finish_jobs(Vec::new()).await);
-        assert_eq!(std::fs::read(&copy).unwrap(), b"one");
-        let report = reports.try_recv().unwrap();
-        assert_matches!(&report, Done::CopyKept { path, reason: Some(_) } if path == &copy);
-        let message = unsaved(report).unwrap();
-        let reason = if local {
-            fl!("edit-save-unchecked")
-        } else {
-            fl!("edit-copy-unchecked")
-        };
-        assert!(message.contains(&reason));
-        assert!(message.contains(&*copy.to_string_lossy()));
-        assert!(reports.is_empty());
-    }
+        assert_matches!(
+            reports.try_recv(),
+            Ok(Done::CopyKept { path, reason: None }) if path == copy
+        );
+        assert_eq!(std::fs::read(copy).unwrap(), b"two");
+    });
+}
+
+#[test]
+fn aborting_the_check_after_publication_keeps_the_copy_and_reports_it_once_even_on_quit() {
+    with_one_blocking_thread(async {
+        for (local, quitting) in [(false, false), (false, true), (true, false), (true, true)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (context, _runtime) = context_under(tmp.path());
+            let (done, mut reports) = mpsc::unbounded_channel();
+            let mut tasks = Tasks::start(context, done).await;
+            let copy = tmp.path().join("edit/notes");
+            let edit = owned_edit(&mut tasks, &copy).await;
+            {
+                let mut edit = edit.lock().await;
+                let before = edit.sending().await.unwrap();
+                let cancel = CancellationToken::new();
+                abort_during_read(edit.sent(before, &cancel, local), &cancel).await;
+            }
+            if !quitting {
+                tasks.run(vec![Effect::Discard(copy.clone())]);
+            }
+            assert!(tasks.finish_jobs(Vec::new()).await);
+            assert_eq!(std::fs::read(&copy).unwrap(), b"one");
+            let report = reports.try_recv().unwrap();
+            assert_matches!(&report, Done::CopyKept { path, reason: Some(_) } if path == &copy);
+            let message = unsaved(report).unwrap();
+            let reason = if local {
+                fl!("edit-save-unchecked")
+            } else {
+                fl!("edit-copy-unchecked")
+            };
+            assert!(message.contains(&reason));
+            assert!(message.contains(&*copy.to_string_lossy()));
+            assert!(reports.is_empty());
+        }
+    });
 }
 
 #[tokio::test]

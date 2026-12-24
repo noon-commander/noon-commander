@@ -6,86 +6,46 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-24
+
 ### Added
 
-- Press Ctrl+/ to add Alt to the next key in any mode, even if your terminal uses Option to type characters. For example, `Ctrl+/ 2` selects the second tab like Alt+2. `Alt` appears above the F-key bar. Repeating Ctrl+/ keeps Alt ready. Esc or Ctrl+[ cancels the pending command ([ADR 0193](docs/adr/0193-ctrl-slash-stands-for-alt.md)).
-- F4 shows **Upload not started** if there is no connection when it tries to send your changes. **Upload failed** means the transfer began but did not finish. The recovery dialog shows the error and the path of your changed copy before asking about other jobs. A line separates the remote path and any errors from the location of your temporary copy. After 5 seconds without an SFTP reply, **Stop and recover…** lets you stop just the upload. Choose **Retry upload** or **Connect and upload** to send the copy, **Save as…** to save locally, **Show in tab** to select the copy in a new tab, or **Keep** or Esc to leave it in temporary storage. **Edit** (Alt+e) always reopens the copy at the same line, even offline. If changes remain, choose **Upload** in **Review changes** to send them ([ADR 0190](docs/adr/0190-recover-an-edit-after-a-failed-upload.md)).
-- On quit, Noon Commander checks for edited files left in temporary storage during this session. The warning skips copies you moved or deleted. **Show in tab** (Alt+h), or **Show in tabs** for several copies, cancels quitting and selects each remaining copy in a separate new tab in the other panel. Running jobs continue. If that panel shows Noon Commander's temporary directory or a folder inside it, **Save as…** in F4 recovery starts in your home directory.
-- Panels read their directories again as they change, with the cursor on its entry: what other programs do shows within a second locally, and within about 5 seconds on a network file system or a host; a panel whose directory the system would not watch, past its limits, says so with a crossed eye, `!` without icons, in its title ([ADR 0170](docs/adr/0170-panels-read-their-directories-again-as-they-change.md)).
-- A panel that reads its directory again lights for 3 seconds the rows of the files that came or changed, the one under the cursor of either panel too, and keeps those that went in their place, lit too, which the cursor passes by; with animations they fade, or the light leaves them from left to right in mc-classic and terminal. Tools → Configuration…: Highlight changes, and Animations → Changes ([ADR 0171](docs/adr/0171-panels-light-what-changed-in-their-directories.md)).
-- Links, locally and on hosts ([ADR 0172](docs/adr/0172-links-are-made-in-the-dialog-of-copies.md)):
-  - `f s`, `f v`, and `f l` make absolute symlinks, relative ones, and hard links to the marked entries, or the one under the cursor, in the other panel by default, through the dialog of F5; a taken name asks as for a copy. File → Symlink…, Relative symlink…, Hard link….
-  - `f S` changes what the symlink under the cursor points to, as mc's Ctrl+x Ctrl+s. File → Edit symlink….
-  - `g s` or `f t` opens the directory containing the symlink's target and places the cursor on it. Go → Follow symlink.
-- `edit.editor` names the editor of F4 and its arguments, such as `["code", "-w"]`. Tools → Configuration… → View and edit → Editor ([ADR 0174](docs/adr/0174-an-empty-program-setting-finds-the-program.md)).
-- `f c` shows in the viewer what differs between the files or directories under both cursors, using `diff -u` for pairs of files. Paths start at the common directory, as `v1/src/main.rs` and `v2/src/main.rs`. Across machines the viewer names the originals, as `src/main.rs` and `prod:src/main.rs`, even when comparing temporary copies. Where both are on one host that runs programs, `diff` runs there; else paired files on a host are copied here first, after a question that names the paths, whose check box stops it asking for that host until Noon Commander quits. A dialog says when there is nothing to compare. Under its title the viewer shows `No differences.` as an info callout or `Not all compared: …` as a warning that wraps to fit the screen and stays visible while you scroll. Ctrl+w v or F8 in the viewer shows the two side by side, or one below the other again, keeping the line on top, which the F-key bar says as `Split` or `Unsplit`; `[diff] split` starts it side by side. Side by side follows the width of the terminal as it changes, keeping the line on top. `R` in the viewer compares the same two again, keeping the view and the line on top. The words that changed in a line stand apart on a background of their line's color. Side by side, each line has its number and long lines wrap in their column. Each column shows the file time at the right edge of the path's row when both fit. Times show to the second in the formats of the region, in the time zone here where `diff` gives an offset, as GNU's does, else as `diff` printed them, as Apple's, which on a host is the host's. The parts that differ, as the day or the minute, stand apart. `diff.program` names the `diff` for local files and directories, empty for the one in `PATH`. Tools → Configuration… → View and edit → Diff program, Diff side by side. File → Diff. `noc debug version` adds `diff` and `diff-path` ([ADR 0175](docs/adr/0175-f-d-shows-what-differs-in-the-viewer.md)).
-- In `f c`, F6 or `g S` switches between the formatted view and the raw comparison, including the original timestamps. The F-key bar shows `Raw` or `Parsed`. From raw text, F8 or Ctrl+w v opens two columns. Switching views reuses the same comparison.
-- `!` and `:` open the command line in every viewer. Shell commands run in the active panel's directory, on its host if remote. Esc or the end of the command returns you to the same place in the viewer ([ADR 0180](docs/adr/0180-the-command-line-opens-in-the-viewer.md)).
-- In a panel, press `f` to see file commands. Use `f g` to view, `f e` to edit, `f p` to duplicate, `f r` to rename and `f A` to make a directory. `f y` copies, `f x` moves, `f o` opens externally and `f D` asks before deleting permanently. These last four also work on the selection in Visual mode ([ADR 0187](docs/adr/0187-file-commands-under-f.md)).
+- `f c` compares files or directories, even across hosts. F8 toggles side-by-side view; F6 toggles raw output ([ADR 0181](docs/adr/0181-f-d-compares-trees-through-the-vfs.md)).
+- Panels refresh automatically and briefly highlight changes, including deletions ([ADR 0170](docs/adr/0170-panels-read-their-directories-again-as-they-change.md), [ADR 0171](docs/adr/0171-panels-light-what-changed-in-their-directories.md)).
+- Create hard links and symlinks locally or over SFTP. `f S` edits symlinks; `g s` follows them ([ADR 0172](docs/adr/0172-links-are-made-in-the-dialog-of-copies.md)).
+- If F4 uploads stall or fail, edit offline or save locally. Quitting warns about unsent edits ([ADR 0190](docs/adr/0190-recover-an-edit-after-a-failed-upload.md)).
+- File shortcuts include `f y` (copy) and `f r` (rename); the help lists them all ([ADR 0187](docs/adr/0187-file-commands-under-f.md)).
+- In every viewer, `!` and `:` open the active panel's command line ([ADR 0180](docs/adr/0180-the-command-line-opens-in-the-viewer.md)).
+- Ctrl+/ adds Alt to the next key ([ADR 0193](docs/adr/0193-ctrl-slash-stands-for-alt.md)).
+- Help → About and `noc debug version` identify the local `diff`.
+- Settings, all in Tools → Configuration: `ui.highlight_changes`, `animations.changes`, `edit.editor`, `diff.program` and `diff.split`.
 
 ### Changed
 
-- **OK** is disabled while a required path, name or selection pattern is empty. Enter leaves the dialog open so you can finish typing. **Go to directory** and workspace names also require a character other than whitespace. File names and selection patterns can still consist of spaces alone.
-- Dialog buttons say what happens next, including **Switch to local**, **Go up to parent**, **Connect and delete**, and **Disconnect** after an SFTP timeout. Checksum buttons distinguish the selected checksum from all lines. F9 reads **Menu**. In Workspaces, F2 reads **Replace** and F7 **Save as**. Shortcuts and defaults stay the same.
-- If the editor saves changes and then exits with an error, F4 shows the exit status in **Review changes** with **Edit** selected. Recovery stays available if the editor fails to reopen a verified change or if you restore the original after an unconfirmed upload. Choose **Upload** to send the changes, including those found by retrying a failed check of the copy.
-- Background overwrite questions wait for F4 recovery and for any lost connections they need.
-- Cancelling a connection attempt from a panel or an ssh prompt now asks before stopping jobs on that host.
-- The shortcut for Diff has moved from `f d` to `f c` (compare). All other file shortcuts still work ([ADR 0187](docs/adr/0187-file-commands-under-f.md)).
-- `f c` shows progress in a Diff dialog over the viewer as it compares directories. Press Enter on **Send to background** to scroll and switch between raw text, one column and two columns as differences arrive. Press `f j` in the viewer to bring the dialog back. The spinner in the viewer's title runs until the comparison ends. Remote files are downloaded as needed, one pair at a time ([ADR 0181](docs/adr/0181-f-d-compares-trees-through-the-vfs.md)).
-- In the viewer, Space now scrolls down like Ctrl+f. The single keys `f` and `b` no longer turn pages. Use Ctrl+b or PgUp to go back.
-- Single-column diffs now show file times to the second and highlight only the parts that differ, just like side-by-side diffs. F6 shows the original timestamps.
-- In both diff layouts, removed lines now have a red background and added lines a green one. The text keeps its normal color. The background reaches the edge of the column on every wrap and on empty lines. Changed words use a stronger shade.
-- Single-column diffs now show file text without the leading `+`, `-` or space, so indentation and tabs line up as in the file. F6 shows the original markers.
-- In side-by-side diffs, the line number and the `┃` beside it are red for removals and green for additions. The guide lines up with `│` beside common lines and continues when the text wraps. All line numbers share the same background.
-- In both formatted diff layouts, a continuous line, dim like `(EOF)`, separates pairs of files and groups of messages. Side by side, a separate vertical guide connects each path to all its hunks, with `├─` before each range.
-- In both diff layouts, messages such as `Only in` and `Binary files … differ` use the same plain text as common lines. Messages and `\ No newline at end of file` keep that background to the end of each row. Side by side, messages start at the left edge and span both columns.
-- In every viewer, `(EOF)` and `(MORE)` now appear between two short lines in the center. The row and the space below it use the same background as diff headers, making blank lines at the end of a file easier to see.
-- Info, success, warning, and error callouts wrap long messages to the available width. While a list shows any results, each callout below them takes just one line. A cut mark on the last visible line tells when more text would not fit ([ADR 0177](docs/adr/0177-callouts-wrap-to-the-available-width.md)).
-- The viewer opens before `f c` copies files and stays open if the host has no `diff`. Read errors appear over the viewer. Retry keeps the requested line, and Cancel after a failed reload or step to another file brings back the file and position you were reading ([ADR 0176](docs/adr/0176-the-viewer-stays-open-while-it-waits.md)).
-- `ssh.program`, `zoxide.program`, `search.program`, `search.fd`, and `edit.editor` are empty by default, and an empty one finds the program in `PATH`: fd as `fd`, or else as `fdfind`, its name on Debian and Ubuntu; the editor as the first of `$VISUAL`, `$EDITOR`, `editor`, `vi`, and `nano` that `PATH` has. A program that is set runs as it is: a `config.toml` that `noc config init` wrote before sets `fd = "fd"`, which finds no `fdfind` until it is emptied. `ssh.config_file` is empty, not left out, where it is not set ([ADR 0174](docs/adr/0174-an-empty-program-setting-finds-the-program.md)).
+- Program settings default to automatic lookup; F4 tries `editor` before `vi`. If `search.fd` is set, clear it to allow `fdfind` ([ADR 0174](docs/adr/0174-an-empty-program-setting-finds-the-program.md)).
+- SFTP uploads require read/write access and, by default, permission to create directories. With `transfer.atomic_upload` off, F5 and F6 can write new world-readable files directly; F4 uploads and checksum replacements still need writable directories ([ADR 0189](docs/adr/0189-check-temporary-files-before-cleanup.md)).
+- Dialogs disable actions until required fields or selections are complete ([ADR 0192](docs/adr/0192-disabled-dialog-buttons.md)).
+- Cancelling a connection attempt asks before stopping jobs.
+
+### Removed
+
+- Viewer paging with `f` and `b`. Page down with Space (now like Ctrl+f), up with Ctrl+b or PgUp.
 
 ### Fixed
 
-- In the SFTP timeout dialog, F10 reads **Disconn**. If disconnecting would stop jobs, F10 reads **Cancel** in the confirmation.
-- When a directory shown in a panel disappears, the next check no longer reopens **Cannot open the directory** after Esc or resets the button you selected.
-- Find disables **Go to result**, **View** and **Edit** when there is no current result. On a directory, **Go to result** opens it and **View** and **Edit** are disabled.
-- In Find, focusing a result button keeps its target as more results arrive. A double click can no longer open a different file if a new search replaces the results between clicks.
-- Checksum results disable copying a skipped or missing selection. If every file was skipped, you can no longer copy, view or save an empty list of checksums.
-- While a job is stopping, **Abort** is disabled and the **Cancel** label for F10 disappears from the progress window. F10 still works in dialogs over the job.
-- Host settings keep **Use current dir** visible but disabled when neither panel shows a directory on that host. **Use another name…** disables **OK** while the name is blank.
-- When the list of jobs (`f j`) is empty, **Show progress** and **Abort** are dimmed and unavailable. Press Enter or Space on **OK** to close the list.
-- In the list of jobs, clicking **OK** just as the last job finishes no longer crashes the app, and clicking **Abort** no longer closes the list by mistake.
-- In the list of jobs (`f j`), a button click or a double click on a row can no longer affect another job if the selected job finishes.
-- On narrow screens, clicking a dialog button now triggers the action shown even when earlier buttons are entirely off screen.
-- In a large `f c` comparison, F6, F8 and `R` now keep your place after `G` or dragging the scroll bar, even if you scroll back up or more differences arrive ([ADR 0188](docs/adr/0188-diff-keeps-its-position-after-g.md)).
-- Quitting during `f c` now waits for temporary copies of remote files to be removed, even between downloads ([ADR 0181](docs/adr/0181-f-d-compares-trees-through-the-vfs.md)).
-- In `f c`, long lines keep their colors and count as one line even beyond 16 MiB or when scrolling back after a jump. The viewer also reads RGB colors such as `38:2::1:2:3` correctly ([ADR 0186](docs/adr/0186-diff-keeps-whole-lines.md)).
-- A greeting printed by the remote shell no longer breaks searches with `f /` or `f f`, prompts `f c` to download files unnecessarily, or prevents the panels from identifying the remote user and groups ([ADR 0185](docs/adr/0185-ignore-shell-output-before-the-program-marker.md)).
-- In both formatted views of `f c`, changing the width of text before a tab no longer highlights the tab as changed. Replacing a tab with spaces can now stand out even when the text stays aligned ([ADR 0184](docs/adr/0184-diff-distinguishes-tabs-from-spaces.md)).
-- In the file viewer, `G` and End immediately show the last available lines with `(MORE)` or `(EOF)`. If more data is needed, the viewer then reads it and goes to the end of the file automatically.
-- `R` in the file viewer keeps `(EOF)` visible after `G`, even if the file grew. Scrolling up before `R` no longer shifts the top line by one on each reload ([ADR 0183](docs/adr/0183-reloading-a-file-at-its-end.md)).
-- Abort in the `f c` dialog keeps the differences already shown, with a `Comparison aborted.` warning. Cancel in F3 shows what it has read without waiting for another block. Both close the viewer only when there is nothing to show ([ADR 0182](docs/adr/0182-cancelling-viewer-operations.md)).
-- `f c` compares the paths stored in symlinks inside directories, including broken links and cycles. A link in a remote tree can no longer make `diff` read a local file at the same path. Selecting a link directly still compares its target ([ADR 0181](docs/adr/0181-f-d-compares-trees-through-the-vfs.md)).
-- The viewer no longer flashes blank when switching diff columns with F8 or Ctrl+w v, reloading, following changes, stepping between files or reopening the log. The previous text and its title stay together until the new view is ready.
-- Restoring a workspace keeps the last rows visible until the new listing or its skeleton appears. Ctrl+l and returning from the editor, a shell command or `g <` no longer draw an empty frame before redrawing the screen.
-- A command of the command line or the editor of F4 that stops itself as it starts shows `[stopped]` rather than being continued unseen ([ADR 0169](docs/adr/0169-a-job-takes-the-terminal-before-its-program-runs.md)).
-- `f /` and `f f` on a host that serves SFTP alone, as with `ForceCommand internal-sftp` or `nologin`, say that the host runs no programs rather than showing that they found nothing ([ADR 0178](docs/adr/0178-a-program-on-a-host-shows-that-it-runs.md)).
-- F2 in the viewer reads `Unwrap` on the F-key bar while long lines wrap, as they do from the start, and `Wrap` only while they are cut.
-- F2 now cuts long lines in both columns of a side-by-side diff. `h`, `l`, Left, Right and the z keys scroll both sides together, keeping the line numbers and divider in place.
-- Side-by-side diffs now mark wrapped lines with `»` at the start of each continuation, as in F3. The mark appears only on the side where the text continues.
-- The viewer counts each pair of lines in a side-by-side diff once, even if one side wraps. F2 and resizing the terminal fit the columns without preparing the comparison again.
-- In both diff layouts, file paths, times and hunk ranges share a background distinct from the file text. One below the other, `---` and `+++` are quieter than the paths, and both times line up one space after the wider path of each pair. Side by side, each column shows its path without a prefix and its own range. The divider and both line number fields share that background.
-- In side-by-side diffs, the line number columns now keep their background when text wraps or one side is empty, including opposite `\ No newline at end of file`.
-- The viewer cuts and scrolls lines by the width of whole graphemes, so an emoji made of several characters stays together and takes the right number of cells.
-- Text wrapping, tab stops, clipped names and cursor positions now account for whole graphemes. In fields and on the command line, moving, selecting, deleting and replacing keep a letter with its accents and an emoji with its modifiers. Renaming and completing a path preserve its original spelling ([ADR 0179](docs/adr/0179-graphemes-in-terminal-text.md)).
-- The viewer's title, the windows of jobs and checksums, the question about a taken name, and error dialogs and messages, those about `config.toml`, `hosts.toml`, and the other state files too, show a local path under the home directory with `~`, as the panels' titles do.
+- F3 keeps your place on reload and partial text on cancellation ([ADR 0182](docs/adr/0182-cancelling-viewer-operations.md), [ADR 0183](docs/adr/0183-reloading-a-file-at-its-end.md)).
+- Editing and wrapping keep accented letters and emoji intact ([ADR 0179](docs/adr/0179-graphemes-in-terminal-text.md)).
+- When lists change, clicks no longer target the wrong job or search result.
+- Remote searches ignore shell greetings and flag SFTP-only hosts ([ADR 0185](docs/adr/0185-ignore-shell-output-before-the-program-marker.md)).
+- Panels resume pending directory changes after reconnecting.
+- Editors and commands take turns and report suspension at startup ([ADR 0169](docs/adr/0169-a-job-takes-the-terminal-before-its-program-runs.md)).
+- Interrupting `noc debug ls` cleans up stalled SSH sessions.
 
 ### Security
 
-- F4 and `f c` download regular files into private directories. F4 detects edits even when size and modification time stay the same, keeps unsent changes and editor backups, and preserves the host file's access permissions on upload. Cancelling cleanup after a confirmed upload no longer offers to send the same edit again.
-- Copies, moves, links and saves check temporary entries before using or removing them. Restricted transfers start in private storage and fail if the required permissions cannot be set. A late name conflict checks the new destination again. A lost connection can leave a temporary entry on the host. F6 keeps a source it can no longer identify after reconnecting ([ADR 0189](docs/adr/0189-check-temporary-files-before-cleanup.md)).
-- Configuration writes and `noc config init` protect existing files on a failed or concurrent write. A relative `--config` stays relative to the starting directory when the active panel moves.
-- SSH cleanup checks socket type, owner and identity and leaves live listeners alone. Screenshot runs use separate private directories.
+- F4 detects edits by content, preserves remote permissions and keeps backups.
+- Restricted transfers use private storage from the start. Transfers and configuration writes verify temporary files before removal ([ADR 0189](docs/adr/0189-check-temporary-files-before-cleanup.md)).
+- SSH cleanup checks socket ownership and identity.
 
 ## [0.4.0] - 2026-12-11
 

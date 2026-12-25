@@ -22,6 +22,11 @@ fn listed_entries(entries: Vec<DirEntry>) -> App {
     app
 }
 
+fn assert_mode(screen: &str, octal: &str, symbolic: &str) {
+    let row = screen.lines().find(|row| row.contains("Octal:")).unwrap();
+    assert!(row.contains(octal) && row.contains(symbolic), "{row}");
+}
+
 #[test]
 fn attributes_of_the_cursor_in_the_other_panel_and_of_the_directory_on_dotdot() {
     let mut app = listed_entries(vec![entry("file", 0o644, 1)]);
@@ -183,10 +188,8 @@ fn only_the_current_follow_request_can_include_a_target_in_chmod() {
     let text = screen_of(&mut app, 24);
     let name = "║ shortcut -> ~/target";
     assert!(text.contains(" Attributes "), "{text}");
-    assert!(
-        text.contains(name) && text.contains("0777    lrwxrwxrwx"),
-        "{text}"
-    );
+    assert!(text.contains(name), "{text}");
+    assert_mode(&text, "0777", "lrwxrwxrwx");
     assert!(text.contains(LINK_NOTICE), "{text}");
     assert!(keys(&mut app, &["alt-7", "alt-c", "alt-o", "enter"]).is_empty());
     assert!(app.jobs.is_empty());
@@ -203,7 +206,7 @@ fn only_the_current_follow_request_can_include_a_target_in_chmod() {
     assert!(app.dialogs[0].dialog.wait().is_none());
     let text = screen_of(&mut app, 24);
     assert!(text.contains(LINK_NOTICE), "{text}");
-    assert!(text.contains("0777    lrwxrwxrwx"), "{text}");
+    assert_mode(&text, "0777", "lrwxrwxrwx");
     let Effect::ReadPermissions { id, links, cancel } = one(keys(&mut app, &["alt-f"])) else {
         panic!("expected a fresh look at the target");
     };
@@ -268,7 +271,7 @@ fn a_missing_target_leaves_the_link_itself_available_for_inspection() {
     let mut app = listed_entries(vec![broken]);
     assert!(keys(&mut app, &["j", "f", "shift-e"]).is_empty());
     let text = screen_of(&mut app, 24);
-    assert!(text.contains("0654    lrw-r-xr--"), "{text}");
+    assert_mode(&text, "0654", "lrw-r-xr--");
     assert!(text.contains(LINK_NOTICE) && !text.contains('✗'), "{text}");
     let Effect::ReadPermissions { id, cancel, .. } = one(keys(&mut app, &["alt-f"])) else {
         panic!("expected a look at the target");
@@ -283,7 +286,7 @@ fn a_missing_target_leaves_the_link_itself_available_for_inspection() {
     );
     assert!(keys(&mut app, &["alt-1", "enter", "alt-f"]).is_empty());
     let text = screen_of(&mut app, 24);
-    assert!(text.contains("0654    lrw-r-xr--"), "{text}");
+    assert_mode(&text, "0654", "lrw-r-xr--");
     assert!(
         text.contains(LINK_NOTICE) && !text.contains("Missing"),
         "{text}"

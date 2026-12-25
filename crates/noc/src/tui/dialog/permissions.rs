@@ -547,13 +547,13 @@ impl Permissions {
             }
             return input;
         }
-        let x = input.right() + (spare - prefix).min(2);
+        let x = input.right();
         if x < row.right() {
             let area = Rect::new(x, row.y, row.right() - x, 1);
             let preview = cells::fitted(
                 &self.preview(kind),
                 usize::from(area.width),
-                (cells::Align::Left, cells::Cut::End),
+                (cells::Align::Right, cells::Cut::End),
                 lettered.0.body_styles(),
                 theme.glyphs.marks,
             );

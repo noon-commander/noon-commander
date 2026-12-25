@@ -61,8 +61,9 @@ fn the_table_stays_left_and_an_invalid_mode_keeps_the_field_in_place() {
         let mut terminal = draw(&dialog, width, 12);
         let buffer = terminal.backend().buffer();
         assert_eq!(find(buffer, "Octal: 8").y, input.y);
-        assert_eq!(find(buffer, "✗"), preview);
-        find(buffer, &format!("▌ ✗ {}", fl!("permissions-invalid")));
+        let error = find(buffer, &format!("▌ ✗ {}", fl!("permissions-invalid")));
+        assert_eq!(error.y, input.y);
+        assert_eq!(error.x, dialog.field_area().unwrap().right());
         find(buffer, if width >= 61 { "▐│" } else { "▐║" });
         let cursor = terminal.get_cursor_position().unwrap();
         assert_eq!((cursor.x, cursor.y), (input.x + 1, input.y));
@@ -111,7 +112,7 @@ fn narrow_octal_rows_keep_the_last_execute_bit_or_mark_the_cut() {
         let mut terminal = draw(&dialog, width, 17);
         let buffer = terminal.backend().buffer();
         let input = find(buffer, "0645");
-        let mode = find(buffer, "-rw-r--r-x");
+        let mode = find(buffer, "-rw-r--r-x ║");
         assert_eq!(input.y, mode.y);
         assert!(input.x + 4 < mode.x);
         assert_eq!(terminal.get_cursor_position().unwrap().x, input.x + 4);
@@ -152,11 +153,15 @@ fn the_rules_span_the_frame_when_only_the_permissions_fit() {
         let checks = find(buffer, "[ ] setuid");
         assert_eq!(checks.x, find(buffer, "Read").x);
         assert_eq!(checks.y, find(buffer, "Execute").y + 3);
-        let octal = find(buffer, "Octal: 0644    -rw-r--r--");
+        let octal = find(buffer, "Octal: 0644");
         assert_eq!((octal.x, octal.y), (checks.x, checks.y + 2));
         assert_eq!(find(buffer, "Follow symlinks").y, octal.y + 2);
         let left = checks.x - 2;
         let right = buffer.area.width - left - 1;
+        assert_eq!(
+            find(buffer, "-rw-r--r--"),
+            Position::new(right - 11, octal.y)
+        );
         for y in [checks.y - 1, octal.y - 1, octal.y + 1] {
             assert_eq!(buffer[(left, y)].symbol(), start);
             assert!((left + 1..right).all(|x| buffer[(x, y)].symbol() == "─"));
@@ -180,7 +185,8 @@ fn the_divider_leaves_the_right_column_empty_and_stops_above_follow() {
         assert_eq!(foot.x, head.x);
         assert_eq!(foot.y + 1, find(buffer, "Follow symlinks").y);
         let checks = find(buffer, "setuid");
-        let octal = find(buffer, "Octal: 0644    -rw-r--r--");
+        let octal = find(buffer, "Octal: 0644");
+        assert_eq!(find(buffer, "-rw-r--r-- │").y, octal.y);
         let right = buffer.area.width - find(buffer, "Read").x + 1;
         for y in head.y + 1..foot.y {
             let join = y + 1 == checks.y || y + 1 == octal.y;
@@ -207,10 +213,12 @@ fn resizing_does_not_leave_divider_junctions_on_the_summary_or_follow() {
         let terminal = draw(&dialog, width, height);
         let buffer = terminal.backend().buffer();
         find(buffer, &name);
-        find(buffer, "Octal: 0644    -rw-r--r--");
+        let octal = find(buffer, "Octal: 0644");
+        let wide = width >= 61;
+        let edge = if wide { "│" } else { "║" };
+        assert_eq!(find(buffer, &format!("-rw-r--r-- {edge}")).y, octal.y);
         find(buffer, "Follow symlinks");
         let screen = terminal.backend().to_string();
-        let wide = width >= 61;
         assert_eq!(screen.contains('│'), wide, "{screen}");
         assert_eq!(screen.contains('┬'), wide && height >= 17, "{screen}");
         assert_eq!(screen.contains('┴'), wide && height >= 14, "{screen}");

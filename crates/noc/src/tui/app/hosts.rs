@@ -1126,6 +1126,7 @@ fn works_unconnected(action: Action) -> bool {
             | Action::Redraw
             | Action::UserScreen
             | Action::Jobs
+            | Action::Attributes
             | Action::Configuration
             | Action::Cancel
             | Action::NormalMode

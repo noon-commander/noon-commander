@@ -224,8 +224,14 @@ fn failure(
             (step, error),
             (
                 _,
-                VfsError::SameFile(_) | VfsError::IntoItself(_) | VfsError::Unsupported(_)
-            ) | (noc_ops::Step::Remove, VfsError::Changed(_))
+                VfsError::SameFile(_)
+                    | VfsError::IntoItself(_)
+                    | VfsError::Unsupported(_)
+                    | VfsError::ModeNotSet { .. }
+            ) | (
+                noc_ops::Step::Remove | noc_ops::Step::SetAttributes,
+                VfsError::Changed(_)
+            )
         ),
         reason: describe::vfs_reason(error),
         reply,

@@ -126,6 +126,18 @@ fn a_change_waits_for_the_listing_in_flight_and_for_quick_search() {
 }
 
 #[test]
+fn cancelling_a_reload_keeps_a_change_reported_while_it_was_reading() {
+    let mut app = loaded();
+    let srv = local("/srv");
+    let reload = app.handle(action(Action::Reload));
+    app.dir_changed(&srv);
+    assert_eq!(reads_of(&app.take_refreshes(), &srv), [Side::Right]);
+    app.handle(action(Action::Cancel));
+    answer(&mut app, reload, &Listing::Dir(Vec::new()));
+    assert_eq!(reads_of(&app.take_refreshes(), &srv), [Side::Left]);
+}
+
+#[test]
 fn a_change_where_a_panel_goes_is_read_once_it_got_there() {
     let mut app = loaded();
     app.handle(action(Action::Down));

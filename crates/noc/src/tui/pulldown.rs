@@ -163,6 +163,7 @@ fn file_menu(title: Label) -> Menu {
             Some((fl!("pulldown-view-file"), Action::View)),
             Some((fl!("pulldown-edit"), Action::Edit)),
             Some((fl!("pulldown-system-open"), Action::SystemOpen)),
+            Some((fl!("pulldown-attributes"), Action::Attributes)),
             Some((fl!("pulldown-checksum"), Action::Checksum)),
             Some((fl!("pulldown-diff"), Action::Diff)),
             None,
@@ -836,14 +837,16 @@ mod tests {
     use crate::tui::glyphs::Glyphs;
     use crate::tui::keymap::{Context, Keymap};
 
-    /// Every command runs but Delete, the panel sorts by name, and only View and Select group
-    /// show a key, the keymap's.
+    /// Every command runs but Delete, the panel sorts by name, and View, Attributes and Select
+    /// group show their keys from the keymap.
     fn status(command: Action) -> Status {
         Status {
             enabled: command != Action::Delete,
             checked: command == Action::SortByName,
             key: match command {
-                Action::View | Action::Select => Keymap::default().key(Context::Panel, command),
+                Action::View | Action::Attributes | Action::Select => {
+                    Keymap::default().key(Context::Panel, command)
+                }
                 _ => None,
             },
         }
@@ -920,7 +923,7 @@ mod tests {
         assert_eq!(menu.selected, 0, "round the bar");
         assert_eq!(menu.menu().title.text, "File");
         assert_eq!(chosen(&menu), Some(Action::View));
-        for _ in 0..10 {
+        for _ in 0..11 {
             menu.handle(action(Action::Down), &status);
         }
         assert_eq!(
@@ -1044,6 +1047,10 @@ mod tests {
             "Quick search is in another menu"
         );
         assert_eq!(
+            menu.handle(Resolved::Hotkey('t'), &status),
+            PullDownEvent::Run(Action::Attributes)
+        );
+        assert_eq!(
             menu.handle(Resolved::Hotkey('x'), &status),
             PullDownEvent::Run(Action::Quit)
         );
@@ -1086,17 +1093,17 @@ mod tests {
         assert_eq!(menu.menu().title.text, "File");
         assert!(menu.open);
         assert_eq!(
-            press(&mut menu, Press::Click, 5, 13),
+            press(&mut menu, Press::Click, 5, 14),
             PullDownEvent::Pending,
             "Delete cannot run"
         );
-        press(&mut menu, Press::WheelUp, 5, 13);
+        press(&mut menu, Press::WheelUp, 5, 14);
         assert!(menu.open, "the wheel stops at the first command");
         assert_eq!(chosen(&menu), Some(Action::View));
-        press(&mut menu, Press::WheelDown, 5, 13);
+        press(&mut menu, Press::WheelDown, 5, 14);
         assert_eq!(chosen(&menu), Some(Action::Edit));
         assert_eq!(
-            press(&mut menu, Press::Click, 5, 12),
+            press(&mut menu, Press::Click, 5, 13),
             PullDownEvent::Run(Action::Mkdir)
         );
         assert_eq!(chosen(&menu), Some(Action::Mkdir));
@@ -1159,7 +1166,7 @@ mod tests {
         );
     }
 
-    /// File on a screen 10 lines tall: 7 of its 22 rows show.
+    /// File on a screen 10 lines tall: 7 rows fit inside the frame below the menu bar.
     fn draw_short(menu: &PullDown) -> String {
         draw_in(menu, &Theme::terminal(), 10)
     }

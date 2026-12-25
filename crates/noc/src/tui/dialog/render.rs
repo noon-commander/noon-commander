@@ -11,8 +11,8 @@ use crate::tui::picker::{Body, ShownRow, draw_label};
 use crate::tui::spinner::{Shine, Spin};
 use crate::tui::theme::Theme;
 use crate::tui::window::{
-    self, Colors, Tone, button_line, button_spots, draw_box, draw_separator, draw_title_dots,
-    gauge, ratio, right_frame, still_gauge, unknown_gauge,
+    self, Colors, Tone, WrappedCallout, button_line, button_spots, draw_box, draw_separator,
+    draw_title_dots, gauge, ratio, right_frame, still_gauge, unknown_gauge,
 };
 
 use super::{
@@ -20,7 +20,45 @@ use super::{
     placeholder_line,
 };
 
+struct Message {
+    notice: Option<WrappedCallout>,
+    lines: Vec<String>,
+    letter: Option<(usize, usize)>,
+    separator: Option<usize>,
+}
+
+impl Message {
+    fn len(&self) -> usize {
+        self.lines.len() + usize::from(self.notice.as_ref().map_or(0, WrappedCallout::height))
+    }
+}
+
 impl Dialog {
+    fn wrap_message(&self, width: usize) -> Message {
+        let notice = self
+            .permissions
+            .as_ref()
+            .and_then(|permissions| permissions.notice.as_ref())
+            .map(|(kind, text)| kind.wrap(text, width));
+        let (mut lines, letter) = if self.fields.is_empty() {
+            (cells::wrap(&self.message.text, width), None)
+        } else {
+            self.message.wrap(width)
+        };
+        let separator = self.message_below_line.as_ref().map(|text| {
+            let index = lines.len();
+            lines.push(String::new());
+            lines.extend(cells::wrap(text, width));
+            index
+        });
+        Message {
+            notice,
+            lines,
+            letter,
+            separator,
+        }
+    }
+
     /// Draws the lines of the message at the top of `inner`, as many as the `rest` of the
     /// dialog leaves room for, scrolled, with a scroll bar on the right of the frame in `style`
     /// when they do not all fit. Returns how many rows they took.
@@ -28,26 +66,41 @@ impl Dialog {
         &self,
         frame: &mut Frame<'_>,
         inner: Rect,
-        (lines, letter, separator): (&[String], Option<(usize, usize)>, Option<usize>),
+        message: Message,
         rest: u16,
         colors: Colors,
         theme: &Theme,
     ) -> u16 {
         let style = colors.body;
-        let room = usize::from(inner.height.saturating_sub(rest)).max(1);
-        let page = lines.len().min(room);
-        let offset = self.offset.get().min(lines.len() - page);
+        // Even a single row can offer Follow symlinks when the selection has no other targets.
+        let room = if self.permissions.is_some() && inner.height == 1 {
+            0
+        } else {
+            usize::from(inner.height.saturating_sub(rest)).max(1)
+        };
+        let total = message.len();
+        let page = total.min(room);
+        let offset = self.offset.get().min(total - page);
         self.offset.set(offset);
         self.page.set(page);
         let rows = u16::try_from(page).unwrap_or(u16::MAX).min(inner.height);
-        for (index, line) in (0..rows).zip(lines.iter().enumerate().skip(offset)) {
+        let mut first = 0;
+        let mut skip = offset;
+        if let Some(notice) = message.notice {
+            skip = offset.saturating_sub(usize::from(notice.height()));
+            let visible = notice.page(offset, rows);
+            first = visible.height();
+            visible.draw(frame, inner, colors.body_styles(), theme);
+        }
+        for (index, line) in (first..rows).zip(message.lines.iter().enumerate().skip(skip)) {
             let row = Rect::new(inner.x, inner.y + index, inner.width, 1);
             let (number, text) = line;
-            if separator == Some(number) {
+            if message.separator == Some(number) {
                 draw_separator(frame, inner, row.y, colors, theme);
                 continue;
             }
-            let over = letter
+            let over = message
+                .letter
                 .filter(|&(at, _)| at == number)
                 .map(|(_, column)| (column, colors.hotkey_style(false)));
             let spans = label::spans_over(text, style, over.into_iter().collect());
@@ -55,7 +108,7 @@ impl Dialog {
         }
         // The scroll bar takes the right edge even where the separator meets the frame.
         let bar = right_frame(inner, inner.y, rows);
-        let position = (lines.len(), page, offset);
+        let position = (total, page, offset);
         let arrows = theme.glyphs.scroll_bar;
         self.bar
             .set(scrollbar::render(frame, bar, position, style, arrows));
@@ -150,18 +203,8 @@ impl Dialog {
     ) {
         let width = self.box_width(area);
         let text_width = usize::from(width.saturating_sub(4));
-        let (mut lines, letter) = if self.fields.is_empty() {
-            (cells::wrap(&self.message.text, text_width), None)
-        } else {
-            self.message.wrap(text_width)
-        };
-        let separator = self.message_below_line.as_ref().map(|text| {
-            let index = lines.len();
-            lines.push(String::new());
-            lines.extend(cells::wrap(text, text_width));
-            index
-        });
-        let rows = |count: usize| u16::try_from(count).unwrap_or(u16::MAX);
+        let message = self.wrap_message(text_width);
+        let rows = u16::try_from(message.len()).unwrap_or(u16::MAX);
         let body = picker
             .as_ref()
             .and_then(|draw| Some((&*draw.picker, draw.body.as_ref()?)));
@@ -172,7 +215,7 @@ impl Dialog {
             spin.wait_dots(wait)
         });
         // Borders, the message, the parts under it, a line, the buttons.
-        let height = self.parts.iter().fold(rows(lines.len()), |height, &part| {
+        let height = self.parts.iter().fold(rows, |height, &part| {
             height.saturating_add(self.part_rows(part, text_width, picker_rows))
         });
         let colors = Colors::of(theme, self.tone);
@@ -201,8 +244,7 @@ impl Dialog {
         self.cursor.set(None);
         self.picker_area.set(None);
         // The line and the buttons below the rest.
-        let rest = height.saturating_sub(rows(lines.len())).saturating_add(2);
-        let message = (lines.as_slice(), letter, separator);
+        let rest = height.saturating_sub(rows).saturating_add(2);
         let mut index = self.render_message(frame, inner, message, rest, colors, theme);
         let style = (colors, theme);
         let drawn = (&mut *spots, &mut picker);
@@ -248,6 +290,8 @@ impl Dialog {
     /// own, and the picker `picker` rows.
     fn part_rows(&self, part: Part, width: usize, picker: u16) -> u16 {
         match part {
+            Part::Permissions => super::permissions::ROWS,
+            Part::Field(_) if self.permissions.is_some() => 1,
             Part::Field(index) if !self.fields[index].label.text.is_empty() => 2,
             Part::ComboBox(index) if self.combo_boxes[index].above => 2,
             Part::Text(index) => match &self.texts[index] {
@@ -339,6 +383,18 @@ impl Dialog {
         drawn
     }
 
+    /// The boxes line up a blank after the widest label.
+    fn combo_label_width(&self, room: usize) -> usize {
+        let widest = self
+            .combo_boxes
+            .iter()
+            .filter(|labelled| !labelled.above)
+            .map(|labelled| cells::width(&labelled.label.text))
+            .max()
+            .unwrap_or(0);
+        (widest + 1).min(room / 2)
+    }
+
     /// Draws the parts under the message from row `index` of `inner`, the room inside the
     /// frame, top to bottom, a separator as a blank row, the picker as `picker` says; and keeps
     /// where each that takes the focus is for the mouse in `spots`; `shine` crosses a gauge not
@@ -351,16 +407,8 @@ impl Dialog {
         (spots, picker): (&mut Vec<(Focus, Rect)>, &mut Option<PickerDraw<'_, '_>>),
         shine: Option<Shine<'_>>,
     ) -> Option<u16> {
-        // The boxes line up a blank after the widest label.
         let room = usize::from(inner.width);
-        let widest = self
-            .combo_boxes
-            .iter()
-            .filter(|labelled| !labelled.above)
-            .map(|labelled| cells::width(&labelled.label.text))
-            .max()
-            .unwrap_or(0);
-        let label_width = (widest + 1).min(room / 2);
+        let label_width = self.combo_label_width(room);
         for labelled in &self.combo_boxes {
             labelled.combo.place(None);
         }
@@ -378,6 +426,10 @@ impl Dialog {
             }
             let row = Rect::new(inner.x, inner.y + index, inner.width, 1);
             match part {
+                Part::Permissions => {
+                    index += self.draw_permissions(frame, (inner, index), style, spots);
+                }
+                Part::Field(_) if self.permissions.is_some() && index + 1 == inner.height => {}
                 Part::ComboBox(number) => {
                     let at = (inner, index, label_width);
                     index = self.draw_combo_box(frame, at, number, style, spots)?;
@@ -450,6 +502,8 @@ impl Dialog {
                     index += height;
                 }
                 Part::Separator => index += 1,
+                // Give up the line above Follow before the check or the buttons below it.
+                Part::Line if self.permissions.is_some() && inner.height - index < 4 => {}
                 Part::Line => {
                     draw_separator(frame, inner, row.y, style.0, style.1);
                     index += 1;
@@ -475,7 +529,7 @@ impl Dialog {
         let row = |index: u16| Rect::new(inner.x, inner.y + index, inner.width, 1);
         let labelled = &self.fields[number];
         let label = &labelled.label;
-        if !label.text.is_empty() {
+        if self.permissions.is_none() && !label.text.is_empty() {
             // Faint, its letter as the rest, as nothing takes it.
             let lettered = if labelled.disabled {
                 (colors.disabled(theme), false)
@@ -492,34 +546,37 @@ impl Dialog {
         if index >= inner.height {
             return None;
         }
+        let mut row = row(index);
+        if let Some(permissions) = &self.permissions {
+            row = permissions.draw_octal(frame, row, labelled, (colors, theme));
+        }
         if labelled.disabled {
             if let Some(placeholder) = &labelled.placeholder {
-                let room = usize::from(inner.width);
+                let room = usize::from(row.width);
                 let line = placeholder_line(placeholder, room, colors.input, theme);
-                frame.render_widget(line, row(index));
+                frame.render_widget(line, row);
             }
             let style = colors.input.patch(theme.disabled);
-            frame.buffer_mut().set_style(row(index), style);
+            frame.buffer_mut().set_style(row, style);
             return Some(index + 1);
         }
-        let (column, area, glyph) = draw_field(frame, row(index), labelled, (colors, theme));
+        let (column, area, glyph) = draw_field(frame, row, labelled, (colors, theme));
         self.glyphs
             .borrow_mut()
             .extend(glyph.map(|glyph| (number, glyph)));
         spots.push((Focus::Field(number), area));
         if number == 0 {
-            self.field_area.set(Some(row(index)));
+            self.field_area.set(Some(row));
         }
         if self.focus == Focus::Field(number) {
             let column = u16::try_from(column).unwrap_or(0);
-            self.cursor
-                .set(Some(Position::new(inner.x + column, inner.y + index)));
+            self.cursor.set(Some(Position::new(row.x + column, row.y)));
         }
         Some(index + 1)
     }
 
     /// Draws check box `number` on `row`, and keeps where for the mouse in `spots`.
-    fn draw_check(
+    pub(super) fn draw_check(
         &self,
         frame: &mut Frame<'_>,
         (row, number): (Rect, usize),
@@ -528,13 +585,27 @@ impl Dialog {
     ) {
         let check = &self.checks[number];
         let focused = self.focus == Focus::Check(number);
-        let style = if focused { colors.focused } else { colors.body };
-        let mut spans = colors.check_box(check.on, focused, theme);
+        let style = if check.disabled {
+            colors.body.patch(theme.disabled)
+        } else if focused {
+            colors.focused
+        } else {
+            colors.body
+        };
+        let mut spans = if check.disabled {
+            window::check_box(check.on, (style, style), theme)
+        } else {
+            spots.push((Focus::Check(number), row));
+            colors.check_box(check.on, focused, theme)
+        };
         spans.push(Span::styled(" ", style));
-        let hotkey = colors.hotkey_style(focused);
-        spans.extend(check.label.spans(style, Some(hotkey), colors.mark));
-        frame.render_widget(Line::from(spans), row);
-        spots.push((Focus::Check(number), row));
+        let hotkey = (!check.disabled).then(|| colors.hotkey_style(focused));
+        spans.extend(check.label.spans(style, hotkey, colors.mark));
+        let mut line = Line::from(spans);
+        if self.permissions.is_some() && number != 0 && line.width() <= usize::from(row.width) {
+            line = line.centered();
+        }
+        frame.render_widget(line, row);
     }
 
     /// Draws item `number` on `row`, its detail on the right, cut at its end where it does not

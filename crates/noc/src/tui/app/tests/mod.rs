@@ -37,6 +37,7 @@ use crate::tui::search::{Slot, Way};
 use crate::tui::spinner;
 use crate::tui::tasks::{JobEvent, Refused, TakenFile, TakenName, Unmade};
 
+mod attributes;
 mod basics;
 mod checksums;
 mod command_line;

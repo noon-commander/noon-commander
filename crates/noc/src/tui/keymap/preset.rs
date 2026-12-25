@@ -208,6 +208,7 @@ pub(super) const PRESET: Preset = &[
                     (Action::RelativeSymlink, &["f v"]),
                     (Action::HardLink, &["f l"]),
                     (Action::EditSymlink, &["f shift-s"]),
+                    (Action::Attributes, &["f shift-e"]),
                     (Action::Checksum, &["f #"]),
                     // c for compare leaves f d for the trash (ADR 0187).
                     (Action::Diff, &["f c"]),
@@ -286,6 +287,7 @@ pub(super) const PRESET: Preset = &[
                     (Action::Symlink, &["f s"]),
                     (Action::RelativeSymlink, &["f v"]),
                     (Action::HardLink, &["f l"]),
+                    (Action::Attributes, &["f shift-e"]),
                     (Action::Checksum, &["f #"]),
                     (Action::SystemOpen, &["g x", "f o"]),
                     (Action::View, &["f3"]),

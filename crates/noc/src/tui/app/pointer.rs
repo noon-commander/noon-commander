@@ -22,7 +22,9 @@ use crate::tui::pulldown::PullDown;
 use crate::tui::tab_menu::TabMenu;
 use crate::tui::workspaces::WorkspacesWindow;
 
-use super::{App, Completes, Completing, Effect, Front, Scrolled, Side, Viewing, choices_for};
+use super::{
+    App, Completes, Completing, Effect, Front, Purpose, Scrolled, Side, Viewing, choices_for,
+};
 
 impl App {
     /// Takes a press of the mouse at a cell, as the last render drew the screen. What is in
@@ -322,7 +324,7 @@ impl App {
                 return Vec::new();
             }
         };
-        let (motion, count) = self.wheel_motion(down);
+        let (motion, count) = self.wheel_motion(Scrolled::Viewer, down);
         let Some(viewing) = self.viewing.as_mut().filter(|v| v.failed.is_none()) else {
             return Vec::new();
         };
@@ -334,8 +336,18 @@ impl App {
 
     /// How far a step of the wheel up or down scrolls text, and how many times: by `ui.wheel`
     /// lines, or a page.
-    fn wheel_motion(&self, down: bool) -> (Motion, u8) {
-        match (self.config.ui.wheel, down) {
+    fn wheel_motion(&self, target: Scrolled, down: bool) -> (Motion, u8) {
+        let mut step = self.config.ui.wheel;
+        // A single row can be all that fits above the permissions. Never jump over an exclusion.
+        if let (Scrolled::Dialog, Wheel::Lines(lines)) = (target, step)
+            && let Some(open) = self.dialogs.front()
+            && matches!(open.purpose, Purpose::Attributes(_))
+            && let Some(bar) = open.dialog.bar()
+            && usize::from(lines) > bar.position().1
+        {
+            step = Wheel::Page;
+        }
+        match (step, down) {
             (Wheel::Lines(count), false) => (Motion::Up, count),
             (Wheel::Lines(count), true) => (Motion::Down, count),
             (Wheel::Page, false) => (Motion::PageUp, 1),
@@ -591,8 +603,8 @@ impl App {
             .into_iter()
             .find(|(_, bar)| bar.area().contains(at))?;
         let (motion, count) = match bar.part(at)? {
-            Part::Up => self.wheel_motion(false),
-            Part::Down => self.wheel_motion(true),
+            Part::Up => self.wheel_motion(target, false),
+            Part::Down => self.wheel_motion(target, true),
             Part::PageUp => (Motion::PageUp, 1),
             Part::PageDown => (Motion::PageDown, 1),
             Part::Thumb(row) => {
@@ -665,7 +677,7 @@ impl App {
             Press::WheelDown => Some(true),
             Press::Click | Press::DoubleClick | Press::RightClick | Press::Drag => None,
         };
-        let (motion, count) = self.wheel_motion(down == Some(true));
+        let (motion, count) = self.wheel_motion(Scrolled::Dialog, down == Some(true));
         let Some(open) = self.dialogs.front_mut() else {
             return Vec::new();
         };

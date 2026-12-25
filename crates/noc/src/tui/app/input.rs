@@ -177,9 +177,8 @@ impl App {
             Action::Jobs => self.jobs_list = Some(JobsList::new()),
             Action::Help => self.help = Some(self.help_screen()),
             Action::SwitchPanel => self.active = self.active.other(),
-            Action::FocusLeft | Action::FocusRight => {
-                self.active = self.drawn_on(action == Action::FocusLeft);
-            }
+            Action::FocusLeft => self.active = self.drawn_on(true),
+            Action::FocusRight => self.active = self.drawn_on(false),
             _ if action.of_tabs() => return self.tab_action(self.active, action),
             Action::TabList => self.open_tab_menu(self.active),
             // The active panel moves to the other side and stays active, as in mc.
@@ -202,6 +201,7 @@ impl App {
                 }
             }
             Action::Mkdir => self.ask_mkdir(),
+            Action::Attributes => self.ask_attributes(),
             Action::Checksum => self.ask_checksum(),
             Action::Diff => return self.diff(),
             Action::Delete => self.ask_delete(),
@@ -381,6 +381,7 @@ impl App {
             | Action::Symlink
             | Action::RelativeSymlink
             | Action::HardLink
+            | Action::Attributes
             | Action::Checksum
             | Action::SystemOpen => {
                 panel.mark_visual(true);

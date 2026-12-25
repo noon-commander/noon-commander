@@ -1,14 +1,15 @@
-//! Running jobs: copying, deleting, checksums, renaming, and writing files.
+//! Running jobs: copying, deleting, changing permissions, checksums, renaming, and writing files.
 
 use std::path::PathBuf;
 #[cfg(debug_assertions)]
 use std::time::Duration;
 
 use noc_ops::{
-    Algorithm, Checksum, CopyOptions, Endpoint, Event, Files, LinkKind, RenameError, Reporter,
+    Algorithm, Checksum, ChmodTarget, CopyOptions, Endpoint, Event, Files, LinkKind, ModeChange,
+    RenameError, Reporter,
 };
 use noc_vfs::{
-    FileKind, LocalFs, LocalTempFile, Location, RemotePath, Vfs, VfsError, VfsPath as _,
+    FileKind, LocalFs, LocalTempFile, Location, Metadata, RemotePath, Vfs, VfsError, VfsPath as _,
 };
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
@@ -59,6 +60,57 @@ pub(super) async fn run_delete<V: Vfs>(
     let work = noc_ops::in_time(&controls.cancel, work);
     let (outcome, ()) = tokio::join!(work, forward(incoming, id, done, location));
     finished(id, outcome)
+}
+
+/// Read each target once the user opts in. The job checks both identities again before chmod.
+pub(super) async fn read_permissions(
+    links: Vec<(PathBuf, Metadata)>,
+) -> Vec<Result<ChmodTarget, Reason>> {
+    let mut results = Vec::with_capacity(links.len());
+    for (path, link) in links {
+        results.push(link_permissions(path, link).await);
+    }
+    results
+}
+
+async fn link_permissions(path: PathBuf, link: Metadata) -> Result<ChmodTarget, Reason> {
+    let actual = LocalFs
+        .symlink_metadata(&path)
+        .await
+        .map_err(|error| describe::vfs_reason(&error))?;
+    if actual.kind != FileKind::Symlink
+        || !actual.same_object(&link)
+        || !actual.same_attributes(&link)
+    {
+        return Err(fl!("error-changed").into());
+    }
+    let metadata = LocalFs
+        .metadata(&path)
+        .await
+        .map_err(|error| describe::vfs_reason(&error))?;
+    if !matches!(metadata.kind, FileKind::File | FileKind::Dir) || metadata.permissions.is_none() {
+        return Err(fl!("attributes-unsupported").into());
+    }
+    Ok(ChmodTarget {
+        path,
+        metadata,
+        link: Some(link),
+    })
+}
+
+pub(super) async fn run_chmod(
+    id: u64,
+    targets: Vec<ChmodTarget>,
+    change: ModeChange,
+    controls: Controls,
+    done: &mpsc::UnboundedSender<Done>,
+) -> Done {
+    let (events, incoming) = mpsc::unbounded_channel();
+    let mut reporter = controls.reporter(events);
+    // Dropping a blocking operation cannot stop a chmod already under way.
+    let work = async move { noc_ops::chmod(targets, change, &mut reporter).await };
+    let (outcome, ()) = tokio::join!(work, forward(incoming, id, done, Location::Local));
+    finished(id, Some(outcome))
 }
 
 /// Runs the link job `id`, of `kind` to `sources` at `target` with `vfs`, passing its reports

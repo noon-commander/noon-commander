@@ -15,6 +15,8 @@ use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
 use crate::volumes::space_of;
 use crate::{DirEntry, FileKind, FileReader, FileWriter, Metadata, Space, Vfs, VfsError};
 
+mod chmod;
+
 /// Bytes each read of a local file asks for.
 const CHUNK: usize = 256 * 1024;
 

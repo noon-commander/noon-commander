@@ -1522,6 +1522,7 @@ fn f_in_a_panel_offers_only_commands_for_the_selection_in_visual_mode() {
             ("y", Action::Copy),
             ("x", Action::Move),
             ("shift-d", Action::Delete),
+            ("shift-e", Action::Attributes),
         ] {
             assert_eq!(
                 typed(panel, &["f", key]),

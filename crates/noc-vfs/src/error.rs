@@ -65,6 +65,9 @@ pub enum VfsError {
     /// What the path leads to is not what a job counted, or read, there (from a job).
     #[error("changed: {0}")]
     Changed(String),
+    /// The system accepted the change but left different permission bits on the open object.
+    #[error("requested mode {requested:04o}, actual mode {actual:04o}")]
+    ModeNotSet { requested: u32, actual: u32 },
     /// The backend cannot do this at the path, as an SFTP server without the extension it
     /// needs.
     #[error("unsupported: {0}")]
@@ -108,9 +111,11 @@ impl VfsError {
             Self::NotFound(_, code)
             | Self::PermissionDenied(_, code)
             | Self::AlreadyExists(_, code) => *code,
-            Self::SameFile(_) | Self::IntoItself(_) | Self::Changed(_) | Self::Unsupported(_) => {
-                None
-            }
+            Self::SameFile(_)
+            | Self::IntoItself(_)
+            | Self::Changed(_)
+            | Self::ModeNotSet { .. }
+            | Self::Unsupported(_) => None,
             Self::Io(err) => Code::of_io(err),
             Self::Sftp(err) => Code::of_sftp(err),
         }

@@ -487,9 +487,15 @@ impl App {
         for (source, placed) in job.followed {
             effects.extend(self.take_along(&source, placed.as_ref()));
         }
-        for (index, dir) in job.changes.iter().enumerate() {
-            if !job.changes[..index].contains(dir) {
-                effects.extend(self.reload(dir));
+        if let JobKind::Attributes { inodes } = job.kind {
+            for tab in self.left.iter_mut().chain(self.right.iter_mut()) {
+                tab.panel.permissions_changed(&job.changes, &inodes);
+            }
+        } else {
+            for (index, dir) in job.changes.iter().enumerate() {
+                if !job.changes[..index].contains(dir) {
+                    effects.extend(self.reload(dir));
+                }
             }
         }
         effects.extend(self.start_queued());

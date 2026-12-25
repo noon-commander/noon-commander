@@ -249,7 +249,7 @@ impl App {
                 Action::EditSymlink | Action::FollowSymlink => active
                     .under_cursor()
                     .is_some_and(|(_, entry)| entry.metadata.kind == FileKind::Symlink),
-                Action::SystemOpen => {
+                Action::Attributes | Action::SystemOpen => {
                     matches!(active.location(), Location::Local(_)) && !active.chosen().1.is_empty()
                 }
                 Action::Diff => self.compared().is_ok(),

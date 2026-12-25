@@ -1,9 +1,11 @@
-//! File operation engine for Noon Commander: jobs that work on any [`Vfs`](noc_vfs::Vfs) backend,
-//! report their progress, ask what to do when something fails, and stop when cancelled.
+//! File operation engine for Noon Commander: jobs report their progress, ask what to do when
+//! something fails, and stop when cancelled.
 //!
-//! Copying, moving, renaming, deleting, making links, writing a file, and checksums are here.
+//! Copying, moving, renaming, deleting, making links, writing a file, and checksums work on any
+//! [`Vfs`](noc_vfs::Vfs) backend. Changing permissions is local only.
 
 mod checksum;
+mod chmod;
 mod copy;
 mod delete;
 mod free_name;
@@ -18,6 +20,7 @@ mod testing;
 mod write;
 
 pub use checksum::{Algorithm, Checksum, Files, Hasher, Sum, checksum};
+pub use chmod::{ChmodTarget, ModeChange, chmod};
 pub use copy::{CopyOptions, Endpoint, copy, copy_edited, copy_private, copy_within, move_within};
 pub use delete::delete;
 pub use free_name::free_name;

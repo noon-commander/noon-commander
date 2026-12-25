@@ -17,7 +17,7 @@ use jiff::tz::TimeZone;
 use noc_config::{Config, HistoryEntry, HostConfig, Hosts, Recent, Run, Workspaces};
 use noc_diff::{CopyNames, DiffShown, Layout};
 use noc_locale::Formats;
-use noc_ops::{Algorithm, Conflict, Outcome, Resolution, Step, Sum};
+use noc_ops::{Algorithm, ChmodTarget, Conflict, Outcome, Resolution, Step, Sum};
 use noc_ssh::SshError;
 use noc_ssh::askpass::AskpassServer;
 use noc_tools::ToolError;
@@ -224,6 +224,12 @@ pub(crate) enum Done {
         panel: PanelId,
         link: Location,
         result: Result<Location, Reason>,
+    },
+    /// Permissions of the targets requested by the attributes dialog.
+    PermissionsRead {
+        id: u64,
+        results: Vec<Result<ChmodTarget, Reason>>,
+        cancel: CancellationToken,
     },
     /// Where the symlink of [`Effect::ResolveLink`] leads, or why that is not known.
     LinkResolved {
@@ -753,6 +759,39 @@ impl Tasks {
                     host,
                 } => self.retarget(panel, link, text, host),
                 Effect::Follow { panel, link, host } => self.follow(panel, link, host),
+                Effect::ReadPermissions { id, links, cancel } => {
+                    let done = self.done.clone();
+                    tokio::spawn(async move {
+                        let results = tokio::select! {
+                            () = cancel.cancelled() => return,
+                            results = jobs::read_permissions(links) => results,
+                        };
+                        let _ = done.send(Done::PermissionsRead {
+                            id,
+                            results,
+                            cancel,
+                        });
+                    });
+                }
+                Effect::Chmod {
+                    id,
+                    targets,
+                    change,
+                    cancel,
+                    pause,
+                } => {
+                    let done = self.done.clone();
+                    let controls = self.controls(cancel, pause);
+                    self.reap_jobs();
+                    let span = tracing::info_span!("job", id, kind = "chmod");
+                    self.jobs.spawn(
+                        async move {
+                            let ended = jobs::run_chmod(id, targets, change, controls, &done).await;
+                            let _ = done.send(ended);
+                        }
+                        .instrument(span),
+                    );
+                }
                 Effect::Checksum {
                     id,
                     targets,

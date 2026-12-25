@@ -90,6 +90,7 @@ The panels group keys of noc's own under a first key, as vim groups its own unde
 | A<br>f A<br>F7 | `mkdir` | noc, mc | A, f A (noc) | Same | A adds a directory, alone or after f, as yazi's a adds an entry; F7 is mc's. vim's A appends at the end of the line. |
 | d D<br>f D<br>F8 | `delete` | ranger, noc, mc | d D (ranger); f D (noc) | Same | f D takes the capital D of ranger's d D for permanent deletion. F8 is mc's. A lone d waits for what follows, as vim's operator does, and d d is kept for the trash ([roadmap](roadmap.md)). |
 | f s<br>f v<br>f l<br>f S | `symlink`<br>`relative_symlink`<br>`hard_link`<br>`edit_symlink` | mc, noc | f s (mc)<br>f v (mc)<br>f l (mc)<br>f S (noc) | Same | Group `f`: mc's Ctrl+x s, Ctrl+x v, and Ctrl+x l, an absolute symlink, a relative one, and a hard link, in the dialog of F5; S for mc's Ctrl+x Ctrl+s, which changes what a symlink holds ([ADR 0172](adr/0172-links-are-made-in-the-dialog-of-copies.md)). |
+| f E | `attributes` | noc | f E (noc) | Same | Group `f`: E edits local permissions in **Attributes…**, while f e edits the file. In vim, f E moves to the next E on the line. |
 | f #<br>f c<br>f j | `checksum`<br>`diff`<br>`jobs` | noc, mc | f # (noc)<br>f c (noc)<br>f j (mc) | Same | Group `f`: # for a hash, which mc has not; c for compare, one command for files and directories ([ADR 0175](adr/0175-f-d-shows-what-differs-in-the-viewer.md)), where mc uses Ctrl+x Ctrl+d and Ctrl+x d; and j for jobs, as in mc's Ctrl+x j. |
 | g ?<br>F1 | `help` | noc, mc | g ? (noc) | Same | F1 is mc's. ? is ranger's help, and alone vim's search up, so help goes under g, where vim's g ? encodes text in rot13. |
 | F10 | `quit` | mc | Z Z (vim) | Same | mc's key to quit. |
@@ -103,6 +104,7 @@ The panels group keys of noc's own under a first key, as vim groups its own unde
 | x<br>f x<br>F6 | `move` | yazi, noc, mc | x (yazi); f x (noc) | Same | As in Normal mode, on the rows selected. vim's x deletes what Visual mode selects. |
 | f D<br>F8 | `delete` | noc, mc | d, D, X (vim); f D (noc) | Same | As in Normal mode, on the rows selected. |
 | f s<br>f v<br>f l | `symlink`<br>`relative_symlink`<br>`hard_link` | mc | f s (mc)<br>f v (mc)<br>f l (mc) | Same | As in Normal mode, on the rows selected. |
+| f E | `attributes` | noc | f E (noc) | Same | As in Normal mode, on the selected local entries. |
 | f # | `checksum` | noc | f # (noc) | Same | As in Normal mode, on the rows selected. |
 | f o | `system_open` | noc | g x (vim); f o (noc) | Same | As in Normal mode, on the rows selected. |
 | F1<br>F3<br>F4<br>Shift+F5<br>Shift+F6<br>F7<br>Shift+F7<br>F9<br>Shift+F9<br>F10 | `help`<br>`view`<br>`edit`<br>`duplicate`<br>`rename`<br>`mkdir`<br>`next_match`<br>`pull_down`<br>`pull_down_last`<br>`quit` | mc | — | Same | mc's F-keys work in Visual mode too ([ADR 0022](adr/0022-vim-modes.md)). These do not act on the rows selected, so they end Visual mode, then do what they do in Normal mode. |

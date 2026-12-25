@@ -22,6 +22,7 @@ mod fields;
 mod forms;
 mod letters;
 mod parts;
+mod permissions;
 mod pickers;
 mod pointer;
 mod rows;

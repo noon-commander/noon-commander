@@ -95,6 +95,7 @@ message-search-top = search hit TOP, continuing at BOTTOM
 message-search-not-found = Pattern not found: { $text }
 # g x on a host: the programs of the desktop open local files only.
 message-open-remote = Only local files open externally
+message-attributes-remote = Permissions can only be changed on local files and directories
 # Ctrl+g in a panel, as vim's: where it is, in quotes, then where the cursor is, as the viewer's
 # title writes it: its row, `..` counting as in 5G, of the rows, as a pair, such as 5/42, and how
 # far down.
@@ -178,6 +179,7 @@ error-same-file = It is the source itself
 # A path that leads to another file than a job counted or read there, as one an editor saved anew,
 # or a directory put in its place since.
 error-changed = It is not what the job found there
+error-mode-not-set = Requested permissions: { $requested }. Actual permissions: { $actual }.
 # A server without the extension it needs, as hardlink@openssh.com for hard links.
 error-unsupported = The SFTP server cannot do this
 
@@ -504,6 +506,7 @@ pulldown-view-file = &View
 pulldown-edit = &Edit
 # g x: with the program the desktop has for the file, as a double click (open, xdg-open).
 pulldown-system-open = &Open externally
+pulldown-attributes = A&ttributes…
 pulldown-checksum = Chec&ksums…
 # f c: what differs between the files, or the directories, under the cursors of both panels.
 pulldown-diff = Di&ff
@@ -1067,6 +1070,7 @@ help-visual-mark = Mark the rows selected, and Normal mode again
 help-visual-copy = Copy the rows selected
 help-visual-move = Move or rename the rows selected
 help-visual-delete = Delete the rows selected
+help-visual-attributes = Attributes: edit permissions for the selected local entries
 help-visual-checksum = Checksums of the files selected
 help-visual-system-open = Open the rows selected with the programs of the desktop
 help-visual-symlink = Symlinks to the rows selected, by their absolute paths
@@ -1109,6 +1113,7 @@ help-relative-symlink = Symlinks to the marked entries, or the one under the cur
 help-hard-link = Hard links to the marked entries, or the one under the cursor
 help-edit-symlink = Change what the symlink under the cursor points to
 help-jobs = The running jobs: bring one to the front, or abort it
+help-attributes = Attributes: edit permissions for marked local entries or the one under the cursor
 help-checksum = Checksums of the marked files, or the one under the cursor
 help-diff = What differs between the files, or the directories, under the cursors of both panels
 help-other-panel = Before a command: run it in the other panel, then come back here
@@ -1530,7 +1535,7 @@ quit-late-renames = Some renames did not end in time and may have left a file un
 quit-late-connections = The connections did not close in time
 quit-late-saves = Some changes were not saved in time and may be lost
 
-## The marked entries that F8, F5, F6, and f # take (src/tui/app). Prefix: marked-.
+## The marked entries that F8, F5, F6, f E, and f # take (src/tui/app). Prefix: marked-.
 
 # How many of them are files and how many directories, in the messages that name them, which
 # pass on their own $files and $dirs; symlinks to directories count as directories. One of the
@@ -1565,6 +1570,26 @@ delete-many = Delete { marked-entries }?
 delete-deleting = Deleting
 # Over the path and why, each on a line of its own.
 delete-error = Cannot delete
+
+## Attributes, f E (src/tui/app/attributes.rs). Prefix: attributes-.
+
+attributes-link = "{ $name }" points to "{ $path }"
+attributes-one-link = Symlink skipped. Put the cursor on it and press f t to go to its target.
+attributes-skip-links = { $count ->
+        [one] Skipping { $count } symlink
+       *[other] Skipping { $count } symlinks
+    }
+attributes-skip-other = { $count ->
+        [one] Skipping { $count } unsupported entry
+       *[other] Skipping { $count } unsupported entries
+    }
+attributes-reading = Reading symlink targets…
+attributes-unsupported = The target is not a regular file or directory
+attributes-unresolved = { $count ->
+        [one] Skipping { $count } symlink: { $reason }
+       *[other] Skipping { $count } symlinks. First error: { $reason }
+    }
+attributes-changing = Changing permissions
 
 ## Copying, moving, and making links, F5, F6, Shift+F5, f s, f v, and f l (src/tui/transfer,
 ## src/tui/app): one dialog, as in mc, whose words alone differ. Prefix: transfer-. $kind is copy,
@@ -1921,3 +1946,22 @@ history-nothing = No command matches.
 # history.toml could not be read or written; over why, on a line of its own, which names the
 # file.
 history-error = Cannot keep the command history
+
+## File attributes (src/tui/dialog). Prefix: permissions-.
+
+permissions-title = Attributes
+permissions-owner = Owner
+permissions-group = Group
+permissions-others = Others
+permissions-read = Read
+permissions-write = Write
+permissions-execute = Execute
+# Alt+1 through Alt+9 switch the nine boxes, from left to right, then top to bottom.
+permissions-key = &{ $key }
+permissions-setuid = set&uid
+permissions-setgid = set&gid
+permissions-sticky = &Sticky
+permissions-octal = O&ctal:
+permissions-mixed-placeholder = mixed
+permissions-invalid = 3–4 digits (0–7)
+permissions-follow = &Follow symlinks

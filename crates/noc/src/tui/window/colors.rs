@@ -3,16 +3,21 @@
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 
+use crate::tui::glyphs;
 use crate::tui::theme::Theme;
 
-/// A check box, `[✓]` while `on` and `[ ]` else, its brackets in the first of `styles` and its
-/// check in the second: as every check box, in a dialog and in the list of a combo box.
+/// A check box, `[✓]` when on, `[ ]` when off and `[–]` when mixed, its brackets in the first
+/// of `styles` and its check in the second.
 pub(crate) fn check_box(
-    on: bool,
+    on: impl Into<Option<bool>>,
     (bracket, check): (Style, Style),
     theme: &Theme,
 ) -> Vec<Span<'static>> {
-    let mark = if on { theme.glyphs.check } else { ' ' };
+    let mark = match on.into() {
+        Some(true) => theme.glyphs.check,
+        Some(false) => ' ',
+        None => glyphs::MIXED,
+    };
     vec![
         Span::styled("[", bracket),
         Span::styled(mark.to_string(), check),
@@ -121,9 +126,14 @@ impl Colors {
         (self.body, self.mark)
     }
 
-    /// A check box, `[✓]` while `on` and `[ ]` else, in the body's colors, its brackets faint
-    /// and its check in the color of titles; or, `focused`, in the colors of the focus alone.
-    pub(crate) fn check_box(self, on: bool, focused: bool, theme: &Theme) -> Vec<Span<'static>> {
+    /// A check box with faint brackets and its check in the color of titles; or, `focused`, in
+    /// the colors of the focus alone.
+    pub(crate) fn check_box(
+        self,
+        on: impl Into<Option<bool>>,
+        focused: bool,
+        theme: &Theme,
+    ) -> Vec<Span<'static>> {
         let styles = if focused {
             (self.focused, self.focused)
         } else {

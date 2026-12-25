@@ -82,6 +82,13 @@ impl WrappedCallout {
         u16::try_from(self.lines.len()).unwrap_or(u16::MAX)
     }
 
+    /// The scroll bar shows that more rows follow. Keep the last cell of a full row readable.
+    pub(crate) fn page(mut self, offset: usize, rows: u16) -> Self {
+        self.lines.drain(..offset.min(self.lines.len()));
+        self.lines.truncate(usize::from(rows));
+        self
+    }
+
     /// Draws as many rows as fit, marking text that runs past the right or bottom edge.
     pub(crate) fn draw(
         &self,

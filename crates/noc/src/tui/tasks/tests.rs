@@ -1658,6 +1658,75 @@ fn controls(cancel: CancellationToken) -> Controls {
 }
 
 #[tokio::test]
+async fn chmod_reads_only_the_requested_links_and_changes_the_verified_target() {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("file");
+    let link = tmp.path().join("link");
+    let missing = tmp.path().join("missing");
+    let cycle = tmp.path().join("cycle");
+    fs::write(&file, "keep").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+    symlink("file", &link).unwrap();
+    symlink("gone", &missing).unwrap();
+    symlink("cycle", &cycle).unwrap();
+    let actual = LocalFs.symlink_metadata(&link).await.unwrap();
+    let dangling = LocalFs.symlink_metadata(&missing).await.unwrap();
+    let links = vec![
+        (
+            cycle.clone(),
+            LocalFs.symlink_metadata(&cycle).await.unwrap(),
+        ),
+        (missing, dangling.clone()),
+        (link.clone(), dangling),
+        (link.clone(), actual.clone()),
+    ];
+    let results = jobs::read_permissions(links).await;
+    let [Err(_), Err(_), Err(changed), Ok(target)] = <[_; 4]>::try_from(results).unwrap() else {
+        panic!("only the original link resolves");
+    };
+    assert_eq!(changed.text, fl!("error-changed"));
+    assert_eq!(target.metadata.permissions, Some(0o640));
+    assert_eq!(target.link, Some(actual));
+    let (done, mut reports) = mpsc::unbounded_channel();
+    let change = noc_ops::ModeChange {
+        mask: 0o100,
+        value: 0o100,
+    };
+    let job = jobs::run_chmod(
+        3,
+        vec![target],
+        change,
+        controls(CancellationToken::new()),
+        &done,
+    );
+    let end = tokio::time::timeout(Duration::from_secs(5), job)
+        .await
+        .unwrap();
+    assert_matches!(
+        end,
+        Done::Job {
+            id: 3,
+            event: JobEvent::Finished { complete: true }
+        }
+    );
+    assert_matches!(
+        reports.try_recv(),
+        Ok(Done::Job {
+            id: 3,
+            event: JobEvent::Progress { current: Location::Local(path), .. }
+        }) if path == link
+    );
+    assert_eq!(
+        LocalFs.metadata(&file).await.unwrap().permissions,
+        Some(0o740)
+    );
+    assert_eq!(fs::read_to_string(file).unwrap(), "keep");
+}
+
+#[tokio::test]
 async fn a_checksum_job_reports_its_sums_then_its_end() {
     let tmp = tempfile::tempdir().unwrap();
     let file = tmp.path().join("abc");
@@ -2054,6 +2123,54 @@ fn with_one_blocking_thread(test: impl Future<Output = ()>) {
         .build()
         .unwrap()
         .block_on(test);
+}
+
+#[test]
+fn cancelling_a_queued_chmod_waits_for_the_worker_and_prevents_the_write() {
+    with_one_blocking_thread(async {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("file");
+        std::fs::write(&path, "original").unwrap();
+        let metadata = LocalFs.metadata(&path).await.unwrap();
+        let mode = metadata.permissions.unwrap();
+        let target = ChmodTarget {
+            path: path.clone(),
+            metadata,
+            link: None,
+        };
+        let change = noc_ops::ModeChange {
+            mask: 0o777,
+            value: mode ^ 0o100,
+        };
+        let (done, _reports) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let (release, wait) = oneshot::channel::<()>();
+        let worker = tokio::task::spawn_blocking(move || wait.blocking_recv());
+        let job = jobs::run_chmod(3, vec![target], change, controls(cancel.clone()), &done);
+        let mut job = pin!(job);
+        assert!(futures_util::poll!(&mut job).is_pending());
+        tokio::time::pause();
+        cancel.cancel();
+        assert!(futures_util::poll!(&mut job).is_pending());
+        tokio::time::advance(Duration::from_secs(3)).await;
+        assert!(
+            futures_util::poll!(&mut job).is_pending(),
+            "past the grace period"
+        );
+        release.send(()).unwrap();
+        worker.await.unwrap().unwrap();
+        assert_matches!(
+            job.await,
+            Done::Job {
+                event: JobEvent::Finished { complete: false },
+                ..
+            }
+        );
+        assert_eq!(
+            LocalFs.metadata(&path).await.unwrap().permissions,
+            Some(mode)
+        );
+    });
 }
 
 async fn abort_during_read<F: Future>(read: F, cancel: &CancellationToken) -> F::Output {
@@ -3499,27 +3616,31 @@ async fn tree_downloads_only_show_a_total_when_the_host_told_the_size() {
 }
 
 #[tokio::test]
-async fn a_changed_move_source_cannot_be_removed_on_retry() {
+async fn changed_move_sources_and_permissions_cannot_be_retried() {
     let (events, incoming) = mpsc::unbounded_channel();
-    let (reply, _decision) = oneshot::channel();
-    events
-        .send(Event::Failed {
-            path: PathBuf::from("source"),
-            step: Step::Remove,
-            error: VfsError::Changed("source".into()),
-            reply,
-        })
-        .unwrap();
+    for step in [Step::Remove, Step::SetAttributes] {
+        let (reply, _decision) = oneshot::channel();
+        events
+            .send(Event::Failed {
+                path: PathBuf::from("source"),
+                step,
+                error: VfsError::Changed("source".into()),
+                reply,
+            })
+            .unwrap();
+    }
     drop(events);
     let (done, mut forwarded) = mpsc::unbounded_channel();
     forward(incoming, 7, &done, Location::Local).await;
-    assert_matches!(
-        forwarded.try_recv(),
-        Ok(Done::Job {
-            event: JobEvent::Failed { retry: false, .. },
-            ..
-        })
-    );
+    for step in [Step::Remove, Step::SetAttributes] {
+        assert_matches!(
+            forwarded.try_recv(),
+            Ok(Done::Job {
+                event: JobEvent::Failed { retry: false, step: failed, .. },
+                ..
+            }) if failed == step
+        );
+    }
 }
 
 #[tokio::test]

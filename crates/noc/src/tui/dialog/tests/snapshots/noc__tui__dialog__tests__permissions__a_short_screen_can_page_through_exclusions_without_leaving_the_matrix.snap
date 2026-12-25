@@ -1,0 +1,20 @@
+---
+source: crates/noc/src/tui/dialog/tests/permissions.rs
+expression: "draw(&dialog, 64, 16).backend()"
+---
+"  ╔═══════════════════════ Attributes ═══════════════════════╗  "
+"  ║▌ i Skipping 1 symlink                                   ▐║  "
+"  ║ Skipping 2 unsupported entries                           ║  "
+"  ║ 4 files                                                  ║  "
+"  ║              Owner           Group           Others      ║  "
+"  ║ Read         [✓] 1           [✓] 2           [ ] 3       ║  "
+"  ║ Write        [✓] 4           [ ] 5           [ ] 6       ║  "
+"  ║ Execute      [ ] 7           [ ] 8           [ ] 9       ║  "
+"  ║                6               4               0         ║  "
+"  ║            [ ] setuid      [ ] setgid      [ ] Sticky    ║  "
+"  ║ Octal: 0640    -rw-r-----                                ║  "
+"  ╟──────────────────────────────────────────────────────────╢  "
+"  ║ [ ] Follow symlinks                                      ║  "
+"  ╟──────────────────────────────────────────────────────────╢  "
+"  ║                    [ OK ] [ Cancel ]                     ║  "
+"  ╚══════════════════════════════════════════════════════════╝  "

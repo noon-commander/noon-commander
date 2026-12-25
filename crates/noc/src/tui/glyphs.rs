@@ -378,6 +378,11 @@ const THUMB: &str = "█";
 pub(crate) const ASCENDING: char = '↑';
 pub(crate) const DESCENDING: char = '↓';
 
+/// A permission that differs across the selection, in a check box or an octal column.
+pub(crate) const MIXED: char = '–';
+/// In the symbolic mode, a dash already means a permission is off.
+pub(crate) const MIXED_PERMISSION: char = '?';
+
 /// What a checksum found: the one expected, another, or none, skipped.
 pub(crate) const MATCH: char = '✓';
 pub(crate) const MISMATCH: char = '✗';

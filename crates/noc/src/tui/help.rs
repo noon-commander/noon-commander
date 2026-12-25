@@ -1647,6 +1647,7 @@ pub(crate) fn describe_in((mode, context): (Mode, Context), action: Action) -> O
         (Mode::Visual, Context::Panel, Action::Copy) => fl!("help-visual-copy"),
         (Mode::Visual, Context::Panel, Action::Move) => fl!("help-visual-move"),
         (Mode::Visual, Context::Panel, Action::Delete) => fl!("help-visual-delete"),
+        (Mode::Visual, Context::Panel, Action::Attributes) => fl!("help-visual-attributes"),
         (Mode::Visual, Context::Panel, Action::Checksum) => fl!("help-visual-checksum"),
         (Mode::Visual, Context::Panel, Action::SystemOpen) => fl!("help-visual-system-open"),
         (Mode::Visual, Context::Panel, Action::Symlink) => fl!("help-visual-symlink"),
@@ -1865,6 +1866,7 @@ fn describe_panel(context: Context, action: Action) -> Option<String> {
         Action::EditSymlink => fl!("help-edit-symlink"),
         Action::FollowSymlink => fl!("help-follow-symlink"),
         Action::Jobs => fl!("help-jobs"),
+        Action::Attributes => fl!("help-attributes"),
         Action::Checksum => fl!("help-checksum"),
         Action::Diff => fl!("help-diff"),
         Action::OtherPanel => fl!("help-other-panel"),
@@ -2285,6 +2287,8 @@ mod tests {
             "Mark the rows selected, and Normal mode again"
         ));
         assert!(has("y, f y, F5", "Copy the rows selected"));
+        assert!(has("f E", &fl!("help-attributes")));
+        assert!(has("f E", &fl!("help-visual-attributes")));
         assert!(has("f c", &fl!("help-diff")));
         assert!(has(
             "n, Shift+F7",

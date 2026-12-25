@@ -4,6 +4,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use noc_vfs::FileKind;
 
+/// A mode is input syntax, including its leading zero, in every locale.
+pub(crate) fn octal(mode: u32) -> String {
+    [9, 6, 3, 0]
+        .into_iter()
+        .filter_map(|shift| char::from_digit((mode >> shift) & 7, 8))
+        .collect()
+}
+
 /// `ls -l`-style mode, e.g. `drwxr-xr-x`.
 pub(crate) fn mode(kind: FileKind, permissions: Option<u32>) -> String {
     let type_char = match kind {

@@ -350,6 +350,9 @@ struct Pending {
     /// It reads the directory shown again as it changed, which the user did not ask for: the
     /// title turns no dots, and the cursor stays on the entry it is on when the rows come.
     quiet: bool,
+    /// The incoming rows may already be stale. Until they arrive, the rows on screen keep
+    /// their own refresh request in case the change of directory fails.
+    changed: bool,
 }
 
 /// Where a panel can go: a location, and the row to put the cursor on there.
@@ -622,7 +625,6 @@ impl Panel {
             .as_ref()
             .filter(|_| !quiet)
             .map(|pending| panel.open(pending.location.clone(), pending.focus.clone()));
-        panel.changed |= quiet;
         (panel, request)
     }
 
@@ -637,8 +639,6 @@ impl Panel {
         if !self.waits() {
             self.wait = Wait::default();
         }
-        // The listing reads what changed.
-        self.changed = false;
         self.pending = Some(Pending {
             generation: self.generation,
             location: location.clone(),
@@ -646,6 +646,7 @@ impl Panel {
             jumped: None,
             climbing: false,
             quiet: false,
+            changed: false,
         });
         ListRequest {
             generation: self.generation,
@@ -700,6 +701,7 @@ impl Panel {
                 }
                 let visual = self.visual_focus();
                 self.location = location;
+                self.changed = pending.changed;
                 let before = std::mem::replace(&mut self.listing, listing);
                 let shown = std::mem::take(&mut self.shown);
                 self.this = this;
@@ -719,8 +721,6 @@ impl Panel {
                 None
             }
             Err(mut error) => {
-                // What changed was where it did not get to, or the dialog says what is wrong.
-                self.changed = false;
                 if pending.jumped.is_some()
                     && self.jump == self.jumps.len()
                     && self.jumps.last() == pending.jumped.as_ref()
@@ -729,6 +729,8 @@ impl Panel {
                     self.jump = self.jumps.len();
                 }
                 let stranded = pending.location == self.location;
+                // Leave a failed reload to the error dialog instead of starting another one.
+                self.changed &= !stranded;
                 // A climb skips missing directories without showing a dialog.
                 if stranded && !pending.climbing && error.kind == ListErrorKind::NotFound {
                     if pending.quiet && self.missing {
@@ -851,11 +853,10 @@ impl Panel {
     /// Takes a change of `dir`, if the panel shows it or goes to it: a listing on its way may
     /// have read it before, so [`refresh`](Self::refresh) reads it again once it is shown.
     pub(crate) fn mark_changed(&mut self, dir: &Location) {
-        let heading = self
-            .pending
-            .as_ref()
-            .map_or(&self.location, |pending| &pending.location);
-        self.changed |= heading == dir;
+        self.changed |= self.location == *dir;
+        if let Some(pending) = &mut self.pending {
+            pending.changed |= pending.location == *dir;
+        }
     }
 
     /// When the panel drawn at `drawn` must draw again for what changed in it to show as it
@@ -984,6 +985,25 @@ impl Panel {
     pub(crate) fn has_entries(&self) -> bool {
         let Listing::Dir(entries) = &self.listing;
         !entries.is_empty()
+    }
+
+    /// Other names of a changed file and `..` in a changed directory need a refresh too.
+    /// A local listing on its way may already have read them with their old modes.
+    pub(crate) fn permissions_changed(&mut self, dirs: &[Location], inodes: &HashSet<(u64, u64)>) {
+        if let Some(pending) = &mut self.pending {
+            pending.changed |= matches!(pending.location, Location::Local(_));
+        }
+        if !matches!(self.location, Location::Local(_)) {
+            return;
+        }
+        let Listing::Dir(entries) = &self.listing;
+        self.changed |= dirs.contains(&self.location)
+            || self
+                .this
+                .iter()
+                .chain(entries)
+                .filter_map(|entry| entry.metadata.inode)
+                .any(|inode| inodes.contains(&inode));
     }
 
     /// The last local directory in the jump list, with the cursor where it was.

@@ -32,6 +32,7 @@ use crate::i18n::fl;
 
 mod field;
 mod input;
+mod permissions;
 mod render;
 mod text;
 
@@ -247,7 +248,19 @@ enum Focus {
 #[derive(Debug)]
 struct Check {
     label: Label,
-    on: bool,
+    /// `None` leaves a permission that differs across the selection alone.
+    on: Option<bool>,
+    disabled: bool,
+}
+
+impl Check {
+    fn new(label: &str, on: bool) -> Self {
+        Self {
+            label: Label::parse(label),
+            on: Some(on),
+            disabled: false,
+        }
+    }
 }
 
 /// A combo box, after its label on its line, or under it as a field is if `above`.
@@ -351,6 +364,7 @@ enum Part {
     ComboBox(usize),
     Field(usize),
     Check(usize),
+    Permissions,
     Item(usize),
     Text(usize),
     /// The rows of the picker under their filter, and what goes under them.
@@ -412,6 +426,7 @@ pub(crate) struct Dialog {
     fields: Vec<LabelledField>,
     requirement: Option<Requirement>,
     checks: Vec<Check>,
+    permissions: Option<Box<permissions::Permissions>>,
     items: Vec<Item>,
     texts: Vec<Text>,
     /// The combo boxes, the fields, the check boxes, the items, the lines of text, the picker,
@@ -577,6 +592,10 @@ impl Dialog {
     }
 
     fn update_ok(&mut self) {
+        if self.permissions.is_some() {
+            self.edit_octal();
+            return;
+        }
         let filled = match self.requirement {
             Some(Requirement::NonEmpty) => !self.text().is_empty(),
             Some(Requirement::NonBlank) => !self.text().trim().is_empty(),
@@ -625,10 +644,7 @@ impl Dialog {
     /// The same dialog with a check box under the rest, labelled `label`, checked if `on`.
     pub(crate) fn with_check(mut self, label: &str, on: bool) -> Self {
         self.parts.push(Part::Check(self.checks.len()));
-        self.checks.push(Check {
-            label: Label::parse(label),
-            on,
-        });
+        self.checks.push(Check::new(label, on));
         self
     }
 
@@ -741,6 +757,7 @@ impl Dialog {
             fields: Vec::new(),
             requirement: None,
             checks: Vec::new(),
+            permissions: None,
             items: Vec::new(),
             texts: Vec::new(),
             parts: Vec::new(),
@@ -1091,7 +1108,12 @@ impl Dialog {
 
     /// Replaces the text of plain field `index` and gives it the focus, in Insert mode.
     pub(crate) fn set_text(&mut self, index: usize, text: &str) {
-        let Some(LabelledField { field, .. }) = self.fields.get_mut(index) else {
+        let Some(LabelledField {
+            field,
+            disabled: false,
+            ..
+        }) = self.fields.get_mut(index)
+        else {
             return;
         };
         if field.editor.is_secret() {
@@ -1169,7 +1191,9 @@ impl Dialog {
 
     /// Whether check box `index` is checked.
     pub(crate) fn checked(&self, index: usize) -> bool {
-        self.checks.get(index).is_some_and(|check| check.on)
+        self.checks
+            .get(index)
+            .is_some_and(|check| check.on == Some(true))
     }
 
     /// The keymap context for the next key: `DialogInput` while a text field has the focus,

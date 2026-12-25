@@ -1,11 +1,12 @@
 //! Keys and the mouse in a dialog: answers, focus, and letters.
 
+use noc_scroll::Motion;
 use ratatui::layout::{Position, Rect};
 
 use crate::tui::combo_box::ComboEvent;
 use crate::tui::edit::Registers;
 use crate::tui::keymap::{Action, Extra, Mode, Resolved, Typed};
-use crate::tui::mouse::{Pointer, Press};
+use crate::tui::mouse::{Pointer, Press, Scroll};
 use crate::tui::picker::{Pick, Picker};
 use crate::tui::search::Switch;
 #[cfg(test)]
@@ -97,7 +98,7 @@ impl Dialog {
                     DialogEvent::Pending
                 }
                 Focus::Check(index) => {
-                    self.checks[index].on.toggle();
+                    self.toggle_check(index);
                     DialogEvent::Pending
                 }
                 Focus::Button(index) => self.press_button(index),
@@ -117,25 +118,44 @@ impl Dialog {
             }
             // A count moves as many stops, past the fields too, as vim's `3j` moves three lines.
             Action::Right | Action::Down | Action::Left | Action::Up => {
-                let mode = self.mode();
-                for _ in 0..extra.times() {
-                    self.move_focus(matches!(action, Action::Right | Action::Down), mode);
-                }
+                self.move_stops(action, extra.times());
                 DialogEvent::Pending
             }
             // As vim's `g g` and `G` go to the first and the last line.
             Action::Home | Action::End | Action::PageUp | Action::PageDown => {
-                self.focus_end(matches!(action, Action::End | Action::PageDown));
+                if self.permissions.is_some()
+                    && self.bar().is_some()
+                    && let Some(motion @ (Motion::PageUp | Motion::PageDown)) = action.motion()
+                {
+                    self.scroll(Scroll::By(motion));
+                } else {
+                    self.focus_end(matches!(action, Action::End | Action::PageDown));
+                }
                 DialogEvent::Pending
             }
             _ => DialogEvent::Pending,
         }
     }
 
-    fn press_button(&self, index: usize) -> DialogEvent {
-        match self.buttons.get(index) {
-            Some(button) if !button.disabled => DialogEvent::Pressed(button.action),
-            _ => DialogEvent::Pending,
+    fn press_button(&mut self, index: usize) -> DialogEvent {
+        let Some(button) = self.buttons.get(index).filter(|button| !button.disabled) else {
+            return DialogEvent::Pending;
+        };
+        if button.action == Button::Ok && self.invalid_octal() {
+            self.focus_on(Focus::Field(0), Mode::Insert);
+            return DialogEvent::Pending;
+        }
+        DialogEvent::Pressed(button.action)
+    }
+
+    fn toggle_check(&mut self, index: usize) {
+        if self.checks[index].disabled {
+            return;
+        }
+        if self.permissions.is_some() && index != 0 {
+            self.toggle_permission(index);
+        } else {
+            self.checks[index].on = Some(!self.checked(index));
         }
     }
 
@@ -228,7 +248,7 @@ impl Dialog {
         self.focus_on(stop, Mode::Insert);
         match stop {
             Focus::ComboBox(index) => self.combo_boxes[index].combo.open(),
-            Focus::Check(index) => self.checks[index].on = !self.checks[index].on,
+            Focus::Check(index) => self.toggle_check(index),
             Focus::Item(index) => return DialogEvent::Opened(index),
             Focus::Field(_) | Focus::Picker | Focus::Button(_) => {}
         }
@@ -334,7 +354,7 @@ impl Dialog {
                     field.click(column, usize::from(area.width));
                 }
             }
-            Focus::Check(index) => self.checks[index].on = !self.checks[index].on,
+            Focus::Check(index) => self.toggle_check(index),
             Focus::Picker => {}
             // The first click pressed it, or opened it.
             Focus::Button(_) | Focus::Item(_) if press == Press::DoubleClick => {}
@@ -389,24 +409,43 @@ impl Dialog {
 
     /// Where the focus can be, top to bottom, then along the buttons, skipping disabled controls.
     pub(super) fn stops(&self) -> Vec<Focus> {
-        self.parts
-            .iter()
-            .filter_map(|&part| match part {
-                Part::ComboBox(index) => Some(Focus::ComboBox(index)),
-                Part::Field(index) if !self.fields[index].disabled => Some(Focus::Field(index)),
-                Part::Check(index) => Some(Focus::Check(index)),
-                Part::Item(index) => Some(Focus::Item(index)),
-                Part::Picker => self.picker.as_ref().map(|_| Focus::Picker),
-                Part::Field(_) | Part::Text(_) | Part::Separator | Part::Line => None,
-            })
-            .chain(
-                self.buttons
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, button)| !button.disabled)
-                    .map(|(index, _)| Focus::Button(index)),
-            )
-            .collect()
+        let mut stops = Vec::new();
+        for &part in &self.parts {
+            match part {
+                Part::ComboBox(index) => stops.push(Focus::ComboBox(index)),
+                Part::Field(index) if !self.fields[index].disabled => {
+                    stops.push(Focus::Field(index));
+                }
+                Part::Check(index) if !self.checks[index].disabled => {
+                    stops.push(Focus::Check(index));
+                }
+                Part::Permissions if !self.fields[0].disabled => {
+                    stops.extend((1..self.checks.len()).map(Focus::Check));
+                }
+                Part::Item(index) => stops.push(Focus::Item(index)),
+                Part::Picker if self.picker.is_some() => stops.push(Focus::Picker),
+                _ => {}
+            }
+        }
+        stops.extend(
+            self.buttons
+                .iter()
+                .enumerate()
+                .filter(|(_, button)| !button.disabled)
+                .map(|(index, _)| Focus::Button(index)),
+        );
+        stops
+    }
+
+    fn move_stops(&mut self, action: Action, count: usize) {
+        let mode = self.mode();
+        for _ in 0..count {
+            if let Some(stop) = self.permission_stop(action) {
+                self.focus_on(stop, mode);
+            } else {
+                self.move_focus(matches!(action, Action::Right | Action::Down), mode);
+            }
+        }
     }
 
     /// Moves the focus through the stops, round; a field it comes to is in `mode`, Insert or

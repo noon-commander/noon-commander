@@ -264,8 +264,10 @@ impl App {
         if let Some(effects) = self.set_question_aside(event) {
             return effects;
         }
-        if matches!(event, DialogEvent::Pending | DialogEvent::Opened(_)) || self.keeps_open(event)
-        {
+        if event == DialogEvent::Pending {
+            return self.follow_attributes();
+        }
+        if matches!(event, DialogEvent::Opened(_)) || self.keeps_open(event) {
             return Vec::new();
         }
         let Some(open) = self.dialogs.pop_front() else {
@@ -319,6 +321,7 @@ impl App {
                 }
             }
             Purpose::Delete { dir, names } if yes => return self.start_delete(dir, &names),
+            Purpose::Attributes(selection) if ok => return self.start_chmod(dialog, selection),
             Purpose::Transfer {
                 kind,
                 panel,
@@ -438,6 +441,7 @@ impl App {
             | Purpose::EditHost { .. }
             | Purpose::GoToDir { .. }
             | Purpose::Retarget { .. }
+            | Purpose::Attributes(_)
             | Purpose::Checksum { .. }
             | Purpose::SaveFile { .. }
             | Purpose::Pattern { .. }

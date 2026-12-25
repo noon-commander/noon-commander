@@ -11,7 +11,9 @@ use noc_config::{
     Config, HistoryEntry, HostConfig, Hosts, LogConfig, Recent, UiConfig, Workspace, Workspaces,
 };
 use noc_diff::{CopyNames, DiffView, Layout};
-use noc_ops::{Algorithm, Conflict, CopyOptions, LinkKind, Resolution, Sum};
+use noc_ops::{
+    Algorithm, ChmodTarget, Conflict, CopyOptions, LinkKind, ModeChange, Resolution, Sum,
+};
 use noc_vfs::{DirEntry, Location, RemotePath, Volume};
 use noc_viewer::{Command as ViewerCommand, Stamp, Styles as ViewerStyles, Viewer, Want};
 use ratatui::Frame;
@@ -54,6 +56,7 @@ use super::workspaces::WorkspacesWindow;
 use crate::about::{Build, Program, Tool};
 use crate::i18n::fl;
 
+mod attributes;
 mod checksums;
 mod command_line;
 mod completion;
@@ -256,6 +259,20 @@ pub(crate) enum Effect {
         panel: PanelId,
         link: Location,
         host: Option<HostHandle>,
+    },
+    /// Read the targets only after the user checks Follow symlinks in dialog `id`.
+    ReadPermissions {
+        id: u64,
+        links: Vec<(PathBuf, noc_vfs::Metadata)>,
+        cancel: CancellationToken,
+    },
+    /// Apply the permissions confirmed in the attributes dialog.
+    Chmod {
+        id: u64,
+        targets: Vec<ChmodTarget>,
+        change: ModeChange,
+        cancel: CancellationToken,
+        pause: watch::Receiver<bool>,
     },
     /// Run the checksum job `id` on `targets`, groups of locations that are all local or all on
     /// the host of their handle, and report to [`App::job_event`]; `cancel` stops it, and
@@ -633,6 +650,8 @@ enum Purpose {
     Mkdir { panel: PanelId },
     /// F8 in a panel on `dir`, for the entries `names`.
     Delete { dir: Location, names: Vec<Vec<u8>> },
+    /// The selection when `f E` opened, even if a panel refreshes in the meantime.
+    Attributes(attributes::Attributes),
     /// F5, F6, Shift+F5, `f s`, `f v`, or `f l` (by `kind`) in `panel`, which shows `dir`, for
     /// the entries `names`. The field opened with `offered`, the text for the other panel's
     /// location, if it shows one.
@@ -1045,6 +1064,10 @@ fn choices_for(completion: &mut Option<Completing>, target: Completes) -> Option
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum JobKind {
     Delete,
+    /// Also refresh other names for the selected objects, wherever the panels are at the end.
+    Attributes {
+        inodes: HashSet<(u64, u64)>,
+    },
     /// One job for the whole directory comparison, cancelled when its viewer closes.
     Compare,
     /// From the directory of its sources to its target.
@@ -1333,6 +1356,10 @@ impl Job {
         let view = match &kind {
             JobKind::Delete => {
                 JobView::new(fl!("delete-title"), fl!("delete-deleting")).paced_by_entries()
+            }
+            JobKind::Attributes { .. } => {
+                let view = JobView::new(fl!("permissions-title"), fl!("attributes-changing"));
+                view.paced_by_entries()
             }
             JobKind::Transfer { kind, from, to } => {
                 let view = JobView::new(kind.title(), kind.working())

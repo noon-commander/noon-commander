@@ -12,19 +12,19 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::format;
 use crate::i18n::fl;
-use crate::tui::cells::{self, Align, Cut, Marks};
+use crate::tui::cells::{self, Align, Cut, MIN_CUT, Marks};
 use crate::tui::glyphs;
 use crate::tui::picker::FULL_ROWS;
 use crate::tui::search::{GlyphSpots, Prompt};
 use crate::tui::spinner::Shine;
+use crate::tui::symlink::Name;
 use crate::tui::theme::Theme;
 use crate::tui::window::{self, Callout};
 
 use super::changes::{self, Change, Gone, OnLine};
 use super::layout::{self, Around, Detail};
 use super::{
-    HostStatus, MIN_CUT, MIN_NAME_WIDTH, Panel, Row, Sort, SortKey, View, place_text, short_size,
-    shown_name,
+    HostStatus, MIN_NAME_WIDTH, Panel, Row, Sort, SortKey, View, place_text, short_size, shown_name,
 };
 use crate::tui::machine::{Identity, Names};
 
@@ -337,7 +337,7 @@ impl Panel {
         let theme = view.theme;
         let width = usize::from(area.width);
         let status_style = (Style::new(), theme.truncated);
-        let (status, linked) = self.cursor_status(view);
+        let status = self.cursor_status(view);
         // As in Far, while the name keeps some room, each with a blank, a line, and a blank.
         let details = if view.whole {
             (Vec::new(), Vec::new())
@@ -360,12 +360,13 @@ impl Panel {
                 (width(parts) + 2, least + 2)
             });
         let marks = theme.glyphs.marks;
-        let wraps = area.height > 1 && cells::width(&status) > room;
+        let status_width = cells::width(status.text());
+        let wraps = area.height > 1 && status_width > room;
         let rows = if wraps { usize::from(area.height) } else { 1 };
         // No further than the end of the text comes to the right edge of its last row; that far
         // once the name under the cursor shows its end in its row, as the line may be narrower.
         let room_of_rows = room + (rows - 1) * width.saturating_sub(1);
-        let end = cells::width(&status).saturating_sub(room_of_rows);
+        let end = status_width.saturating_sub(room_of_rows);
         let to_end = self
             .row(self.cursor)
             .map_or(0, |row| self.shift_to_end(row));
@@ -375,12 +376,15 @@ impl Panel {
             self.shift.min(end)
         };
         let mut lines = if wraps || shift > 0 {
-            wrapped(&status, (room, width, rows), shift, status_style, marks)
+            wrapped(
+                status.text(),
+                (room, width, rows),
+                shift,
+                status_style,
+                marks,
+            )
         } else {
-            let fitted = match linked {
-                Some(linked) => linked.fit(&status, room, status_style, marks),
-                None => cells::fitted(&status, room, AT_END, status_style, marks).spans,
-            };
+            let fitted = status.fit(room, status_style, marks);
             vec![Line::from(fitted)]
         };
         if let Some(first) = lines.first_mut() {
@@ -485,12 +489,12 @@ impl Panel {
     }
 
     /// The status line of the row under the cursor: its name, and the target of a symlink.
-    fn cursor_status(&self, view: &View<'_>) -> (String, Option<Linked>) {
+    fn cursor_status(&self, view: &View<'_>) -> Name {
         // `..` names the directory shown, which the commands of files act on there.
         let entry = match self.row(self.cursor) {
-            Some(Row::Parent(None)) => return ("..".to_owned(), None),
+            Some(Row::Parent(None)) => return Name::plain("..".to_owned()),
             Some(Row::Entry(entry) | Row::Parent(Some(entry))) => entry,
-            None => return (String::new(), None),
+            None => return Name::default(),
         };
         let name = cells::sanitize(&entry.name);
         let Some(stored) = entry
@@ -498,31 +502,12 @@ impl Panel {
             .as_ref()
             .filter(|_| entry.metadata.kind == FileKind::Symlink)
         else {
-            return (name, None);
+            return Name::plain(name);
         };
-        let theme = view.theme;
-        let target = cells::sanitize(stored);
-        let status = fl!(
-            "panel-link",
-            name = name.clone(),
-            arrow = theme.glyphs.link_arrow,
-            target = target.clone()
-        );
-        // The parts are styled where the name starts the text and the target ends it.
-        let Some(target_start) = status.len().checked_sub(target.len()).filter(|&start| {
-            status.starts_with(&name) && status.ends_with(&target) && name.len() <= start
-        }) else {
-            return (status, None);
-        };
-        let (icon, marker) = view.decor.target(entry.target_kind, stored);
-        let linked = Linked {
-            name_end: name.len(),
-            target_start,
-            target: theme.target(entry.target_kind),
-            icon,
-            marker,
-        };
-        (status, Some(linked))
+        let mut status = Name::linked(&name, &cells::sanitize(stored), view.theme);
+        (status.icon, status.marker) = view.decor.target(entry.target_kind, stored);
+        status.target_style = view.theme.target(entry.target_kind);
+        status
     }
 
     /// The field of the entry being renamed, over its row from the name on, `inner` the inside of
@@ -714,56 +699,6 @@ impl Panel {
             percent = u64::try_from(percent).unwrap_or(100)
         );
         Some(format!(" {text} "))
-    }
-}
-
-/// The status line of a symlink under the cursor: its name and its target, which ends the text.
-/// The name starts the text, plain, as the row above shows its kind; the arrow comes between,
-/// toned down; and the target, which tells its kind by its color and by an icon in front of it
-/// or a marker after it, ends it.
-#[derive(Debug)]
-struct Linked {
-    /// Where the name ends in the text, and where the target starts.
-    name_end: usize,
-    target_start: usize,
-    /// The target's style, by its kind.
-    target: Style,
-    /// The icon in front of the target, or the marker after it.
-    icon: String,
-    marker: String,
-}
-
-impl Linked {
-    /// `text` in exactly `width` cells over `style`: where the name and the target do not both
-    /// fit, they share the room evenly, what one leaves going to the other; the name cut at its
-    /// end, the target at its start, as a path whose end matters most, its icon and marker kept.
-    /// The name alone where either would get too little room. The mark of text cut short in
-    /// `mark`.
-    fn fit(
-        &self,
-        text: &str,
-        width: usize,
-        (style, mark): (Style, Style),
-        marks: Marks,
-    ) -> Vec<Span<'static>> {
-        let name = &text[..self.name_end];
-        let arrow = &text[self.name_end..self.target_start];
-        let target = &text[self.target_start..];
-        let (name_width, target_width) = (cells::width(name), cells::width(target));
-        let fixed = cells::width(arrow) + cells::width(&self.icon) + cells::width(&self.marker);
-        let room = width.saturating_sub(fixed);
-        if MIN_CUT.min(name_width) + MIN_CUT.min(target_width) > room {
-            return cells::fitted(name, width, AT_END, (style, mark), marks).spans;
-        }
-        let (name_room, target_room) = evenly(room, (name_width, target_width));
-        let target_style = style.patch(self.target);
-        let mut spans = cells::fitted(name, name_room, AT_END, (style, mark), marks).spans;
-        spans.push(Span::styled(arrow.to_owned(), Theme::icon(style)));
-        spans.push(Span::styled(self.icon.clone(), Theme::icon(target_style)));
-        let fitted = cells::fit_cut(target, target_room, Align::Left, Cut::Start);
-        spans.extend(cells::spans(fitted, (target_style, mark), marks));
-        spans.push(Span::styled(self.marker.clone(), target_style));
-        cells::fit_spans(spans, width, (style, mark), marks)
     }
 }
 
@@ -1113,7 +1048,7 @@ fn cut_owner(parts: Parts, width: usize, mark: Style, marks: Marks) -> Parts {
         Err(parts) => return parts,
     };
     let room = width.saturating_sub(cells::width(&colon.0));
-    let (user_room, group_room) = evenly(room, (cells::width(&user), cells::width(&group)));
+    let (user_room, group_room) = cells::evenly(room, (cells::width(&user), cells::width(&group)));
     let cut = |text: &str, style: Style, room: usize| {
         let fitted = cells::fit_cut(text, room, Align::Left, Cut::End);
         let marked = fitted.mark(marks).to_owned();
@@ -1122,13 +1057,6 @@ fn cut_owner(parts: Parts, width: usize, mark: Style, marks: Marks) -> Parts {
     let user = cut(&user, user_style, user_room);
     let group = cut(&group, group_style, group_room);
     user.into_iter().chain([colon]).chain(group).collect()
-}
-
-/// `room` shared evenly by two texts `first` and `second` cells wide, what one does not need
-/// going to the other: the cells of each.
-fn evenly(room: usize, (first, second): (usize, usize)) -> (usize, usize) {
-    let first = first.min(room.saturating_sub(second).max(room / 2));
-    (first, second.min(room - first))
 }
 
 /// The title of the column of `detail`.

@@ -133,10 +133,6 @@ panel-dir = DIR
 panel-search = /{ $text }
 # Quick search up the rows, as vim's ?: the same.
 panel-search-back = ?{ $text }
-# Status line with a symlink under the cursor: its name, an arrow (a Nerd Font glyph, or -> without
-# icons), and its target as stored in the link, which must end the text: it is cut at its start
-# where the line is too short.
-panel-link = { $name } { $arrow } { $target }
 # Below the listing: the size of the marked files in bytes, written as the region writes
 # numbers, and how many entries are marked.
 panel-marked = { $size } B in { $count ->
@@ -1573,8 +1569,10 @@ delete-error = Cannot delete
 
 ## Attributes, f E (src/tui/app/attributes.rs). Prefix: attributes-.
 
-attributes-link = "{ $name }" points to "{ $path }"
-attributes-one-link = Symlink skipped. Put the cursor on it and press f t to go to its target.
+attributes-follow-links = { $count ->
+        [one] Following { $count } symlink
+       *[other] Following { $count } symlinks
+    }
 attributes-skip-links = { $count ->
         [one] Skipping { $count } symlink
        *[other] Skipping { $count } symlinks
@@ -1583,7 +1581,7 @@ attributes-skip-other = { $count ->
         [one] Skipping { $count } unsupported entry
        *[other] Skipping { $count } unsupported entries
     }
-attributes-reading = Reading symlink targets…
+attributes-link-unavailable = Cannot read the symlink's permissions
 attributes-unsupported = The target is not a regular file or directory
 attributes-unresolved = { $count ->
         [one] Skipping { $count } symlink: { $reason }
@@ -1726,6 +1724,9 @@ rename-not-utf8 = "{ $name }" cannot be edited: the name is not valid UTF-8; F6 
 ## Symlinks (src/tui/app): changing what one holds, f S, as mc's Ctrl+x Ctrl+s, and going where
 ## one leads, g s. Prefix: symlink-.
 
+# Panel status and Attributes: keep the name first and the stored path last. A narrow line
+# cuts the name at the end and the path at the start. The arrow follows the icon setting.
+symlink-name = { $name } { $arrow } { $target }
 symlink-edit-title = Edit symlink
 # Above the field, which opens with what the symlink holds, as stored: a path, absolute or from
 # the directory of the symlink.
@@ -1950,6 +1951,7 @@ history-error = Cannot keep the command history
 ## File attributes (src/tui/dialog). Prefix: permissions-.
 
 permissions-title = Attributes
+permissions-symlink-read-only = Symlink permissions are read-only.
 permissions-owner = Owner
 permissions-group = Group
 permissions-others = Others

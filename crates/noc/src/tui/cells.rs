@@ -185,6 +185,15 @@ fn civil(time: Option<SystemTime>, tz: &TimeZone) -> Option<jiff::civil::DateTim
     Some(stamp.to_zoned_datetime(tz.clone()).datetime())
 }
 
+/// Fewest cells to keep for either side of a pair of names before dropping one or both.
+pub(crate) const MIN_CUT: usize = 4;
+
+/// Share `room` evenly between two texts, giving what one does not need to the other.
+pub(crate) fn evenly(room: usize, (first, second): (usize, usize)) -> (usize, usize) {
+    let first = first.min(room.saturating_sub(second).max(room / 2));
+    (first, second.min(room - first))
+}
+
 /// Fits `text` into exactly `width` cells: shorter text is padded; longer text loses its
 /// middle, to the mark of `marks`. Spans in `style`, the mark in `mark` over it.
 pub(crate) fn fit(

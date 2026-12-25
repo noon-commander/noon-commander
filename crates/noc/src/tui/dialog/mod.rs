@@ -41,6 +41,7 @@ mod tests;
 
 pub(crate) use field::{Field, field_line};
 use field::{LabelledField, draw_field, placeholder_line};
+pub(crate) use permissions::Links;
 pub(crate) use text::even_lines;
 use text::label_spans;
 
@@ -456,10 +457,8 @@ pub(crate) struct Dialog {
     /// Where the glyphs of each field that searches were drawn last, by the field's index, for
     /// the mouse.
     glyphs: RefCell<Vec<(usize, GlyphSpots)>>,
-    /// The first line of a message taller than the screen shown, and how many show, at the
-    /// last render.
-    offset: Cell<usize>,
-    page: Cell<usize>,
+    /// The first line chosen by scrolling, or `None` to follow the message's initial position.
+    offset: Cell<Option<usize>>,
     /// The scroll bar of such a message at the last render, on the right of the frame.
     bar: Cell<Option<Bar>>,
     /// While its rows have the focus, the motions move their cursor, which Tab leaves, and what
@@ -773,8 +772,7 @@ impl Dialog {
             cursor: Cell::new(None),
             spots: RefCell::new(Vec::new()),
             glyphs: RefCell::new(Vec::new()),
-            offset: Cell::new(0),
-            page: Cell::new(1),
+            offset: Cell::new(None),
             bar: Cell::new(None),
             picker: None,
             picker_area: Cell::new(None),
@@ -796,15 +794,19 @@ impl Dialog {
     /// Scrolls a message that does not fit as a press on its scroll bar asks, or the wheel: a
     /// line, a page, or to where the thumb was dragged.
     pub(crate) fn scroll(&mut self, scroll: Scroll) {
-        let (offset, page) = (self.offset.get(), self.page.get().max(1));
-        self.offset.set(match scroll {
+        let Some(bar) = self.bar() else {
+            return;
+        };
+        let (_, page, shown) = bar.position();
+        let offset = self.offset.get().unwrap_or(shown);
+        self.offset.set(Some(match scroll {
             Scroll::By(Motion::Up) => offset.saturating_sub(1),
             Scroll::By(Motion::Down) => offset + 1,
             Scroll::By(Motion::PageUp) => offset.saturating_sub(page),
             Scroll::By(Motion::PageDown) => offset + page,
             Scroll::By(_) => offset,
             Scroll::To(top) => top,
-        });
+        }));
     }
 
     /// Tells this dialog from every other one.

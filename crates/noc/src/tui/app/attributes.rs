@@ -1,4 +1,4 @@
-//! The local selection of `f E`, including symlink targets only on request.
+//! The local selection of `f E`. A link's own mode is for display only.
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
@@ -12,45 +12,51 @@ use super::{App, Effect, Job, JobKind, Message, Open, Purpose, files_and_dirs};
 use crate::i18n::fl;
 use crate::tui::cells;
 use crate::tui::describe::Reason;
-use crate::tui::dialog::Dialog;
+use crate::tui::dialog::{Dialog, Links};
 use crate::tui::panel::home_text;
+use crate::tui::symlink::Name;
 use crate::tui::window::Callout;
 
 #[derive(Debug)]
 pub(super) struct Attributes {
     dir: Location,
-    single_link: Option<String>,
+    single_link: bool,
     targets: Vec<ChmodTarget>,
     links: Vec<(PathBuf, Metadata)>,
+    unsupported: usize,
     /// Dropping this check or its dialog cancels the lookup, including a reply on its way.
     following: Option<DropGuard>,
 }
 
 impl Attributes {
     fn modes(&self) -> Vec<(FileKind, u32)> {
+        if self.single_link && self.following.is_none() {
+            return self
+                .links
+                .iter()
+                .filter_map(|(_, link)| Some((FileKind::Symlink, link.permissions?)))
+                .collect();
+        }
         self.targets
             .iter()
             .filter_map(|target| Some((target.metadata.kind, target.metadata.permissions?)))
             .collect()
     }
 
-    fn skipped_links(&self) -> Option<(Callout, String)> {
-        let count = self.links.len();
-        if count == 0 {
-            return None;
+    fn show_exclusions(&self, dialog: &mut Dialog) {
+        if self.following.is_none()
+            && let Some((_, link)) = self.links.first()
+        {
+            if !self.single_link {
+                let text = fl!("attributes-skip-links", count = self.links.len());
+                dialog.permission_notice(Callout::Info, text);
+            } else if link.permissions.is_none() {
+                dialog.permission_notice(Callout::Warning, fl!("attributes-link-unavailable"));
+            }
         }
-        let text = match &self.single_link {
-            Some(link) => format!("{link}\n{}", fl!("attributes-one-link")),
-            None => fl!("attributes-skip-links", count = count),
-        };
-        Some((Callout::Info, text))
-    }
-
-    fn following_links(&self, status: Option<(Callout, String)>) -> Option<(Callout, String)> {
-        match (&self.single_link, status) {
-            (Some(link), Some((kind, text))) => Some((kind, format!("{text}\n{link}"))),
-            (Some(link), None) => Some((Callout::Info, link.clone())),
-            (None, status) => status,
+        if self.unsupported > 0 {
+            let text = fl!("attributes-skip-other", count = self.unsupported);
+            dialog.permission_notice(Callout::Warning, text);
         }
     }
 }
@@ -62,18 +68,20 @@ impl App {
             self.message = Some(Message::Warning(fl!("message-attributes-remote")));
             return;
         };
-        let single = chosen.len() == 1;
-        let mut summary = match chosen.as_slice() {
+        let mut single_link = None;
+        let summary = match chosen.as_slice() {
             [] => return,
-            [entry] => {
+            [entry] if entry.metadata.kind == FileKind::Symlink => {
                 let name = cells::sanitize(&entry.name);
-                if let Some(target) = &entry.link_target {
+                single_link = Some(if let Some(target) = &entry.link_target {
                     let path = home_text(Path::new(OsStr::from_bytes(target)), &self.home);
-                    fl!("attributes-link", name = name, path = path)
+                    Name::linked(&name, &path, &self.theme)
                 } else {
-                    name
-                }
+                    Name::plain(name)
+                });
+                String::new()
             }
+            [entry] => cells::sanitize(&entry.name),
             many => {
                 let (files, dirs) = files_and_dirs(many);
                 fl!("marked-entries", files = files, dirs = dirs)
@@ -81,7 +89,7 @@ impl App {
         };
         let mut targets = Vec::new();
         let mut links = Vec::new();
-        let mut skipped = 0;
+        let mut unsupported = 0;
         for entry in chosen {
             let path = here.join(OsStr::from_bytes(&entry.name));
             let metadata = &entry.metadata;
@@ -94,23 +102,21 @@ impl App {
                         link: None,
                     });
                 }
-                _ => skipped += 1,
+                _ => unsupported += 1,
             }
-        }
-        if skipped > 0 {
-            summary = format!(
-                "{}\n{summary}",
-                fl!("attributes-skip-other", count = skipped)
-            );
         }
         let selection = Attributes {
             dir,
-            single_link: (single && !links.is_empty()).then(|| std::mem::take(&mut summary)),
+            single_link: single_link.is_some(),
             targets,
             links,
+            unsupported,
             following: None,
         };
-        let dialog = Dialog::permissions(&summary, &selection.modes(), selection.skipped_links());
+        let links =
+            (!selection.links.is_empty()).then(|| single_link.map_or(Links::Group, Links::Single));
+        let mut dialog = Dialog::permissions(&summary, &selection.modes(), links);
+        selection.show_exclusions(&mut dialog);
         self.dialogs.push_back(Open {
             dialog,
             purpose: Purpose::Attributes(selection),
@@ -130,21 +136,23 @@ impl App {
         if follow == selection.following.is_some() {
             return Vec::new();
         }
-        if !follow {
+        let effects = if follow {
+            let cancel = CancellationToken::new();
+            selection.following = Some(cancel.clone().drop_guard());
+            dialog.reading_permissions();
+            vec![Effect::ReadPermissions {
+                id: dialog.id(),
+                links: selection.links.clone(),
+                cancel,
+            }]
+        } else {
             selection.following = None;
             selection.targets.retain(|target| target.link.is_none());
-            dialog.set_permissions(selection.skipped_links(), &selection.modes());
-            return Vec::new();
-        }
-        let cancel = CancellationToken::new();
-        selection.following = Some(cancel.clone().drop_guard());
-        let reading = (Callout::Info, fl!("attributes-reading"));
-        dialog.set_permissions(selection.following_links(Some(reading)), &[]);
-        vec![Effect::ReadPermissions {
-            id: dialog.id(),
-            links: selection.links.clone(),
-            cancel,
-        }]
+            dialog.set_permissions(&selection.modes());
+            Vec::new()
+        };
+        selection.show_exclusions(dialog);
+        effects
     }
 
     pub(crate) fn permissions_read(
@@ -174,12 +182,22 @@ impl App {
                 }
             }
         }
-        let warning = first.map(|reason| {
+        dialog.set_permissions(&selection.modes());
+        if let Some(reason) = first {
             let reason = reason.sanitized().one_line();
-            let warning = fl!("attributes-unresolved", count = skipped, reason = reason);
-            (Callout::Warning, warning)
-        });
-        dialog.set_permissions(selection.following_links(warning), &selection.modes());
+            if selection.single_link {
+                dialog.permission_notice(Callout::Error, reason);
+            } else {
+                let text = fl!("attributes-unresolved", count = skipped, reason = reason);
+                dialog.permission_notice(Callout::Warning, text);
+            }
+        }
+        let included = selection.links.len() - skipped;
+        if !selection.single_link && included > 0 {
+            let text = fl!("attributes-follow-links", count = included);
+            dialog.permission_notice(Callout::Info, text);
+        }
+        selection.show_exclusions(dialog);
     }
 
     pub(super) fn start_chmod(&mut self, dialog: &Dialog, selection: Attributes) -> Vec<Effect> {

@@ -1,12 +1,10 @@
 use noc_ops::ModeChange;
-use noc_vfs::FileKind::{Dir, File};
+use noc_vfs::FileKind::{Dir, File, Symlink};
 
 use super::*;
+use crate::tui::glyphs::Glyphs;
 use crate::tui::mouse::find;
-
-fn skipped_link() -> (Callout, String) {
-    (Callout::Info, "Skipping 1 symlink".to_owned())
-}
+use crate::tui::symlink::Name;
 
 fn click(dialog: &mut Dialog, text: &str) -> DialogEvent {
     let terminal = draw(dialog, 64, 16);
@@ -72,14 +70,19 @@ fn the_table_stays_left_and_an_invalid_mode_keeps_the_field_in_place() {
 }
 
 #[test]
-fn the_octal_error_leaves_the_cursor_and_link_notice_visible_until_corrected() {
-    let mut dialog = Dialog::permissions("file", &[(File, 0o644)], Some(skipped_link()));
+fn the_octal_error_leaves_the_cursor_and_link_summary_visible_until_corrected() {
+    let mut dialog = Dialog::permissions("2 files", &[(File, 0o644)], Some(Links::Group));
+    dialog.handle(Resolved::Hotkey('f'));
+    dialog.set_permissions(&[(File, 0o644)]);
+    dialog.permission_notice(Callout::Info, "Following 1 symlink".to_owned());
     dialog.set_text(0, "0648");
     for width in [40, 29, 61] {
-        let mut terminal = draw(&dialog, width, 18);
+        let mut terminal = draw(&dialog, width, 19);
         let cursor = terminal.get_cursor_position().unwrap();
         let buffer = terminal.backend().buffer();
-        find(buffer, "▌ i Skipping 1 symlink");
+        let note = find(buffer, "▌ i Following 1");
+        assert_eq!(note.y, find(buffer, "2 files").y + 1);
+        assert_eq!(find(buffer, "symlink").y, note.y + u16::from(width == 29));
         let input = find(buffer, "0648");
         let error = find(buffer, "▌ ✗ ");
         assert_eq!(error.y, input.y);
@@ -95,7 +98,7 @@ fn the_octal_error_leaves_the_cursor_and_link_notice_visible_until_corrected() {
     dialog.handle(action(Action::Backspace));
     let terminal = draw(&dialog, 61, 18);
     let buffer = terminal.backend().buffer();
-    find(buffer, "▌ i Skipping 1 symlink");
+    find(buffer, "▌ i Following 1 symlink");
     find(buffer, "----rw-r--");
     assert!(!terminal.backend().to_string().contains('✗'));
 }
@@ -166,7 +169,7 @@ fn the_rules_span_the_frame_when_only_the_permissions_fit() {
 fn the_divider_leaves_the_right_column_empty_and_stops_above_follow() {
     use noc_config::Borders;
 
-    let mut dialog = Dialog::permissions("file", &[(File, 0o644)], Some(skipped_link()));
+    let mut dialog = Dialog::permissions("file", &[(File, 0o644)], Some(Links::Group));
     for borders in [Borders::Double, Borders::Single] {
         let theme = Theme::terminal().with_borders(borders);
         let terminal = draw_themed(&dialog, 61, 18, &theme);
@@ -366,8 +369,23 @@ fn narrow_special_checks_keep_their_distinguishing_letters_and_clicks() {
 
 #[test]
 fn a_short_screen_can_page_through_exclusions_without_leaving_the_matrix() {
-    let message = "Skipping 2 unsupported entries\n4 files";
-    let mut dialog = Dialog::permissions(message, &[(File, 0o640)], Some(skipped_link()));
+    let mut dialog = Dialog::permissions("4 files", &[(File, 0o640)], Some(Links::Group));
+    dialog.permission_notice(Callout::Info, "Skipping 1 symlink".to_owned());
+    dialog.permission_notice(
+        Callout::Warning,
+        "Skipping 2 unsupported entries".to_owned(),
+    );
+    let two = draw(&dialog, 80, 18);
+    let buffer = two.backend().buffer();
+    assert_eq!(
+        find(buffer, "Skipping 1 symlink").y,
+        find(buffer, "4 files").y + 1
+    );
+    assert_eq!(dialog.bar().unwrap().position(), (3, 2, 0));
+    find(
+        draw(&dialog, 80, 17).backend().buffer(),
+        "▌ i Skipping 1 symlink",
+    );
     let short = draw(&dialog, 80, 14);
     let buffer = short.backend().buffer();
     assert_eq!(find(buffer, "Sticky").y, find(buffer, "Execute").y + 2);
@@ -382,8 +400,8 @@ fn a_short_screen_can_page_through_exclusions_without_leaving_the_matrix() {
 
     let first = draw(&dialog, 80, 16);
     let buffer = first.backend().buffer();
-    let notice = find(buffer, "▌ i Skipping 1 symlink");
-    assert_eq!(find(buffer, "Owner").y, notice.y + 1);
+    let skipped = find(buffer, "▌ i Skipping 1 symlink");
+    assert_eq!(find(buffer, "Owner").y, skipped.y + 1);
     assert_eq!(find(buffer, "Sticky").y, find(buffer, "Execute").y + 3);
     find(buffer, "Cancel");
 
@@ -395,29 +413,168 @@ fn a_short_screen_can_page_through_exclusions_without_leaving_the_matrix() {
     dialog.handle(action(Action::PageDown));
     let next = draw(&dialog, 80, 17);
     let buffer = next.backend().buffer();
-    find(buffer, "Skipping 2 unsupported entries");
+    find(buffer, "▌ ! Skipping 2 unsupported entries");
     assert_eq!(find(buffer, "╟"), rule);
-    dialog.handle(action(Action::PageDown));
-    find(draw(&dialog, 80, 17).backend().buffer(), "4 files");
     dialog.handle(action(Action::PageUp));
     find(
         draw(&dialog, 80, 17).backend().buffer(),
-        "Skipping 2 unsupported entries",
+        "▌ i Skipping 1 symlink",
     );
+    dialog.handle(action(Action::PageUp));
+    find(draw(&dialog, 80, 17).backend().buffer(), "4 files");
     assert_eq!(dialog.focus, Focus::Check(1));
 }
 
 #[test]
-fn a_long_target_scrolls_without_losing_the_last_cell_of_a_full_row() {
-    let head = "/0123456789012345678901234567";
-    let notice = (Callout::Info, format!("{head}/end"));
-    let mut dialog = Dialog::permissions("", &[], Some(notice));
-    find(draw(&dialog, 40, 14).backend().buffer(), head);
+fn narrowing_the_window_keeps_the_warning_visible_when_the_name_wraps() {
+    let name = "01234567890123456789012345678901pipe-end";
+    let mut dialog = Dialog::permissions(name, &[], None);
+    dialog.permission_notice(Callout::Warning, "Skipping 1 unsupported entry".to_owned());
+    for width in [80, 40] {
+        find(
+            draw(&dialog, width, 17).backend().buffer(),
+            "▌ ! Skipping 1 unsupported entry",
+        );
+    }
+    dialog.handle(action(Action::PageUp));
+    find(draw(&dialog, 40, 17).backend().buffer(), "pipe-end");
+    dialog.handle(action(Action::PageUp));
+    find(draw(&dialog, 40, 17).backend().buffer(), "0123456789");
+    dialog.handle(action(Action::PageDown));
+    dialog.handle(action(Action::PageDown));
+    find(draw(&dialog, 40, 17).backend().buffer(), "▌ ! Skipping");
+    find(draw(&dialog, 26, 17).backend().buffer(), "▌ ! Skipping");
+}
+
+#[test]
+fn a_long_link_uses_the_panel_cuts_and_its_error_scrolls_below_it() {
+    let name = Name::linked(
+        "long-name-of-a-link",
+        "/etc/app/config.toml",
+        &Theme::terminal(),
+    );
+    let mut dialog = Dialog::permissions("", &[], Some(Links::Single(name)));
+    dialog.handle(Resolved::Hotkey('f'));
+    dialog.set_permissions(&[]);
+    let head = "01234567890123456789012345678";
+    dialog.permission_notice(Callout::Error, format!("{head}/end"));
+    let first = draw(&dialog, 40, 14);
+    find(first.backend().buffer(), &format!("▌ ✗ {head}▐"));
     dialog.handle(action(Action::PageDown));
     find(draw(&dialog, 40, 14).backend().buffer(), "/end");
-    assert_eq!(dialog.focus, Focus::Check(0));
     dialog.handle(action(Action::PageUp));
-    find(draw(&dialog, 40, 14).backend().buffer(), head);
+    dialog.handle(action(Action::PageUp));
+    let link = "long-name-of-» -> «p/config.toml";
+    find(draw(&dialog, 40, 14).backend().buffer(), link);
+    let full = draw(&dialog, 40, 19);
+    let buffer = full.backend().buffer();
+    assert_eq!(find(buffer, "▌ ✗ ").y, find(buffer, link).y + 1);
+    assert_eq!(find(buffer, "/end").y, find(buffer, link).y + 2);
+    assert_eq!(dialog.focus, Focus::Check(0));
+    dialog.set_permissions(&[(File, 0o640)]);
+    find(
+        draw(&dialog, 28, 17).backend().buffer(),
+        "long-na» -> «ig.toml",
+    );
+    find(draw(&dialog, 20, 17).backend().buffer(), " Attributes ");
+}
+
+#[test]
+fn a_slow_target_lookup_keeps_its_dots_beside_the_title_on_narrow_screens() {
+    use std::time::Instant;
+
+    use crate::tui::spinner::{DELAY, Spin};
+
+    let theme = Theme::terminal();
+    let name = Name::linked("current", "../bin/tool", &theme);
+    let mut dialog = Dialog::permissions("", &[], Some(Links::Single(name)));
+    dialog.handle(Resolved::Hotkey('f'));
+    dialog.reading_permissions();
+    let start = Instant::now();
+    for (at, title) in [(start, " Attributes "), (start + DELAY, " | Attributes ")] {
+        let spin = Spin::new(at, start, true, theme.glyphs.dots);
+        let mut terminal = Terminal::new(TestBackend::new(20, 17)).unwrap();
+        terminal
+            .draw(|frame| dialog.render_spun(frame, frame.area(), &theme, &spin))
+            .unwrap();
+        find(terminal.backend().buffer(), title);
+    }
+}
+
+#[test]
+fn attributes_emphasize_the_target_or_the_link_without_a_file_icon() {
+    for glyphs in [&Glyphs::PLAIN, &Glyphs::NERD] {
+        let theme = Theme::mc_classic().with_glyphs(glyphs);
+        let name = Name::linked("R&D", "../bin/tool", &theme);
+        let mut dialog = Dialog::permissions("", &[(Symlink, 0o751)], Some(Links::Single(name)));
+        for follow in [false, true] {
+            if follow {
+                dialog.handle(Resolved::Hotkey('f'));
+                dialog.set_permissions(&[(File, 0o640)]);
+            }
+            let terminal = draw_themed(&dialog, 40, 19, &theme);
+            let buffer = terminal.backend().buffer();
+            let pair = find(buffer, &format!("R&D {} ../bin/tool", glyphs.link_arrow));
+            if !follow {
+                assert_eq!(find(buffer, "Symlink permissions are").y, pair.y + 1);
+                assert_eq!(find(buffer, "read-only.").y, pair.y + 2);
+            }
+            let name = &buffer[find(buffer, "R&D")];
+            let target = &buffer[find(buffer, "../bin/tool")];
+            assert_ne!(target.fg, target.bg);
+            assert_eq!(target.modifier.contains(Modifier::BOLD), follow);
+            assert_eq!(name.modifier.contains(Modifier::BOLD), !follow);
+            let arrow = &buffer[find(buffer, glyphs.link_arrow)];
+            assert!(arrow.modifier.contains(Modifier::DIM));
+        }
+    }
+}
+
+#[test]
+fn a_link_shows_its_own_mode_without_applying_or_losing_edits_to_the_target() {
+    let name = Name::linked("current", "../bin/tool", &Theme::terminal());
+    let mut dialog = Dialog::permissions("", &[(Symlink, 0o751)], Some(Links::Single(name)));
+    assert!(!dialog.checked(0));
+    dialog.handle(Resolved::Hotkey('f'));
+    dialog.set_permissions(&[(File, 0o640)]);
+    insta::assert_snapshot!("attributes_target", draw(&dialog, 60, 17).backend());
+    dialog.handle(Resolved::Hotkey('7'));
+    for text in ["0740", "0648", "0600"] {
+        if text != "0740" {
+            dialog.set_text(0, text);
+        }
+        dialog.handle(Resolved::Hotkey('f'));
+        dialog.set_permissions(&[(Symlink, 0o751)]);
+        assert_eq!(dialog.stops(), [Focus::Check(0), Focus::Button(1)]);
+        assert_eq!(dialog.letters(), ['f']);
+        assert!(!dialog.invalid_octal());
+        assert!(!dialog.button_enabled(Button::Ok));
+        assert_eq!(dialog.mode_change(), None);
+        assert!(dialog.checked(9));
+        assert!(!dialog.checked(3));
+        let terminal = draw(&dialog, 80, 18);
+        let buffer = terminal.backend().buffer();
+        find(buffer, " Attributes ");
+        for part in ["Read", "[✓] 9", "0751", "lrwxr-x--x"] {
+            assert!(buffer[find(buffer, part)].modifier.contains(Modifier::DIM));
+        }
+        find(draw(&dialog, 20, 17).backend().buffer(), " Attributes ");
+        for part in ["0751", "setuid", "] 7", "OK"] {
+            assert_eq!(click(&mut dialog, part), DialogEvent::Pending);
+        }
+        assert_eq!(dialog.focus, Focus::Check(0));
+        if text == "0648" {
+            insta::assert_snapshot!("attributes_symlink", terminal.backend());
+        }
+        dialog.handle(Resolved::Hotkey('f'));
+        dialog.reading_permissions();
+        assert!(dialog.wait().is_some());
+        assert!(dialog.mode_change().is_none());
+        dialog.set_permissions(&[(File, 0o640)]);
+        assert_eq!(dialog.text(), text);
+        assert_eq!(dialog.invalid_octal(), text == "0648");
+        assert_eq!(dialog.mode_change().is_some(), text != "0648");
+    }
 }
 
 #[test]
@@ -446,7 +603,7 @@ fn follow_without_links_stays_visible_but_takes_no_click_letter_or_focus() {
 
 #[test]
 fn only_follow_and_cancel_are_available_without_targets() {
-    let mut dialog = Dialog::permissions("", &[], Some(skipped_link()));
+    let mut dialog = Dialog::permissions("", &[], Some(Links::Group));
     for width in [40, 80] {
         for height in 3..=14 {
             let terminal = draw(&dialog, width, height);
@@ -468,8 +625,9 @@ fn only_follow_and_cancel_are_available_without_targets() {
     assert_eq!(dialog.focus, Focus::Check(0));
     assert!(dialog.mode_change().is_none());
     assert!(!dialog.button_enabled(Button::Ok));
-    dialog.handle(action(Action::Toggle));
-    dialog.set_permissions(Some((Callout::Info, "link to R&D".into())), &[(Dir, 0o750)]);
+    assert!(!dialog.checked(0));
+    dialog.handle(Resolved::Hotkey('f'));
+    dialog.set_permissions(&[(Dir, 0o750)]);
     assert!(dialog.checked(0));
     assert_eq!(dialog.focus, Focus::Check(0));
     assert_eq!(dialog.text(), "0750");
@@ -480,18 +638,18 @@ fn only_follow_and_cancel_are_available_without_targets() {
 
 #[test]
 fn resolving_links_preserves_explicit_checks_and_recomputes_untouched_bits() {
-    let mut dialog = Dialog::permissions("file and link", &[(File, 0o640)], Some(skipped_link()));
+    let mut dialog = Dialog::permissions("file and link", &[(File, 0o640)], Some(Links::Group));
     dialog.handle(Resolved::Hotkey('7'));
     assert_eq!(dialog.text(), "0740");
     dialog.handle(Resolved::Hotkey('c'));
     dialog.handle(action(Action::Left));
     dialog.handle(Resolved::Hotkey('f'));
-    dialog.set_permissions(Some((Callout::Info, "Reading targets".into())), &[]);
+    dialog.reading_permissions();
     assert!(dialog.checked(0));
     assert_eq!(dialog.focus, Focus::Check(0));
     assert_eq!(dialog.mode_change(), None);
     assert!(!dialog.button_enabled(Button::Ok));
-    dialog.set_permissions(None, &[(File, 0o640), (Dir, 0o2755)]);
+    dialog.set_permissions(&[(File, 0o640), (Dir, 0o2755)]);
     assert_eq!(dialog.focus, Focus::Check(0));
     assert!(dialog.checked(0));
     assert_eq!(dialog.text(), "");
@@ -500,7 +658,7 @@ fn resolving_links_preserves_explicit_checks_and_recomputes_untouched_bits() {
     assert_eq!(change.apply(0o640), 0o740);
     assert_eq!(change.apply(0o2755), 0o2755);
     dialog.handle(Resolved::Hotkey('f'));
-    dialog.set_permissions(Some(skipped_link()), &[(File, 0o640)]);
+    dialog.set_permissions(&[(File, 0o640)]);
     assert_eq!(dialog.text(), "0740");
 }
 
@@ -530,7 +688,7 @@ fn arrows_cross_the_matrix_and_mixed_checks_cycle_through_set_clear_and_leave() 
 
 #[test]
 fn each_of_the_twelve_checks_has_a_hotkey_and_a_tab_stop() {
-    let mut dialog = Dialog::permissions("files", &[(File, 0)], Some(skipped_link()));
+    let mut dialog = Dialog::permissions("files", &[(File, 0)], Some(Links::Group));
     for (index, c) in "123456789ugs".chars().enumerate() {
         assert_eq!(dialog.focus, Focus::Check(index + 1));
         dialog.handle(Resolved::Hotkey(c));
@@ -600,13 +758,13 @@ fn removing_the_leading_digit_after_a_check_undoes_only_the_typed_special_bits()
 #[test]
 fn a_pasted_mode_keeps_each_targets_special_bits_across_a_refresh() {
     let modes = [(File, 0o4750), (Dir, 0o2750)];
-    let mut dialog = Dialog::permissions("files", &modes, Some(skipped_link()));
+    let mut dialog = Dialog::permissions("files", &modes, Some(Links::Group));
     click(&mut dialog, "mixed");
     dialog.paste("755", &mut Registers::default());
     assert_eq!(dialog.text(), "755");
     dialog.handle(Resolved::Hotkey('f'));
-    dialog.set_permissions(Some((Callout::Info, "Reading".into())), &[]);
-    dialog.set_permissions(None, &modes);
+    dialog.reading_permissions();
+    dialog.set_permissions(&modes);
     let change = dialog.mode_change().unwrap();
     assert_eq!(change.apply(0o4750), 0o4755);
     assert_eq!(change.apply(0o2750), 0o2755);

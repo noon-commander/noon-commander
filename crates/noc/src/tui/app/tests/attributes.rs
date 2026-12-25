@@ -1,5 +1,7 @@
 use super::*;
 
+const LINK_NOTICE: &str = "▌ i Symlink permissions are read-only.";
+
 fn entry(name: &str, mode: u32, inode: u64) -> DirEntry {
     let mut entry = file(name, 5);
     entry.metadata.permissions = Some(mode);
@@ -176,24 +178,32 @@ fn failed_navigation_keeps_the_refresh_of_an_alias_in_the_directory_still_shown(
 fn only_the_current_follow_request_can_include_a_target_in_chmod() {
     let mut app = listed_entries(vec![link()]);
     assert!(keys(&mut app, &["j", "f", "shift-e"]).is_empty());
+    assert!(!app.dialogs[0].dialog.checked(0));
+    assert!(app.dialogs[0].dialog.wait().is_none());
     let text = screen_of(&mut app, 24);
-    let target_notice = "▌ i \"shortcut\" points to \"~/target\"";
+    let name = "║ shortcut -> ~/target";
+    assert!(text.contains(" Attributes "), "{text}");
     assert!(
-        text.contains(target_notice) && text.contains("press f t"),
+        text.contains(name) && text.contains("0777    lrwxrwxrwx"),
         "{text}"
     );
+    assert!(text.contains(LINK_NOTICE), "{text}");
+    assert!(keys(&mut app, &["alt-7", "alt-c", "alt-o", "enter"]).is_empty());
+    assert!(app.jobs.is_empty());
     let Effect::ReadPermissions { cancel: old, .. } = one(keys(&mut app, &["alt-f"])) else {
-        panic!("expected a look at the target");
+        panic!("expected a look at the target on checking Follow");
     };
+    assert!(app.dialogs[0].dialog.checked(0));
+    assert!(app.dialogs[0].dialog.wait().is_some());
     let text = screen_of(&mut app, 24);
-    assert!(text.contains("▌ i Reading symlink targets"), "{text}");
-    assert!(
-        text.contains("~/target") && !text.contains("press f t"),
-        "{text}"
-    );
+    assert!(text.contains(" Attributes "), "{text}");
+    assert!(text.contains(name) && !text.contains("▌ i"), "{text}");
     assert!(keys(&mut app, &["alt-f"]).is_empty());
     assert!(old.is_cancelled());
-    assert!(screen_of(&mut app, 24).contains("Symlink skipped"));
+    assert!(app.dialogs[0].dialog.wait().is_none());
+    let text = screen_of(&mut app, 24);
+    assert!(text.contains(LINK_NOTICE), "{text}");
+    assert!(text.contains("0777    lrwxrwxrwx"), "{text}");
     let Effect::ReadPermissions { id, links, cancel } = one(keys(&mut app, &["alt-f"])) else {
         panic!("expected a fresh look at the target");
     };
@@ -205,15 +215,17 @@ fn only_the_current_follow_request_can_include_a_target_in_chmod() {
         link: Some(original),
     };
     app.permissions_read(id, vec![Ok(target.clone())], &old);
+    assert!(app.dialogs[0].dialog.wait().is_some());
     assert!(keys(&mut app, &["alt-7", "enter"]).is_empty());
     assert_eq!(app.jobs.len(), 0);
     app.permissions_read(id, vec![Ok(target)], &cancel);
+    assert!(app.dialogs[0].dialog.wait().is_none());
     let text = screen_of(&mut app, 24);
+    assert!(text.contains("0640") && text.contains(name), "{text}");
     assert!(
-        text.contains("0640") && text.contains(target_notice),
+        text.contains(" Attributes ") && !text.contains("▌ i"),
         "{text}"
     );
-    assert!(!text.contains("Symlink skipped"), "{text}");
     let Effect::Chmod {
         targets, change, ..
     } = one(keys(&mut app, &["alt-7", "enter"]))
@@ -227,13 +239,71 @@ fn only_the_current_follow_request_can_include_a_target_in_chmod() {
 }
 
 #[test]
-fn turning_follow_off_keeps_explicit_edits_but_excludes_the_target() {
-    let mut app = listed_entries(vec![entry("file", 0o600, 1), link()]);
-    let effects = keys(&mut app, &["j", "v", "j", "f", "shift-e", "alt-7", "alt-f"]);
-    let Effect::ReadPermissions { id, links, cancel } = one(effects) else {
+fn unavailable_link_permissions_warn_without_reading_the_target() {
+    let mut unknown = link();
+    unknown.metadata.permissions = None;
+    unknown.metadata.inode = None;
+    let mut app = listed_entries(vec![unknown]);
+    assert!(keys(&mut app, &["j", "f", "shift-e"]).is_empty());
+    let text = screen_of(&mut app, 24);
+    let (_, below) = text.split_once("║ shortcut -> ~/target").unwrap();
+    let warning = "▌ ! Cannot read the symlink's permissions";
+    assert!(below.contains(warning), "{text}");
+    assert!(!text.contains(LINK_NOTICE), "{text}");
+    assert!(!app.dialogs[0].dialog.button_enabled(Button::Ok));
+    let Effect::ReadPermissions { cancel, .. } = one(keys(&mut app, &["alt-f"])) else {
         panic!("expected a look at the target");
     };
-    assert!(keys(&mut app, &["enter"]).is_empty());
+    assert!(!screen_of(&mut app, 24).contains(warning));
+    assert!(keys(&mut app, &["alt-f"]).is_empty());
+    assert!(cancel.is_cancelled());
+    assert!(screen_of(&mut app, 24).contains(warning));
+}
+
+#[test]
+fn a_missing_target_leaves_the_link_itself_available_for_inspection() {
+    let mut broken = link();
+    broken.link_target = Some(b"../missing".to_vec());
+    broken.metadata.permissions = Some(0o654);
+    let mut app = listed_entries(vec![broken]);
+    assert!(keys(&mut app, &["j", "f", "shift-e"]).is_empty());
+    let text = screen_of(&mut app, 24);
+    assert!(text.contains("0654    lrw-r-xr--"), "{text}");
+    assert!(text.contains(LINK_NOTICE) && !text.contains('✗'), "{text}");
+    let Effect::ReadPermissions { id, cancel, .. } = one(keys(&mut app, &["alt-f"])) else {
+        panic!("expected a look at the target");
+    };
+    app.permissions_read(id, vec![Err("Missing".to_owned().into())], &cancel);
+    let text = screen_of(&mut app, 24);
+    let (_, below) = text.split_once("║ shortcut -> ../missing").unwrap();
+    assert!(below.contains("▌ ✗ Missing"), "{text}");
+    assert!(
+        !text.contains("0654") && !text.contains(LINK_NOTICE),
+        "{text}"
+    );
+    assert!(keys(&mut app, &["alt-1", "enter", "alt-f"]).is_empty());
+    let text = screen_of(&mut app, 24);
+    assert!(text.contains("0654    lrw-r-xr--"), "{text}");
+    assert!(
+        text.contains(LINK_NOTICE) && !text.contains("Missing"),
+        "{text}"
+    );
+    assert!(!app.dialogs[0].dialog.button_enabled(Button::Ok));
+}
+
+#[test]
+fn turning_follow_off_keeps_explicit_edits_but_excludes_the_target() {
+    let mut app = listed_entries(vec![entry("file", 0o600, 1), link()]);
+    assert!(keys(&mut app, &["j", "v", "j", "f", "shift-e"]).is_empty());
+    let text = screen_of(&mut app, 24);
+    assert!(
+        text.contains("0600") && text.contains("▌ i Skipping 1 symlink"),
+        "{text}"
+    );
+    let Effect::ReadPermissions { id, links, cancel } = one(keys(&mut app, &["alt-f"])) else {
+        panic!("expected a look at the target");
+    };
+    assert!(keys(&mut app, &["alt-7", "enter"]).is_empty());
     assert!(
         app.jobs.is_empty(),
         "wait for the target before applying edits"
@@ -247,11 +317,8 @@ fn turning_follow_off_keeps_explicit_edits_but_excludes_the_target() {
     app.permissions_read(id, vec![Ok(target)], &cancel);
     let text = screen_of(&mut app, 24);
     assert!(text.contains("mixed"), "{text}");
-    assert!(
-        !text.contains("Skipping") && !text.contains("Reading symlink"),
-        "{text}"
-    );
-    keys(&mut app, &["alt-f"]);
+    assert!(text.contains("▌ i Following 1 symlink"), "{text}");
+    keys(&mut app, &["alt-7", "alt-f"]);
     let text = screen_of(&mut app, 24);
     assert!(
         text.contains("0700") && text.contains("▌ i Skipping 1 symlink"),
@@ -271,12 +338,16 @@ fn turning_follow_off_keeps_explicit_edits_but_excludes_the_target() {
 #[test]
 fn clicking_follow_then_closing_the_dialog_cancels_the_lookup() {
     let mut app = listed_entries(vec![link()]);
-    keys(&mut app, &["j", "f", "shift-e"]);
+    assert!(keys(&mut app, &["j", "f", "shift-e"]).is_empty());
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
     terminal
         .draw(|frame| app.render(frame, Instant::now(), &TimeZone::UTC))
         .unwrap();
-    let at = crate::tui::mouse::find(terminal.backend().buffer(), "Follow symlinks");
+    let buffer = terminal.backend().buffer();
+    let hint = crate::tui::mouse::find(buffer, "Symlink permissions");
+    assert!(press(&mut app, Press::Click, hint.x, hint.y).is_empty());
+    assert!(!app.dialogs[0].dialog.checked(0));
+    let at = crate::tui::mouse::find(buffer, "[ ] Follow symlinks");
     let Effect::ReadPermissions { cancel, .. } = one(press(&mut app, Press::Click, at.x, at.y))
     else {
         panic!("expected a look at the target");
@@ -284,26 +355,29 @@ fn clicking_follow_then_closing_the_dialog_cancels_the_lookup() {
     keys(&mut app, &["esc"]);
     assert!(cancel.is_cancelled());
     assert!(app.jobs.is_empty());
+    assert!(keys(&mut app, &["f", "shift-e"]).is_empty());
+    assert!(!app.dialogs[0].dialog.checked(0));
 }
 
 #[test]
-fn links_are_left_out_by_default_and_a_failed_lookup_counts_as_skipped() {
+fn both_unchecked_and_unresolved_links_count_as_skipped() {
     for follow in [false, true] {
         let mut app = listed_entries(vec![entry("a", 0o600, 1), link()]);
-        keys(&mut app, &["j", "v", "j", "f", "shift-e"]);
+        assert!(keys(&mut app, &["j", "space", "space", "f", "shift-e"]).is_empty());
         if follow {
             let Effect::ReadPermissions { id, cancel, .. } = one(keys(&mut app, &["alt-f"])) else {
                 panic!("expected the link to be checked");
             };
             app.permissions_read(id, vec![Err("Missing".to_owned().into())], &cancel);
         }
-        let text = screen_of(&mut app, 24);
         let notice = if follow {
-            "▌ ! Skipping 1 symlink"
+            "▌ ! Skipping 1 symlink: Missing"
         } else {
             "▌ i Skipping 1 symlink"
         };
-        assert!(text.contains(notice), "{text}");
+        let text = screen_of(&mut app, 24);
+        let (_, below) = text.split_once("║ 2 files").unwrap();
+        assert!(below.contains(notice), "{text}");
         assert_eq!(text.contains("Missing"), follow);
         let text = screen_of(&mut app, 14);
         assert!(text.contains(notice), "{text}");
@@ -317,15 +391,41 @@ fn links_are_left_out_by_default_and_a_failed_lookup_counts_as_skipped() {
 }
 
 #[test]
-fn a_notice_counts_skipped_links_apart_from_the_selection() {
+fn a_group_counts_links_followed_and_skipped_apart_from_the_selection() {
     let mut second = link();
     second.name = b"second".to_vec();
     let mut app = listed_entries(vec![link(), second]);
-    keys(&mut app, &["j", "v", "j", "f", "shift-e"]);
+    assert!(keys(&mut app, &["j", "v", "j", "f", "shift-e"]).is_empty());
+    assert!(screen_of(&mut app, 24).contains("▌ i Skipping 2 symlinks"));
+    assert!(!app.dialogs[0].dialog.button_enabled(Button::Ok));
+    let Effect::ReadPermissions { id, links, cancel } = one(keys(&mut app, &["alt-f"])) else {
+        panic!("expected both links to be checked");
+    };
+    assert_eq!(links.len(), 2);
+    let target = ChmodTarget {
+        path: links[0].0.clone(),
+        metadata: entry("target", 0o640, 4).metadata,
+        link: Some(links[0].1.clone()),
+    };
+    app.permissions_read(
+        id,
+        vec![Ok(target), Err("Missing".to_owned().into())],
+        &cancel,
+    );
+    let text = screen_of(&mut app, 24);
+    assert!(text.contains("▌ ! Skipping 1 symlink: Missing"), "{text}");
+    assert!(text.contains("▌ i Following 1 symlink"), "{text}");
+    assert!(text.contains("0640"), "{text}");
+    keys(&mut app, &["alt-7", "alt-f"]);
     let text = screen_of(&mut app, 24);
     assert!(text.contains("▌ i Skipping 2 symlinks"), "{text}");
     assert!(text.contains("║ 2 files"), "{text}");
-    assert!(!text.contains("press f t"), "{text}");
+    assert!(
+        !text.contains("Missing") && !text.contains("0740"),
+        "{text}"
+    );
+    assert!(!app.dialogs[0].dialog.button_enabled(Button::Ok));
+    assert!(keys(&mut app, &["enter"]).is_empty());
 }
 
 #[test]
@@ -336,11 +436,11 @@ fn the_wheel_reaches_every_exclusion_when_only_one_line_fits_above_permissions()
     keys(&mut app, &["j", "v", "j", "j", "f", "shift-e"]);
     let top = screen_of(&mut app, 14);
     assert!(top.contains("▌ i Skipping 1 symlink"), "{top}");
-    assert_eq!(app.dialogs[0].dialog.bar().unwrap().position(), (3, 1, 0));
+    assert_eq!(app.dialogs[0].dialog.bar().unwrap().position(), (3, 1, 1));
     for (wheel, expected) in [
-        (Press::WheelDown, "Skipping 1 unsupported entry"),
-        (Press::WheelDown, "║ 3 files"),
-        (Press::WheelUp, "Skipping 1 unsupported entry"),
+        (Press::WheelUp, "║ 3 files"),
+        (Press::WheelDown, "▌ i Skipping 1 symlink"),
+        (Press::WheelDown, "▌ ! Skipping 1 unsupported entry"),
         (Press::WheelUp, "▌ i Skipping 1 symlink"),
     ] {
         press(&mut app, wheel, 80, 2);
@@ -350,16 +450,38 @@ fn the_wheel_reaches_every_exclusion_when_only_one_line_fits_above_permissions()
 }
 
 #[test]
-fn a_symlink_and_a_fifo_show_both_exclusion_counts_without_the_single_link_hint() {
+fn an_unsupported_entry_has_a_warning_below_its_name_even_without_links() {
+    let mut fifo = entry("pipe", 0o600, 7);
+    fifo.metadata.kind = FileKind::Fifo;
+    let mut app = listed_entries(vec![fifo]);
+    assert!(keys(&mut app, &["j", "f", "shift-e"]).is_empty());
+    let text = screen_of(&mut app, 24);
+    let (_, below) = text.split_once("║ pipe ").unwrap();
+    assert!(below.contains("▌ ! Skipping 1 unsupported entry"), "{text}");
+    assert!(!app.dialogs[0].dialog.button_enabled(Button::Ok));
+    assert!(keys(&mut app, &["alt-f"]).is_empty());
+    assert!(!app.dialogs[0].dialog.checked(0));
+}
+
+#[test]
+fn a_symlink_and_a_fifo_show_both_exclusion_counts() {
     let mut fifo = entry("fifo", 0o600, 7);
     fifo.metadata.kind = FileKind::Fifo;
     let mut app = listed_entries(vec![fifo, link()]);
     keys(&mut app, &["j", "v", "j", "f", "shift-e"]);
     let text = screen_of(&mut app, 24);
-    assert!(text.contains("Skipping 1 symlink"), "{text}");
-    assert!(text.contains("Skipping 1 unsupported entry"), "{text}");
-    assert!(!text.contains("press f t"), "{text}");
+    assert!(text.contains("▌ i Skipping 1 symlink"), "{text}");
+    assert!(text.contains("▌ ! Skipping 1 unsupported entry"), "{text}");
+    assert!(!text.contains(LINK_NOTICE), "{text}");
     assert!(!app.dialogs[0].dialog.button_enabled(Button::Ok));
+    let Effect::ReadPermissions { id, cancel, .. } = one(keys(&mut app, &["alt-f"])) else {
+        panic!("expected a look at the target");
+    };
+    assert!(screen_of(&mut app, 24).contains("▌ ! Skipping 1 unsupported entry"));
+    app.permissions_read(id, vec![Err("Missing".to_owned().into())], &cancel);
+    let text = screen_of(&mut app, 24);
+    assert!(text.contains("▌ ! Skipping 1 symlink: Missing"), "{text}");
+    assert!(text.contains("▌ ! Skipping 1 unsupported entry"), "{text}");
 }
 
 #[test]

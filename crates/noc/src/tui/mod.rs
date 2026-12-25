@@ -41,6 +41,7 @@ mod search;
 mod sidebar;
 mod spinner;
 mod sums;
+mod symlink;
 mod tab_menu;
 mod tabs;
 mod tasks;

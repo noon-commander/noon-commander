@@ -9,6 +9,7 @@ use crate::tui::cells;
 use crate::tui::label;
 use crate::tui::picker::{Body, ShownRow, draw_label};
 use crate::tui::spinner::{Shine, Spin};
+use crate::tui::symlink::Name;
 use crate::tui::theme::Theme;
 use crate::tui::window::{
     self, Colors, Tone, WrappedCallout, button_line, button_spots, draw_box, draw_separator,
@@ -20,26 +21,42 @@ use super::{
     placeholder_line,
 };
 
-struct Message {
-    notice: Option<WrappedCallout>,
+struct Message<'a> {
+    link: Option<&'a Name>,
+    notices: Vec<WrappedCallout>,
     lines: Vec<String>,
     letter: Option<(usize, usize)>,
     separator: Option<usize>,
 }
 
-impl Message {
+impl Message<'_> {
+    fn text_rows(&self) -> usize {
+        self.lines.len() + usize::from(self.link.is_some())
+    }
+
     fn len(&self) -> usize {
-        self.lines.len() + usize::from(self.notice.as_ref().map_or(0, WrappedCallout::height))
+        self.notices.iter().fold(self.text_rows(), |rows, notice| {
+            rows + usize::from(notice.height())
+        })
     }
 }
 
 impl Dialog {
-    fn wrap_message(&self, width: usize) -> Message {
-        let notice = self
-            .permissions
-            .as_ref()
-            .and_then(|permissions| permissions.notice.as_ref())
-            .map(|(kind, text)| kind.wrap(text, width));
+    fn wrap_message(&self, width: usize) -> Message<'_> {
+        if let Some(permissions) = &self.permissions {
+            let notices = permissions
+                .notices
+                .iter()
+                .map(|(kind, text)| kind.wrap(text, width))
+                .collect();
+            return Message {
+                link: permissions.link.as_ref(),
+                notices,
+                lines: cells::wrap(&self.message.text, width),
+                letter: None,
+                separator: None,
+            };
+        }
         let (mut lines, letter) = if self.fields.is_empty() {
             (cells::wrap(&self.message.text, width), None)
         } else {
@@ -52,7 +69,8 @@ impl Dialog {
             index
         });
         Message {
-            notice,
+            link: None,
+            notices: Vec::new(),
             lines,
             letter,
             separator,
@@ -66,7 +84,7 @@ impl Dialog {
         &self,
         frame: &mut Frame<'_>,
         inner: Rect,
-        message: Message,
+        message: Message<'_>,
         rest: u16,
         colors: Colors,
         theme: &Theme,
@@ -82,21 +100,28 @@ impl Dialog {
         };
         let total = message.len();
         let page = total.min(room);
-        let offset = self.offset.get().min(total - page);
-        self.offset.set(offset);
-        self.page.set(page);
+        // Keep the first notice in view as the name wraps, unless the user scrolled elsewhere.
+        let text_rows = message.text_rows();
+        let initial = if page > 0 && text_rows < total {
+            (text_rows + 1).saturating_sub(page)
+        } else {
+            0
+        };
+        let offset = self.offset.get().unwrap_or(initial).min(total - page);
+        self.offset.set((offset != initial).then_some(offset));
         let rows = u16::try_from(page).unwrap_or(u16::MAX).min(inner.height);
-        let mut first = 0;
-        let mut skip = offset;
-        if let Some(notice) = message.notice {
-            skip = offset.saturating_sub(usize::from(notice.height()));
-            let visible = notice.page(offset, rows);
-            first = visible.height();
-            visible.draw(frame, inner, colors.body_styles(), theme);
-        }
-        for (index, line) in (first..rows).zip(message.lines.iter().enumerate().skip(skip)) {
+        let mut index = 0;
+        for number in (offset..text_rows).take(usize::from(rows)) {
             let row = Rect::new(inner.x, inner.y + index, inner.width, 1);
-            let (number, text) = line;
+            index += 1;
+            let Some(text) = message.lines.get(number) else {
+                if let Some(link) = message.link {
+                    let width = usize::from(row.width);
+                    let spans = link.fit(width, colors.body_styles(), theme.glyphs.marks);
+                    frame.render_widget(Line::from(spans), row);
+                }
+                break;
+            };
             if message.separator == Some(number) {
                 draw_separator(frame, inner, row.y, colors, theme);
                 continue;
@@ -107,6 +132,22 @@ impl Dialog {
                 .map(|(_, column)| (column, colors.hotkey_style(false)));
             let spans = label::spans_over(text, style, over.into_iter().collect());
             frame.render_widget(Line::from(spans), row);
+        }
+        let mut skip = offset.saturating_sub(text_rows);
+        for notice in message.notices {
+            if index == rows {
+                break;
+            }
+            let height = usize::from(notice.height());
+            if skip >= height {
+                skip -= height;
+                continue;
+            }
+            let visible = notice.page(skip, rows - index);
+            let area = Rect::new(inner.x, inner.y + index, inner.width, visible.height());
+            visible.draw(frame, area, colors.body_styles(), theme);
+            index += visible.height();
+            skip = 0;
         }
         // The scroll bar takes the right edge even where the separator meets the frame.
         let bar = right_frame(inner, inner.y, rows);

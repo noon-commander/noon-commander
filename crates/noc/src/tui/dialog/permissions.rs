@@ -4,6 +4,7 @@ use noc_ops::ModeChange;
 use noc_vfs::FileKind;
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use ratatui::style::Style;
 use ratatui::text::Line;
 
 use super::{Button, Check, Dialog, Field, Focus, Label, LabelledField, Part, label_spans};
@@ -12,6 +13,8 @@ use crate::i18n::fl;
 use crate::tui::cells;
 use crate::tui::glyphs;
 use crate::tui::keymap::Action;
+use crate::tui::spinner::Wait;
+use crate::tui::symlink::Name;
 use crate::tui::theme::Theme;
 use crate::tui::window::{Callout, Colors, callout_cells, draw_separator, draw_vertical_separator};
 
@@ -34,8 +37,15 @@ enum Octal {
 }
 
 #[derive(Debug)]
+pub(crate) enum Links {
+    Single(Name),
+    Group,
+}
+
+#[derive(Debug)]
 pub(super) struct Permissions {
-    pub(super) notice: Option<(Callout, String)>,
+    pub(super) link: Option<Name>,
+    pub(super) notices: Vec<(Callout, String)>,
     columns: [String; 3],
     rows: [String; 3],
     kind: Option<FileKind>,
@@ -50,6 +60,10 @@ pub(super) struct Permissions {
 }
 
 impl Permissions {
+    fn editable(&self) -> bool {
+        !matches!(self.kind, None | Some(FileKind::Symlink))
+    }
+
     fn select(&mut self, modes: &[(FileKind, u32)]) {
         self.kind = modes.first().map(|&(kind, _)| kind);
         self.all = 0o7777;
@@ -71,6 +85,9 @@ impl Permissions {
     }
 
     fn shown(&self) -> (u32, u32) {
+        if !self.editable() {
+            return (self.all, self.any);
+        }
         let change = self.change();
         (change.apply(self.all), change.apply(self.any))
     }
@@ -130,12 +147,17 @@ impl Dialog {
     pub(crate) fn permissions(
         summary: &str,
         modes: &[(FileKind, u32)],
-        skipped_links: Option<(Callout, String)>,
+        links: Option<Links>,
     ) -> Self {
         let buttons = vec![Button::Ok, Button::Cancel];
         let mut dialog = Self::new(&fl!("permissions-title"), summary, buttons);
+        let has_links = links.is_some();
         dialog.permissions = Some(Box::new(Permissions {
-            notice: None,
+            link: match links {
+                Some(Links::Single(name)) => Some(name),
+                _ => None,
+            },
+            notices: Vec::new(),
             columns: [
                 fl!("permissions-owner"),
                 fl!("permissions-group"),
@@ -159,7 +181,7 @@ impl Dialog {
             ..LabelledField::unlabelled(Field::plain(""))
         });
         dialog = dialog.with_check(&fl!("permissions-follow"), false);
-        dialog.checks[0].disabled = skipped_links.is_none();
+        dialog.checks[0].disabled = !has_links;
         let keys = (1..=9).map(|key| fl!("permissions-key", key = key.to_string()));
         let special = [
             fl!("permissions-setuid"),
@@ -169,23 +191,46 @@ impl Dialog {
         dialog
             .checks
             .extend(keys.chain(special).map(|label| Check::new(&label, false)));
-        dialog.set_permissions(skipped_links, modes);
+        dialog.set_permissions(modes);
         dialog.focus_first();
         dialog
     }
 
+    pub(crate) fn reading_permissions(&mut self) {
+        self.set_permissions(&[]);
+        self.wait = Some(Wait::default());
+    }
+
+    pub(crate) fn permission_notice(&mut self, kind: Callout, text: String) {
+        if let Some(permissions) = &mut self.permissions {
+            permissions.notices.push((kind, text));
+        }
+    }
+
     /// Recompute untouched bits as the set of targets changes, even across a wait with no targets.
-    pub(crate) fn set_permissions(
-        &mut self,
-        notice: Option<(Callout, String)>,
-        modes: &[(FileKind, u32)],
-    ) {
+    pub(crate) fn set_permissions(&mut self, modes: &[(FileKind, u32)]) {
+        let follow = self.checked(0);
         let Some(permissions) = &mut self.permissions else {
             return;
         };
+        if let Some(link) = &mut permissions.link {
+            let plain = Style::new();
+            if follow {
+                link.link_style = plain;
+                link.target_style = plain.bold();
+            } else {
+                link.link_style = plain.bold();
+                link.target_style = plain;
+            }
+        }
         permissions.select(modes);
-        permissions.notice = notice;
-        self.offset.set(0);
+        permissions.notices.clear();
+        if permissions.kind == Some(FileKind::Symlink) {
+            self.permission_notice(Callout::Info, fl!("permissions-symlink-read-only"));
+        }
+        self.wait = None;
+        self.offset.set(None);
+        self.bar.set(None);
         self.spots.get_mut().clear();
         self.field_area.set(None);
         self.sync_permissions();
@@ -197,7 +242,9 @@ impl Dialog {
     /// Only a valid edit that changes at least one entry can start the operation.
     pub(crate) fn mode_change(&self) -> Option<ModeChange> {
         let permissions = self.permissions.as_ref()?;
-        permissions.kind?;
+        if !permissions.editable() {
+            return None;
+        }
         let change = permissions.change();
         let changed = permissions.shown() != (permissions.all, permissions.any);
         (changed && !self.invalid_octal()).then_some(change)
@@ -205,7 +252,7 @@ impl Dialog {
 
     pub(super) fn invalid_octal(&self) -> bool {
         self.permissions.as_ref().is_some_and(|permissions| {
-            permissions.kind.is_some() && matches!(permissions.octal, Octal::Invalid)
+            permissions.editable() && matches!(permissions.octal, Octal::Invalid)
         })
     }
 
@@ -227,16 +274,17 @@ impl Dialog {
         let Some(permissions) = &self.permissions else {
             return;
         };
-        let active = permissions.kind.is_some();
+        let active = permissions.editable();
+        let known = permissions.kind.is_some();
         let (all, any) = permissions.shown();
         for (check, bit) in self.checks[1..].iter_mut().zip(BITS) {
             check.disabled = !active;
-            check.on = (!active || (all ^ any) & bit == 0).then_some(active && all & bit != 0);
+            check.on = (!known || (all ^ any) & bit == 0).then_some(known && all & bit != 0);
         }
         let field = &mut self.fields[0];
         field.disabled = !active;
         let calculated = matches!(permissions.octal, Octal::Calculated);
-        if calculated {
+        if active && calculated {
             let text = permissions.calculated();
             if field.field.text() != text {
                 let mode = field.field.mode();
@@ -244,8 +292,12 @@ impl Dialog {
                 field.field.set_mode(mode);
             }
         }
-        field.placeholder =
-            (active && calculated && all != any).then(|| fl!("permissions-mixed-placeholder"));
+        // Keep the user's octal input intact while the disabled field shows the link's mode.
+        field.placeholder = if !active && known {
+            Some(permissions.calculated())
+        } else {
+            (active && calculated && all != any).then(|| fl!("permissions-mixed-placeholder"))
+        };
         let ok = self.mode_change().is_some() || self.invalid_octal();
         self.enable_buttons(|button| button != Button::Ok || ok);
     }
@@ -358,7 +410,7 @@ impl Dialog {
             .unwrap_or(u16::MAX)
             .min(area.width / 4);
         let (colors, theme) = style;
-        let body = if permissions.kind.is_some() {
+        let body = if permissions.editable() {
             colors.body
         } else {
             colors.body.patch(theme.disabled)
@@ -481,7 +533,7 @@ impl Permissions {
         let Some(kind) = self.kind else {
             return input;
         };
-        if matches!(self.octal, Octal::Invalid) {
+        if self.editable() && matches!(self.octal, Octal::Invalid) {
             let text = fl!("permissions-invalid");
             // The left bar takes one cell outside the callout. Keep four digits and the cursor.
             if usize::from(row.right() - input.right()) <= callout_cells(&text) {
@@ -502,7 +554,7 @@ impl Permissions {
                 &self.preview(kind),
                 usize::from(area.width),
                 (cells::Align::Left, cells::Cut::End),
-                colors.body_styles(),
+                lettered.0.body_styles(),
                 theme.glyphs.marks,
             );
             frame.render_widget(preview, area);

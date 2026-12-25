@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- `f E` (**File → Attributes…**) edits permissions on local files and directories. The table sits below the file name or selection summary, with setuid, setgid and Sticky on a separate row beneath it. The octal field and symbolic mode share the next row between horizontal lines. An invalid mode shows an error notice in place of the symbolic mode. On wide screens a vertical line separates these controls from an empty column on the right. Mixed bits keep their individual values. **Follow symlinks** is off by default. A notice shows a single link's target or how many links will be skipped ([ADR 0194](docs/adr/0194-edit-local-permissions.md)).
+- `f E` (**File → Attributes…**) edits permissions on local files and directories. The table sits below the file name or selection summary, with setuid, setgid and Sticky on a separate row beneath it. The octal field and symbolic mode share the next row between horizontal lines. An invalid mode shows an error notice in place of the symbolic mode. On wide screens a vertical line separates these controls from an empty column on the right. Mixed bits keep their individual values. **Follow symlinks** is off by default. A notice identifies a single symlink's permissions as read-only. In a larger selection the dialog skips links. Check the box to edit the targets' permissions, even outside the selected directory. Notices below the name or selection summary report counts and read errors ([ADR 0194](docs/adr/0194-edit-local-permissions.md)).
 
 ### Fixed
 

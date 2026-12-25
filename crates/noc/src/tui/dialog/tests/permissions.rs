@@ -23,7 +23,7 @@ fn attributes_show_a_dash_only_under_the_mixed_column() {
     insta::assert_snapshot!(terminal.backend());
     let buffer = terminal.backend().buffer();
     find(buffer, "R&D");
-    find(buffer, "drwxr-?---");
+    find(buffer, "drwxr-*---");
     find(buffer, "mixed");
     let y = find(buffer, "Execute").y + 1;
     let row: String = (0..buffer.area.width)
@@ -34,6 +34,30 @@ fn attributes_show_a_dash_only_under_the_mixed_column() {
         .filter(|c| c.is_ascii_digit() || *c == '–')
         .collect();
     assert_eq!(digits, "7–0");
+}
+
+#[test]
+fn the_type_stays_mixed_when_files_and_directories_get_the_same_permissions() {
+    let modes = [(File, 0o600), (Dir, 0o755)];
+    let mut dialog = Dialog::permissions("file and directory", &modes, None);
+    find(draw(&dialog, 64, 17).backend().buffer(), "*rw**-**-* │");
+
+    dialog.set_text(0, "0644");
+    find(draw(&dialog, 64, 17).backend().buffer(), "*rw-r--r-- │");
+}
+
+#[test]
+fn only_asterisks_are_dim_in_the_mixed_symbolic_mode() {
+    for (kind, mode) in [(Dir, "*rw**-**-*"), (File, "-rw**-**-*")] {
+        let dialog = Dialog::permissions("selection", &[(File, 0o600), (kind, 0o755)], None);
+        let terminal = draw(&dialog, 64, 17);
+        let buffer = terminal.backend().buffer();
+        let start = find(buffer, mode);
+        for (x, ch) in (start.x..).zip(mode.chars()) {
+            let dim = buffer[(x, start.y)].modifier.contains(Modifier::DIM);
+            assert_eq!(dim, ch == '*', "{mode} at column {x}");
+        }
+    }
 }
 
 #[test]

@@ -382,8 +382,8 @@ pub(crate) const DESCENDING: char = '↓';
 pub(crate) const MIXED_CHECK: char = '±';
 /// An octal digit that differs across the selection.
 pub(crate) const MIXED: char = '–';
-/// In the symbolic mode, a dash already means a permission is off.
-pub(crate) const MIXED_PERMISSION: char = '?';
+/// In the symbolic mode, a dash already means a regular file or a permission that is off.
+pub(crate) const MIXED_PERMISSION: char = '*';
 
 /// What a checksum found: the one expected, another, or none, skipped.
 pub(crate) const MATCH: char = '✓';

@@ -491,7 +491,11 @@ impl Permissions {
 
     fn preview(&self, kind: FileKind) -> String {
         let (all, any) = self.shown();
-        let common = format::mode(kind, Some(all));
+        let mut common = format::mode(kind, Some(all));
+        // Here Unknown means a mix of files and directories, even when their permissions agree.
+        if kind == FileKind::Unknown {
+            common.replace_range(..1, glyphs::MIXED_PERMISSION.encode_utf8(&mut [0; 4]));
+        }
         if all == any {
             return common;
         }
@@ -558,6 +562,13 @@ impl Permissions {
                 theme.glyphs.marks,
             );
             frame.render_widget(preview, area);
+            let buffer = frame.buffer_mut();
+            for pos in area.intersection(buffer.area).positions() {
+                let cell = &mut buffer[pos];
+                if cell.symbol().starts_with(glyphs::MIXED_PERMISSION) {
+                    cell.set_style(Theme::icon(Style::new()));
+                }
+            }
         }
         input
     }

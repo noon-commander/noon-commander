@@ -6,7 +6,7 @@ use ratatui::text::Span;
 use crate::tui::glyphs;
 use crate::tui::theme::Theme;
 
-/// A check box, `[✓]` when on, `[ ]` when off and `[–]` when mixed, its brackets in the first
+/// A check box, `[✓]` when on, `[ ]` when off and `[±]` when mixed, its brackets in the first
 /// of `styles` and its check in the second.
 pub(crate) fn check_box(
     on: impl Into<Option<bool>>,
@@ -16,7 +16,7 @@ pub(crate) fn check_box(
     let mark = match on.into() {
         Some(true) => theme.glyphs.check,
         Some(false) => ' ',
-        None => glyphs::MIXED,
+        None => glyphs::MIXED_CHECK,
     };
     vec![
         Span::styled("[", bracket),

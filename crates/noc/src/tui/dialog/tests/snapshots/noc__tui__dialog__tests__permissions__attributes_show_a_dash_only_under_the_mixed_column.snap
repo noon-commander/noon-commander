@@ -8,7 +8,7 @@ expression: terminal.backend()
 "  ║           Owner    Group   Others   │                    ║  "
 "  ║ Read      [✓] 1    [✓] 2    [ ] 3   │                    ║  "
 "  ║ Write     [✓] 4    [ ] 5    [ ] 6   │                    ║  "
-"  ║ Execute   [✓] 7    [–] 8    [ ] 9   │                    ║  "
+"  ║ Execute   [✓] 7    [±] 8    [ ] 9   │                    ║  "
 "  ║             7        –        0     │                    ║  "
 "  ╟─────────────────────────────────────┤                    ║  "
 "  ║ [ ] setuid  [✓] setgid  [ ] Sticky  │                    ║  "

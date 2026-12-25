@@ -378,7 +378,9 @@ const THUMB: &str = "█";
 pub(crate) const ASCENDING: char = '↑';
 pub(crate) const DESCENDING: char = '↓';
 
-/// A permission that differs across the selection, in a check box or an octal column.
+/// A check box whose value differs across the selection.
+pub(crate) const MIXED_CHECK: char = '±';
+/// An octal digit that differs across the selection.
 pub(crate) const MIXED: char = '–';
 /// In the symbolic mode, a dash already means a permission is off.
 pub(crate) const MIXED_PERMISSION: char = '?';
@@ -620,5 +622,6 @@ mod tests {
         assert_eq!(noc_text::width(&MARKED_ROW.to_string()), 1);
         assert_eq!(noc_text::width(&CALLOUT_END.to_string()), 1);
         assert_eq!(noc_text::width(&HEADING.to_string()), 1);
+        assert_eq!(noc_text::width(&MIXED_CHECK.to_string()), 1);
     }
 }

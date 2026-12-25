@@ -1,5 +1,5 @@
-//! The frame of a window: its box with its title and shadow, the lines across it, and where a
-//! list that pops up from it goes.
+//! The frame of a window: its box with its title and shadow, its separators, and where a list
+//! that pops up from it goes.
 
 use ratatui::Frame;
 use ratatui::layout::{Margin, Rect};
@@ -31,6 +31,23 @@ pub(crate) fn draw_separator(
     );
     let row = Rect::new(x, y, width, 1).intersection(frame.area());
     frame.render_widget(Line::styled(line, colors.body), row);
+}
+
+/// Draws the line after the left column of `body` and returns the room a cell to its right.
+pub(crate) fn draw_vertical_separator(
+    frame: &mut Frame<'_>,
+    body: Rect,
+    left: u16,
+    colors: Colors,
+) -> Rect {
+    let x = body.x + left.min(body.width);
+    let line = Rect::new(x, body.y, 1, body.height).intersection(body);
+    let buffer = frame.buffer_mut();
+    for pos in line.intersection(buffer.area).positions() {
+        buffer[pos].set_char(glyphs::COLUMN).set_style(colors.body);
+    }
+    let x = x.saturating_add(2).min(body.right());
+    Rect::new(x, body.y, body.right() - x, body.height)
 }
 
 /// The cells of the right side of the frame around `inner`, the room inside a box that

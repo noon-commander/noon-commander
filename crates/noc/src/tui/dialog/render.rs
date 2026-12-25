@@ -72,8 +72,10 @@ impl Dialog {
         theme: &Theme,
     ) -> u16 {
         let style = colors.body;
-        // Even a single row can offer Follow symlinks when the selection has no other targets.
-        let room = if self.permissions.is_some() && inner.height == 1 {
+        // Keep Follow symlinks and the focused control ahead of the selection summary.
+        let room = if self.permissions.is_some()
+            && inner.height <= 1 + u16::from(self.focus != Focus::Check(0))
+        {
             0
         } else {
             usize::from(inner.height.saturating_sub(rest)).max(1)
@@ -214,8 +216,8 @@ impl Dialog {
             let (wait, spin) = (self.wait.as_ref()?, spin?);
             spin.wait_dots(wait)
         });
-        // Borders, the message, the parts under it, a line, the buttons.
-        let height = self.parts.iter().fold(rows, |height, &part| {
+        let header = rows.saturating_add(u16::from(self.permissions.is_some() && rows > 0));
+        let height = self.parts.iter().fold(header, |height, &part| {
             height.saturating_add(self.part_rows(part, text_width, picker_rows))
         });
         let colors = Colors::of(theme, self.tone);
@@ -245,13 +247,12 @@ impl Dialog {
         self.picker_area.set(None);
         // The line and the buttons below the rest.
         let rest = height.saturating_sub(rows).saturating_add(2);
-        let mut index = self.render_message(frame, inner, message, rest, colors, theme);
+        let index = self.render_message(frame, inner, message, rest, colors, theme);
         let style = (colors, theme);
         let drawn = (&mut *spots, &mut picker);
-        let Some(after) = self.draw_body(frame, (inner, index), style, drawn, shine) else {
+        let Some(mut index) = self.draw_body(frame, (inner, index), style, drawn, shine) else {
             return;
         };
-        index = after;
         if index + 1 < inner.height {
             draw_separator(frame, inner, inner.y + index, colors, theme);
             if let Some(label) = buttons_label {
@@ -291,7 +292,6 @@ impl Dialog {
     fn part_rows(&self, part: Part, width: usize, picker: u16) -> u16 {
         match part {
             Part::Permissions => super::permissions::ROWS,
-            Part::Field(_) if self.permissions.is_some() => 1,
             Part::Field(index) if !self.fields[index].label.text.is_empty() => 2,
             Part::ComboBox(index) if self.combo_boxes[index].above => 2,
             Part::Text(index) => match &self.texts[index] {
@@ -429,7 +429,6 @@ impl Dialog {
                 Part::Permissions => {
                     index += self.draw_permissions(frame, (inner, index), style, spots);
                 }
-                Part::Field(_) if self.permissions.is_some() && index + 1 == inner.height => {}
                 Part::ComboBox(number) => {
                     let at = (inner, index, label_width);
                     index = self.draw_combo_box(frame, at, number, style, spots)?;
@@ -502,8 +501,6 @@ impl Dialog {
                     index += height;
                 }
                 Part::Separator => index += 1,
-                // Give up the line above Follow before the check or the buttons below it.
-                Part::Line if self.permissions.is_some() && inner.height - index < 4 => {}
                 Part::Line => {
                     draw_separator(frame, inner, row.y, style.0, style.1);
                     index += 1;
@@ -529,7 +526,7 @@ impl Dialog {
         let row = |index: u16| Rect::new(inner.x, inner.y + index, inner.width, 1);
         let labelled = &self.fields[number];
         let label = &labelled.label;
-        if self.permissions.is_none() && !label.text.is_empty() {
+        if !label.text.is_empty() {
             // Faint, its letter as the rest, as nothing takes it.
             let lettered = if labelled.disabled {
                 (colors.disabled(theme), false)
@@ -546,10 +543,18 @@ impl Dialog {
         if index >= inner.height {
             return None;
         }
-        let mut row = row(index);
-        if let Some(permissions) = &self.permissions {
-            row = permissions.draw_octal(frame, row, labelled, (colors, theme));
-        }
+        self.draw_input(frame, (row(index), number), (colors, theme), spots);
+        Some(index + 1)
+    }
+
+    pub(super) fn draw_input(
+        &self,
+        frame: &mut Frame<'_>,
+        (row, number): (Rect, usize),
+        (colors, theme): (Colors, &Theme),
+        spots: &mut Vec<(Focus, Rect)>,
+    ) {
+        let labelled = &self.fields[number];
         if labelled.disabled {
             if let Some(placeholder) = &labelled.placeholder {
                 let room = usize::from(row.width);
@@ -558,7 +563,7 @@ impl Dialog {
             }
             let style = colors.input.patch(theme.disabled);
             frame.buffer_mut().set_style(row, style);
-            return Some(index + 1);
+            return;
         }
         let (column, area, glyph) = draw_field(frame, row, labelled, (colors, theme));
         self.glyphs
@@ -572,7 +577,6 @@ impl Dialog {
             let column = u16::try_from(column).unwrap_or(0);
             self.cursor.set(Some(Position::new(row.x + column, row.y)));
         }
-        Some(index + 1)
     }
 
     /// Draws check box `number` on `row`, and keeps where for the mouse in `spots`.
@@ -598,11 +602,32 @@ impl Dialog {
             spots.push((Focus::Check(number), row));
             colors.check_box(check.on, focused, theme)
         };
-        spans.push(Span::styled(" ", style));
+        let special = self.permissions.is_some() && number >= 10;
+        if !special || row.width > 4 {
+            spans.push(Span::styled(" ", style));
+        }
+        // Start at the hot letter when clipping would leave both setuid and setgid as "set".
+        let short;
+        let label = if special
+            && let Some((at, letter)) = check.label.hotkey
+            && cells::width(&check.label.text) + 4 > usize::from(row.width)
+        {
+            short = label::Label {
+                text: check.label.text.chars().skip(at).collect(),
+                hotkey: Some((0, letter)),
+                cut: None,
+            };
+            &short
+        } else {
+            &check.label
+        };
         let hotkey = (!check.disabled).then(|| colors.hotkey_style(focused));
-        spans.extend(check.label.spans(style, hotkey, colors.mark));
+        spans.extend(label.spans(style, hotkey, colors.mark));
         let mut line = Line::from(spans);
-        if self.permissions.is_some() && number != 0 && line.width() <= usize::from(row.width) {
+        if self.permissions.is_some()
+            && (1..=9).contains(&number)
+            && line.width() <= usize::from(row.width)
+        {
             line = line.centered();
         }
         frame.render_widget(line, row);

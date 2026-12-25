@@ -6,10 +6,9 @@ use ratatui::layout::Rect;
 use ratatui::text::Line;
 
 use super::cells;
-use super::glyphs;
 use super::label::Label;
 use super::theme::Theme;
-use super::window::Colors;
+use super::window::{Colors, draw_vertical_separator};
 
 /// The rows of a sidebar and which one is chosen.
 #[derive(Debug, Clone, Copy)]
@@ -72,17 +71,7 @@ pub(crate) fn render(
         frame.render_widget(Line::from(text).style(styles.0), row);
         drawn.rows.push((index, row));
     }
-    let x = body.x + width;
-    for y in body.y..body.bottom() {
-        let line = Line::styled(glyphs::COLUMN.to_string(), theme.dialog);
-        frame.render_widget(line, Rect::new(x, y, 1, 1));
-    }
-    drawn.line = x;
-    drawn.content = Rect::new(
-        x + 2,
-        body.y,
-        body.right().saturating_sub(x + 2),
-        body.height,
-    );
+    drawn.line = body.x + width;
+    drawn.content = draw_vertical_separator(frame, body, width, colors);
     drawn
 }

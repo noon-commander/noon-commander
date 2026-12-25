@@ -17,7 +17,10 @@ pub(crate) use buttons::{button_line, button_spots};
 pub(crate) use callout::callout_width;
 pub(crate) use callout::{Callout, WrappedCallout, callout_cells};
 pub(crate) use colors::{Colors, Tone, check_box};
-pub(crate) use frame::{draw_box, draw_frame, draw_separator, frame_around, pop_up, right_frame};
+pub(crate) use frame::{
+    draw_box, draw_frame, draw_separator, draw_vertical_separator, frame_around, pop_up,
+    right_frame,
+};
 pub(crate) use gauge::{gauge, in_percent, ratio, still_gauge, tenths, unknown_gauge};
 pub(crate) use heading::{heading_line, heading_mark};
 pub(crate) use skeleton::{

@@ -21,7 +21,7 @@ fn click(dialog: &mut Dialog, text: &str) -> DialogEvent {
 fn attributes_show_a_dash_only_under_the_mixed_column() {
     let modes = [(Dir, 0o2750), (Dir, 0o2740)];
     let dialog = Dialog::permissions("R&D", &modes, None);
-    let terminal = draw(&dialog, 64, 16);
+    let terminal = draw(&dialog, 64, 17);
     insta::assert_snapshot!(terminal.backend());
     let buffer = terminal.backend().buffer();
     find(buffer, "R&D");
@@ -39,22 +39,369 @@ fn attributes_show_a_dash_only_under_the_mixed_column() {
 }
 
 #[test]
+fn the_table_stays_left_and_an_invalid_mode_keeps_the_field_in_place() {
+    let mut dialog = Dialog::permissions("file", &[(File, 0o644)], None);
+    click(&mut dialog, "─");
+    assert_eq!(dialog.focus, Focus::Check(1));
+    assert!(dialog.mode_change().is_none());
+    click(&mut dialog, "0644");
+    assert_eq!(dialog.focus, Focus::Field(0));
+    let mut owner = None;
+    for width in [56, 80] {
+        dialog.set_text(0, "0644");
+        let terminal = draw(&dialog, width, 12);
+        let buffer = terminal.backend().buffer();
+        let left = find(buffer, "Read").x;
+        let column = find(buffer, "Owner").x - left;
+        assert_eq!(column, *owner.get_or_insert(column));
+        let input = find(buffer, "0644");
+        let preview = find(buffer, "-rw-r--r--");
+        assert_eq!(find(buffer, "Octal:").x, left);
+        assert_eq!(preview.y, input.y);
+        assert!(preview.x > input.x);
+        dialog.set_text(0, "8");
+        let mut terminal = draw(&dialog, width, 12);
+        let buffer = terminal.backend().buffer();
+        assert_eq!(find(buffer, "Octal: 8").y, input.y);
+        assert_eq!(find(buffer, "✗"), preview);
+        find(buffer, &format!("▌ ✗ {}", fl!("permissions-invalid")));
+        find(buffer, if width >= 61 { "▐│" } else { "▐║" });
+        let cursor = terminal.get_cursor_position().unwrap();
+        assert_eq!((cursor.x, cursor.y), (input.x + 1, input.y));
+    }
+}
+
+#[test]
+fn the_octal_error_leaves_the_cursor_and_link_notice_visible_until_corrected() {
+    let mut dialog = Dialog::permissions("file", &[(File, 0o644)], Some(skipped_link()));
+    dialog.set_text(0, "0648");
+    for width in [40, 29, 61] {
+        let mut terminal = draw(&dialog, width, 18);
+        let cursor = terminal.get_cursor_position().unwrap();
+        let buffer = terminal.backend().buffer();
+        find(buffer, "▌ i Skipping 1 symlink");
+        let input = find(buffer, "0648");
+        let error = find(buffer, "▌ ✗ ");
+        assert_eq!(error.y, input.y);
+        assert_eq!(cursor, Position::new(input.x + 4, input.y));
+        assert!(cursor.x < error.x);
+        if width == 29 {
+            let mark = Theme::terminal().glyphs.marks.after;
+            assert_eq!(find(buffer, &format!("{mark}▐║")).y, input.y);
+        } else {
+            find(buffer, &fl!("permissions-invalid"));
+        }
+    }
+    dialog.handle(action(Action::Backspace));
+    let terminal = draw(&dialog, 61, 18);
+    let buffer = terminal.backend().buffer();
+    find(buffer, "▌ i Skipping 1 symlink");
+    find(buffer, "----rw-r--");
+    assert!(!terminal.backend().to_string().contains('✗'));
+}
+
+#[test]
+fn narrow_octal_rows_keep_the_last_execute_bit_or_mark_the_cut() {
+    let mut dialog = Dialog::permissions("file", &[(File, 0o645)], None);
+    dialog.handle(Resolved::Hotkey('c'));
+    for width in [33, 32, 29, 20, 33] {
+        let mut terminal = draw(&dialog, width, 17);
+        let buffer = terminal.backend().buffer();
+        let input = find(buffer, "0645");
+        let mode = find(buffer, "-rw-r--r-x");
+        assert_eq!(input.y, mode.y);
+        assert!(input.x + 4 < mode.x);
+        assert_eq!(terminal.get_cursor_position().unwrap().x, input.x + 4);
+    }
+    let theme = Theme::terminal();
+    let terminal = draw_themed(&dialog, 18, 17, &theme);
+    let buffer = terminal.backend().buffer();
+    let input = find(buffer, "0645");
+    assert_eq!(buffer[(15, input.y)].symbol(), theme.glyphs.marks.after);
+}
+
+#[test]
+fn correcting_an_overlong_mode_reveals_all_the_remaining_digits() {
+    let mut dialog = Dialog::permissions("file", &[(File, 0o645)], None);
+    dialog.handle(Resolved::Hotkey('c'));
+    typed(&mut dialog, "0");
+    draw(&dialog, 29, 17);
+    assert!(dialog.invalid_octal());
+    for mode in ["0645", "064"] {
+        dialog.handle(action(Action::Backspace));
+        assert_eq!(dialog.text(), mode);
+        let terminal = draw(&dialog, 29, 17);
+        find(terminal.backend().buffer(), mode);
+    }
+    assert_eq!(dialog.mode_change().unwrap().apply(0o645), 0o064);
+}
+
+#[test]
+fn the_rules_span_the_frame_when_only_the_permissions_fit() {
+    use noc_config::Borders;
+
+    let dialog = Dialog::permissions("file", &[(File, 0o644)], None);
+    let frames = [(Borders::Double, "╟", "╢"), (Borders::Single, "├", "┤")];
+    for (borders, start, end) in frames {
+        let theme = Theme::terminal().with_borders(borders);
+        let terminal = draw_themed(&dialog, 60, 17, &theme);
+        let buffer = terminal.backend().buffer();
+        let checks = find(buffer, "[ ] setuid");
+        assert_eq!(checks.x, find(buffer, "Read").x);
+        assert_eq!(checks.y, find(buffer, "Execute").y + 3);
+        let octal = find(buffer, "Octal: 0644    -rw-r--r--");
+        assert_eq!((octal.x, octal.y), (checks.x, checks.y + 2));
+        assert_eq!(find(buffer, "Follow symlinks").y, octal.y + 2);
+        let left = checks.x - 2;
+        let right = buffer.area.width - left - 1;
+        for y in [checks.y - 1, octal.y - 1, octal.y + 1] {
+            assert_eq!(buffer[(left, y)].symbol(), start);
+            assert!((left + 1..right).all(|x| buffer[(x, y)].symbol() == "─"));
+            assert_eq!(buffer[(right, y)].symbol(), end);
+        }
+    }
+}
+
+#[test]
+fn the_divider_leaves_the_right_column_empty_and_stops_above_follow() {
+    use noc_config::Borders;
+
+    let mut dialog = Dialog::permissions("file", &[(File, 0o644)], Some(skipped_link()));
+    for borders in [Borders::Double, Borders::Single] {
+        let theme = Theme::terminal().with_borders(borders);
+        let terminal = draw_themed(&dialog, 61, 18, &theme);
+        let buffer = terminal.backend().buffer();
+        let head = find(buffer, "┬");
+        let foot = find(buffer, "┴");
+        assert_eq!(head.y, find(buffer, "file").y + 1);
+        assert_eq!(foot.x, head.x);
+        assert_eq!(foot.y + 1, find(buffer, "Follow symlinks").y);
+        let checks = find(buffer, "setuid");
+        let octal = find(buffer, "Octal: 0644    -rw-r--r--");
+        let right = buffer.area.width - find(buffer, "Read").x + 1;
+        for y in head.y + 1..foot.y {
+            let join = y + 1 == checks.y || y + 1 == octal.y;
+            assert_eq!(buffer[(head.x, y)].symbol(), if join { "┤" } else { "│" });
+            assert!((head.x + 1..right).all(|x| buffer[(x, y)].symbol() == " "));
+        }
+        for x in [head.x, head.x + 2] {
+            dialog.pointer(Pointer {
+                press: Press::Click,
+                at: Position::new(x, checks.y),
+            });
+        }
+        assert_eq!(dialog.focus, Focus::Check(1));
+        assert_eq!(dialog.text(), "0644");
+    }
+}
+
+#[test]
+fn resizing_does_not_leave_divider_junctions_on_the_summary_or_follow() {
+    let name = "a".repeat(45);
+    let dialog = Dialog::permissions(&name, &[(File, 0o644)], None);
+    let sizes = [(61, 17), (61, 16), (61, 14), (80, 13), (60, 17), (61, 17)];
+    for (width, height) in sizes {
+        let terminal = draw(&dialog, width, height);
+        let buffer = terminal.backend().buffer();
+        find(buffer, &name);
+        find(buffer, "Octal: 0644    -rw-r--r--");
+        find(buffer, "Follow symlinks");
+        let screen = terminal.backend().to_string();
+        let wide = width >= 61;
+        assert_eq!(screen.contains('│'), wide, "{screen}");
+        assert_eq!(screen.contains('┬'), wide && height >= 17, "{screen}");
+        assert_eq!(screen.contains('┴'), wide && height >= 14, "{screen}");
+    }
+}
+
+#[test]
+fn arrows_cross_the_special_bits_in_one_row_even_after_a_resize() {
+    let mut dialog = Dialog::permissions("file", &[(File, 0o644)], None);
+    click(&mut dialog, "setgid");
+    assert_eq!(dialog.text(), "2644");
+    dialog.handle(action(Action::Up));
+    assert_eq!(dialog.focus, Focus::Check(8));
+    dialog.handle(action(Action::Down));
+    assert_eq!(dialog.focus, Focus::Check(11));
+    dialog.handle(action(Action::Left));
+    assert_eq!(dialog.focus, Focus::Check(10));
+    dialog.handle(action(Action::Left));
+    assert_eq!(dialog.focus, Focus::Check(12));
+
+    let narrow = draw(&dialog, 60, 10);
+    let buffer = narrow.backend().buffer();
+    assert_eq!(find(buffer, "setuid").y, find(buffer, "Sticky").y);
+    assert_eq!(
+        find(buffer, "Octal: 2644").y,
+        find(buffer, "[✓] setgid").y + 1
+    );
+    dialog.handle(action(Action::Up));
+    assert_eq!(dialog.focus, Focus::Check(9));
+    dialog.handle(action(Action::Down));
+    assert_eq!(dialog.focus, Focus::Check(12));
+
+    draw(&dialog, 80, 16);
+    dialog.handle(action(Action::Right));
+    assert_eq!(dialog.focus, Focus::Check(10));
+    dialog.handle(action(Action::Down));
+    assert_eq!(dialog.focus, Focus::Field(0));
+}
+
+#[test]
+fn the_digits_give_way_before_the_special_bits_or_buttons_on_a_short_screen() {
+    let dialog = Dialog::permissions("file", &[(File, 0o644)], None);
+    for width in [80, 56] {
+        let terminal = draw(&dialog, width, 11);
+        let buffer = terminal.backend().buffer();
+        find(buffer, "Owner");
+        assert_eq!(find(buffer, "Sticky").y, find(buffer, "Execute").y + 1);
+        find(buffer, "Octal: 0644");
+        find(buffer, "Follow symlinks");
+        find(buffer, "Cancel");
+    }
+}
+
+#[test]
+fn the_focused_check_stays_visible_beside_follow_on_the_shortest_screens() {
+    let mut dialog = Dialog::permissions("file", &[(File, 0o644)], None);
+    for height in [17, 5, 4, 17] {
+        let terminal = draw(&dialog, 60, height);
+        let buffer = terminal.backend().buffer();
+        find(buffer, "[✓] 1");
+        find(buffer, "Follow symlinks");
+    }
+    for _ in 0..3 {
+        dialog.handle(action(Action::Down));
+    }
+    dialog.handle(action(Action::Toggle));
+    let terminal = draw(&dialog, 60, 4);
+    let buffer = terminal.backend().buffer();
+    find(buffer, "[✓] setuid");
+    find(buffer, "Follow symlinks");
+}
+
+#[test]
+fn the_focused_octal_field_keeps_its_cursor_when_only_two_rows_fit() {
+    let mut dialog = Dialog::permissions("file", &[(File, 0o644)], None);
+    dialog.handle(Resolved::Hotkey('c'));
+    for height in [17, 4, 5, 17] {
+        let mut terminal = draw(&dialog, 60, height);
+        let buffer = terminal.backend().buffer();
+        let input = find(buffer, "0644");
+        find(buffer, "Follow symlinks");
+        let cursor = terminal.get_cursor_position().unwrap();
+        assert_eq!((cursor.x, cursor.y), (input.x + 4, input.y));
+    }
+}
+
+#[test]
+fn a_focused_ok_stays_visible_as_the_matrix_shrinks() {
+    let mut dialog = Dialog::permissions("file", &[(File, 0o644)], None);
+    dialog.handle(Resolved::Hotkey('7'));
+    dialog.handle(Resolved::Hotkey('c'));
+    dialog.handle(action(Action::NextField));
+    assert_eq!(dialog.focused_button(), Some(Button::Ok));
+    for (width, height) in [(61, 10), (60, 10), (60, 7), (60, 4), (61, 10)] {
+        let terminal = draw(&dialog, width, height);
+        let buffer = terminal.backend().buffer();
+        let ok = find(buffer, "OK");
+        assert_eq!(dialog.button_at(ok), Some(Button::Ok));
+        find(buffer, "Cancel");
+        find(buffer, "Follow symlinks");
+        if height >= 6 {
+            find(buffer, "Octal: 0744");
+        }
+    }
+    assert_eq!(
+        dialog.handle(action(Action::Toggle)),
+        DialogEvent::Pressed(Button::Ok)
+    );
+}
+
+#[test]
+fn a_double_click_on_execute_cannot_grant_write_after_the_matrix_scrolls() {
+    let mut dialog = Dialog::permissions("file", &[(File, 0o644)], None);
+    for _ in 0..3 {
+        dialog.handle(action(Action::Down));
+    }
+    let terminal = draw(&dialog, 60, 10);
+    let at = find(terminal.backend().buffer(), "[ ] 9");
+    dialog.pointer(Pointer {
+        press: Press::Click,
+        at,
+    });
+    assert_eq!(dialog.text(), "0645");
+    let redrawn = draw(&dialog, 60, 10);
+    assert_eq!(find(redrawn.backend().buffer(), "[ ] 6"), at);
+    dialog.pointer(Pointer {
+        press: Press::DoubleClick,
+        at,
+    });
+    assert_eq!(dialog.focus, Focus::Check(9));
+    assert_eq!(dialog.text(), "0645");
+}
+
+#[test]
+fn narrow_special_checks_keep_their_distinguishing_letters_and_clicks() {
+    let mut dialog = Dialog::permissions("file", &[(File, 0o644)], None);
+    let terminal = draw(&dialog, 29, 16);
+    let buffer = terminal.backend().buffer();
+    for (label, mode) in [
+        ("[ ] uid", "4644"),
+        ("[ ] gid", "6644"),
+        ("[ ] Sti", "7644"),
+    ] {
+        let at = find(buffer, label);
+        assert_ne!(
+            buffer[(at.x + 4, at.y)].style(),
+            buffer[(at.x + 5, at.y)].style()
+        );
+        dialog.pointer(Pointer {
+            press: Press::Click,
+            at,
+        });
+        assert_eq!(dialog.text(), mode);
+    }
+}
+
+#[test]
 fn a_short_screen_can_page_through_exclusions_without_leaving_the_matrix() {
     let message = "Skipping 2 unsupported entries\n4 files";
     let mut dialog = Dialog::permissions(message, &[(File, 0o640)], Some(skipped_link()));
-    insta::assert_snapshot!(draw(&dialog, 64, 16).backend());
-    let first = draw(&dialog, 80, 13);
-    find(first.backend().buffer(), "▌ i Skipping 1 symlink");
+    let short = draw(&dialog, 80, 14);
+    let buffer = short.backend().buffer();
+    assert_eq!(find(buffer, "Sticky").y, find(buffer, "Execute").y + 2);
+    assert_eq!(find(buffer, "Octal:").y, find(buffer, "Sticky").y + 1);
+    find(buffer, "Follow symlinks");
+    find(buffer, "Cancel");
+
+    let middle = draw(&dialog, 80, 15);
+    let buffer = middle.backend().buffer();
+    assert_eq!(find(buffer, "Sticky").y, find(buffer, "Execute").y + 2);
+    assert_eq!(find(buffer, "Octal:").y, find(buffer, "Sticky").y + 2);
+
+    let first = draw(&dialog, 80, 16);
+    let buffer = first.backend().buffer();
+    let notice = find(buffer, "▌ i Skipping 1 symlink");
+    assert_eq!(find(buffer, "Owner").y, notice.y + 1);
+    assert_eq!(find(buffer, "Sticky").y, find(buffer, "Execute").y + 3);
+    find(buffer, "Cancel");
+
+    let taller = draw(&dialog, 80, 17);
+    let buffer = taller.backend().buffer();
+    let rule = find(buffer, "╟");
+    assert_eq!(rule.y, find(buffer, "Skipping 1 symlink").y + 1);
+    insta::assert_snapshot!(draw(&dialog, 40, 17).backend());
     dialog.handle(action(Action::PageDown));
-    find(
-        draw(&dialog, 80, 13).backend().buffer(),
-        "Skipping 2 unsupported entries",
-    );
+    let next = draw(&dialog, 80, 17);
+    let buffer = next.backend().buffer();
+    find(buffer, "Skipping 2 unsupported entries");
+    assert_eq!(find(buffer, "╟"), rule);
     dialog.handle(action(Action::PageDown));
-    find(draw(&dialog, 80, 13).backend().buffer(), "4 files");
+    find(draw(&dialog, 80, 17).backend().buffer(), "4 files");
     dialog.handle(action(Action::PageUp));
     find(
-        draw(&dialog, 80, 13).backend().buffer(),
+        draw(&dialog, 80, 17).backend().buffer(),
         "Skipping 2 unsupported entries",
     );
     assert_eq!(dialog.focus, Focus::Check(1));
@@ -100,11 +447,13 @@ fn follow_without_links_stays_visible_but_takes_no_click_letter_or_focus() {
 #[test]
 fn only_follow_and_cancel_are_available_without_targets() {
     let mut dialog = Dialog::permissions("", &[], Some(skipped_link()));
-    for height in 3..=14 {
-        let terminal = draw(&dialog, 40, height);
-        find(terminal.backend().buffer(), "Follow symlinks");
-        if height >= 12 {
-            find(terminal.backend().buffer(), "Cancel");
+    for width in [40, 80] {
+        for height in 3..=14 {
+            let terminal = draw(&dialog, width, height);
+            find(terminal.backend().buffer(), "Follow symlinks");
+            if height >= 12 {
+                find(terminal.backend().buffer(), "Cancel");
+            }
         }
     }
     assert_eq!(dialog.focus, Focus::Check(0));

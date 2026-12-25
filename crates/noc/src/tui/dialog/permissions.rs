@@ -6,19 +6,25 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
 
-use super::{Button, Check, Dialog, Field, Focus, LabelledField, Part, label_spans};
+use super::{Button, Check, Dialog, Field, Focus, Label, LabelledField, Part, label_spans};
 use crate::format;
 use crate::i18n::fl;
 use crate::tui::cells;
 use crate::tui::glyphs;
 use crate::tui::keymap::Action;
 use crate::tui::theme::Theme;
-use crate::tui::window::{Callout, Colors};
+use crate::tui::window::{Callout, Colors, callout_cells, draw_separator, draw_vertical_separator};
 
 const BITS: [u32; 12] = [
     0o400, 0o040, 0o004, 0o200, 0o020, 0o002, 0o100, 0o010, 0o001, 0o4000, 0o2000, 0o1000,
 ];
-pub(super) const ROWS: u16 = 6;
+const TABLE_ROWS: u16 = 5;
+/// The table, the special bits and the octal mode, with lines above both and above Follow.
+pub(super) const ROWS: u16 = TABLE_ROWS + 5;
+const MIN_RIGHT_WIDTH: u16 = 15;
+const MIN_INPUT_WIDTH: u16 = 5;
+const INPUT_WIDTH: u16 = 6;
+const MODE_WIDTH: u16 = 10;
 
 #[derive(Debug)]
 enum Octal {
@@ -148,10 +154,11 @@ impl Dialog {
             octal: Octal::Calculated,
         }));
         dialog.parts.push(Part::Permissions);
-        dialog = dialog
-            .with_field(&fl!("permissions-octal"), "")
-            .with_line()
-            .with_check(&fl!("permissions-follow"), false);
+        dialog.fields.push(LabelledField {
+            label: Label::parse(&cells::sanitize(fl!("permissions-octal").as_bytes())),
+            ..LabelledField::unlabelled(Field::plain(""))
+        });
+        dialog = dialog.with_check(&fl!("permissions-follow"), false);
         dialog.checks[0].disabled = skipped_links.is_none();
         let keys = (1..=9).map(|key| fl!("permissions-key", key = key.to_string()));
         let special = [
@@ -270,54 +277,121 @@ impl Dialog {
         let Some(permissions) = &self.permissions else {
             return 0;
         };
-        // Keep the octal field and Follow symlinks in reach on a short screen.
-        let height = inner.height.saturating_sub(index + 2).min(ROWS);
+        // Keep Follow visible. Below three spare rows, give the focused control priority.
+        let room = inner.height.saturating_sub(index + 1);
+        let buttons = room >= 3 || matches!(self.focus, Focus::Button(_));
+        let room = room.saturating_sub(u16::from(buttons));
+        if room == 0 {
+            return 0;
+        }
+        let width = permissions.table_width(&self.checks[10..]).min(inner.width);
+        let show_octal = room > 1 || !matches!(self.focus, Focus::Check(1..));
+        let height = (room - u16::from(show_octal)).min(TABLE_ROWS + 1);
+        // Spare rows go to the lines above the buttons, Follow, Octal and the special bits,
+        // then to the line under the selection.
+        let lines = room - height - u16::from(show_octal);
+        let above_follow = lines >= 2;
+        let above_octal = lines >= 3;
+        let above_special = lines >= 4;
+        let under_header = index > 0 && lines >= 5;
+        let start = inner.y + index;
+        let y = start + u16::from(under_header);
+        let table = Rect::new(inner.x, y, width, height + u16::from(above_special));
+        let octal = table.bottom() + u16::from(above_octal);
+        let bottom = octal + u16::from(show_octal);
+
+        // Leave a cell on each side of the divider. The right column is for other attributes.
+        let split = inner.width.saturating_sub(width) >= MIN_RIGHT_WIDTH + 3;
+        let mut left = inner;
+        if split {
+            left.width = width;
+            let body = Rect::new(inner.x, y, inner.width, bottom - y);
+            draw_vertical_separator(frame, body, width + 1, style.0);
+        }
+        let mut rule = |area, row, join| {
+            draw_separator(frame, area, row, style.0, style.1);
+            if split && let Some(cell) = frame.buffer_mut().cell_mut((left.right() + 1, row)) {
+                cell.set_char(join);
+            }
+        };
+        if under_header {
+            rule(inner, start, glyphs::COLUMN_HEAD);
+        }
+        if above_special {
+            rule(left, y + TABLE_ROWS, glyphs::Lines::SINGLE.tees.1);
+        }
+        if above_octal {
+            rule(left, octal - 1, glyphs::Lines::SINGLE.tees.1);
+        }
+        if above_follow {
+            rule(inner, bottom, glyphs::COLUMN_FOOT);
+        }
+        self.draw_matrix(frame, table, permissions, style, spots);
+        if show_octal {
+            let row = Rect::new(left.x, octal, left.width, 1);
+            let input = permissions.draw_octal(frame, row, &self.fields[0], style);
+            self.draw_input(frame, (input, 0), style, spots);
+        }
+        bottom - start + u16::from(above_follow)
+    }
+
+    fn draw_matrix(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        permissions: &Permissions,
+        style: (Colors, &Theme),
+        spots: &mut Vec<(Focus, Rect)>,
+    ) {
+        let special = if area.height > TABLE_ROWS {
+            TABLE_ROWS
+        } else {
+            TABLE_ROWS - 1
+        };
         let focused = match self.focus {
             Focus::Check(i @ 1..=9) => 1 + u16::try_from((i - 1) / 3).unwrap_or(0),
-            Focus::Check(10..=12) => 5,
+            Focus::Check(10..=12) => special,
             _ => 0,
         };
-        let first = (focused + 1).saturating_sub(height);
-        let widest = permissions
-            .rows
-            .iter()
-            .map(|s| cells::width(s))
-            .max()
-            .unwrap_or(0);
-        let label = u16::try_from(widest + 1)
+        let first = (focused + 1).saturating_sub(area.height);
+        let label = u16::try_from(permissions.label_width())
             .unwrap_or(u16::MAX)
-            .min(inner.width / 4);
+            .min(area.width / 4);
         let (colors, theme) = style;
         let body = if permissions.kind.is_some() {
             colors.body
         } else {
             colors.body.patch(theme.disabled)
         };
-        for line in 0..height {
-            let y = inner.y + index + line;
+        for line in 0..area.height {
+            let y = area.y + line;
             let row = first + line;
+            if row == special {
+                // The special bits share the last row, with or without a rule above them.
+                let mut x = area.x;
+                for (column, number) in (1..=3).zip(10..=12) {
+                    let end = area.x + (area.width * column).div_ceil(3);
+                    let cell = Rect::new(x, area.bottom() - 1, end - x, 1);
+                    self.draw_check(frame, (cell, number), style, spots);
+                    x = end;
+                }
+                break;
+            }
             if (1..=3).contains(&row) {
                 let text = &permissions.rows[usize::from(row - 1)];
-                let area = Rect::new(inner.x, y, label, 1);
-                frame.render_widget(Line::styled(text.as_str(), body), area);
+                let cell = Rect::new(area.x, y, label, 1);
+                frame.render_widget(Line::styled(text.as_str(), body), cell);
             }
-            let mut width = (inner.width - label) / 3;
-            if row == 5 && width < 11 {
-                width = inner.width / 3;
-            }
+            let width = (area.width - label) / 3;
             for column in 0..3 {
-                let x = inner.right() - (3 - column) * width;
+                let x = area.right() - (3 - column) * width;
                 let cell = Rect::new(x, y, width, 1);
                 let col = usize::from(column);
                 let text = match row {
                     0 => permissions.columns[col].clone(),
                     4 => permissions.digit(column),
                     _ => {
-                        let start = if row == 5 {
-                            10
-                        } else {
-                            1 + 3 * usize::from(row - 1)
-                        };
+                        let start = 1 + 3 * usize::from(row - 1);
                         self.draw_check(frame, (cell, start + col), style, spots);
                         continue;
                     }
@@ -325,11 +399,31 @@ impl Dialog {
                 frame.render_widget(Line::styled(text, body).centered(), cell);
             }
         }
-        height
     }
 }
 
 impl Permissions {
+    /// Keep the columns close together even when the file name needs a wider dialog.
+    fn table_width(&self, special: &[Check]) -> u16 {
+        let heading = self
+            .columns
+            .iter()
+            .map(|s| cells::width(s))
+            .max()
+            .unwrap_or(0);
+        let table = self.label_width() + 3 * (heading.max(5) + 3);
+        let check = special
+            .iter()
+            .map(|check| 4 + cells::width(&check.label.text))
+            .max()
+            .unwrap_or(0);
+        u16::try_from(table.max(3 * (check + 1))).unwrap_or(u16::MAX)
+    }
+
+    fn label_width(&self) -> usize {
+        self.rows.iter().map(|s| cells::width(s)).max().unwrap_or(0) + 1
+    }
+
     fn digit(&self, column: u16) -> String {
         if self.kind.is_none() {
             return String::new();
@@ -358,7 +452,7 @@ impl Permissions {
     }
 
     /// Draws the label and preview, leaving the field itself to the regular editor.
-    pub(super) fn draw_octal(
+    fn draw_octal(
         &self,
         frame: &mut Frame<'_>,
         row: Rect,
@@ -367,7 +461,13 @@ impl Permissions {
     ) -> Rect {
         let label = &field.label;
         let width = u16::try_from(cells::width(&label.text)).unwrap_or(u16::MAX);
-        let width = width.min(row.width.saturating_sub(7));
+        // Reserve all ten mode characters and at least four digits plus the cursor.
+        let room = row.width.saturating_sub(MODE_WIDTH);
+        let input_width = room
+            .saturating_sub(width)
+            .clamp(MIN_INPUT_WIDTH, INPUT_WIDTH);
+        let spare = room.saturating_sub(input_width);
+        let width = width.min(spare);
         let lettered = if field.disabled {
             (colors.disabled(theme), false)
         } else {
@@ -375,19 +475,37 @@ impl Permissions {
         };
         let spans = label_spans(label, usize::from(width), lettered, theme);
         frame.render_widget(Line::from(spans), Rect { width, ..row });
-        let x = row.x + (width + 1).min(row.width);
-        let input = Rect::new(x, row.y, 6.min(row.right() - x), 1);
-        let x = input.right().saturating_add(2);
-        if let Some(kind) = self.kind
-            && x < row.right()
-        {
-            let preview = if matches!(self.octal, Octal::Invalid) {
-                let error = colors.body.patch(theme.dialog_error_text).bold();
-                Line::styled(fl!("permissions-invalid"), error)
-            } else {
-                Line::styled(self.preview(kind), colors.body)
-            };
-            frame.render_widget(preview, Rect::new(x, row.y, row.right() - x, 1));
+        let prefix = (width + 1).min(spare);
+        let x = row.x + prefix;
+        let mut input = Rect::new(x, row.y, input_width.min(row.right() - x), 1);
+        let Some(kind) = self.kind else {
+            return input;
+        };
+        if matches!(self.octal, Octal::Invalid) {
+            let text = fl!("permissions-invalid");
+            // The left bar takes one cell outside the callout. Keep four digits and the cursor.
+            if usize::from(row.right() - input.right()) <= callout_cells(&text) {
+                input.width = input.width.min(MIN_INPUT_WIDTH);
+            }
+            let x = input.right().saturating_add(1);
+            if x < row.right() {
+                let area = Rect::new(x, row.y, row.right() - x, 1);
+                let notice = Callout::Error.single_line(&text);
+                notice.draw(frame, area, colors.body_styles(), theme);
+            }
+            return input;
+        }
+        let x = input.right() + (spare - prefix).min(2);
+        if x < row.right() {
+            let area = Rect::new(x, row.y, row.right() - x, 1);
+            let preview = cells::fitted(
+                &self.preview(kind),
+                usize::from(area.width),
+                (cells::Align::Left, cells::Cut::End),
+                colors.body_styles(),
+                theme.glyphs.marks,
+            );
+            frame.render_widget(preview, area);
         }
         input
     }

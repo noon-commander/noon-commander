@@ -343,6 +343,10 @@ impl Dialog {
             return DialogEvent::Pending;
         }
         if focus != self.focus {
+            // The first click can scroll a different permission bit under the pointer.
+            if self.permissions.is_some() && press == Press::DoubleClick {
+                return DialogEvent::Pending;
+            }
             self.leave_field();
         }
         self.focus = focus;
@@ -421,6 +425,7 @@ impl Dialog {
                 }
                 Part::Permissions if !self.fields[0].disabled => {
                     stops.extend((1..self.checks.len()).map(Focus::Check));
+                    stops.push(Focus::Field(0));
                 }
                 Part::Item(index) => stops.push(Focus::Item(index)),
                 Part::Picker if self.picker.is_some() => stops.push(Focus::Picker),

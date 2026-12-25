@@ -334,7 +334,7 @@ fn the_wheel_reaches_every_exclusion_when_only_one_line_fits_above_permissions()
     fifo.metadata.kind = FileKind::Fifo;
     let mut app = listed_entries(vec![entry("file", 0o644, 1), fifo, link()]);
     keys(&mut app, &["j", "v", "j", "j", "f", "shift-e"]);
-    let top = screen_of(&mut app, 16);
+    let top = screen_of(&mut app, 14);
     assert!(top.contains("▌ i Skipping 1 symlink"), "{top}");
     assert_eq!(app.dialogs[0].dialog.bar().unwrap().position(), (3, 1, 0));
     for (wheel, expected) in [
@@ -344,7 +344,7 @@ fn the_wheel_reaches_every_exclusion_when_only_one_line_fits_above_permissions()
         (Press::WheelUp, "▌ i Skipping 1 symlink"),
     ] {
         press(&mut app, wheel, 80, 2);
-        let text = screen_of(&mut app, 16);
+        let text = screen_of(&mut app, 14);
         assert!(text.contains(expected), "{text}");
     }
 }

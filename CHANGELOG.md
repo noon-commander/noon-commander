@@ -10,6 +10,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - `f E` (**File → Attributes…**) edits permissions on local files and directories. Use the check boxes or type an octal mode. Mixed bits keep their individual values. **Follow symlinks** is off by default. A notice shows a single link's target or how many links will be skipped ([ADR 0194](docs/adr/0194-edit-local-permissions.md)).
 
+### Fixed
+
+- Text fields show the start of the text again as soon as the whole value and cursor fit after editing or resizing.
+- In **Configuration**, clicking a scrolled value places the cursor on the character shown.
+
 ## [0.5.0] - 2026-12-24
 
 ### Added

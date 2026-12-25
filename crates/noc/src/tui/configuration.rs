@@ -1227,7 +1227,9 @@ impl Configuration {
             .max()
             .unwrap_or(0)
             .min(room / 2);
-        let value_width = room.saturating_sub(label_width + LABEL_GAP);
+        // Scrolling and clicks must both exclude the two cells before the frame.
+        let row_width = area.width.saturating_sub(2);
+        let value_width = usize::from(row_width).saturating_sub(label_width + LABEL_GAP);
         let mut cursor = None;
         let mut drawn = Vec::new();
         for (index, setting) in self
@@ -1258,11 +1260,7 @@ impl Configuration {
             let value = match &setting.value {
                 Value::Toggle(on) if idle => unfocused(colors.check_box(*on, false, theme), theme),
                 Value::Toggle(on) => colors.check_box(*on, on_cursor, theme),
-                // A field, as the text fields are, whose name shows the cursor; within the row,
-                // which leaves two cells before the frame.
-                Value::Choice { combo, .. } => {
-                    combo.box_spans(value_width.saturating_sub(2), false, colors, theme)
-                }
+                Value::Choice { combo, .. } => combo.box_spans(value_width, false, colors, theme),
                 Value::Text { field, .. } => {
                     let ([before, selected, after], column) = field.visible_parts(value_width);
                     if focused {
@@ -1291,7 +1289,7 @@ impl Configuration {
             let x = area.x + u16::try_from(label_width + LABEL_GAP).unwrap_or(0);
             let value_cells = value.iter().map(Span::width).sum::<usize>();
             let value_cells = u16::try_from(value_cells).unwrap_or(0);
-            let row = Rect::new(area.x, y, area.width.saturating_sub(2), 1);
+            let row = Rect::new(area.x, y, row_width, 1);
             let mut spans = label;
             spans.extend(value);
             let line = Line::from(spans).style(theme.dialog);
@@ -2053,6 +2051,30 @@ mod tests {
             "a click outside the list closes it"
         );
         assert_eq!((dialog.context(), dialog.category), (Context::Dialog, 0));
+    }
+
+    #[test]
+    fn a_scrolled_setting_takes_clicks_on_the_characters_it_shows_after_a_deletion() {
+        let mut dialog = dialog();
+        category(&mut dialog, 7);
+        typed(&mut dialog, "abcdefgh");
+        draw(&mut dialog, 40, 24);
+        dialog.handle(action(Action::Backspace));
+        let mut terminal = Terminal::new(TestBackend::new(40, 24)).unwrap();
+        terminal
+            .draw(|frame| dialog.render(frame, frame.area(), &Theme::terminal()))
+            .unwrap();
+        let value = dialog.drawn.settings[0].2;
+        let at = Position::new(value.x, value.y);
+        let first = terminal.backend().buffer()[at].symbol();
+        dialog.pointer(Pointer {
+            press: Press::Click,
+            at,
+        });
+        let (_, after) = dialog.field().unwrap().editor().around_cursor();
+        assert!(after.starts_with(first), "clicked on {first}, got {after}");
+        assert!(after.ends_with('g'));
+        assert!(value.contains(terminal.get_cursor_position().unwrap()));
     }
 
     #[test]

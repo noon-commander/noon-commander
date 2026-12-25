@@ -27,8 +27,7 @@ pub(super) const SECRET_CAPACITY: usize = 1024;
 /// front and wiped when the field goes.
 pub(crate) struct Field {
     pub(super) editor: Editor,
-    /// The first character the last render showed: the text stays where it is while the
-    /// cursor shows, as a vim window's `leftcol`.
+    /// The first character the last render showed, as a vim window's `leftcol`.
     first: Cell<usize>,
 }
 
@@ -173,9 +172,9 @@ impl Field {
         (parts, columns[self.editor.cursor()] - columns[shown.start])
     }
 
-    /// The visible graphemes and the column of each position in the field. The text
-    /// shown stays while the cursor shows; once it would not, the cursor goes to the middle,
-    /// as vim's 'sidescroll' 0 has it.
+    /// The visible graphemes and the column of each position in the field. Show the start again
+    /// once the text and cursor fit. Long text stays still until the cursor would leave the field,
+    /// then scrolls to put it in the middle, as vim's 'sidescroll' 0 has it.
     fn window(&self, room: usize) -> (Range<usize>, Vec<usize>) {
         let columns: Vec<_> = if self.editor.is_secret() {
             (0..=self.editor.len()).collect()
@@ -190,7 +189,9 @@ impl Field {
         let end = columns
             .get(cursor + 1)
             .map_or(start + 1, |&next| next.max(start + 1));
-        let first = if cursor < self.first.get() || end > columns[first] + room {
+        let first = if end <= room && columns.last().is_some_and(|&width| width <= room) {
+            0
+        } else if cursor < self.first.get() || end > columns[first] + room {
             let target = start.saturating_sub(room / 2);
             columns.partition_point(|&cell| cell < target)
         } else {

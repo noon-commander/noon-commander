@@ -22,6 +22,20 @@ fn a_long_field_keeps_its_text_still_while_the_cursor_shows_as_vim() {
 }
 
 #[test]
+fn a_field_shows_its_start_again_when_the_text_and_cursor_fit() {
+    let mut field = Field::plain("a文件");
+    assert_eq!(field.visible(5), ("件".to_owned(), 2));
+    assert_eq!(field.visible(6), ("a文件".to_owned(), 5));
+    field.click(1, 6);
+    assert_eq!(field.editor.around_cursor(), ("a", "文件"));
+
+    field.edit(Action::TextEnd);
+    assert_eq!(field.visible(5), ("件".to_owned(), 2));
+    field.edit(Action::Left);
+    assert_eq!(field.visible(5), ("a文件".to_owned(), 3));
+}
+
+#[test]
 fn field_clicks_and_selections_use_whole_graphemes() {
     let mut field = Field::plain("e\u{301}❤️x");
     assert_eq!(field.visible(6), ("e\u{301}❤️x".to_owned(), 4));

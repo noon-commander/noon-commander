@@ -2,7 +2,7 @@
 //! notices), the app's own questions, and the search of a whole tree, whose dialog has rows (a
 //! picker). As in mc and Far, Alt and the letter that an `&` marks in a label act on what it
 //! labels: press a button, switch a check box, open a combo box, or put the focus in a field;
-//! Alt and the number of a tab of its title show it.
+//! Alt and the letter or number of a tab of its title show it.
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -41,7 +41,7 @@ mod tests;
 
 pub(crate) use field::{Field, field_line};
 use field::{LabelledField, draw_field, placeholder_line};
-pub(crate) use permissions::Links;
+pub(crate) use permissions::{Chmod, Links};
 pub(crate) use text::even_lines;
 use text::label_spans;
 
@@ -941,6 +941,7 @@ impl Dialog {
         let Some(tabs) = &mut self.tabs else {
             return;
         };
+        let previous = tabs.active();
         match (action, count) {
             (Action::NextTab, Some(count)) => {
                 tabs.select(count.saturating_sub(1));
@@ -954,6 +955,9 @@ impl Dialog {
                     tabs.step(false);
                 }
             }
+        }
+        if tabs.active() != previous {
+            self.switched_permissions();
         }
     }
 
@@ -1122,7 +1126,7 @@ impl Dialog {
             return;
         }
         *field = Field::plain(text);
-        self.focus = Focus::Field(index);
+        self.set_focus(Focus::Field(index));
         self.update_ok();
     }
 

@@ -1,18 +1,24 @@
-//! The file attributes dialog. Check zero follows links; the other checks are in row order.
+//! File attributes. Each table has one octal field and twelve checks in row order.
 
-use noc_ops::ModeChange;
+use std::cell::Cell;
+use std::ops::Range;
+
+use noc_ops::{ModeChange, RecursiveChmod};
 use noc_vfs::FileKind;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::Line;
 
-use super::{Button, Check, Dialog, Field, Focus, Label, LabelledField, Part, label_spans};
+use super::{
+    Button, Check, Dialog, Field, Focus, Label, LabelledField, Part, TitleTabs, label_spans,
+};
 use crate::format;
 use crate::i18n::fl;
 use crate::tui::cells;
 use crate::tui::glyphs;
 use crate::tui::keymap::Action;
+use crate::tui::picker::draw_label;
 use crate::tui::spinner::Wait;
 use crate::tui::symlink::Name;
 use crate::tui::theme::Theme;
@@ -21,9 +27,34 @@ use crate::tui::window::{Callout, Colors, callout_cells, draw_separator, draw_ve
 const BITS: [u32; 12] = [
     0o400, 0o040, 0o004, 0o200, 0o020, 0o002, 0o100, 0o010, 0o001, 0o4000, 0o2000, 0o1000,
 ];
+const SELECTION: usize = 0;
+const FILES: usize = 1;
+const DIRS: usize = 2;
+const KEEP: ModeChange = ModeChange { mask: 0, value: 0 };
+// Check zero is Follow symlinks. One file system comes after the three tables.
+const ONE_FILE_SYSTEM: usize = 1 + 3 * BITS.len();
+
+fn checks(table: usize) -> Range<usize> {
+    let start = 1 + table * BITS.len();
+    start..start + BITS.len()
+}
+
+fn table_of(focus: Focus) -> Option<usize> {
+    match focus {
+        Focus::Check(i) if (1..ONE_FILE_SYSTEM).contains(&i) => Some((i - 1) / BITS.len()),
+        Focus::Field(i) => Some(i),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Chmod {
+    Selection(ModeChange),
+    Recursive(RecursiveChmod),
+}
+
 const TABLE_ROWS: u16 = 5;
-/// The table, the special bits and the octal mode, with lines above both and above Follow.
-pub(super) const ROWS: u16 = TABLE_ROWS + 5;
+const RECURSIVE_ROWS: u16 = TABLE_ROWS + 3;
 const MIN_RIGHT_WIDTH: u16 = 15;
 const MIN_INPUT_WIDTH: u16 = 5;
 const INPUT_WIDTH: u16 = 6;
@@ -42,12 +73,37 @@ pub(crate) enum Links {
     Group,
 }
 
+// Both tabs can share a link lookup, but only Recursive warns about leaving the tree.
+#[derive(Debug, Default)]
+pub(super) struct Notices {
+    outside: Option<(Callout, String)>,
+    targets: Vec<(Callout, String)>,
+}
+
+impl Notices {
+    pub(super) fn iter(&self) -> impl Iterator<Item = &(Callout, String)> {
+        self.outside.iter().chain(&self.targets)
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Permissions {
     pub(super) link: Option<Name>,
-    pub(super) notices: Vec<(Callout, String)>,
+    pub(super) notices: Notices,
+    pub(super) clicked: Option<Focus>,
     columns: [String; 3],
     rows: [String; 3],
+    tables: [Table; 3],
+    active: usize,
+    other_follow: Option<bool>,
+    has_links: bool,
+    has_dirs: bool,
+}
+
+#[derive(Debug)]
+struct Table {
+    heading: Label,
+    area: Cell<Rect>,
     kind: Option<FileKind>,
     /// The intersection and union differ exactly where a check starts mixed.
     all: u32,
@@ -59,7 +115,21 @@ pub(super) struct Permissions {
     octal: Octal,
 }
 
-impl Permissions {
+impl Table {
+    /// With no tree scan, every descendant bit can be either set or clear.
+    fn new(heading: &str, kind: Option<FileKind>) -> Self {
+        Self {
+            heading: Label::parse(heading),
+            area: Cell::default(),
+            kind,
+            all: 0,
+            any: 0o7777,
+            edits: KEEP,
+            input: KEEP,
+            octal: Octal::Calculated,
+        }
+    }
+
     fn editable(&self) -> bool {
         !matches!(self.kind, None | Some(FileKind::Symlink))
     }
@@ -151,13 +221,16 @@ impl Dialog {
     ) -> Self {
         let buttons = vec![Button::Ok, Button::Cancel];
         let mut dialog = Self::new(&fl!("permissions-title"), summary, buttons);
+        let tabs = [fl!("permissions-selection"), fl!("permissions-recursive")];
+        dialog.tabs = Some(TitleTabs::lettered(&tabs, 0));
         let has_links = links.is_some();
         dialog.permissions = Some(Box::new(Permissions {
             link: match links {
                 Some(Links::Single(name)) => Some(name),
                 _ => None,
             },
-            notices: Vec::new(),
+            notices: Notices::default(),
+            clicked: None,
             columns: [
                 fl!("permissions-owner"),
                 fl!("permissions-group"),
@@ -168,47 +241,60 @@ impl Dialog {
                 fl!("permissions-write"),
                 fl!("permissions-execute"),
             ],
-            kind: None,
-            all: 0,
-            any: 0,
-            edits: ModeChange { mask: 0, value: 0 },
-            input: ModeChange { mask: 0, value: 0 },
-            octal: Octal::Calculated,
+            tables: [
+                Table::new("", None),
+                Table::new(&fl!("permissions-files"), Some(FileKind::File)),
+                Table::new(&fl!("permissions-directories"), Some(FileKind::Dir)),
+            ],
+            active: SELECTION,
+            other_follow: Some(false),
+            has_links,
+            has_dirs: false,
         }));
         dialog.parts.push(Part::Permissions);
-        dialog.fields.push(LabelledField {
-            label: Label::parse(&cells::sanitize(fl!("permissions-octal").as_bytes())),
-            ..LabelledField::unlabelled(Field::plain(""))
-        });
-        dialog = dialog.with_check(&fl!("permissions-follow"), false);
-        dialog.checks[0].disabled = !has_links;
+        dialog
+            .checks
+            .push(Check::new(&fl!("permissions-follow"), false));
         let keys = (1..=9).map(|key| fl!("permissions-key", key = key.to_string()));
         let special = [
             fl!("permissions-setuid"),
             fl!("permissions-setgid"),
             fl!("permissions-sticky"),
         ];
+        let labels: Vec<_> = keys.chain(special).collect();
+        for _ in SELECTION..=DIRS {
+            dialog.fields.push(LabelledField {
+                label: Label::parse(&cells::sanitize(fl!("permissions-octal").as_bytes())),
+                ..LabelledField::unlabelled(Field::plain(""))
+            });
+            dialog
+                .checks
+                .extend(labels.iter().map(|label| Check::new(label, false)));
+        }
         dialog
             .checks
-            .extend(keys.chain(special).map(|label| Check::new(&label, false)));
+            .push(Check::new(&fl!("permissions-one-file-system"), true));
         dialog.set_permissions(modes);
         dialog.focus_first();
         dialog
     }
 
     pub(crate) fn reading_permissions(&mut self) {
-        self.set_permissions(&[]);
-        self.wait = Some(Wait::default());
+        self.show_permissions(&[], Some(Wait::default()));
     }
 
     pub(crate) fn permission_notice(&mut self, kind: Callout, text: String) {
         if let Some(permissions) = &mut self.permissions {
-            permissions.notices.push((kind, text));
+            permissions.notices.targets.push((kind, text));
         }
     }
 
     /// Recompute untouched bits as the set of targets changes, even across a wait with no targets.
     pub(crate) fn set_permissions(&mut self, modes: &[(FileKind, u32)]) {
+        self.show_permissions(modes, None);
+    }
+
+    fn show_permissions(&mut self, modes: &[(FileKind, u32)], wait: Option<Wait>) {
         let follow = self.checked(0);
         let Some(permissions) = &mut self.permissions else {
             return;
@@ -223,69 +309,151 @@ impl Dialog {
                 link.target_style = plain;
             }
         }
-        permissions.select(modes);
-        permissions.notices.clear();
-        if permissions.kind == Some(FileKind::Symlink) {
+        permissions.tables[SELECTION].select(modes);
+        // A pending lookup leaves the explicitly selected directories in scope.
+        if wait.is_none() {
+            permissions.has_dirs = modes.iter().any(|&(kind, _)| kind == FileKind::Dir);
+        }
+        permissions.notices.targets.clear();
+        if permissions.tables[SELECTION].kind == Some(FileKind::Symlink) {
             self.permission_notice(Callout::Info, fl!("permissions-symlink-read-only"));
         }
-        self.wait = None;
+        self.wait = wait;
+        self.refresh_permissions();
+    }
+
+    pub(super) fn switched_permissions(&mut self) {
+        let Some(permissions) = &mut self.permissions else {
+            return;
+        };
+        permissions.clicked = None;
+        std::mem::swap(&mut permissions.other_follow, &mut self.checks[0].on);
+        self.leave_field();
+        self.refresh_permissions();
+        self.focus_first();
+    }
+
+    fn refresh_permissions(&mut self) {
         self.offset.set(None);
         self.bar.set(None);
         self.spots.get_mut().clear();
         self.field_area.set(None);
+        let recursive = self.tab() != 0;
+        let follow = self.checked(0);
+        if let Some(permissions) = &mut self.permissions {
+            let tree = recursive && permissions.has_dirs;
+            self.checks[0].disabled = !permissions.has_links && !tree;
+            permissions.notices.outside =
+                (tree && follow).then(|| (Callout::Warning, fl!("permissions-follow-outside")));
+            for table in &permissions.tables {
+                table.area.set(Rect::default());
+            }
+        }
         self.sync_permissions();
         if !self.stops().contains(&self.focus) {
             self.focus_first();
         }
     }
 
-    /// Only a valid edit that changes at least one entry can start the operation.
-    pub(crate) fn mode_change(&self) -> Option<ModeChange> {
-        let permissions = self.permissions.as_ref()?;
-        if !permissions.editable() {
-            return None;
+    fn tables(&self) -> Range<usize> {
+        if self.tab() == 0 {
+            SELECTION..FILES
+        } else {
+            FILES..DIRS + 1
         }
-        let change = permissions.change();
-        let changed = permissions.shown() != (permissions.all, permissions.any);
-        (changed && !self.invalid_octal()).then_some(change)
     }
 
-    pub(super) fn invalid_octal(&self) -> bool {
-        self.permissions.as_ref().is_some_and(|permissions| {
-            permissions.editable() && matches!(permissions.octal, Octal::Invalid)
+    /// Selection can check for a real change; Recursive can only check for an explicit edit.
+    pub(crate) fn chmod(&self) -> Option<Chmod> {
+        let tables = &self.permissions.as_ref()?.tables;
+        if self.invalid_octal().is_some() || !tables[SELECTION].editable() {
+            return None;
+        }
+        if self.tab() == 0 {
+            let selection = &tables[SELECTION];
+            let changed = selection.shown() != (selection.all, selection.any);
+            return changed.then(|| Chmod::Selection(selection.change()));
+        }
+        let files = tables[FILES].change();
+        let directories = if self.fields[DIRS].disabled {
+            KEEP
+        } else {
+            tables[DIRS].change()
+        };
+        (files.mask != 0 || directories.mask != 0).then(|| {
+            let limit = &self.checks[ONE_FILE_SYSTEM];
+            Chmod::Recursive(RecursiveChmod {
+                files,
+                directories,
+                follow_symlinks: self.checked(0),
+                cross_filesystems: !limit.disabled && limit.on == Some(false),
+            })
+        })
+    }
+
+    pub(super) fn invalid_octal(&self) -> Option<usize> {
+        let permissions = self.permissions.as_ref()?;
+        self.tables().find(|&i| {
+            !self.fields[i].disabled && matches!(permissions.tables[i].octal, Octal::Invalid)
         })
     }
 
     pub(super) fn edit_octal(&mut self) {
-        if let Some(permissions) = &mut self.permissions {
-            permissions.edit(self.fields[0].field.text());
+        if let (Some(permissions), Focus::Field(i)) = (&mut self.permissions, self.focus) {
+            permissions.tables[i].edit(self.fields[i].field.text());
             self.sync_permissions();
         }
     }
 
     pub(super) fn toggle_permission(&mut self, index: usize) {
-        if let Some(permissions) = &mut self.permissions {
-            permissions.toggle(BITS[index - 1], self.checks[index].on);
+        if let Some(permissions) = &mut self.permissions
+            && let Some(i) = table_of(Focus::Check(index))
+        {
+            let bit = BITS[index - checks(i).start];
+            permissions.tables[i].toggle(bit, self.checks[index].on);
             self.sync_permissions();
+        } else {
+            self.checks[index].on = Some(!self.checked(index));
+            if index == 0 {
+                self.refresh_permissions();
+            }
         }
     }
 
     fn sync_permissions(&mut self) {
-        let Some(permissions) = &self.permissions else {
+        let visible = self.tables();
+        let Some(permissions) = &mut self.permissions else {
             return;
         };
-        let active = permissions.editable();
-        let known = permissions.kind.is_some();
-        let (all, any) = permissions.shown();
-        for (check, bit) in self.checks[1..].iter_mut().zip(BITS) {
-            check.disabled = !active;
-            check.on = (!known || (all ^ any) & bit == 0).then_some(known && all & bit != 0);
+        if !visible.contains(&permissions.active)
+            || (permissions.active == DIRS && !permissions.has_dirs && self.wait.is_none())
+        {
+            permissions.active = visible.start;
         }
-        let field = &mut self.fields[0];
-        field.disabled = !active;
-        let calculated = matches!(permissions.octal, Octal::Calculated);
-        if active && calculated {
-            let text = permissions.calculated();
+        let editable = permissions.tables[SELECTION].editable();
+        self.checks[ONE_FILE_SYSTEM].disabled = !permissions.has_dirs || self.wait.is_some();
+        for i in visible {
+            let table = &permissions.tables[i];
+            let field = &mut self.fields[i];
+            field.disabled = !editable || (i == DIRS && !permissions.has_dirs);
+            let known = table.kind.is_some();
+            let (all, any) = table.shown();
+            for (check, bit) in self.checks[checks(i)].iter_mut().zip(BITS) {
+                check.disabled = field.disabled;
+                check.on = (!known || (all ^ any) & bit == 0).then_some(known && all & bit != 0);
+            }
+            table.sync_field(field, i != SELECTION);
+        }
+        let ok = self.chmod().is_some() || self.invalid_octal().is_some();
+        self.enable_buttons(|button| button != Button::Ok || ok);
+    }
+}
+
+impl Table {
+    fn sync_field(&self, field: &mut LabelledField, recursive: bool) {
+        let calculated = matches!(self.octal, Octal::Calculated);
+        if !field.disabled && calculated {
+            let text = self.calculated();
             if field.field.text() != text {
                 let mode = field.field.mode();
                 field.field = Field::plain(&text);
@@ -293,25 +461,88 @@ impl Dialog {
             }
         }
         // Keep the user's octal input intact while the disabled field shows the link's mode.
-        field.placeholder = if !active && known {
-            Some(permissions.calculated())
+        field.placeholder = if recursive && calculated && self.change().mask == 0 {
+            Some(fl!("permissions-keep-placeholder"))
+        } else if field.disabled && self.kind.is_some() {
+            Some(self.calculated())
+        } else if !field.disabled && calculated && field.field.text().is_empty() {
+            Some(fl!("permissions-mixed-placeholder"))
         } else {
-            (active && calculated && all != any).then(|| fl!("permissions-mixed-placeholder"))
+            None
         };
-        let ok = self.mode_change().is_some() || self.invalid_octal();
-        self.enable_buttons(|button| button != Button::Ok || ok);
+    }
+}
+
+impl Dialog {
+    pub(super) fn permission_bit(&self, index: usize) -> Option<usize> {
+        self.permissions.as_ref()?;
+        let i = table_of(Focus::Check(index))?;
+        Some(index - checks(i).start)
+    }
+
+    pub(super) fn permission_stops(&self, stops: &mut Vec<Focus>) {
+        for i in self.tables() {
+            if !self.fields[i].disabled {
+                stops.extend(checks(i).map(Focus::Check));
+                stops.push(Focus::Field(i));
+            }
+        }
+        if !self.checks[0].disabled {
+            stops.push(Focus::Check(0));
+        }
+        if self.tab() != 0 && !self.checks[ONE_FILE_SYSTEM].disabled {
+            stops.push(Focus::Check(ONE_FILE_SYSTEM));
+        }
+    }
+
+    pub(super) fn set_focus(&mut self, focus: Focus) {
+        if let Some(permissions) = &mut self.permissions
+            && let Some(i) = table_of(focus)
+        {
+            permissions.active = i;
+        }
+        self.focus = focus;
+    }
+
+    pub(super) fn active_key(&self, focus: Focus) -> bool {
+        self.permissions
+            .as_ref()
+            .is_none_or(|p| table_of(focus).is_none_or(|i| p.active == i))
+    }
+
+    pub(super) fn permission_heading(&self, hit: impl Fn(&Label, Rect) -> bool) -> Option<Focus> {
+        let permissions = self.permissions.as_ref()?;
+        self.tables().find_map(|i| {
+            let table = &permissions.tables[i];
+            (i != SELECTION && !self.fields[i].disabled && hit(&table.heading, table.area.get()))
+                .then(|| Focus::Check(checks(i).start))
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn heading_keys(&self) -> impl Iterator<Item = char> {
+        self.tables().filter_map(|i| {
+            let p = self.permissions.as_ref()?;
+            p.tables[i]
+                .heading
+                .letter()
+                .filter(|_| !self.fields[i].disabled)
+        })
     }
 
     pub(super) fn permission_stop(&self, action: Action) -> Option<Focus> {
         self.permissions.as_ref()?;
-        let Focus::Check(index @ 1..=12) = self.focus else {
+        let Focus::Check(index) = self.focus else {
             return None;
         };
-        let column = (index - 1) % 3;
+        let table = table_of(self.focus)?;
+        let bit = index - checks(table).start;
+        let column = bit % 3;
         match action {
-            Action::Up if index <= 3 => self.stops().last().copied(),
+            Action::Up if bit < 3 && table == DIRS => Some(Focus::Field(FILES)),
+            Action::Up if bit < 3 => self.stops().last().copied(),
             Action::Up => Some(Focus::Check(index - 3)),
-            Action::Down if index >= 10 => Some(Focus::Field(0)),
+            Action::Down if bit >= 9 => Some(Focus::Field(table)),
             Action::Down => Some(Focus::Check(index + 3)),
             Action::Left => Some(Focus::Check(index - column + (column + 2) % 3)),
             Action::Right => Some(Focus::Check(index - column + (column + 1) % 3)),
@@ -319,7 +550,69 @@ impl Dialog {
         }
     }
 
+    pub(super) fn option_rows(&self, width: usize) -> u16 {
+        let width_of = |i: usize| 4 + cells::width(&self.checks[i].label.text);
+        1 + u16::from(self.tab() != 0 && width_of(0) + 2 + width_of(ONE_FILE_SYSTEM) > width)
+    }
+
+    pub(super) fn permission_rows(&self, width: usize) -> u16 {
+        if self.tab() == 0 {
+            TABLE_ROWS + 6
+        } else {
+            2 * RECURSIVE_ROWS + 1 + self.option_rows(width)
+        }
+    }
+
     pub(super) fn draw_permissions(
+        &self,
+        frame: &mut Frame<'_>,
+        (inner, index): (Rect, u16),
+        style: (Colors, &Theme),
+        spots: &mut Vec<(Focus, Rect)>,
+    ) -> u16 {
+        let remaining = inner.height.saturating_sub(index);
+        let preferred = self.option_rows(usize::from(inner.width));
+        let focused_option = matches!(self.focus, Focus::Check(0 | ONE_FILE_SYSTEM));
+        let options = preferred
+            .min(remaining.saturating_sub(u16::from(!focused_option)))
+            .max(1);
+        let top = Rect::new(inner.x, inner.y + index, inner.width, remaining);
+        let used = if self.tab() == 0 {
+            self.draw_selection(frame, (inner, index), style, spots)
+        } else {
+            let room = remaining - options;
+            let buttons = room >= 2 || matches!(self.focus, Focus::Button(_));
+            let height = room.saturating_sub(u16::from(buttons));
+            self.draw_recursive(frame, Rect { height, ..top }, style, spots)
+        };
+        let mut row = Rect::new(inner.x, top.y + used, inner.width, 1);
+        if self.tab() == 0 {
+            self.draw_check(frame, (row, 0), style, spots);
+        } else if preferred == 2 && options == 1 {
+            let number = if self.focus == Focus::Check(ONE_FILE_SYSTEM) {
+                ONE_FILE_SYSTEM
+            } else {
+                0
+            };
+            self.draw_check(frame, (row, number), style, spots);
+        } else if options == 2 {
+            self.draw_check(frame, (row, 0), style, spots);
+            row.y += 1;
+            self.draw_check(frame, (row, ONE_FILE_SYSTEM), style, spots);
+        } else {
+            let width = u16::try_from(cells::width(&self.checks[0].label.text) + 4)
+                .unwrap_or(u16::MAX)
+                .min(row.width);
+            self.draw_check(frame, (Rect { width, ..row }, 0), style, spots);
+            let offset = (width + 2).min(row.width);
+            row.x += offset;
+            row.width -= offset;
+            self.draw_check(frame, (row, ONE_FILE_SYSTEM), style, spots);
+        }
+        used + options
+    }
+
+    fn draw_selection(
         &self,
         frame: &mut Frame<'_>,
         (inner, index): (Rect, u16),
@@ -336,7 +629,9 @@ impl Dialog {
         if room == 0 {
             return 0;
         }
-        let width = permissions.table_width(&self.checks[10..]).min(inner.width);
+        let width = permissions
+            .table_width(&self.checks[10..13])
+            .min(inner.width);
         let show_octal = room > 1 || !matches!(self.focus, Focus::Check(1..));
         let height = (room - u16::from(show_octal)).min(TABLE_ROWS + 1);
         // Spare rows go to the lines above the buttons, Follow, Octal and the special bits,
@@ -378,31 +673,149 @@ impl Dialog {
         if above_follow {
             rule(inner, bottom, glyphs::COLUMN_FOOT);
         }
-        self.draw_matrix(frame, table, permissions, style, spots);
+        self.draw_matrix(frame, table, SELECTION, style, spots);
         if show_octal {
             let row = Rect::new(left.x, octal, left.width, 1);
-            let input = permissions.draw_octal(frame, row, &self.fields[0], style);
-            self.draw_input(frame, (input, 0), style, spots);
+            self.draw_mode(frame, row, SELECTION, style, spots);
         }
         bottom - start + u16::from(above_follow)
+    }
+
+    fn draw_recursive(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        style: (Colors, &Theme),
+        spots: &mut Vec<(Focus, Rect)>,
+    ) -> u16 {
+        let Some(permissions) = &self.permissions else {
+            return 0;
+        };
+        let (colors, theme) = style;
+        let width = permissions
+            .table_width(&self.checks[10..13])
+            .min(area.width);
+        let split = area.width - width >= MIN_RIGHT_WIDTH + 3;
+        let left = Rect {
+            width: if split { width } else { area.width },
+            ..area
+        };
+        let height = area.height.min(2 * RECURSIVE_ROWS);
+        if split {
+            draw_vertical_separator(frame, Rect { height, ..area }, width + 1, colors);
+        }
+        let rule = |frame: &mut Frame<'_>, y, full, join| {
+            draw_separator(frame, if full { area } else { left }, y, colors, theme);
+            if split && let Some(cell) = frame.buffer_mut().cell_mut((left.right() + 1, y)) {
+                cell.set_char(join);
+            }
+        };
+        let mut y = area.y;
+        for i in FILES..=DIRS {
+            let table = &permissions.tables[i];
+            table.area.set(Rect::default());
+            // On a short screen the active table gets its rows first, then its neighbour.
+            let rows = if permissions.active == i {
+                height.min(RECURSIVE_ROWS)
+            } else {
+                height.saturating_sub(RECURSIVE_ROWS)
+            };
+            if rows == 0 {
+                continue;
+            }
+            let end = y + rows;
+            if rows > 1 || i != permissions.active {
+                let first = y == area.y;
+                let join = if first {
+                    glyphs::COLUMN_HEAD
+                } else {
+                    glyphs::Lines::SINGLE.tees.1
+                };
+                rule(frame, y, first, join);
+                let enabled = !self.fields[i].disabled;
+                let ink = if enabled {
+                    colors
+                } else {
+                    colors.disabled(theme)
+                };
+                let spans = label_spans(
+                    &table.heading,
+                    usize::from(left.width),
+                    (ink, enabled),
+                    theme,
+                );
+                let label = Line::from(spans).style(ink.body);
+                draw_label(frame, left, y, label, cells::Align::Left);
+                table.area.set(Rect::new(left.x, y, left.width, 1));
+                y += 1;
+            }
+            let octal = y + 1 < end || self.focus == Focus::Field(i);
+            let matrix = Rect::new(left.x, y, width, end - y - u16::from(octal));
+            self.draw_matrix(frame, matrix, i, style, spots);
+            if octal {
+                self.draw_mode(
+                    frame,
+                    Rect::new(left.x, end - 1, left.width, 1),
+                    i,
+                    style,
+                    spots,
+                );
+            }
+            y = end;
+        }
+        if height + 1 < area.height {
+            rule(frame, y, true, glyphs::COLUMN_FOOT);
+            y += 1;
+        }
+        y - area.y
+    }
+
+    fn draw_mode(
+        &self,
+        frame: &mut Frame<'_>,
+        row: Rect,
+        i: usize,
+        style: (Colors, &Theme),
+        spots: &mut Vec<(Focus, Rect)>,
+    ) {
+        if let Some(permissions) = &self.permissions {
+            let mode = &permissions.tables[i];
+            let input = mode.draw_octal(
+                frame,
+                row,
+                (&self.fields[i], i == permissions.active),
+                style,
+            );
+            self.draw_input(frame, (input, i), style, spots);
+        }
     }
 
     fn draw_matrix(
         &self,
         frame: &mut Frame<'_>,
         area: Rect,
-        permissions: &Permissions,
+        i: usize,
         style: (Colors, &Theme),
         spots: &mut Vec<(Focus, Rect)>,
     ) {
+        let Some(permissions) = &self.permissions else {
+            return;
+        };
+        let start = checks(i).start;
         let special = if area.height > TABLE_ROWS {
             TABLE_ROWS
         } else {
             TABLE_ROWS - 1
         };
         let focused = match self.focus {
-            Focus::Check(i @ 1..=9) => 1 + u16::try_from((i - 1) / 3).unwrap_or(0),
-            Focus::Check(10..=12) => special,
+            Focus::Check(index) if checks(i).contains(&index) => {
+                let bit = index - start;
+                if bit < 9 {
+                    1 + u16::try_from(bit / 3).unwrap_or(0)
+                } else {
+                    special
+                }
+            }
             _ => 0,
         };
         let first = (focused + 1).saturating_sub(area.height);
@@ -410,10 +823,10 @@ impl Dialog {
             .unwrap_or(u16::MAX)
             .min(area.width / 4);
         let (colors, theme) = style;
-        let body = if permissions.editable() {
-            colors.body
-        } else {
+        let body = if self.fields[i].disabled {
             colors.body.patch(theme.disabled)
+        } else {
+            colors.body
         };
         for line in 0..area.height {
             let y = area.y + line;
@@ -421,7 +834,7 @@ impl Dialog {
             if row == special {
                 // The special bits share the last row, with or without a rule above them.
                 let mut x = area.x;
-                for (column, number) in (1..=3).zip(10..=12) {
+                for (column, number) in (1..=3).zip(start + 9..) {
                     let end = area.x + (area.width * column).div_ceil(3);
                     let cell = Rect::new(x, area.bottom() - 1, end - x, 1);
                     self.draw_check(frame, (cell, number), style, spots);
@@ -441,10 +854,10 @@ impl Dialog {
                 let col = usize::from(column);
                 let text = match row {
                     0 => permissions.columns[col].clone(),
-                    4 => permissions.digit(column),
+                    4 => permissions.tables[i].digit(column),
                     _ => {
-                        let start = 1 + 3 * usize::from(row - 1);
-                        self.draw_check(frame, (cell, start + col), style, spots);
+                        let bit = 3 * usize::from(row - 1) + col;
+                        self.draw_check(frame, (cell, start + bit), style, spots);
                         continue;
                     }
                 };
@@ -475,7 +888,9 @@ impl Permissions {
     fn label_width(&self) -> usize {
         self.rows.iter().map(|s| cells::width(s)).max().unwrap_or(0) + 1
     }
+}
 
+impl Table {
     fn digit(&self, column: u16) -> String {
         if self.kind.is_none() {
             return String::new();
@@ -512,7 +927,7 @@ impl Permissions {
         &self,
         frame: &mut Frame<'_>,
         row: Rect,
-        field: &LabelledField,
+        (field, active): (&LabelledField, bool),
         (colors, theme): (Colors, &Theme),
     ) -> Rect {
         let label = &field.label;
@@ -527,7 +942,7 @@ impl Permissions {
         let lettered = if field.disabled {
             (colors.disabled(theme), false)
         } else {
-            (colors, true)
+            (colors, active)
         };
         let spans = label_spans(label, usize::from(width), lettered, theme);
         frame.render_widget(Line::from(spans), Rect { width, ..row });
@@ -537,7 +952,7 @@ impl Permissions {
         let Some(kind) = self.kind else {
             return input;
         };
-        if self.editable() && matches!(self.octal, Octal::Invalid) {
+        if !field.disabled && matches!(self.octal, Octal::Invalid) {
             let text = fl!("permissions-invalid");
             // The left bar takes one cell outside the callout. Keep four digits and the cursor.
             if usize::from(row.right() - input.right()) <= callout_cells(&text) {

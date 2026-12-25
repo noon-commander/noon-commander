@@ -35,8 +35,8 @@ use crate::tui::window::{self, Colors};
 use crate::tui::zoom::{self, Grows, Stage};
 
 use super::{
-    App, Completes, Completing, Host, Job, Message, Purpose, SHOWCMD_WIDTH, Side, Sight, Spots,
-    Whole, fkey_label, waits_for,
+    App, Completes, Completing, Host, Job, JobKind, Message, Purpose, SHOWCMD_WIDTH, Side, Sight,
+    Spots, Whole, fkey_label, waits_for,
 };
 
 impl App {
@@ -542,9 +542,20 @@ impl App {
         if behind.is_empty() {
             return None;
         }
-        let ratio = behind.iter().map(|job| job.view.ratio()).sum::<f64>();
-        #[expect(clippy::cast_precision_loss, reason = "a few jobs")]
-        let tenths = window::tenths(ratio / behind.len() as f64);
+        let unknown = behind.iter().any(|job| {
+            matches!(
+                job.kind,
+                JobKind::Attributes {
+                    recursive: true,
+                    ..
+                }
+            )
+        });
+        let tenths = (!unknown).then(|| {
+            let ratio = behind.iter().map(|job| job.view.ratio()).sum::<f64>();
+            #[expect(clippy::cast_precision_loss, reason = "a few jobs")]
+            window::tenths(ratio / behind.len() as f64)
+        });
         let now = Instant::now();
         let waits: Vec<Awaits> = behind
             .iter()
@@ -566,11 +577,14 @@ impl App {
     /// what, in bold and the colors of warnings. Returns where it drew them.
     fn render_jobs(&self, frame: &mut Frame<'_>, area: Rect) -> Option<Rect> {
         let corner = self.corner()?;
-        let running = fl!(
-            "jobs-running",
-            count = corner.count,
-            percent = window::in_percent(corner.tenths)
-        );
+        let running = match corner.tenths {
+            Some(tenths) => fl!(
+                "jobs-running",
+                count = corner.count,
+                percent = window::in_percent(tenths)
+            ),
+            None => fl!("jobs-count", count = corner.count),
+        };
         let (text, styles) = match corner.awaits {
             None => {
                 let styles = (self.theme.panel_title_active, self.theme.truncated_cursor);
@@ -1009,7 +1023,7 @@ fn render_side(
 pub(super) struct Corner {
     count: usize,
     /// How far they are together, in tenths of a percent.
-    tenths: u32,
+    tenths: Option<u32>,
     /// What the most pressing of those that wait for the user or a host waits for, and how
     /// many wait for it.
     awaits: Option<(Awaits, usize)>,

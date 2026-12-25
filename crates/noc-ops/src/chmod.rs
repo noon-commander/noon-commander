@@ -2,11 +2,15 @@
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use noc_vfs::{FileKind, LocalFs, Metadata, Vfs as _};
+use noc_vfs::{FileKind, LocalDir, LocalFs, Metadata, Vfs as _, VfsError};
 
 use crate::job::{Decision, Event, Outcome, Progress, Reporter, Step, Tally};
+
+mod recursive;
+
+pub use recursive::{RecursiveChmod, chmod_recursive};
 
 /// One selected path and what it named when its permissions were shown.
 #[derive(Debug, Clone)]
@@ -17,6 +21,8 @@ pub struct ChmodTarget {
     pub metadata: Metadata,
     /// The selected symlink itself, only when explicitly following it.
     pub link: Option<Metadata>,
+    /// The name it resolved to at selection time, reserved against an overlapping walk.
+    pub resolved: Option<PathBuf>,
 }
 
 /// Replace the permission bits in `mask` with those in `value`, keeping the others.
@@ -61,19 +67,7 @@ pub async fn chmod(
             outcome.aborted = true;
             break;
         }
-        reporter.report(Event::Progress(Progress {
-            current: target.path.clone(),
-            target: None,
-            items_done: outcome.done + outcome.skipped,
-            items_total,
-            dirs: Some(dirs),
-            skipped: outcome.skipped,
-            errors: reporter.errors(),
-            bytes_done: 0,
-            bytes_total: 0,
-            bytes_copied: 0,
-            file: None,
-        }));
+        progress(reporter, &target.path, outcome, items_total, dirs);
         let metadata = &mut target.metadata;
         dirs.done += u64::from(metadata.kind == FileKind::Dir);
         let (FileKind::File | FileKind::Dir, Some(inode), Some(mode)) =
@@ -92,34 +86,9 @@ pub async fn chmod(
             }
             None => {}
         }
-        let done = loop {
-            let cancel = reporter.cancel.clone();
-            let check = move || crate::rename::check_stop(Some(&cancel));
-            let result = LocalFs
-                .chmod(
-                    &target.path,
-                    metadata,
-                    target.link.as_ref(),
-                    requested,
-                    check,
-                )
-                .await;
-            let Err(error) = result else { break true };
-            if reporter.cancel.is_cancelled() {
-                outcome.aborted = true;
-                return outcome;
-            }
-            let decision = reporter
-                .ask(target.path.clone(), Step::SetAttributes, error)
-                .await;
-            match decision {
-                Decision::Retry if !reporter.cancelled().await => {}
-                Decision::Skip => break false,
-                Decision::Retry | Decision::Abort => {
-                    outcome.aborted = true;
-                    return outcome;
-                }
-            }
+        let Ok(done) = set(reporter, None, &target, requested).await else {
+            outcome.aborted = true;
+            break;
         };
         handled.entry(inode).or_insert(done);
         if done {
@@ -129,6 +98,91 @@ pub async fn chmod(
         }
     }
     outcome
+}
+
+fn progress(
+    reporter: &Reporter<PathBuf>,
+    path: &Path,
+    outcome: Outcome,
+    items_total: u64,
+    dirs: Tally,
+) {
+    reporter.report(Event::Progress(Progress {
+        current: path.to_owned(),
+        target: None,
+        items_done: outcome.done + outcome.skipped,
+        items_total,
+        dirs: Some(dirs),
+        skipped: outcome.skipped,
+        errors: reporter.errors(),
+        bytes_done: 0,
+        bytes_total: 0,
+        bytes_copied: 0,
+        file: None,
+    }));
+}
+
+struct Aborted;
+
+async fn retry<T, F: Future<Output = Result<T, VfsError>>>(
+    reporter: &mut Reporter<PathBuf>,
+    path: &Path,
+    step: Step,
+    mut operation: impl FnMut() -> F,
+) -> Result<Option<T>, Aborted> {
+    loop {
+        let error = match operation().await {
+            Ok(value) => return Ok(Some(value)),
+            Err(error) => error,
+        };
+        if !again(reporter, path, step, error).await? {
+            return Ok(None);
+        }
+    }
+}
+
+async fn again(
+    reporter: &mut Reporter<PathBuf>,
+    path: &Path,
+    step: Step,
+    error: VfsError,
+) -> Result<bool, Aborted> {
+    if reporter.cancel.is_cancelled() {
+        return Err(Aborted);
+    }
+    // A changed identity is a failed chmod precondition even on the way into a directory.
+    let step = if matches!(error, VfsError::Changed(_)) {
+        Step::SetAttributes
+    } else {
+        step
+    };
+    match reporter.ask(path.to_owned(), step, error).await {
+        Decision::Retry if !reporter.cancelled().await => Ok(true),
+        Decision::Skip => Ok(false),
+        Decision::Retry | Decision::Abort => Err(Aborted),
+    }
+}
+
+async fn set(
+    reporter: &mut Reporter<PathBuf>,
+    parent: Option<&LocalDir>,
+    target: &ChmodTarget,
+    requested: u32,
+) -> Result<bool, Aborted> {
+    let cancel = reporter.cancel.clone();
+    let result = retry(reporter, &target.path, Step::SetAttributes, || {
+        let cancel = cancel.clone();
+        LocalFs.chmod_in(
+            parent,
+            &target.path,
+            &target.metadata,
+            target.link.as_ref(),
+            requested,
+            move || crate::rename::check_stop(Some(&cancel)),
+        )
+    })
+    .await?;
+    Ok(result.is_some())
 }
 
 /// A symlink can lead into another selected directory about to lose search permission. Use
@@ -170,6 +224,8 @@ mod tests {
     use super::*;
     use crate::{Resolution, testing};
 
+    mod recursive;
+
     const GROUP_READ: ModeChange = ModeChange {
         mask: 0o040,
         value: 0o040,
@@ -180,6 +236,7 @@ mod tests {
             metadata: Metadata::from(&fs::symlink_metadata(&path).unwrap()),
             path,
             link: None,
+            resolved: None,
         }
     }
 
@@ -192,6 +249,7 @@ mod tests {
     fn followed(path: PathBuf) -> ChmodTarget {
         let mut selected = target(path);
         selected.link = Some(selected.metadata);
+        selected.resolved = Some(fs::canonicalize(&selected.path).unwrap());
         selected.metadata = Metadata::from(&fs::metadata(&selected.path).unwrap());
         selected
     }
@@ -201,31 +259,39 @@ mod tests {
         change: ModeChange,
         mut answer: impl FnMut(&Path, VfsError) -> Decision,
     ) -> (Outcome, Vec<Progress<PathBuf>>) {
-        let (events, mut incoming) = mpsc::unbounded_channel();
+        let (events, incoming) = mpsc::unbounded_channel();
         let job = async move {
             let mut reporter = Reporter::new(events, CancellationToken::new());
             chmod(targets, change, &mut reporter).await
         };
-        let listen = async {
-            let mut reports = Vec::new();
-            while let Some(event) = incoming.recv().await {
-                match event {
-                    Event::Progress(progress) => reports.push(progress),
-                    Event::Failed {
-                        path,
-                        step,
-                        error,
-                        reply,
-                    } => {
-                        assert_eq!(step, Step::SetAttributes);
-                        reply.send(Resolution::once(answer(&path, error))).unwrap();
-                    }
-                    other => panic!("unexpected event: {other:?}"),
+        let reports = listen(incoming, |path, step, error| {
+            assert_eq!(step, Step::SetAttributes);
+            answer(path, error)
+        });
+        tokio::join!(job, reports)
+    }
+
+    async fn listen(
+        mut incoming: mpsc::UnboundedReceiver<Event<PathBuf>>,
+        mut answer: impl FnMut(&Path, Step, VfsError) -> Decision,
+    ) -> Vec<Progress<PathBuf>> {
+        let mut reports = Vec::new();
+        while let Some(event) = incoming.recv().await {
+            match event {
+                Event::Progress(progress) => reports.push(progress),
+                Event::Failed {
+                    path,
+                    step,
+                    error,
+                    reply,
+                } => {
+                    let decision = answer(&path, step, error);
+                    reply.send(Resolution::once(decision)).unwrap();
                 }
+                other => panic!("unexpected event: {other:?}"),
             }
-            reports
-        };
-        tokio::join!(job, listen)
+        }
+        reports
     }
 
     #[test]

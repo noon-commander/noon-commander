@@ -141,8 +141,10 @@ impl Dialog {
         let Some(button) = self.buttons.get(index).filter(|button| !button.disabled) else {
             return DialogEvent::Pending;
         };
-        if button.action == Button::Ok && self.invalid_octal() {
-            self.focus_on(Focus::Field(0), Mode::Insert);
+        if button.action == Button::Ok
+            && let Some(i) = self.invalid_octal()
+        {
+            self.focus_on(Focus::Field(i), Mode::Insert);
             return DialogEvent::Pending;
         }
         DialogEvent::Pressed(button.action)
@@ -152,7 +154,7 @@ impl Dialog {
         if self.checks[index].disabled {
             return;
         }
-        if self.permissions.is_some() && index != 0 {
+        if self.permissions.is_some() {
             self.toggle_permission(index);
         } else {
             self.checks[index].on = Some(!self.checked(index));
@@ -209,34 +211,38 @@ impl Dialog {
 
     /// Alt and `c`, as mc and Far take them: a button with the letter is pressed, a check box
     /// switched, the list of a combo box opened, and an item opened, each with the focus; a
-    /// field with it, or under a prompt with it, gets the focus in Insert mode. Alt and the number
-    /// of a tab of the title show it, the focus staying where it is, as Alt and the digit of a
-    /// category in the Configuration dialog; that of the tab that shows does nothing. Nothing else
-    /// has it.
+    /// field with it, or under a prompt with it, gets the focus in Insert mode. Alt and the letter
+    /// or number of a tab show it. The key of the current tab does nothing.
     fn hotkey(&mut self, c: char) -> DialogEvent {
         if let Some(tabs) = &self.tabs
-            && let Some(index) = tabs.with_number(c)
+            && let Some(index) = tabs.with_letter(c)
         {
             if index != tabs.active() {
                 self.give_up();
-                if let Some(tabs) = &mut self.tabs {
-                    tabs.select(index);
-                }
+                self.switch_tab(Action::NextTab, Some(index + 1));
             }
+            return DialogEvent::Pending;
+        }
+        if let Some(stop) = self.permission_heading(|heading, _| heading.has(c)) {
+            self.give_up();
+            self.focus_on(stop, Mode::Normal);
             return DialogEvent::Pending;
         }
         let usable = self.fields.first().is_some_and(|field| !field.disabled);
         let found = if self.message.has(c) && usable {
             Some(Focus::Field(0))
         } else {
-            self.stops().into_iter().find(|&stop| match stop {
-                Focus::ComboBox(index) => self.combo_boxes[index].label.has(c),
-                Focus::Field(index) => self.fields[index].label.has(c),
-                Focus::Check(index) => self.checks[index].label.has(c),
-                Focus::Item(index) => self.items[index].label.has(c),
-                Focus::Picker => false,
-                Focus::Button(index) => self.buttons[index].action.label().has(c),
-            })
+            self.stops()
+                .into_iter()
+                .filter(|&stop| self.active_key(stop))
+                .find(|&stop| match stop {
+                    Focus::ComboBox(index) => self.combo_boxes[index].label.has(c),
+                    Focus::Field(index) => self.fields[index].label.has(c),
+                    Focus::Check(index) => self.checks[index].label.has(c),
+                    Focus::Item(index) => self.items[index].label.has(c),
+                    Focus::Picker => false,
+                    Focus::Button(index) => self.buttons[index].action.label().has(c),
+                })
         };
         let Some(stop) = found else {
             return DialogEvent::Pending;
@@ -259,16 +265,25 @@ impl Dialog {
     /// of a lone field first, in the order of the stops; one for each that has a letter.
     #[cfg(test)]
     pub(crate) fn letters(&self) -> Vec<char> {
-        let tabs = (self.tabs.iter()).flat_map(TitleTabs::numbers).map(Some);
+        let tabs = self
+            .tabs
+            .iter()
+            .flat_map(TitleTabs::letters)
+            .chain(self.heading_keys())
+            .map(Some);
         let prompt = (!self.fields.is_empty()).then(|| self.message.letter());
-        let stops = self.stops().into_iter().map(|stop| match stop {
-            Focus::ComboBox(index) => self.combo_boxes[index].label.letter(),
-            Focus::Field(index) => self.fields[index].label.letter(),
-            Focus::Check(index) => self.checks[index].label.letter(),
-            Focus::Item(index) => self.items[index].label.letter(),
-            Focus::Picker => None,
-            Focus::Button(index) => self.buttons[index].action.label().letter(),
-        });
+        let stops = self
+            .stops()
+            .into_iter()
+            .filter(|&stop| self.active_key(stop))
+            .map(|stop| match stop {
+                Focus::ComboBox(index) => self.combo_boxes[index].label.letter(),
+                Focus::Field(index) => self.fields[index].label.letter(),
+                Focus::Check(index) => self.checks[index].label.letter(),
+                Focus::Item(index) => self.items[index].label.letter(),
+                Focus::Picker => None,
+                Focus::Button(index) => self.buttons[index].action.label().letter(),
+            });
         tabs.chain(prompt).chain(stops).flatten().collect()
     }
 
@@ -294,8 +309,8 @@ impl Dialog {
     /// and a double click presses the default button too, as Enter does there. A click on a
     /// glyph at the end of a field that searches gives it the focus and switches whether case
     /// counts, or how it matches, as the keys after Ctrl+s do there. A click on a tab of the title
-    /// shows it, the focus staying where it is. The open list of a combo box takes every press,
-    /// and the second click of a double click that closed it does nothing.
+    /// shows it. The open list of a combo box takes every press, and the second click of a double
+    /// click that closed it does nothing.
     pub(crate) fn pointer(&mut self, pointer: Pointer) -> DialogEvent {
         let mut spent = false;
         for labelled in &mut self.combo_boxes {
@@ -309,12 +324,19 @@ impl Dialog {
             return DialogEvent::Pending;
         }
         let Pointer { press, at } = pointer;
-        if let Some(tabs) = &mut self.tabs
+        let first = self.permissions.as_mut().and_then(|p| p.clicked.take());
+        if let Some(tabs) = &self.tabs
             && let Some(index) = tabs.at(at)
         {
             if matches!(press, Press::Click | Press::DoubleClick) {
-                tabs.select(index);
+                self.switch_tab(Action::NextTab, Some(index + 1));
             }
+            return DialogEvent::Pending;
+        }
+        if press == Press::Click
+            && let Some(stop) = self.permission_heading(|_, area| area.contains(at))
+        {
+            self.focus_on(stop, Mode::Normal);
             return DialogEvent::Pending;
         }
         let glyph = self
@@ -342,14 +364,17 @@ impl Dialog {
         if !matches!(press, Press::Click | Press::DoubleClick) {
             return DialogEvent::Pending;
         }
-        if focus != self.focus {
-            // The first click can scroll a different permission bit under the pointer.
-            if self.permissions.is_some() && press == Press::DoubleClick {
+        if let Some(permissions) = &mut self.permissions {
+            // A heading can move a check under the pointer; OK can focus an invalid octal field.
+            if press == Press::DoubleClick && (first != Some(focus) || self.focus != focus) {
                 return DialogEvent::Pending;
             }
+            permissions.clicked = (press == Press::Click).then_some(focus);
+        }
+        if focus != self.focus {
             self.leave_field();
         }
-        self.focus = focus;
+        self.set_focus(focus);
         match focus {
             Focus::ComboBox(index) => self.combo_boxes[index].combo.open(),
             Focus::Field(index) => {
@@ -423,10 +448,7 @@ impl Dialog {
                 Part::Check(index) if !self.checks[index].disabled => {
                     stops.push(Focus::Check(index));
                 }
-                Part::Permissions if !self.fields[0].disabled => {
-                    stops.extend((1..self.checks.len()).map(Focus::Check));
-                    stops.push(Focus::Field(0));
-                }
+                Part::Permissions => self.permission_stops(&mut stops),
                 Part::Item(index) => stops.push(Focus::Item(index)),
                 Part::Picker if self.picker.is_some() => stops.push(Focus::Picker),
                 _ => {}
@@ -546,7 +568,7 @@ impl Dialog {
     /// Moves the focus to `stop`; a field there is in `mode`, Insert or Normal.
     fn focus_on(&mut self, stop: Focus, mode: Mode) {
         self.leave_field();
-        self.focus = stop;
+        self.set_focus(stop);
         let mode = if mode == Mode::Insert {
             Mode::Insert
         } else {

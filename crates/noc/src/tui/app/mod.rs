@@ -11,9 +11,7 @@ use noc_config::{
     Config, HistoryEntry, HostConfig, Hosts, LogConfig, Recent, UiConfig, Workspace, Workspaces,
 };
 use noc_diff::{CopyNames, DiffView, Layout};
-use noc_ops::{
-    Algorithm, ChmodTarget, Conflict, CopyOptions, LinkKind, ModeChange, Resolution, Sum,
-};
+use noc_ops::{Algorithm, ChmodTarget, Conflict, CopyOptions, LinkKind, Resolution, Sum};
 use noc_vfs::{DirEntry, Location, RemotePath, Volume};
 use noc_viewer::{Command as ViewerCommand, Stamp, Styles as ViewerStyles, Viewer, Want};
 use ratatui::Frame;
@@ -27,7 +25,7 @@ use super::complete::{Candidate, Choices, Offer, Quote};
 use super::configuration::Configuration;
 use super::decor::Decor;
 use super::describe::Reason;
-use super::dialog::{Button, Dialog, DialogEvent, Reply};
+use super::dialog::{Button, Chmod, Dialog, DialogEvent, Reply};
 use super::edit::Registers;
 use super::find::{FindCursor, FindEvent, FindFlags, FindQuery, FindWindow};
 use super::glyphs::{self, Glyphs};
@@ -270,7 +268,7 @@ pub(crate) enum Effect {
     Chmod {
         id: u64,
         targets: Vec<ChmodTarget>,
-        change: ModeChange,
+        change: Chmod,
         cancel: CancellationToken,
         pause: watch::Receiver<bool>,
     },
@@ -1067,6 +1065,7 @@ enum JobKind {
     /// Also refresh other names for the selected objects, wherever the panels are at the end.
     Attributes {
         inodes: HashSet<(u64, u64)>,
+        recursive: bool,
     },
     /// One job for the whole directory comparison, cancelled when its viewer closes.
     Compare,
@@ -1357,9 +1356,13 @@ impl Job {
             JobKind::Delete => {
                 JobView::new(fl!("delete-title"), fl!("delete-deleting")).paced_by_entries()
             }
-            JobKind::Attributes { .. } => {
+            JobKind::Attributes { recursive, .. } => {
                 let view = JobView::new(fl!("permissions-title"), fl!("attributes-changing"));
-                view.paced_by_entries()
+                if *recursive {
+                    view.recursive()
+                } else {
+                    view.paced_by_entries()
+                }
             }
             JobKind::Transfer { kind, from, to } => {
                 let view = JobView::new(kind.title(), kind.working())

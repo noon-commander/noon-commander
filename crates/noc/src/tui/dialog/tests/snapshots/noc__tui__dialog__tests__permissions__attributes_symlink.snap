@@ -2,7 +2,7 @@
 source: crates/noc/src/tui/dialog/tests/permissions.rs
 expression: terminal.backend()
 ---
-"  ╔═══════════════════════════════ Attributes ═══════════════════════════════╗  "
+"  ╔═══════════════════════════════ Attributes ══════╡ Selection │ Recursive ╞╗  "
 "  ║ current -> ../bin/tool                                                   ║  "
 "  ║▌ i Symlink permissions are read-only.                                   ▐║  "
 "  ╟─────────────────────────────────────┬────────────────────────────────────╢  "

@@ -92,7 +92,9 @@ impl Dialog {
         let style = colors.body;
         // Keep Follow symlinks and the focused control ahead of the selection summary.
         let room = if self.permissions.is_some()
-            && inner.height <= 1 + u16::from(self.focus != Focus::Check(0))
+            && inner.height
+                <= self.option_rows(usize::from(inner.width))
+                    + u16::from(self.focus != Focus::Check(0))
         {
             0
         } else {
@@ -257,7 +259,9 @@ impl Dialog {
             let (wait, spin) = (self.wait.as_ref()?, spin?);
             spin.wait_dots(wait)
         });
-        let header = rows.saturating_add(u16::from(self.permissions.is_some() && rows > 0));
+        let header = rows.saturating_add(u16::from(
+            self.permissions.is_some() && self.tab() == 0 && rows > 0,
+        ));
         let height = self.parts.iter().fold(header, |height, &part| {
             height.saturating_add(self.part_rows(part, text_width, picker_rows))
         });
@@ -332,7 +336,7 @@ impl Dialog {
     /// own, and the picker `picker` rows.
     fn part_rows(&self, part: Part, width: usize, picker: u16) -> u16 {
         match part {
-            Part::Permissions => super::permissions::ROWS,
+            Part::Permissions => self.permission_rows(width),
             Part::Field(index) if !self.fields[index].label.text.is_empty() => 2,
             Part::ComboBox(index) if self.combo_boxes[index].above => 2,
             Part::Text(index) => match &self.texts[index] {
@@ -643,7 +647,8 @@ impl Dialog {
             spots.push((Focus::Check(number), row));
             colors.check_box(check.on, focused, theme)
         };
-        let special = self.permissions.is_some() && number >= 10;
+        let bit = self.permission_bit(number);
+        let special = matches!(bit, Some(9..));
         if !special || row.width > 4 {
             spans.push(Span::styled(" ", style));
         }
@@ -662,13 +667,15 @@ impl Dialog {
         } else {
             &check.label
         };
-        let hotkey = (!check.disabled).then(|| colors.hotkey_style(focused));
-        spans.extend(label.spans(style, hotkey, colors.mark));
+        let active = self.active_key(Focus::Check(number));
+        let hotkey = (!check.disabled && active).then(|| colors.hotkey_style(focused));
+        if active || special {
+            spans.extend(label.spans(style, hotkey, colors.mark));
+        } else {
+            spans.push(Span::raw(" "));
+        }
         let mut line = Line::from(spans);
-        if self.permissions.is_some()
-            && (1..=9).contains(&number)
-            && line.width() <= usize::from(row.width)
-        {
+        if matches!(bit, Some(0..=8)) && line.width() <= usize::from(row.width) {
             line = line.centered();
         }
         frame.render_widget(line, row);

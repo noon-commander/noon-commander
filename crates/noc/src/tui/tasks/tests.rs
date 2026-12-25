@@ -16,6 +16,7 @@ use super::batching::Waiting;
 use super::host::{ping_due, timeouts};
 use super::*;
 use crate::tui::app::TreeRequest;
+use crate::tui::dialog::Chmod;
 use crate::tui::theme::Theme;
 
 const FAKE_SSH: &str = concat!(
@@ -1658,6 +1659,118 @@ fn controls(cancel: CancellationToken) -> Controls {
 }
 
 #[tokio::test]
+async fn recursive_chmod_reports_descendants_and_no_preliminary_count() {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("dir");
+    fs::create_dir(&dir).unwrap();
+    let file = tmp.path().join("file");
+    fs::write(&file, "keep").unwrap();
+    symlink("../file", dir.join("link")).unwrap();
+    let inode = LocalFs.metadata(&file).await.unwrap().inode.unwrap();
+    let root = ChmodTarget {
+        metadata: LocalFs.metadata(&dir).await.unwrap(),
+        path: dir,
+        link: None,
+        resolved: None,
+    };
+    let change = Chmod::Recursive(noc_ops::RecursiveChmod {
+        files: noc_ops::ModeChange {
+            mask: 0o777,
+            value: 0o740,
+        },
+        directories: noc_ops::ModeChange { mask: 0, value: 0 },
+        follow_symlinks: true,
+        cross_filesystems: false,
+    });
+    let (done, mut reports) = mpsc::unbounded_channel();
+    let job = jobs::run_chmod(
+        3,
+        vec![root],
+        change,
+        controls(CancellationToken::new()),
+        &done,
+    );
+    let end = tokio::time::timeout(Duration::from_secs(5), job)
+        .await
+        .unwrap();
+    assert_matches!(
+        end,
+        Done::Job {
+            id: 3,
+            event: JobEvent::Finished { complete: true }
+        }
+    );
+    let mut visited = None;
+    let mut processed = 0;
+    while let Ok(Done::Job { id: 3, event }) = reports.try_recv() {
+        match event {
+            JobEvent::Progress { reports, .. } => {
+                for (_, counts) in reports {
+                    assert_eq!(counts.total, 0);
+                    processed = counts.done;
+                }
+            }
+            JobEvent::Permissions(inodes) => visited = Some(inodes),
+            other => panic!("unexpected event {other:?}"),
+        }
+    }
+    assert!(processed > 0);
+    assert!(visited.unwrap().contains(&inode));
+    assert_eq!(
+        LocalFs.metadata(&file).await.unwrap().permissions,
+        Some(0o740)
+    );
+}
+
+#[tokio::test]
+async fn recursive_chmod_of_files_alone_keeps_the_count_for_failure_decisions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("file");
+    std::fs::write(&path, "keep").unwrap();
+    let target = ChmodTarget {
+        metadata: LocalFs.metadata(&path).await.unwrap(),
+        path: path.clone(),
+        link: None,
+        resolved: None,
+    };
+    let change = Chmod::Recursive(noc_ops::RecursiveChmod {
+        files: noc_ops::ModeChange {
+            mask: 0o777,
+            value: 0o740,
+        },
+        directories: noc_ops::ModeChange { mask: 0, value: 0 },
+        follow_symlinks: false,
+        cross_filesystems: false,
+    });
+    let (done, mut events) = mpsc::unbounded_channel();
+    let job = jobs::run_chmod(
+        3,
+        vec![target],
+        change,
+        controls(CancellationToken::new()),
+        &done,
+    );
+    tokio::time::timeout(Duration::from_secs(5), job)
+        .await
+        .unwrap();
+    let Done::Job {
+        event: JobEvent::Progress { reports, .. },
+        ..
+    } = events.try_recv().unwrap()
+    else {
+        panic!("expected file progress");
+    };
+    assert_eq!(reports[0].1.total, 1);
+    assert_eq!(
+        LocalFs.metadata(&path).await.unwrap().permissions,
+        Some(0o740)
+    );
+}
+
+#[tokio::test]
 async fn chmod_reads_only_the_requested_links_and_changes_the_verified_target() {
     use std::fs;
     use std::os::unix::fs::symlink;
@@ -1690,6 +1803,7 @@ async fn chmod_reads_only_the_requested_links_and_changes_the_verified_target() 
     assert_eq!(changed.text, fl!("error-changed"));
     assert_eq!(target.metadata.permissions, Some(0o640));
     assert_eq!(target.link, Some(actual));
+    assert_eq!(target.resolved, Some(file.canonicalize().unwrap()));
     let (done, mut reports) = mpsc::unbounded_channel();
     let change = noc_ops::ModeChange {
         mask: 0o100,
@@ -1698,7 +1812,7 @@ async fn chmod_reads_only_the_requested_links_and_changes_the_verified_target() 
     let job = jobs::run_chmod(
         3,
         vec![target],
-        change,
+        Chmod::Selection(change),
         controls(CancellationToken::new()),
         &done,
     );
@@ -2137,6 +2251,7 @@ fn cancelling_a_queued_chmod_waits_for_the_worker_and_prevents_the_write() {
             path: path.clone(),
             metadata,
             link: None,
+            resolved: None,
         };
         let change = noc_ops::ModeChange {
             mask: 0o777,
@@ -2146,7 +2261,13 @@ fn cancelling_a_queued_chmod_waits_for_the_worker_and_prevents_the_write() {
         let cancel = CancellationToken::new();
         let (release, wait) = oneshot::channel::<()>();
         let worker = tokio::task::spawn_blocking(move || wait.blocking_recv());
-        let job = jobs::run_chmod(3, vec![target], change, controls(cancel.clone()), &done);
+        let job = jobs::run_chmod(
+            3,
+            vec![target],
+            Chmod::Selection(change),
+            controls(cancel.clone()),
+            &done,
+        );
         let mut job = pin!(job);
         assert!(futures_util::poll!(&mut job).is_pending());
         tokio::time::pause();

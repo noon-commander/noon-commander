@@ -6,6 +6,15 @@ use crate::tui::glyphs::Glyphs;
 use crate::tui::mouse::find;
 use crate::tui::symlink::Name;
 
+impl Dialog {
+    fn mode_change(&self) -> Option<ModeChange> {
+        match self.chmod()? {
+            Chmod::Selection(change) => Some(change),
+            Chmod::Recursive(_) => panic!("expected Selection"),
+        }
+    }
+}
+
 fn click(dialog: &mut Dialog, text: &str) -> DialogEvent {
     let terminal = draw(dialog, 64, 16);
     let at = find(terminal.backend().buffer(), text);
@@ -13,6 +22,265 @@ fn click(dialog: &mut Dialog, text: &str) -> DialogEvent {
         press: Press::Click,
         at,
     })
+}
+
+#[test]
+fn recursive_starts_with_two_unchanged_masks_and_no_tree_counts() {
+    let mut dialog = Dialog::permissions("project", &[(Dir, 0o750)], None);
+    assert_eq!(dialog.tab(), 0);
+    assert_eq!(click(&mut dialog, "Recursive"), DialogEvent::Pending);
+    assert_eq!(dialog.tab(), 1);
+    let terminal = draw(&dialog, 80, 22);
+    insta::assert_snapshot!("attributes_recursive", terminal.backend());
+    let buffer = terminal.backend().buffer();
+    find(buffer, "Octal: keep");
+    for mode in ["-*********", "d*********"] {
+        let at = find(buffer, mode);
+        assert!(buffer[(at.x + 1, at.y)].modifier.contains(Modifier::DIM));
+    }
+    assert!(!dialog.button_enabled(Button::Ok));
+    dialog.handle(Resolved::Hotkey('m'));
+    assert_eq!(dialog.handle(action(Action::Confirm)), DialogEvent::Pending);
+    assert_eq!(dialog.chmod(), None);
+    for expected in [Some(0o400), Some(0), None] {
+        dialog.handle(Resolved::Hotkey('1'));
+        let actual = dialog.chmod().map(|change| {
+            let Chmod::Recursive(modes) = change else {
+                panic!("expected Recursive")
+            };
+            assert!(modes.cross_filesystems);
+            assert_eq!(modes.directories.mask, 0);
+            assert_eq!(modes.files.mask, 0o400);
+            modes.files.value
+        });
+        assert_eq!(actual, expected);
+    }
+    assert!(!dialog.button_enabled(Button::Ok));
+}
+
+#[test]
+fn a_directory_allows_follow_only_on_recursive_and_warns_above_the_tables() {
+    let mut dialog = Dialog::permissions("project", &[(Dir, 0o750)], None);
+    assert!(!dialog.letters().contains(&'f'));
+    dialog.handle(Resolved::Hotkey('r'));
+    assert!(dialog.letters().contains(&'f'));
+    click(&mut dialog, "[ ] Follow symlinks");
+    assert_eq!(dialog.focus, Focus::Check(0));
+    assert!(!dialog.button_enabled(Button::Ok));
+    let warning = "▌ ! Links can lead outside the selected directories.";
+    let terminal = draw(&dialog, 80, 24);
+    let buffer = terminal.backend().buffer();
+    let row = find(buffer, warning).y;
+    assert_eq!(row, find(buffer, "project").y + 1);
+    assert_eq!(find(buffer, "Files").y, row + 1);
+    find(buffer, "[✓] Follow symlinks  [✓] One file system");
+
+    dialog.handle(action(Action::Toggle));
+    assert!(!dialog.checked(0));
+    assert!(
+        !draw(&dialog, 80, 24)
+            .backend()
+            .to_string()
+            .contains(warning)
+    );
+    dialog.handle(Resolved::Hotkey('f'));
+    dialog.handle(Resolved::Hotkey('e'));
+    assert_eq!(dialog.focus, Focus::Check(1));
+    assert!(!dialog.letters().contains(&'f'));
+    assert!(!dialog.checked(0));
+    assert!(
+        !draw(&dialog, 80, 24)
+            .backend()
+            .to_string()
+            .contains(warning)
+    );
+    dialog.handle(Resolved::Hotkey('r'));
+    assert_eq!(dialog.focus, Focus::Check(13));
+    assert!(dialog.checked(0));
+    find(draw(&dialog, 80, 24).backend().buffer(), warning);
+}
+
+#[test]
+fn recursive_keys_and_clicks_apply_only_to_the_active_table_and_tab() {
+    let mut dialog = Dialog::permissions("project", &[(Dir, 0o750)], Some(Links::Group));
+    dialog.handle(Resolved::Hotkey('4'));
+    let selection = dialog.mode_change().unwrap();
+    dialog.handle(Resolved::Hotkey('r'));
+    assert_eq!(dialog.chmod(), None);
+    assert_eq!(
+        dialog.letters(),
+        "erid123456789ugscfm".chars().collect::<Vec<_>>()
+    );
+    dialog.handle(Resolved::Hotkey('c'));
+    typed(&mut dialog, "640");
+    dialog.handle(action(Action::NextField));
+    assert_eq!(dialog.focus, Focus::Check(25));
+    for c in ['2', 'g', 'm', '7'] {
+        dialog.handle(Resolved::Hotkey(c));
+    }
+    let terminal = draw(&dialog, 80, 24);
+    let buffer = terminal.backend().buffer();
+    find(buffer, "[ ] One file system");
+    assert!(find(buffer, "[✓] 2").y > find(buffer, "Directories").y);
+    let at = find(buffer, "Files");
+    dialog.pointer(Pointer {
+        press: Press::Click,
+        at,
+    });
+    dialog.handle(Resolved::Hotkey('s'));
+    let change = dialog.chmod();
+    let Some(Chmod::Recursive(modes)) = change else {
+        panic!("expected Recursive")
+    };
+    assert_eq!(modes.files.apply(0o2755), 0o3640);
+    assert_eq!(modes.directories.apply(0o600), 0o2740);
+    assert!(modes.cross_filesystems);
+    assert_eq!(
+        dialog.letters(),
+        "erid123456789ugscfmo".chars().collect::<Vec<_>>()
+    );
+    dialog.handle(Resolved::Hotkey('e'));
+    assert_eq!(dialog.mode_change(), Some(selection));
+    dialog.handle(action(Action::PrevTab));
+    assert_eq!(dialog.chmod(), change);
+    assert_eq!(
+        dialog.handle(Resolved::Hotkey('o')),
+        DialogEvent::Pressed(Button::Ok)
+    );
+}
+
+#[test]
+fn a_link_lookup_keeps_directory_shortcuts_until_the_selection_loses_its_directories() {
+    let mut dialog = Dialog::permissions("tree and link", &[(Dir, 0o755)], Some(Links::Group));
+    for c in ['r', 'd', 'm', 'f'] {
+        dialog.handle(Resolved::Hotkey(c));
+    }
+    dialog.reading_permissions();
+    assert!(!dialog.letters().contains(&'7'));
+    dialog.set_permissions(&[(Dir, 0o755), (File, 0o600)]);
+    dialog.handle(Resolved::Hotkey('7'));
+    let Some(Chmod::Recursive(modes)) = dialog.chmod() else {
+        panic!("expected a directory edit");
+    };
+    assert_eq!(modes.files.mask, 0);
+    assert_eq!(modes.directories.mask, 0o100);
+    assert!(modes.cross_filesystems);
+    dialog.handle(Resolved::Hotkey('f'));
+    dialog.set_permissions(&[(File, 0o600)]);
+    assert!(dialog.chmod().is_none());
+    dialog.handle(Resolved::Hotkey('8'));
+    let Some(Chmod::Recursive(modes)) = dialog.chmod() else {
+        panic!("expected a file edit");
+    };
+    assert_eq!(modes.files.mask, 0o010);
+    assert_eq!(modes.directories.mask, 0);
+    assert!(!modes.cross_filesystems);
+}
+
+#[test]
+fn one_row_for_the_inactive_table_keeps_its_heading_clickable() {
+    let mut dialog = Dialog::permissions("tree", &[(Dir, 0o755)], None);
+    dialog.handle(Resolved::Hotkey('r'));
+    for (heading, first) in [("Directories", 25), ("Files", 13)] {
+        let terminal = draw(&dialog, 80, 14);
+        let at = find(terminal.backend().buffer(), heading);
+        dialog.pointer(Pointer {
+            press: Press::Click,
+            at,
+        });
+        assert_eq!(dialog.focus, Focus::Check(first));
+    }
+}
+
+#[test]
+fn a_double_click_on_a_heading_does_not_change_the_bit_that_moves_under_it() {
+    let mut dialog = Dialog::permissions("tree", &[(Dir, 0o755)], None);
+    dialog.handle(Resolved::Hotkey('r'));
+    let terminal = draw(&dialog, 80, 19);
+    let mut at = find(terminal.backend().buffer(), "Directories");
+    at.x += 10;
+    dialog.pointer(Pointer {
+        press: Press::Click,
+        at,
+    });
+    let expanded = draw(&dialog, 80, 19);
+    assert_eq!(find(expanded.backend().buffer(), "[±] 1").y, at.y);
+    assert_eq!(dialog.focus, Focus::Check(25));
+    dialog.pointer(Pointer {
+        press: Press::DoubleClick,
+        at,
+    });
+    assert_eq!(dialog.chmod(), None);
+    assert!(!dialog.button_enabled(Button::Ok));
+
+    for press in [Press::Click, Press::DoubleClick] {
+        dialog.pointer(Pointer { press, at });
+    }
+    let Some(Chmod::Recursive(modes)) = dialog.chmod() else {
+        panic!("expected two clicks on the same bit");
+    };
+    assert_eq!(modes.directories.mask, 0o400);
+    assert_eq!(modes.directories.value, 0);
+}
+
+#[test]
+fn recursive_reveals_the_invalid_field_even_from_the_other_table() {
+    let mut dialog = Dialog::permissions("tree", &[(Dir, 0o755)], None);
+    for c in ['r', 'd', 'c'] {
+        dialog.handle(Resolved::Hotkey(c));
+    }
+    typed(&mut dialog, "77");
+    for c in ['e', '1', 'r', 'i', '9'] {
+        dialog.handle(Resolved::Hotkey(c));
+    }
+    assert_eq!(dialog.chmod(), None);
+    assert_eq!(dialog.handle(action(Action::Confirm)), DialogEvent::Pending);
+    assert_eq!(dialog.focus, Focus::Field(2));
+    for press in [Press::Click, Press::DoubleClick] {
+        assert_eq!(press_on(&mut dialog, press, "OK"), DialogEvent::Pending);
+        assert_eq!(dialog.focus, Focus::Field(2));
+    }
+    for (width, height) in [(80, 22), (40, 13), (40, 7), (80, 4)] {
+        let terminal = draw(&dialog, width, height);
+        find(terminal.backend().buffer(), "Octal: 77");
+    }
+    typed(&mut dialog, "0");
+    let Some(Chmod::Recursive(modes)) = dialog.chmod() else {
+        panic!("expected Recursive")
+    };
+    assert!(!modes.cross_filesystems);
+    assert_eq!(modes.files.mask, 1);
+    assert_eq!(modes.directories.apply(0o2755), 0o2770);
+    dialog.handle(Resolved::Hotkey('e'));
+    assert_eq!(dialog.mode_change().unwrap().apply(0o755), 0o355);
+}
+
+#[test]
+fn recursive_does_not_enable_directory_edits_or_crossing_for_files_alone() {
+    let mut dialog = Dialog::permissions("file", &[(File, 0o644)], None);
+    for c in ['r', 'd', 'm', 'f', '7'] {
+        dialog.handle(Resolved::Hotkey(c));
+    }
+    let focus = dialog.focus;
+    click(&mut dialog, "Follow symlinks");
+    assert_eq!(dialog.focus, focus);
+    let Some(Chmod::Recursive(modes)) = dialog.chmod() else {
+        panic!("expected Recursive")
+    };
+    assert_eq!(modes.files.mask, 0o100);
+    assert_eq!(modes.directories.mask, 0);
+    assert!(!modes.cross_filesystems);
+    assert!(!modes.follow_symlinks);
+    assert!(!dialog.letters().contains(&'f'));
+    assert!(!dialog.letters().contains(&'m'));
+    assert!(!dialog.letters().contains(&'d'));
+    let screen = draw(&dialog, 80, 22).backend().to_string();
+    assert!(screen.contains("[✓] One file system"));
+    assert!(
+        screen
+            .lines()
+            .any(|line| line.contains("Octal: keep") && line.contains("d*********"))
+    );
 }
 
 #[test]
@@ -154,7 +422,7 @@ fn correcting_an_overlong_mode_reveals_all_the_remaining_digits() {
     dialog.handle(Resolved::Hotkey('c'));
     typed(&mut dialog, "0");
     draw(&dialog, 29, 17);
-    assert!(dialog.invalid_octal());
+    assert_eq!(dialog.invalid_octal(), Some(0));
     for mode in ["0645", "064"] {
         dialog.handle(action(Action::Backspace));
         assert_eq!(dialog.text(), mode);
@@ -243,7 +511,8 @@ fn resizing_does_not_leave_divider_junctions_on_the_summary_or_follow() {
         assert_eq!(find(buffer, &format!("-rw-r--r-- {edge}")).y, octal.y);
         find(buffer, "Follow symlinks");
         let screen = terminal.backend().to_string();
-        assert_eq!(screen.contains('│'), wide, "{screen}");
+        let mut body = screen.lines().filter(|line| !line.contains("Attributes"));
+        assert_eq!(body.any(|line| line.contains('│')), wide, "{screen}");
         assert_eq!(screen.contains('┬'), wide && height >= 17, "{screen}");
         assert_eq!(screen.contains('┴'), wide && height >= 14, "{screen}");
     }
@@ -578,8 +847,8 @@ fn a_link_shows_its_own_mode_without_applying_or_losing_edits_to_the_target() {
         dialog.handle(Resolved::Hotkey('f'));
         dialog.set_permissions(&[(Symlink, 0o751)]);
         assert_eq!(dialog.stops(), [Focus::Check(0), Focus::Button(1)]);
-        assert_eq!(dialog.letters(), ['f']);
-        assert!(!dialog.invalid_octal());
+        assert_eq!(dialog.letters(), ['e', 'r', 'f']);
+        assert!(dialog.invalid_octal().is_none());
         assert!(!dialog.button_enabled(Button::Ok));
         assert_eq!(dialog.mode_change(), None);
         assert!(dialog.checked(9));
@@ -604,7 +873,7 @@ fn a_link_shows_its_own_mode_without_applying_or_losing_edits_to_the_target() {
         assert!(dialog.mode_change().is_none());
         dialog.set_permissions(&[(File, 0o640)]);
         assert_eq!(dialog.text(), text);
-        assert_eq!(dialog.invalid_octal(), text == "0648");
+        assert_eq!(dialog.invalid_octal().is_some(), text == "0648");
         assert_eq!(dialog.mode_change().is_some(), text != "0648");
     }
 }
@@ -647,7 +916,7 @@ fn only_follow_and_cancel_are_available_without_targets() {
     }
     assert_eq!(dialog.focus, Focus::Check(0));
     assert_eq!(dialog.stops(), [Focus::Check(0), Focus::Button(1)]);
-    assert_eq!(dialog.letters(), ['f']);
+    assert_eq!(dialog.letters(), ['e', 'r', 'f']);
     for c in ['1', 'u', 'c', 'o'] {
         assert_eq!(dialog.handle(Resolved::Hotkey(c)), DialogEvent::Pending);
     }
@@ -732,7 +1001,7 @@ fn each_of_the_twelve_checks_has_a_hotkey_and_a_tab_stop() {
     assert_eq!(dialog.text(), "7777");
     assert_eq!(
         dialog.letters(),
-        "123456789ugscfo".chars().collect::<Vec<_>>()
+        "er123456789ugscfo".chars().collect::<Vec<_>>()
     );
     assert_eq!(dialog.mode_change().unwrap().apply(0), 0o7777);
     find(draw(&dialog, 64, 16).backend().buffer(), "-rwsrwsrwt");

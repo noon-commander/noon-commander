@@ -12,7 +12,7 @@ use super::{App, Effect, Job, JobKind, Message, Open, Purpose, files_and_dirs};
 use crate::i18n::fl;
 use crate::tui::cells;
 use crate::tui::describe::Reason;
-use crate::tui::dialog::{Dialog, Links};
+use crate::tui::dialog::{Chmod, Dialog, Links};
 use crate::tui::panel::home_text;
 use crate::tui::symlink::Name;
 use crate::tui::window::Callout;
@@ -20,6 +20,7 @@ use crate::tui::window::Callout;
 #[derive(Debug)]
 pub(super) struct Attributes {
     dir: Location,
+    tab: usize,
     single_link: bool,
     targets: Vec<ChmodTarget>,
     links: Vec<(PathBuf, Metadata)>,
@@ -100,6 +101,7 @@ impl App {
                         path,
                         metadata: metadata.clone(),
                         link: None,
+                        resolved: None,
                     });
                 }
                 _ => unsupported += 1,
@@ -107,6 +109,7 @@ impl App {
         }
         let selection = Attributes {
             dir,
+            tab: 0,
             single_link: single_link.is_some(),
             targets,
             links,
@@ -132,7 +135,9 @@ impl App {
         else {
             return Vec::new();
         };
-        let follow = dialog.checked(0);
+        let switched = selection.tab != dialog.tab();
+        selection.tab = dialog.tab();
+        let follow = dialog.checked(0) && !selection.links.is_empty();
         if follow == selection.following.is_some() {
             return Vec::new();
         }
@@ -152,6 +157,10 @@ impl App {
             Vec::new()
         };
         selection.show_exclusions(dialog);
+        if switched {
+            // Cancelling the other tab's lookup can make more controls available.
+            dialog.focus_first();
+        }
         effects
     }
 
@@ -201,7 +210,7 @@ impl App {
     }
 
     pub(super) fn start_chmod(&mut self, dialog: &Dialog, selection: Attributes) -> Vec<Effect> {
-        let Some(change) = dialog.mode_change() else {
+        let Some(change) = dialog.chmod() else {
             return Vec::new();
         };
         let noted = self.note(&selection.dir);
@@ -213,7 +222,10 @@ impl App {
         self.last_job += 1;
         let id = self.last_job;
         let cancel = CancellationToken::new();
-        let kind = JobKind::Attributes { inodes };
+        let kind = JobKind::Attributes {
+            inodes,
+            recursive: matches!(change, Chmod::Recursive(_)),
+        };
         let job = Job::new(id, kind, vec![selection.dir], cancel.clone(), &self.home);
         let effect = Effect::Chmod {
             id,

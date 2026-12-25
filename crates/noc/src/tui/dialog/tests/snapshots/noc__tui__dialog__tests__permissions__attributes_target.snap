@@ -2,7 +2,7 @@
 source: crates/noc/src/tui/dialog/tests/permissions.rs
 expression: "draw(&dialog, 60, 17).backend()"
 ---
-"  ╔═════════════════════ Attributes ═════════════════════╗  "
+"  ╔════════════════ Attributes ═╡ Selection │ Recursive ╞╗  "
 "  ║ current -> ../bin/tool                               ║  "
 "  ╟──────────────────────────────────────────────────────╢  "
 "  ║           Owner    Group   Others                    ║  "

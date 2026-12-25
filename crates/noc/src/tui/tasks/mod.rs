@@ -1,7 +1,7 @@
 //! Background work for the app: listings, new directories, jobs, and one task per connected
 //! host that owns its ssh session and SFTP channel.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::io::{self, Write as _};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
@@ -359,6 +359,8 @@ pub(crate) enum JobEvent {
     Exists { at: Instant, taken: Box<TakenName> },
     /// A source a move was given is at `target` now.
     Placed { source: Location, target: Location },
+    /// Objects reached before a recursive chmod finished or stopped, for refreshing aliases.
+    Permissions(HashSet<(u64, u64)>),
     /// The checksums of a checksum job that was not aborted, just before it is over.
     Sums(Vec<Sum<Location>>),
     /// The edited file could not be verified before saving it. The job is over.

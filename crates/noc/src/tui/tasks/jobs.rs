@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use noc_ops::{
-    Algorithm, Checksum, ChmodTarget, CopyOptions, Endpoint, Event, Files, LinkKind, ModeChange,
-    RenameError, Reporter,
+    Algorithm, Checksum, ChmodTarget, CopyOptions, Endpoint, Event, Files, LinkKind, RenameError,
+    Reporter,
 };
 use noc_vfs::{
     FileKind, LocalFs, LocalTempFile, Location, Metadata, RemotePath, Vfs, VfsError, VfsPath as _,
@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::i18n::fl;
 use crate::tui::describe::{self, Reason};
+use crate::tui::dialog::Chmod;
 
 use super::copies::EditCopy;
 use super::{
@@ -84,8 +85,12 @@ async fn link_permissions(path: PathBuf, link: Metadata) -> Result<ChmodTarget, 
     {
         return Err(fl!("error-changed").into());
     }
+    let resolved = LocalFs
+        .canonicalize(&path)
+        .await
+        .map_err(|error| describe::vfs_reason(&error))?;
     let metadata = LocalFs
-        .metadata(&path)
+        .symlink_metadata(&resolved)
         .await
         .map_err(|error| describe::vfs_reason(&error))?;
     if !matches!(metadata.kind, FileKind::File | FileKind::Dir) || metadata.permissions.is_none() {
@@ -95,20 +100,40 @@ async fn link_permissions(path: PathBuf, link: Metadata) -> Result<ChmodTarget, 
         path,
         metadata,
         link: Some(link),
+        resolved: Some(resolved),
     })
 }
 
 pub(super) async fn run_chmod(
     id: u64,
     targets: Vec<ChmodTarget>,
-    change: ModeChange,
+    change: Chmod,
     controls: Controls,
     done: &mpsc::UnboundedSender<Done>,
 ) -> Done {
     let (events, incoming) = mpsc::unbounded_channel();
     let mut reporter = controls.reporter(events);
     // Dropping a blocking operation cannot stop a chmod already under way.
-    let work = async move { noc_ops::chmod(targets, change, &mut reporter).await };
+    let work = async move {
+        match change {
+            Chmod::Selection(change) => noc_ops::chmod(targets, change, &mut reporter).await,
+            // Without a tree the exact count is already known for the failure dialog.
+            Chmod::Recursive(changes)
+                if targets.iter().all(|t| t.metadata.kind == FileKind::File) =>
+            {
+                noc_ops::chmod(targets, changes.files, &mut reporter).await
+            }
+            Chmod::Recursive(changes) => {
+                let (outcome, inodes) =
+                    noc_ops::chmod_recursive(targets, changes, &mut reporter).await;
+                let _ = done.send(Done::Job {
+                    id,
+                    event: JobEvent::Permissions(inodes),
+                });
+                outcome
+            }
+        }
+    };
     let (outcome, ()) = tokio::join!(work, forward(incoming, id, done, Location::Local));
     finished(id, Some(outcome))
 }

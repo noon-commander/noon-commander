@@ -1109,7 +1109,7 @@ help-relative-symlink = Symlinks to the marked entries, or the one under the cur
 help-hard-link = Hard links to the marked entries, or the one under the cursor
 help-edit-symlink = Change what the symlink under the cursor points to
 help-jobs = The running jobs: bring one to the front, or abort it
-help-attributes = Attributes: edit permissions for marked local entries or the one under the cursor
+help-attributes = Attributes: edit local permissions on a selection or recursively
 help-checksum = Checksums of the marked files, or the one under the cursor
 help-diff = What differs between the files, or the directories, under the cursors of both panels
 help-other-panel = Before a command: run it in the other panel, then come back here
@@ -1488,10 +1488,11 @@ job-pause = &Pause
 job-resume = &Resume
 # At the top right while jobs run in the background: how many, and how far they are together,
 # with a tenth, as job-percent.
-jobs-running = { $count ->
+jobs-count = { $count ->
         [one] { $count } job
        *[other] { $count } jobs
-    } { NUMBER($percent, minimumFractionDigits: 1, maximumFractionDigits: 1) }%
+    }
+jobs-running = { jobs-count } { job-percent }
 # After jobs-running, while jobs in the background wait for the user or a host: how many of
 # them wait for the most pressing of what they wait for, in the words of the list of jobs;
 # $state is away, quiet, asking, or paused.
@@ -1951,7 +1952,14 @@ history-error = Cannot keep the command history
 ## File attributes (src/tui/dialog). Prefix: permissions-.
 
 permissions-title = Attributes
+permissions-selection = S&election
+permissions-recursive = &Recursive
+permissions-files = F&iles
+permissions-directories = &Directories
+permissions-keep-placeholder = keep
+permissions-one-file-system = One file syste&m
 permissions-symlink-read-only = Symlink permissions are read-only.
+permissions-follow-outside = Links can lead outside the selected directories.
 permissions-owner = Owner
 permissions-group = Group
 permissions-others = Others

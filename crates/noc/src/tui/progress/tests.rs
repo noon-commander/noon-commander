@@ -607,6 +607,66 @@ fn a_delete_counts_bytes_but_goes_by_its_entries() {
 }
 
 #[test]
+fn recursive_permissions_show_processed_files_and_directories_without_totals() {
+    let start = Instant::now();
+    let mut view = JobView::new(fl!("permissions-title"), fl!("attributes-changing")).recursive();
+    let text = draw_at(&mut view, start);
+    assert!(text.contains("Changing permissions"), "{text}");
+    assert!(under_job(&text).starts_with("F: 0   D: 0 "), "{text}");
+
+    let counts = Counts {
+        done: 7,
+        dirs: Some(Tally { done: 2, total: 0 }),
+        setbacks: Setbacks {
+            skipped: 3,
+            errors: 1,
+        },
+        ..Counts::default()
+    };
+    view.working("/srv/site".to_owned(), None, counts, start);
+    let now = start + secs(12);
+    let text = draw_at(&mut view, now);
+    assert!(
+        text.contains("Changing permissions") && text.contains("/srv/site"),
+        "{text}"
+    );
+    assert!(
+        text.contains('▒') && !text.contains('%') && !text.contains("ETA"),
+        "{text}"
+    );
+    let line = under_job(&text);
+    assert!(line.starts_with("F: 5   D: 2   S: 3   E: 1 "), "{text}");
+    assert!(line.ends_with("Time: 0:12"), "{text}");
+    assert!(!view.single() && view.more());
+    let summary = view.summary(now);
+    assert_eq!(summary.state, "Changing permissions");
+    assert_eq!(summary.current, "/srv/site");
+    assert!(summary.speed.is_empty() && summary.left.is_empty());
+}
+
+#[test]
+fn queued_recursive_permissions_start_without_counting_and_can_pause() {
+    let start = Instant::now();
+    let mut view = JobView::new(fl!("permissions-title"), fl!("attributes-changing")).recursive();
+    view.wait();
+    assert_eq!(view.summary(start).state, "waiting");
+    view.scanning(Found::default(), start);
+    assert_eq!(view.summary(start).state, "Changing permissions");
+    view.working("/srv".to_owned(), None, Counts::default(), start);
+    assert!(view.shining().is_some());
+    assert_eq!(view.dialog.letters(), ['b', 'p', 'a']);
+    view.pause(true, start + secs(2));
+    assert!(view.shining().is_none());
+    assert_eq!(view.dialog.letters(), ['b', 'r', 'a']);
+    view.pause(false, start + secs(10));
+    assert!(view.shining().is_some());
+    assert!(draw_at(&mut view, start + secs(11)).contains("Time: 0:03"));
+    view.abort();
+    assert!(view.shining().is_none());
+    assert_eq!(view.summary(start + secs(11)).state, "aborting");
+}
+
+#[test]
 fn a_copy_shows_its_time_speed_and_time_left() {
     let start = Instant::now();
     let mut view = JobView::new("Copy".to_owned(), "Copying".to_owned());

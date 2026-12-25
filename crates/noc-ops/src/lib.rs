@@ -20,7 +20,7 @@ mod testing;
 mod write;
 
 pub use checksum::{Algorithm, Checksum, Files, Hasher, Sum, checksum};
-pub use chmod::{ChmodTarget, ModeChange, chmod};
+pub use chmod::{ChmodTarget, ModeChange, RecursiveChmod, chmod, chmod_recursive};
 pub use copy::{CopyOptions, Endpoint, copy, copy_edited, copy_private, copy_within, move_within};
 pub use delete::delete;
 pub use free_name::free_name;

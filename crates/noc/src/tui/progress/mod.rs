@@ -1010,6 +1010,11 @@ enum Seen {
         /// The whole seconds that its time shows.
         second: u64,
     },
+    Recursive {
+        done: u64,
+        dirs: u64,
+        second: u64,
+    },
     Working {
         done: u64,
         total: u64,
@@ -1046,6 +1051,7 @@ impl Look {
             Seen::Waiting => (Phase::Waiting, None, String::new()),
             Seen::Scanning { .. } => (Phase::Counting, None, String::new()),
             Seen::Comparing { .. } => (Phase::Comparing, None, self.from),
+            Seen::Recursive { .. } => (Phase::Recursive, None, self.from),
             Seen::Working { tenths, data, .. } => (
                 Phase::Working { tenths },
                 data.and_then(|data| data.pace),
@@ -1083,6 +1089,7 @@ enum Phase {
     Waiting,
     Counting,
     Comparing,
+    Recursive,
     Working { tenths: u32 },
 }
 
@@ -1131,6 +1138,8 @@ enum Measure {
     /// Its entries alone, though it counts bytes: removing a file takes as long whatever its
     /// size.
     Entries,
+    /// Permissions change during the walk, so only the entries already processed are known.
+    Recursive,
 }
 
 /// How fast a job or its file at hand goes, and the time left, once known.
@@ -1254,7 +1263,7 @@ pub(crate) struct JobView {
     /// the gauge of the job, the line under it, and the counts with what it skipped and the time
     /// against the right side, under the times left.
     dialog: Dialog,
-    /// For the waiting and the counting, whose gauge the shine crosses.
+    /// The shine crosses the gauge while the total is unknown.
     wait: Wait,
 }
 
@@ -1297,6 +1306,12 @@ impl JobView {
     /// for a job whose bytes do not tell how long it takes, as removing files.
     pub(crate) fn paced_by_entries(mut self) -> Self {
         self.measure = Measure::Entries;
+        self
+    }
+
+    /// Shows the files and directories processed so far, without counting the tree first.
+    pub(crate) fn recursive(mut self) -> Self {
+        self.measure = Measure::Recursive;
         self
     }
 
@@ -1398,6 +1413,9 @@ impl JobView {
         if !self.asking && self.paused.is_none() {
             self.clock.start(now);
         }
+        if self.measure == Measure::Recursive {
+            return;
+        }
         let at = self.clock.elapsed(now);
         if let Some(held) = self.held.get().filter(|held| held.at > at + LATE) {
             self.held.set(Some(Held { late: true, ..held }));
@@ -1486,18 +1504,15 @@ impl JobView {
         }
     }
 
-    /// Whether the job has entries after the one it is at, as far as it knows: while it counts,
-    /// it may.
+    /// Whether the job may have entries after the one it is at.
     pub(crate) fn more(&self) -> bool {
-        match &self.stage {
-            Stage::Working { counts, .. } => counts.done + 1 < counts.total,
-            Stage::Waiting | Stage::Scanning(_) | Stage::Comparing { .. } => true,
-        }
+        self.measured()
+            .is_none_or(|counts| counts.done + 1 < counts.total)
     }
 
     /// Whether the job works on one entry alone, which it counted.
     pub(crate) fn single(&self) -> bool {
-        matches!(&self.stage, Stage::Working { counts, .. } if counts.total <= 1)
+        self.measured().is_some_and(|counts| counts.total <= 1)
     }
 
     /// What it waits for at `now` beyond its work, the most pressing, unless it aborts.
@@ -1529,12 +1544,20 @@ impl JobView {
 
     /// The shine crosses the gauge while the total is unknown. A pause or stop leaves it still.
     pub(crate) fn shining(&self) -> Option<&Wait> {
-        (!self.aborting && self.paused.is_none() && !self.measured()).then_some(&self.wait)
+        let shine = self.measure == Measure::Recursive || self.measured().is_none();
+        (!self.aborting && self.paused.is_none() && shine).then_some(&self.wait)
     }
 
-    /// Whether how far it is is known.
-    fn measured(&self) -> bool {
-        matches!(self.stage, Stage::Working { .. })
+    /// The counts of a job that knows its totals.
+    fn measured(&self) -> Option<&Counts> {
+        match &self.stage {
+            Stage::Working { counts, .. }
+                if self.measure != Measure::Recursive || counts.total > 0 =>
+            {
+                Some(counts)
+            }
+            _ => None,
+        }
     }
 
     /// Whether its bytes tell how far it is and how fast it goes: it counts some, and its pace
@@ -1545,12 +1568,10 @@ impl JobView {
 
     /// How far the job is, from 0 to 1: by bytes if they tell its pace, else by entries.
     pub(crate) fn ratio(&self) -> f64 {
-        match &self.stage {
-            Stage::Waiting | Stage::Scanning(_) | Stage::Comparing { .. } => 0.0,
-            Stage::Working { counts, .. } if self.paced(counts) => {
-                ratio(counts.bytes_done, counts.bytes_total)
-            }
-            Stage::Working { counts, .. } => ratio(counts.done, counts.total),
+        match self.measured() {
+            None => 0.0,
+            Some(counts) if self.paced(counts) => ratio(counts.bytes_done, counts.bytes_total),
+            Some(counts) => ratio(counts.done, counts.total),
         }
     }
 
@@ -1604,19 +1625,26 @@ impl JobView {
             Stage::Working { counts, .. } => counts.setbacks,
         };
         let mut file_pace = None;
+        let second = whole_seconds(self.time(now));
+        let recursive = |done, dirs| Seen::Recursive { done, dirs, second };
         let stage = match &self.stage {
             Stage::Waiting => Seen::Waiting,
             Stage::Comparing { counts, .. } => Seen::Comparing {
                 activity: self.doing.clone(),
                 counts: counts.clone(),
-                second: whole_seconds(self.time(now)),
+                second,
             },
+            // Every job starts here, including one just released from the queue.
+            Stage::Scanning(_) if self.measure == Measure::Recursive => recursive(0, 0),
             &Stage::Scanning(found) => Seen::Scanning {
                 items: found.items,
                 dirs: found.dirs,
                 bytes: Size(found.bytes),
-                second: whole_seconds(self.time(now)),
+                second,
             },
+            Stage::Working { counts, .. } if self.measure == Measure::Recursive => {
+                recursive(counts.done, counts.dirs.map_or_default(|dirs| dirs.done))
+            }
             Stage::Working { counts, .. } => {
                 let timing = self.timing_of(counts, now);
                 file_pace = timing.file.map(Pace::as_read);
@@ -1637,7 +1665,7 @@ impl JobView {
                     total: counts.total,
                     dirs: counts.dirs,
                     tenths: tenths(self.ratio()),
-                    second: whole_seconds(self.time(now)),
+                    second,
                     data,
                 }
             }
@@ -1780,6 +1808,7 @@ impl JobView {
             (None, Phase::Waiting) => (fl!("jobs-state-waiting"), Shade::Faint),
             (None, Phase::Counting) => (fl!("jobs-state-counting"), Shade::Plain),
             (None, Phase::Comparing) => (fl!("diff-comparing"), Shade::Plain),
+            (None, Phase::Recursive) => (self.doing.clone(), Shade::Plain),
             (None, Phase::Working { tenths }) => (
                 fl!("job-percent", percent = in_percent(tenths)),
                 Shade::Plain,
@@ -1883,6 +1912,10 @@ impl JobView {
                 let count = counts_line(parts, look.setbacks, time);
                 (Text::Line(fl!("job-scanning")), count)
             }
+            Seen::Recursive { done, dirs, .. } => (
+                Text::Line(self.doing.clone()),
+                counts_line(found_parts(done, dirs), look.setbacks, time),
+            ),
             Seen::Working {
                 done, total, dirs, ..
             } => {
@@ -1963,7 +1996,9 @@ fn gauges(look: &Look) -> ([Text; 4], String) {
         |done: u64, total: u64| fl!("pair", first = short_size(done), second = short_size(total));
     let (second, job_line, job_fill) = match &look.stage {
         Seen::Waiting => (None, None, None),
-        Seen::Comparing { second, .. } => (Some(*second), None, None),
+        Seen::Comparing { second, .. } | Seen::Recursive { second, .. } => {
+            (Some(*second), None, None)
+        }
         &Seen::Scanning { bytes, second, .. } => {
             (Some(second), Some((short_size(bytes.0), None)), None)
         }
@@ -2009,8 +2044,7 @@ fn gauges(look: &Look) -> ([Text; 4], String) {
     ([file, file_line, job, job_line], time)
 }
 
-/// What a job that counts has found: its files and its directories. The bytes of the files go
-/// under its gauge.
+/// Files and directories so far, while counting or working without a total.
 fn found_parts(items: u64, dirs: u64) -> Vec<String> {
     let files = items.saturating_sub(dirs);
     vec![

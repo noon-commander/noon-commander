@@ -449,6 +449,12 @@ impl App {
                     self.dialogs.push_back(question);
                 }
             }
+            JobEvent::Permissions(mut visited) => {
+                if let JobKind::Attributes { inodes, .. } = &mut job.kind {
+                    visited.extend(inodes.drain());
+                    *inodes = visited;
+                }
+            }
             JobEvent::Sums(sums) => {
                 if let Some(hashing) = &mut job.hashing {
                     hashing.sums = Some(sums);
@@ -487,7 +493,7 @@ impl App {
         for (source, placed) in job.followed {
             effects.extend(self.take_along(&source, placed.as_ref()));
         }
-        if let JobKind::Attributes { inodes } = job.kind {
+        if let JobKind::Attributes { inodes, .. } = job.kind {
             for tab in self.left.iter_mut().chain(self.right.iter_mut()) {
                 tab.panel.permissions_changed(&job.changes, &inodes);
             }

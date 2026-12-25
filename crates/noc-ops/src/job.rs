@@ -150,7 +150,7 @@ pub struct Progress<P> {
     pub target: Option<P>,
     /// Entries done or skipped so far.
     pub items_done: u64,
-    /// Entries the job found to work on.
+    /// Entries the job found to work on. Recursive chmod walks once, so both totals stay zero.
     pub items_total: u64,
     /// The directories among the entries, done or skipped and in all; the others are files,
     /// symlinks among them, and so are those it could not look at. `None` while a move renames

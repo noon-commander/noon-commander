@@ -1,6 +1,7 @@
 use super::*;
 
 const LINK_NOTICE: &str = "▌ i Symlink permissions are read-only.";
+const OUTSIDE_WARNING: &str = "▌ ! Links can lead outside the selected directories.";
 
 fn entry(name: &str, mode: u32, inode: u64) -> DirEntry {
     let mut entry = file(name, 5);
@@ -25,6 +26,240 @@ fn listed_entries(entries: Vec<DirEntry>) -> App {
 fn assert_mode(screen: &str, octal: &str, symbolic: &str) {
     let row = screen.lines().find(|row| row.contains("Octal:")).unwrap();
     assert!(row.contains(octal) && row.contains(symbolic), "{row}");
+}
+
+#[test]
+fn recursive_starts_only_after_ok_and_refreshes_descendant_aliases_even_on_abort() {
+    let mut app = listed_entries(vec![dir("sub"), entry("alias", 0o600, 42)]);
+    let open = ["j", "f", "shift-e", "alt-1", "g", "t", "enter"];
+    assert!(keys(&mut app, &open).is_empty());
+    assert!(app.jobs.is_empty());
+    let text = screen_of(&mut app, 24);
+    for part in [
+        "Files",
+        "Directories",
+        "keep",
+        "-*********",
+        "d*********",
+        "[✓] One file system",
+    ] {
+        assert!(text.contains(part), "{text}");
+    }
+    let edit = [
+        "alt-c",
+        "6",
+        "4",
+        "4",
+        "ctrl-pageup",
+        "ctrl-pagedown",
+        "alt-d",
+        "alt-8",
+    ];
+    assert!(keys(&mut app, &edit).is_empty());
+    let Effect::Chmod {
+        id,
+        targets,
+        change: Chmod::Recursive(modes),
+        ..
+    } = one(keys(&mut app, &["enter"]))
+    else {
+        panic!("expected recursive chmod")
+    };
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].path, Path::new("/srv/sub"));
+    assert_eq!(modes.files.apply(0o2755), 0o2644);
+    assert_eq!(modes.directories.mask, 0o010);
+    assert!(!modes.cross_filesystems);
+    assert!(!modes.follow_symlinks);
+    assert!(keys(&mut app, &["enter"]).is_empty());
+    let text = screen_of(&mut app, 24);
+    assert!(
+        text.contains(" 1 job ") && !text.contains("1 job 0.0%"),
+        "{text}"
+    );
+    let effects = keys(&mut app, &["ctrl-x", "j", "ctrl-x", "enter"]);
+    answer_in(
+        &mut app,
+        effects,
+        &Listing::Dir(vec![entry("nested", 0o600, 42)]),
+    );
+    app.job_event(id, JobEvent::Permissions([(1, 42)].into()));
+    app.job_event(id, JobEvent::Finished { complete: false });
+    assert_eq!(
+        listings(&app.take_refreshes()),
+        [
+            (Side::Left, local("/srv")),
+            (Side::Right, local("/srv/sub")),
+        ]
+    );
+}
+
+#[test]
+fn following_links_in_a_directory_does_no_work_before_an_edit_and_ok() {
+    let mut app = listed_entries(vec![dir("sub")]);
+    let open = ["j", "f", "shift-e", "alt-r", "alt-f", "enter"];
+    assert!(keys(&mut app, &open).is_empty());
+    assert!(app.dialogs[0].dialog.wait().is_none());
+    assert!(screen_of(&mut app, 24).contains(OUTSIDE_WARNING));
+    let edit = ["alt-d", "alt-7", "alt-m", "alt-f", "alt-f"];
+    assert!(keys(&mut app, &edit).is_empty());
+    assert!(keys(&mut app, &["alt-e", "alt-r"]).is_empty());
+    assert!(app.jobs.is_empty());
+    let Effect::Chmod {
+        targets,
+        change: Chmod::Recursive(modes),
+        ..
+    } = one(keys(&mut app, &["enter"]))
+    else {
+        panic!("expected recursive chmod")
+    };
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].path, Path::new("/srv/sub"));
+    assert_eq!(modes.directories.mask, 0o100);
+    assert_eq!(modes.files.mask, 0);
+    assert!(modes.follow_symlinks);
+    assert!(modes.cross_filesystems);
+}
+
+#[test]
+fn follow_is_opt_in_on_each_tab_and_a_late_target_cannot_enable_recursion() {
+    let mut app = listed_entries(vec![link()]);
+    let Effect::ReadPermissions { cancel, .. } =
+        one(keys(&mut app, &["j", "f", "shift-e", "alt-f"]))
+    else {
+        panic!("read link")
+    };
+    assert!(keys(&mut app, &["alt-r", "alt-7", "enter"]).is_empty());
+    assert!(cancel.is_cancelled());
+    assert!(!app.dialogs[0].dialog.checked(0));
+    let Effect::ReadPermissions { id, links, cancel } = one(keys(&mut app, &["alt-f"])) else {
+        panic!("expected opt-in lookup");
+    };
+    let [(path, link)] = <[_; 1]>::try_from(links).unwrap();
+    let target = ChmodTarget {
+        path,
+        metadata: dir("target").metadata,
+        link: Some(link),
+        resolved: Some("/home/me/target".into()),
+    };
+    assert!(keys(&mut app, &["alt-7", "enter"]).is_empty());
+    assert!(!screen_of(&mut app, 24).contains(OUTSIDE_WARNING));
+    app.permissions_read(id, vec![Ok(target)], &cancel);
+    assert!(screen_of(&mut app, 24).contains(OUTSIDE_WARNING));
+    assert!(!app.dialogs[0].dialog.button_enabled(Button::Ok));
+    let Effect::Chmod {
+        targets,
+        change: Chmod::Recursive(modes),
+        ..
+    } = one(keys(&mut app, &["alt-d", "alt-g", "enter"]))
+    else {
+        panic!("expected chmod")
+    };
+    assert!(targets[0].link.is_some());
+    assert!(modes.follow_symlinks);
+    assert!(!modes.cross_filesystems);
+    assert_eq!(modes.files.mask, 0);
+    assert_eq!(modes.directories.mask, 0o2000);
+}
+
+#[test]
+fn both_tabs_share_a_link_lookup_and_its_error_but_only_recursive_warns_about_the_tree() {
+    let mut app = listed_entries(vec![dir("sub"), link()]);
+    let open = ["j", "v", "j", "f", "shift-e", "alt-7", "alt-f"];
+    let Effect::ReadPermissions { cancel: old, .. } = one(keys(&mut app, &open)) else {
+        panic!("expected a look at the selected link")
+    };
+    let Effect::ReadPermissions { id, links, cancel } =
+        one(keys(&mut app, &["alt-r", "alt-d", "alt-4", "alt-f"]))
+    else {
+        panic!("expected a fresh lookup on Recursive")
+    };
+    assert!(old.is_cancelled());
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].0, Path::new("/srv/shortcut"));
+    assert!(screen_of(&mut app, 24).contains(OUTSIDE_WARNING));
+    assert!(keys(&mut app, &["alt-e", "enter"]).is_empty());
+    assert!(!cancel.is_cancelled());
+    assert!(app.dialogs[0].dialog.wait().is_some());
+    assert!(!screen_of(&mut app, 24).contains(OUTSIDE_WARNING));
+
+    app.permissions_read(id, vec![Err("Missing".to_owned().into())], &cancel);
+    assert_eq!(app.dialogs[0].dialog.text(), "0655");
+    for tab in ["alt-r", "alt-e", "alt-r"] {
+        assert!(keys(&mut app, &[tab]).is_empty());
+        let text = screen_of(&mut app, 30);
+        assert!(text.contains("▌ ! Skipping 1 symlink: Missing"), "{text}");
+        assert_eq!(text.contains(OUTSIDE_WARNING), tab == "alt-r", "{text}");
+    }
+    let Some(Chmod::Recursive(modes)) = app.dialogs[0].dialog.chmod() else {
+        panic!("expected the directory edit")
+    };
+    assert_eq!(modes.directories.mask, 0o200);
+    assert!(modes.follow_symlinks);
+}
+
+#[test]
+fn switching_away_from_a_pending_lookup_focuses_the_first_editable_permission() {
+    let mut app = listed_entries(vec![entry("file", 0o600, 1), link()]);
+    let Effect::ReadPermissions { cancel, .. } =
+        one(keys(&mut app, &["j", "v", "j", "f", "shift-e", "alt-f"]))
+    else {
+        panic!("expected a look at the target");
+    };
+    assert!(keys(&mut app, &["alt-r", "space"]).is_empty());
+    assert!(cancel.is_cancelled());
+    let Effect::Chmod {
+        targets,
+        change: Chmod::Recursive(modes),
+        ..
+    } = one(keys(&mut app, &["enter"]))
+    else {
+        panic!("expected chmod of the file");
+    };
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].path, Path::new("/srv/file"));
+    assert_eq!(modes.files.mask, 0o400);
+    assert!(!modes.follow_symlinks);
+}
+
+#[test]
+fn a_recursive_failure_on_the_only_file_offers_no_skip_or_later_decision() {
+    let mut app = listed_entries(vec![entry("file", 0o600, 1)]);
+    let Effect::Chmod { id, .. } = one(keys(
+        &mut app,
+        &["j", "f", "shift-e", "alt-r", "alt-7", "enter"],
+    )) else {
+        panic!("expected chmod of the file");
+    };
+    let path = local("/srv/file");
+    app.job_event(
+        id,
+        report(
+            path.clone(),
+            Counts {
+                total: 1,
+                ..Counts::default()
+            },
+        ),
+    );
+    let (reply, _answer) = oneshot::channel();
+    app.job_event(
+        id,
+        JobEvent::Failed {
+            at: Instant::now(),
+            path,
+            step: Step::SetAttributes,
+            reason: fl!("error-changed").into(),
+            retry: false,
+            reply,
+        },
+    );
+    let text = screen_of(&mut app, 24);
+    assert!(text.contains("Abort job"), "{text}");
+    assert!(
+        !text.contains("Skip") && !text.contains("The rest:"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -78,7 +313,7 @@ fn chmod_keeps_the_selection_and_each_mixed_bit_while_the_panel_refreshes() {
         let Effect::Chmod {
             id,
             targets,
-            change,
+            change: Chmod::Selection(change),
             ..
         } = one(keys(&mut app, &["j", "j", "space", "enter"]))
         else {
@@ -216,6 +451,7 @@ fn only_the_current_follow_request_can_include_a_target_in_chmod() {
         path,
         metadata: entry("target", 0o640, 4).metadata,
         link: Some(original),
+        resolved: Some("/home/me/target".into()),
     };
     app.permissions_read(id, vec![Ok(target.clone())], &old);
     assert!(app.dialogs[0].dialog.wait().is_some());
@@ -230,7 +466,9 @@ fn only_the_current_follow_request_can_include_a_target_in_chmod() {
         "{text}"
     );
     let Effect::Chmod {
-        targets, change, ..
+        targets,
+        change: Chmod::Selection(change),
+        ..
     } = one(keys(&mut app, &["alt-7", "enter"]))
     else {
         panic!("expected chmod of the target");
@@ -316,6 +554,7 @@ fn turning_follow_off_keeps_explicit_edits_but_excludes_the_target() {
         path,
         metadata: entry("target", 0o644, 4).metadata,
         link: Some(original),
+        resolved: Some("/home/me/target".into()),
     };
     app.permissions_read(id, vec![Ok(target)], &cancel);
     let text = screen_of(&mut app, 24);
@@ -328,7 +567,9 @@ fn turning_follow_off_keeps_explicit_edits_but_excludes_the_target() {
         "{text}"
     );
     let Effect::Chmod {
-        targets, change, ..
+        targets,
+        change: Chmod::Selection(change),
+        ..
     } = one(keys(&mut app, &["enter"]))
     else {
         panic!("expected chmod of the file");
@@ -409,6 +650,7 @@ fn a_group_counts_links_followed_and_skipped_apart_from_the_selection() {
         path: links[0].0.clone(),
         metadata: entry("target", 0o640, 4).metadata,
         link: Some(links[0].1.clone()),
+        resolved: Some("/home/me/target".into()),
     };
     app.permissions_read(
         id,

@@ -1581,8 +1581,8 @@ mod tests {
 
         // Dropped before the server opens the directory.
         for _ in 0..50 {
-            let mut listing = Box::pin(server.fs.list_dir(&home));
-            assert!(futures_util::poll!(listing.as_mut()).is_pending());
+            let listing = std::pin::pin!(server.fs.list_dir(&home));
+            assert!(futures_util::poll!(listing).is_pending());
         }
         // Dropped at various later points.
         for micros in [10, 100, 1000, 10_000] {

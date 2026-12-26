@@ -602,7 +602,7 @@ impl<'a> Line<'a> {
             .map(|stamp| stamp.to_zoned_datetime(tz.clone()).datetime());
         let civil = zoned
             .or_else(|_| BrokenDownTime::parse("%Y-%m-%d %H:%M:%S%.f", &printed)?.to_datetime());
-        Some(civil.map_or_else(|_| printed, |at| formats.date_time_seconds(at)))
+        Some(civil.map_or(printed, |at| formats.date_time_seconds(at)))
     }
 }
 

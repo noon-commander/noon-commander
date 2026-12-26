@@ -202,16 +202,10 @@ fn recursive_starts_only_after_ok_and_refreshes_descendant_aliases_even_on_abort
     assert!(keys(&mut app, &open).is_empty());
     assert!(app.jobs.is_empty());
     let text = screen_of(&mut app, 24);
-    for part in [
-        "Files",
-        "Directories",
-        "keep",
-        "-*********",
-        "d*********",
-        "[✓] One file system",
-    ] {
+    for part in ["Files", "Directories", "keep", "[✓] One file system"] {
         assert!(text.contains(part), "{text}");
     }
+    assert_eq!(text.matches(" ********* ").count(), 2, "{text}");
     let edit = [
         "alt-c",
         "6",

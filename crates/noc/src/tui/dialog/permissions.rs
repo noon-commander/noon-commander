@@ -63,7 +63,6 @@ const MIN_RIGHT_WIDTH: u16 = 15;
 const OWNER_WIDTH: u16 = 24;
 const MIN_INPUT_WIDTH: u16 = 5;
 const INPUT_WIDTH: u16 = 6;
-const MODE_WIDTH: u16 = 10;
 
 /// Expand by a whole column or leave the original two columns at their usual widths.
 pub(super) fn box_width(area: Rect) -> u16 {
@@ -991,6 +990,7 @@ impl Dialog {
                 frame,
                 row,
                 (&self.fields[i], i == permissions.active),
+                i != SELECTION,
                 style,
             );
             self.draw_input(frame, (input, i), style, spots);
@@ -1111,8 +1111,12 @@ impl Table {
         }
     }
 
-    fn preview(&self, kind: FileKind) -> String {
-        let (all, any) = self.shown();
+    fn preview(&self, kind: FileKind, recursive: bool) -> String {
+        let (all, mut any) = self.shown();
+        if recursive {
+            // Unchanged special bits share the execute positions and would hide explicit x or -.
+            any = (any & 0o777) | (all & 0o7000);
+        }
         let mut common = format::mode(kind, Some(all));
         // Here Unknown means a mix of files and directories, even when their permissions agree.
         if kind == FileKind::Unknown {
@@ -1135,12 +1139,13 @@ impl Table {
         frame: &mut Frame<'_>,
         row: Rect,
         (field, active): (&LabelledField, bool),
+        recursive: bool,
         (colors, theme): (Colors, &Theme),
     ) -> Rect {
         let label = &field.label;
         let width = u16::try_from(cells::width(&label.text)).unwrap_or(u16::MAX);
-        // Reserve all ten mode characters and at least four digits plus the cursor.
-        let room = row.width.saturating_sub(MODE_WIDTH);
+        // The recursive table headings already identify the file type.
+        let room = row.width.saturating_sub(if recursive { 9 } else { 10 });
         let input_width = room
             .saturating_sub(width)
             .clamp(MIN_INPUT_WIDTH, INPUT_WIDTH);
@@ -1176,8 +1181,9 @@ impl Table {
         let x = input.right();
         if x < row.right() {
             let area = Rect::new(x, row.y, row.right() - x, 1);
+            let mode = self.preview(kind, recursive);
             let preview = cells::fitted(
-                &self.preview(kind),
+                if recursive { &mode[1..] } else { &mode },
                 usize::from(area.width),
                 (cells::Align::Right, cells::Cut::End),
                 lettered.0.body_styles(),

@@ -112,9 +112,8 @@ fn recursive_starts_with_two_unchanged_masks_and_no_tree_counts() {
     insta::assert_snapshot!("attributes_recursive", terminal.backend());
     let buffer = terminal.backend().buffer();
     find(buffer, "Octal: keep");
-    for mode in ["-*********", "d*********"] {
-        let at = find(buffer, mode);
-        assert!(buffer[(at.x + 1, at.y)].modifier.contains(Modifier::DIM));
+    for cell in buffer.content().iter().filter(|cell| cell.symbol() == "*") {
+        assert!(cell.modifier.contains(Modifier::DIM));
     }
     assert!(!dialog.button_enabled(Button::Ok));
     dialog.handle(Resolved::Hotkey('m'));
@@ -354,11 +353,40 @@ fn recursive_does_not_enable_directory_edits_or_crossing_for_files_alone() {
     assert!(!dialog.letters().contains(&'d'));
     let screen = draw(&dialog, 80, 22).backend().to_string();
     assert!(screen.contains("[✓] One file system"));
+    assert!(screen.contains(" **x****** "), "{screen}");
     assert!(
         screen
             .lines()
-            .any(|line| line.contains("Octal: keep") && line.contains("d*********"))
+            .any(|line| line.contains("Octal: keep") && line.contains(" ********* "))
     );
+}
+
+#[test]
+fn recursive_previews_show_execute_when_special_bits_are_left_unchanged() {
+    let mut dialog = Dialog::permissions("two directories", &[(Dir, 0o755), (Dir, 0o2755)], None);
+    find(draw(&dialog, 80, 24).backend().buffer(), "drwxr-*r-x");
+
+    dialog.handle(Resolved::Hotkey('r'));
+    dialog.set_text(1, "644");
+    dialog.set_text(2, "755");
+    let terminal = draw(&dialog, 80, 24);
+    let buffer = terminal.backend().buffer();
+    find(buffer, " rw-r--r-- ");
+    find(buffer, " rwxr-xr-x ");
+    let Some(Chmod::Recursive(modes)) = dialog.chmod() else {
+        panic!("expected Recursive");
+    };
+    assert_eq!(modes.files.apply(0o4755), 0o4644);
+    assert_eq!(modes.directories.apply(0o2750), 0o2755);
+
+    dialog.set_text(1, "4755");
+    dialog.set_text(2, "644");
+    dialog.handle(Resolved::Hotkey('g'));
+    dialog.handle(Resolved::Hotkey('s'));
+    let terminal = draw(&dialog, 80, 24);
+    let buffer = terminal.backend().buffer();
+    find(buffer, " rwsr-xr-x ");
+    find(buffer, " rw-r-Sr-T ");
 }
 
 #[test]
@@ -383,13 +411,21 @@ fn attributes_show_a_dash_only_under_the_mixed_column() {
 }
 
 #[test]
-fn the_type_stays_mixed_when_files_and_directories_get_the_same_permissions() {
+fn only_selection_shows_the_type_when_files_and_directories_are_selected() {
     let modes = [(File, 0o600), (Dir, 0o755)];
     let mut dialog = Dialog::permissions("file and directory", &modes, None);
     find(draw(&dialog, 64, 17).backend().buffer(), "*rw**-**-* │");
 
     dialog.set_text(0, "0644");
     find(draw(&dialog, 64, 17).backend().buffer(), "*rw-r--r-- │");
+
+    dialog.handle(Resolved::Hotkey('r'));
+    dialog.set_text(1, "0644");
+    dialog.set_text(2, "0755");
+    let terminal = draw(&dialog, 64, 24);
+    let buffer = terminal.backend().buffer();
+    find(buffer, " rw-r--r-- │");
+    find(buffer, " rwxr-xr-x │");
 }
 
 #[test]

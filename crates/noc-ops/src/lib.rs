@@ -2,7 +2,7 @@
 //! something fails, and stop when cancelled.
 //!
 //! Copying, moving, renaming, deleting, making links, writing a file, and checksums work on any
-//! [`Vfs`](noc_vfs::Vfs) backend. Changing permissions is local only.
+//! [`Vfs`](noc_vfs::Vfs) backend. Changing permissions and ownership is local only.
 
 mod checksum;
 mod chmod;
@@ -20,7 +20,7 @@ mod testing;
 mod write;
 
 pub use checksum::{Algorithm, Checksum, Files, Hasher, Sum, checksum};
-pub use chmod::{ChmodTarget, ModeChange, RecursiveChmod, chmod, chmod_recursive};
+pub use chmod::{ChmodTarget, RecursiveChmod, chmod, chmod_recursive};
 pub use copy::{CopyOptions, Endpoint, copy, copy_edited, copy_private, copy_within, move_within};
 pub use delete::delete;
 pub use free_name::free_name;
@@ -29,6 +29,7 @@ pub use job::{
     Tally, in_time,
 };
 pub use link::{LinkKind, link, retarget};
+pub use noc_vfs::{ModeChange, Ownership};
 pub use rename::{Original, RenameError, rename};
 pub use temporary::Unfinished;
 pub use write::write;

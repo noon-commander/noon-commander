@@ -154,6 +154,9 @@ pub(crate) fn vfs_error(error: &VfsError) -> String {
             fl!("transfer-into-itself", path = path)
         }
         VfsError::Changed(_) => fl!("error-changed"),
+        VfsError::OwnershipChanged(cause) => {
+            fl!("error-ownership-changed", reason = vfs_reason(cause).text)
+        }
         VfsError::ModeNotSet { requested, actual } => fl!(
             "error-mode-not-set",
             requested = crate::format::octal(*requested),

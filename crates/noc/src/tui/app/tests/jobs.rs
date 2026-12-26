@@ -372,6 +372,62 @@ fn esc_aborts_a_job_once_asked_and_its_questions_go_with_it() {
 }
 
 #[test]
+fn an_unanswered_ownership_change_stays_visible_after_abort_and_job_cleanup() {
+    let mut app = loaded();
+    let Effect::CheckOwner { id, cancel, .. } = one(keys(
+        &mut app,
+        &["j", "f", "shift-e", "alt-w", "1", "enter"],
+    )) else {
+        panic!("expected an owner check");
+    };
+    let owner = noc_ops::Ownership {
+        uid: Some(1),
+        gid: None,
+    };
+    let Effect::Chmod { id, cancel, .. } = one(app.owner_checked(id, Ok(owner), &cancel)) else {
+        panic!("expected an attributes job");
+    };
+    let path = local("/srv/left");
+    let cause = noc_vfs::VfsError::PermissionDenied("left".to_owned(), Some(Code::Os(13)));
+    let error = noc_vfs::VfsError::OwnershipChanged(Box::new(cause));
+    let reason = crate::tui::describe::vfs_reason(&error);
+    let (reply, mut answer) = oneshot::channel();
+    keys(&mut app, &["esc"]);
+    app.job_event(
+        id,
+        JobEvent::Failed {
+            at: Instant::now(),
+            path: path.clone(),
+            step: Step::SetAttributes,
+            reason: reason.clone(),
+            retry: false,
+            reply,
+        },
+    );
+    assert!(screen_of(&mut app, 16).contains("Abort the job?"));
+    keys(&mut app, &["alt-y"]);
+    assert!(cancel.is_cancelled());
+    assert_matches!(answer.try_recv(), Err(oneshot::error::TryRecvError::Closed));
+    app.job_event(id, JobEvent::OwnershipChanged { path, reason });
+    app.job_event(id, JobEvent::Finished { complete: false });
+    let text = screen_of(&mut app, 16);
+    assert!(
+        shows_problem(
+            &text,
+            "Cannot set the attributes of",
+            Some("/srv/left"),
+            "Ownership changed"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("Permission denied"), "{text}");
+    assert!(text.contains("(errno 13)"), "{text}");
+    assert!(text.contains("{ OK }") && !text.contains("Retry") && !text.contains("Abort job"));
+    keys(&mut app, &["enter"]);
+    assert_eq!(app.context(), Context::Panel);
+}
+
+#[test]
 fn f10_still_closes_a_dialog_over_a_stopping_job() {
     let mut app = loaded();
     let (id, ..) = delete_job(keys(&mut app, &["j", "f8", "enter"]));

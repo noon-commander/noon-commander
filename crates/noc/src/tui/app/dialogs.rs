@@ -270,6 +270,19 @@ impl App {
         if matches!(event, DialogEvent::Opened(_)) || self.keeps_open(event) {
             return Vec::new();
         }
+        if event == DialogEvent::Pressed(Button::Ok)
+            && let Some(Open {
+                dialog,
+                purpose: Purpose::Attributes(_),
+            }) = self.dialogs.front_mut()
+            && let Some((input, cancel)) = dialog.check_owner()
+        {
+            return vec![Effect::CheckOwner {
+                id: dialog.id(),
+                input,
+                cancel,
+            }];
+        }
         let Some(open) = self.dialogs.pop_front() else {
             return Vec::new();
         };
@@ -321,7 +334,9 @@ impl App {
                 }
             }
             Purpose::Delete { dir, names } if yes => return self.start_delete(dir, &names),
-            Purpose::Attributes(selection) if ok => return self.start_chmod(dialog, selection),
+            Purpose::Attributes(selection) if ok => {
+                return self.start_chmod(dialog, selection, noc_ops::Ownership::default());
+            }
             Purpose::Transfer {
                 kind,
                 panel,

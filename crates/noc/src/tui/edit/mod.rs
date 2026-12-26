@@ -141,6 +141,7 @@ struct Snapshot {
     cursor: (usize, usize),
     /// Whether the text had no line, as [`Editor::no_line`].
     no_line: bool,
+    marked: bool,
 }
 
 /// After vim's Ctrl+o: Normal mode for one command, then Insert mode again.
@@ -166,6 +167,10 @@ enum Holds {
 }
 
 /// A text with its cursor in vim's modes.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the marked value, undo grouping, empty lines and cursor motions are independent"
+)]
 pub(crate) struct Editor {
     text: Zeroizing<String>,
     /// In characters.
@@ -185,6 +190,8 @@ pub(crate) struct Editor {
     redo: Vec<Snapshot>,
     /// Insert mode has changed the text since it started: one change for undo.
     changed: bool,
+    /// A field can mark its initial value to recognize it after undo, even after an identical edit.
+    pub(super) marked: bool,
     /// The text has no line, after `d d` deleted the last one, as vim's buffer with `ML_EMPTY`:
     /// a delete has nothing to do there, not even a change for undo. Any change gives it its
     /// empty line back.
@@ -283,6 +290,7 @@ impl Editor {
             undo: Vec::new(),
             redo: Vec::new(),
             changed: false,
+            marked: false,
             no_line: false,
             once: None,
             end_wanted: false,
@@ -376,6 +384,15 @@ impl Editor {
         self.text.clear();
         self.text.push_str(text);
         self.set_cursor(cursor);
+    }
+
+    /// The field's initial value can change while edited. Refresh it on undo without losing redo.
+    pub(super) fn refresh_marked(&mut self, text: &str) {
+        if self.marked && !self.is_secret() && self.text.as_str() != text {
+            self.text.clear();
+            self.text.push_str(text);
+            self.set_cursor(self.cursor);
+        }
     }
 
     /// Insert mode, or Normal mode, as when the focus comes to the field: a key that types
@@ -1506,6 +1523,10 @@ impl Editor {
         }
         let (from, to) = (self.offset(range.start), self.offset(range.end));
         let toggled: String = self.text[from..to].chars().map(toggled_case).collect();
+        if self.text[from..to] == toggled {
+            self.save_undo();
+            return;
+        }
         self.begin_change();
         self.text.replace_range(from..to, &toggled);
     }
@@ -1513,6 +1534,7 @@ impl Editor {
     /// Keeps the text as it is for undo, before a change; once for all that Insert mode types.
     fn begin_change(&mut self) {
         self.save_undo();
+        self.marked = false;
         self.no_line = false;
     }
 
@@ -1544,6 +1566,7 @@ impl Editor {
             text: self.text.as_str().to_owned(),
             cursor: (line_index(&chars, cursor), cursor.min(chars.len()) - start),
             no_line: self.no_line,
+            marked: self.marked,
         }
     }
 
@@ -1554,6 +1577,7 @@ impl Editor {
         self.text.clear();
         self.text.push_str(&snapshot.text);
         self.no_line = snapshot.no_line;
+        self.marked = snapshot.marked;
         let chars = self.chars();
         let (line, column) = snapshot.cursor;
         self.cursor = if let Some(start) = line_start(&chars, line) {
@@ -1580,6 +1604,7 @@ impl Editor {
                 text: self.text.as_str().to_owned(),
                 cursor: snapshot.cursor,
                 no_line: self.no_line,
+                marked: self.marked,
             });
             self.restore(&snapshot);
         }
@@ -1594,6 +1619,7 @@ impl Editor {
                 text: self.text.as_str().to_owned(),
                 cursor: snapshot.cursor,
                 no_line: self.no_line,
+                marked: self.marked,
             });
             self.restore(&snapshot);
         }

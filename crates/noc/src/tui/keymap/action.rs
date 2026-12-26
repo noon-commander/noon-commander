@@ -394,7 +394,7 @@ pub(crate) enum Action {
     HardLink,
     /// Asks what the symlink under the cursor is to hold, as mc's Ctrl+x Ctrl+s.
     EditSymlink,
-    /// Edits permissions for the marked entries or the one under the cursor in a local panel.
+    /// Edits permissions and ownership for the marked local entries or the one under the cursor.
     Attributes,
     /// Asks for an algorithm, and computes the checksums of the marked files or the one under
     /// the cursor, with the files in marked directories.

@@ -1,4 +1,4 @@
-//! Running jobs: copying, deleting, changing permissions, checksums, renaming, and writing files.
+//! Running jobs: copying, deleting, changing attributes, checksums, renaming, and writing files.
 
 use std::path::PathBuf;
 #[cfg(debug_assertions)]
@@ -63,7 +63,7 @@ pub(super) async fn run_delete<V: Vfs>(
     finished(id, outcome)
 }
 
-/// Read each target once the user opts in. The job checks both identities again before chmod.
+/// Read each target once the user opts in. The job rechecks both identities before writing.
 pub(super) async fn read_permissions(
     links: Vec<(PathBuf, Metadata)>,
 ) -> Vec<Result<ChmodTarget, Reason>> {
@@ -108,24 +108,25 @@ pub(super) async fn run_chmod(
     id: u64,
     targets: Vec<ChmodTarget>,
     change: Chmod,
+    owner: noc_ops::Ownership,
     controls: Controls,
     done: &mpsc::UnboundedSender<Done>,
 ) -> Done {
     let (events, incoming) = mpsc::unbounded_channel();
     let mut reporter = controls.reporter(events);
-    // Dropping a blocking operation cannot stop a chmod already under way.
+    // Dropping a blocking operation cannot stop an attribute change already under way.
     let work = async move {
         match change {
-            Chmod::Selection(change) => noc_ops::chmod(targets, change, &mut reporter).await,
+            Chmod::Selection(change) => noc_ops::chmod(targets, change, owner, &mut reporter).await,
             // Without a tree the exact count is already known for the failure dialog.
             Chmod::Recursive(changes)
-                if targets.iter().all(|t| t.metadata.kind == FileKind::File) =>
+                if targets.iter().all(|t| t.metadata.kind != FileKind::Dir) =>
             {
-                noc_ops::chmod(targets, changes.files, &mut reporter).await
+                noc_ops::chmod(targets, changes.files, owner, &mut reporter).await
             }
             Chmod::Recursive(changes) => {
                 let (outcome, inodes) =
-                    noc_ops::chmod_recursive(targets, changes, &mut reporter).await;
+                    noc_ops::chmod_recursive(targets, changes, owner, &mut reporter).await;
                 let _ = done.send(Done::Job {
                     id,
                     event: JobEvent::Permissions(inodes),

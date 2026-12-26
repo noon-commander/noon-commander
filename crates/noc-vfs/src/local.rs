@@ -17,7 +17,7 @@ use crate::{DirEntry, FileKind, FileReader, FileWriter, Metadata, Space, Vfs, Vf
 
 mod chmod;
 
-pub use chmod::LocalDirReader;
+pub use chmod::{AttributeChange, LocalDirReader, ModeChange, Ownership};
 
 /// Bytes each read of a local file asks for.
 const CHUNK: usize = 256 * 1024;

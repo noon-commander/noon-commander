@@ -95,7 +95,7 @@ message-search-top = search hit TOP, continuing at BOTTOM
 message-search-not-found = Pattern not found: { $text }
 # g x on a host: the programs of the desktop open local files only.
 message-open-remote = Only local files open externally
-message-attributes-remote = Permissions can only be changed on local files and directories
+message-attributes-remote = Attributes can only be changed on local files, directories and symlinks
 # Ctrl+g in a panel, as vim's: where it is, in quotes, then where the cursor is, as the viewer's
 # title writes it: its row, `..` counting as in 5G, of the rows, as a pair, such as 5/42, and how
 # far down.
@@ -175,6 +175,7 @@ error-same-file = It is the source itself
 # A path that leads to another file than a job counted or read there, as one an editor saved anew,
 # or a directory put in its place since.
 error-changed = It is not what the job found there
+error-ownership-changed = Ownership changed, but the operation did not finish: { $reason }
 error-mode-not-set = Requested permissions: { $requested }. Actual permissions: { $actual }.
 # A server without the extension it needs, as hardlink@openssh.com for hard links.
 error-unsupported = The SFTP server cannot do this
@@ -1066,7 +1067,7 @@ help-visual-mark = Mark the rows selected, and Normal mode again
 help-visual-copy = Copy the rows selected
 help-visual-move = Move or rename the rows selected
 help-visual-delete = Delete the rows selected
-help-visual-attributes = Attributes: edit permissions for the selected local entries
+help-visual-attributes = Attributes: edit permissions, owner and group of local entries
 help-visual-checksum = Checksums of the files selected
 help-visual-system-open = Open the rows selected with the programs of the desktop
 help-visual-symlink = Symlinks to the rows selected, by their absolute paths
@@ -1109,7 +1110,7 @@ help-relative-symlink = Symlinks to the marked entries, or the one under the cur
 help-hard-link = Hard links to the marked entries, or the one under the cursor
 help-edit-symlink = Change what the symlink under the cursor points to
 help-jobs = The running jobs: bring one to the front, or abort it
-help-attributes = Attributes: edit local permissions on a selection or recursively
+help-attributes = Attributes: edit local permissions, owner and group, also recursively
 help-checksum = Checksums of the marked files, or the one under the cursor
 help-diff = What differs between the files, or the directories, under the cursors of both panels
 help-other-panel = Before a command: run it in the other panel, then come back here
@@ -1574,9 +1575,9 @@ attributes-follow-links = { $count ->
         [one] Following { $count } symlink
        *[other] Following { $count } symlinks
     }
-attributes-skip-links = { $count ->
-        [one] Skipping { $count } symlink
-       *[other] Skipping { $count } symlinks
+attributes-link-owners = { $count ->
+        [one] { $count } symlink: owner and group only
+       *[other] { $count } symlinks: owner and group only
     }
 attributes-skip-other = { $count ->
         [one] Skipping { $count } unsupported entry
@@ -1588,7 +1589,7 @@ attributes-unresolved = { $count ->
         [one] Skipping { $count } symlink: { $reason }
        *[other] Skipping { $count } symlinks. First error: { $reason }
     }
-attributes-changing = Changing permissions
+attributes-changing = Changing attributes
 
 ## Copying, moving, and making links, F5, F6, Shift+F5, f s, f v, and f l (src/tui/transfer,
 ## src/tui/app): one dialog, as in mc, whose words alone differ. Prefix: transfer-. $kind is copy,
@@ -1962,6 +1963,14 @@ permissions-symlink-read-only = Symlink permissions are read-only.
 permissions-follow-outside = Links can lead outside the selected directories.
 permissions-owner = Owner
 permissions-group = Group
+permissions-uid = O&wner (UID):
+permissions-gid = Grou&p (GID):
+permissions-identity = { $name } ({ $id })
+permissions-checking-owner = Checking owner and group…
+permissions-invalid-id = Enter an ID from 0 to 4294967294.
+permissions-unknown-user = Unknown user. Enter a user name or UID.
+permissions-unknown-group = Unknown group. Enter a group name or GID.
+permissions-lookup-failed = Cannot look up the name. Try again or enter a numeric ID.
 permissions-others = Others
 permissions-read = Read
 permissions-write = Write

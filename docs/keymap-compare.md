@@ -57,13 +57,17 @@ noc groups keys under a first key: vim's g, q, and Ctrl+w, and its own t for the
 
 For links and jobs, f keeps the letters of mc's Ctrl+x: s, v, and l make links, S changes what a symlink holds, as mc's Ctrl+x Ctrl+s does, and j lists the jobs. Like g s, f t takes the cursor to the target of a symlink. f # calculates checksums. f / searches the files below for text, as / searches names in the panel, and f f finds files by name, as telescope's `<leader>ff` does.
 
-`f E` opens **File → Attributes…** for the marked entries or the one under the cursor in a local panel. **Selection** (Alt+e) opens first and edits only those entries. **Recursive** (Alt+r) includes their contents. Switch tabs with `g t` and `g T` in Normal mode, Ctrl+PgDn and Ctrl+PgUp even while typing, or a click. The tabs keep separate edits. **OK** applies only the tab shown.
+`f E` opens **File → Attributes…** for the marked entries or the one under the cursor in a local panel. **Selection** (Alt+e) opens first and edits only those entries. **Recursive** (Alt+r) includes their contents. Switch tabs with `g t` and `g T` in Normal mode, Ctrl+PgDn and Ctrl+PgUp even while typing, or a click. The tabs keep separate edits, including **Follow symlinks**. **OK** applies only the tab shown.
 
-On **Recursive**, Alt+i focuses **Files** and Alt+d **Directories**. The walk starts only after **OK**. Each permission starts at `[±]`: leave this bit alone on every object. Press Space to set, clear and then leave it alone again. Alt+1 … Alt+9 toggle the ordinary permissions in row order in the active table. Alt+u, Alt+g and Alt+s toggle setuid, setgid and Sticky; Alt+c focuses **Octal**. Three digits leave the special bits alone; four set those too. Alt+m toggles **One file system**, checked by default. Clear it to include mount points on other devices and their contents.
+Alt+w focuses **Owner (UID)** and Alt+p **Group (GID)**. On **Selection**, each empty field shows the current value in dim text: the name and number when known, the number alone otherwise, or `mixed` if that value varies. Leave either field empty to keep each entry's own value. Enter a name or an ungrouped decimal ID from `0` through `4294967294`. Digits alone always mean an ID. **OK** looks up names in the background. Invalid IDs and unknown names show an inline error and leave the dialog open without starting a job.
 
-**Follow symlinks** (Alt+f) starts unchecked on each tab. With the box clear, **Selection** shows a single link's own permissions and skips links in a larger selection. Checking the box reads the targets of explicitly selected links and keeps your edits. Editing and **OK** stay disabled during the read and while the dialog shows a link's own mode.
+On **Recursive**, both ownership fields show `keep`. Changes to them apply to the entire tree, including the selected roots. Alt+i focuses the **Files** permission table and Alt+d **Directories**. The walk starts only after **OK**. Each permission starts at `[±]`: leave this bit alone on every object. Press Space to set, clear and then leave it alone again. Alt+m toggles **One file system**, checked by default. Clear it to include mount points on other devices and their contents.
 
-On **Recursive**, selecting a directory also enables **Follow symlinks**. Check it to follow links inside directories after **OK**. A warning above the tables reminds you that these links can lead outside the selection. **One file system** limits the walk to each root's device, so a link to a sibling directory on the same device still works. The walk skips broken links, cycles and special files.
+Alt+1 … Alt+9 toggle the ordinary permissions in row order in the active table. Alt+u, Alt+g and Alt+s toggle setuid, setgid and Sticky; Alt+c focuses **Octal**. Ownership changes run first and may clear setuid or setgid. Three octal digits leave the resulting special bits alone; four set those too.
+
+**Follow symlinks** (Alt+f) starts unchecked on each tab. With the box clear, ownership changes apply to the links themselves, including broken and nested links. A link's own permissions are read-only, so changing permissions alone skips links. Checking the box directs changes only to the targets. It reads the targets of explicitly selected links and keeps your edits. Permission controls and **OK** stay disabled during the read.
+
+On **Recursive**, selecting a directory also enables **Follow symlinks**. Check it to follow links inside directories after **OK**. A warning above the tables reminds you that these links can lead outside the selection. **One file system** limits the walk to each root's device, so a link to a sibling directory on the same device still works. When following links, the walk skips broken links, cycles and special files.
 
 Ctrl+w switches the panels, as it switches vim's windows: Ctrl+w h and Ctrl+w l go to the left and the right one. Keys act on the active panel; Ctrl+x runs the next one in the other panel, then gives the keys back, as vim's Ctrl+o in Insert mode runs one command of Normal mode: g l opens the location menu of the active panel, as Far's Alt+F1 and Alt+F2 that of a side, and Ctrl+x g l that of the other. Ctrl+x comes with the command, as a register does, and takes any, as if the other panel were active: Ctrl+x j moves its cursor, and Ctrl+x F5 copies from it to this one, the rows it selects if it kept Visual mode. The keys come back once the command ends, at once or when its window closes. Its count goes after it, as Ctrl+x 2g t. Esc gives it up, and so does Ctrl+x again; after it, mc's Ctrl+x letters do what they do in the other panel. / searches down and ? up, as in vim and yazi; n and N repeat the last quick search, the way it went and the other way, as in vim, yazi, and ranger; Shift+F7, mc's and Far's key to search again, repeats it forward too. Of mc's keys, only the F-keys stay; they work in Visual mode and in quick search too, as their sections say.
 
@@ -149,7 +153,7 @@ A count goes before a motion, a mark, n, or N, and repeats it: 3j goes three row
 | Symlinks to the marked entries, or the one under the cursor, by their paths from where the links go | `relative_symlink` | ⏳ | f v | Ctrl+x v | — | _ | p L |
 | Hard links to the marked entries, or the one under the cursor | `hard_link` | ⏳ | f l | Ctrl+x l | — | Ctrl+- | p h l |
 | Change what the symlink under the cursor points to | `edit_symlink` | ⏳ | f S | Ctrl+x Ctrl+s | — | — | — |
-| Edit permissions for the marked entries or the one under the cursor; local only | `attributes` | ✅ | f E | Ctrl+x c (chmod) | Ctrl+a<br>F4 (on a directory) | — | = |
+| Edit permissions, owner and group for the marked entries or the one under the cursor; local only | `attributes` | ✅ | f E | Ctrl+x c (chmod)<br>Ctrl+x o (chown) | Ctrl+a<br>F4 (on a directory) | — | = (chmod) |
 | Checksums of the marked files, or the one under the cursor | `checksum` | ✅ | f # | — | — | — | — |
 | Compare the files or directories under both cursors in the viewer. Follow a selected symlink, but compare the stored paths of links inside directories (mc: Ctrl+x d marks the files that differ between the directories of both panels, and Ctrl+x Ctrl+d compares two files side by side) | `diff` | ⏳ | f c | Ctrl+x d<br>Ctrl+x Ctrl+d | — | — | — |
 | The running jobs: bring one to the front, or abort it | `jobs` | ✅ | f j | Ctrl+x j | — | w | w |
@@ -193,7 +197,6 @@ A count goes before a motion, a mark, n, or N, and repeats it: 3j goes three row
 | Jump to a file or directory found with fzf | — | ⏳ | — | — | — | z | — |
 | Find folder | — | ⏳ | — | — | Alt+F10 | — | — |
 | Add or remove a permission (chmod) | — | ⏳ | — | — | — | — | + or -, then u, g, o, a, or none, then r, w, x, X, s, or t |
-| Change owner (chown) | — | ⏳ | — | Ctrl+x o | — | — | — |
 | File system attributes (chattr) | — | ⏳ | — | Ctrl+x e | — | — | — |
 | Apply command to selected files | — | ⏳ | — | — | Ctrl+g | — | @ |
 | Describe selected files | — | ⏳ | — | — | Ctrl+z | — | — |
@@ -319,7 +322,7 @@ A count goes before a motion, a mark, n, or N, and repeats it: 3j goes three row
 
 Rows selected in a panel, from the row where v or V started Visual mode to the cursor, as vim's linewise Visual mode selects lines; with a count, 3V selects three rows. After V the line of the mode says VISUAL LINE, as vim's. It falls back to `global`. The motions extend the selection, after a count too, and G and g g after a count go to the row of that number.
 
-The file commands act on the selection: y, f y, or F5 copies it; x, f x, or F6 moves it; d, D, X, f D, or F8 deletes it; g x or f o opens local entries with the programs of the desktop. f s, f v, and f l make links to the selected entries, f E edits local permissions, and f # calculates their checksums. These commands replace the marks with the selected rows, end Visual mode, and put the cursor on the first selected row, as after vim's operators.
+The file commands act on the selection: y, f y, or F5 copies it; x, f x, or F6 moves it; d, D, X, f D, or F8 deletes it; g x or f o opens local entries with the programs of the desktop. f s, f v, and f l make links to the selected entries, f E edits local permissions and ownership, and f # calculates their checksums. These commands replace the marks with the selected rows, end Visual mode, and put the cursor on the first selected row, as after vim's operators.
 
 Space adds the selected rows to the existing marks. Esc and Ctrl+c leave Visual mode, as does the key of v and V that started it, while the other switches its kind, as in vim; g v, in Normal mode, selects the same rows again. The other F-keys end Visual mode and do what they do in Normal mode, and so do Alt and a key, as Esc and the key; other keys that neither binds do nothing. The keys of Ctrl+w and Tab go to the other panel, and Alt+1 … Alt+9 and Alt+0 to another tab, as in Normal mode, without ending Visual mode: each tab keeps its own, as it keeps its cursor, and has it again with the keys, unlike vim's windows ([ADR 0066](adr/0066-visual-mode-stays-with-its-tab.md)). yazi's and ranger's visual modes mark the rows that the cursor moves over with the keys of their panels, whose commands then act on the marks, so their columns here have only the keys that leave it.
 
@@ -350,7 +353,7 @@ Space adds the selected rows to the existing marks. Esc and Ctrl+c leave Visual 
 | Symlinks to the rows selected, by their absolute paths | `symlink` | ⏳ | f s | — | — | — | — |
 | Symlinks to the rows selected, by their paths from where the links go | `relative_symlink` | ⏳ | f v | — | — | — | — |
 | Hard links to the rows selected | `hard_link` | ⏳ | f l | — | — | — | — |
-| Edit permissions for the selected entries; local only | `attributes` | ✅ | f E | — | — | — | — |
+| Edit permissions, owner and group for the selected entries; local only | `attributes` | ✅ | f E | — | — | — | — |
 | Checksums of the files selected | `checksum` | ⏳ | f # | — | — | — | — |
 | Open the selected entries with the programs of the desktop; local ones only | `system_open` | ⏳ | g x<br>f o | — | — | — | — |
 | Leave Visual mode, and view the file under the cursor | `view` | ⏳ | F3 | — | — | — | — |

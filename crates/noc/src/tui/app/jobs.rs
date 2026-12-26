@@ -402,6 +402,11 @@ impl App {
                 }
             }
             JobEvent::Exists { .. } | JobEvent::Failed { .. } if job.cancel.is_cancelled() => {}
+            JobEvent::OwnershipChanged { path, reason } => {
+                let problem = Problem::new(fl!("step-set-attributes"), reason.sanitized())
+                    .at(place_text(&path, &self.home));
+                self.show_problem(&problem);
+            }
             JobEvent::Exists { at, taken } => self.ask_conflict(id, at, *taken),
             JobEvent::Placed { source, target } => {
                 if let Some((_, placed)) = job.followed.iter_mut().find(|(at, _)| *at == source) {

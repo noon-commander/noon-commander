@@ -60,6 +60,23 @@ impl Names {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Account {
+    User,
+    Group,
+}
+
+impl Account {
+    /// Blocking, like [`Names::local`]. Look up the spelling the user typed, never a label.
+    pub(crate) fn lookup(self, name: &str) -> nix::Result<Option<u32>> {
+        use nix::unistd::{Group, User};
+        Ok(match self {
+            Self::User => User::from_name(name)?.map(|user| user.uid.as_raw()),
+            Self::Group => Group::from_name(name)?.map(|group| group.gid.as_raw()),
+        })
+    }
+}
+
 impl Identity {
     /// This process: its effective uid, its effective gid, and its supplementary groups.
     fn current() -> Self {

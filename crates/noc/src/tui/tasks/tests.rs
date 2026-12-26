@@ -660,6 +660,29 @@ async fn a_listing_comes_with_the_directory_itself_as_its_parent_lists_it() {
 }
 
 #[tokio::test]
+async fn ownership_accepts_names_or_decimal_ids_and_leaves_empty_fields_alone() {
+    let names = Names::local(&BTreeSet::from([0]), &BTreeSet::from([0]));
+    let cases = [
+        (["", "00020"], (None, Some(20))),
+        (["4294967294", ""], (Some(u32::MAX - 1), None)),
+        (["root", &names.groups[&0]], (Some(0), Some(0))),
+    ];
+    for (input, expected) in cases {
+        let owner = check_owner(input.map(str::to_owned)).await.unwrap();
+        assert_eq!((owner.uid, owner.gid), expected);
+    }
+    for (input, field) in [
+        (["4294967295", "10"], Account::User),
+        (["", "4294967296"], Account::Group),
+        (["", "noc/no-such-group"], Account::Group),
+        (["noc/no-such-user", "0"], Account::User),
+    ] {
+        let (invalid, _) = check_owner(input.map(str::to_owned)).await.unwrap_err();
+        assert_eq!(invalid, field);
+    }
+}
+
+#[tokio::test]
 async fn a_local_listing_comes_with_the_names_of_its_owners() {
     use std::collections::BTreeSet;
 
@@ -1659,6 +1682,77 @@ fn controls(cancel: CancellationToken) -> Controls {
 }
 
 #[tokio::test]
+async fn recursive_chmod_changes_the_group_of_roots_children_and_links_or_their_targets() {
+    use std::fs;
+    use std::os::unix::fs::{MetadataExt as _, symlink};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let original = fs::metadata(tmp.path()).unwrap().gid();
+    let Some(group) = rustix::process::getgroups()
+        .unwrap()
+        .into_iter()
+        .map(rustix::process::Gid::as_raw)
+        .find(|&gid| gid != original && gid != u32::MAX)
+    else {
+        return;
+    };
+    for follow_symlinks in [false, true] {
+        let root = tempfile::tempdir_in(tmp.path()).unwrap();
+        let path = |name: &str| root.path().join(name);
+        fs::create_dir_all(path("dir/sub")).unwrap();
+        fs::write(path("dir/sub/file"), "").unwrap();
+        fs::write(path("outside"), "").unwrap();
+        symlink("../../outside", path("dir/sub/link")).unwrap();
+        let target = ChmodTarget {
+            path: path("dir"),
+            metadata: LocalFs.metadata(&path("dir")).await.unwrap(),
+            link: None,
+            resolved: None,
+        };
+        let change = Chmod::Recursive(noc_ops::RecursiveChmod {
+            files: noc_ops::ModeChange::default(),
+            directories: noc_ops::ModeChange::default(),
+            follow_symlinks,
+            cross_filesystems: false,
+        });
+        let owner = check_owner([String::new(), group.to_string()])
+            .await
+            .unwrap();
+        let (done, _reports) = mpsc::unbounded_channel();
+        let job = jobs::run_chmod(
+            3,
+            vec![target],
+            change,
+            owner,
+            controls(CancellationToken::new()),
+            &done,
+        );
+        let end = tokio::time::timeout(Duration::from_secs(5), job)
+            .await
+            .unwrap();
+        assert_matches!(
+            end,
+            Done::Job {
+                event: JobEvent::Finished { complete: true },
+                ..
+            }
+        );
+        let gid = |name| fs::symlink_metadata(path(name)).unwrap().gid();
+        for name in ["dir", "dir/sub", "dir/sub/file"] {
+            assert_eq!(gid(name), group, "{name}");
+        }
+        assert_eq!(
+            gid("dir/sub/link"),
+            if follow_symlinks { original } else { group }
+        );
+        assert_eq!(
+            gid("outside"),
+            if follow_symlinks { group } else { original }
+        );
+    }
+}
+
+#[tokio::test]
 async fn recursive_chmod_reports_descendants_and_no_preliminary_count() {
     use std::fs;
     use std::os::unix::fs::symlink;
@@ -1690,6 +1784,7 @@ async fn recursive_chmod_reports_descendants_and_no_preliminary_count() {
         3,
         vec![root],
         change,
+        noc_ops::Ownership::default(),
         controls(CancellationToken::new()),
         &done,
     );
@@ -1750,6 +1845,7 @@ async fn recursive_chmod_of_files_alone_keeps_the_count_for_failure_decisions() 
         3,
         vec![target],
         change,
+        noc_ops::Ownership::default(),
         controls(CancellationToken::new()),
         &done,
     );
@@ -1813,6 +1909,7 @@ async fn chmod_reads_only_the_requested_links_and_changes_the_verified_target() 
         3,
         vec![target],
         Chmod::Selection(change),
+        noc_ops::Ownership::default(),
         controls(CancellationToken::new()),
         &done,
     );
@@ -2265,6 +2362,7 @@ fn cancelling_a_queued_chmod_waits_for_the_worker_and_prevents_the_write() {
             3,
             vec![target],
             Chmod::Selection(change),
+            noc_ops::Ownership::default(),
             controls(cancel.clone()),
             &done,
         );
@@ -3733,6 +3831,85 @@ async fn tree_downloads_only_show_a_total_when_the_host_told_the_size() {
         batching::tree_reports(incoming, 1, &done, status).await;
         let stage = shown.borrow().stage;
         assert_matches!(stage, TreeStage::Downloading { done: 200, total } if total == size);
+    }
+}
+
+#[tokio::test]
+async fn a_partial_ownership_change_preserves_the_reason_and_errno_without_retry() {
+    let (events, incoming) = mpsc::unbounded_channel();
+    let (reply, mut decision) = oneshot::channel();
+    let cause = VfsError::Io(std::io::Error::from_raw_os_error(13));
+    events
+        .send(Event::Failed {
+            path: PathBuf::from("entry"),
+            step: Step::SetAttributes,
+            error: VfsError::OwnershipChanged(Box::new(cause)),
+            reply,
+        })
+        .unwrap();
+    drop(events);
+    let (done, mut forwarded) = mpsc::unbounded_channel();
+    let mut sending = pin!(forward(incoming, 7, &done, Location::Local));
+    assert!(futures_util::poll!(&mut sending).is_pending());
+    let JobEvent::Failed {
+        retry,
+        reason,
+        reply,
+        ..
+    } = next_job_event(&mut forwarded, 7).await
+    else {
+        panic!("expected a partial failure");
+    };
+    assert!(!retry);
+    assert_eq!(reason.code, Some(noc_vfs::Code::Os(13)));
+    assert!(reason.text.starts_with("Ownership changed"));
+    assert!(!reason.text.contains("os error 13"));
+    let abort = Resolution::once(noc_ops::Decision::Abort);
+    reply.send(abort).unwrap();
+    sending.await;
+    assert_eq!(decision.try_recv(), Ok(abort));
+    assert!(forwarded.is_empty(), "the user already saw the failure");
+}
+
+#[tokio::test]
+async fn abort_reports_changed_ownership_before_or_after_the_question_was_queued() {
+    for queued in [false, true] {
+        let (events, incoming) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let mut reporter = controls(cancel.clone()).reporter(events);
+        let mut job = pin!(async move {
+            let cause = VfsError::PermissionDenied("entry".to_owned(), Some(noc_vfs::Code::Os(13)));
+            let error = VfsError::OwnershipChanged(Box::new(cause));
+            let path = PathBuf::from("/srv/entry");
+            reporter.ask(path, Step::SetAttributes, error).await
+        });
+        let (done, mut forwarded) = mpsc::unbounded_channel();
+        let mut sending = pin!(forward(incoming, 7, &done, Location::Local));
+        if queued {
+            assert!(futures_util::poll!(&mut job).is_pending());
+            assert!(futures_util::poll!(&mut sending).is_pending());
+        }
+        cancel.cancel();
+        // The UI has not taken anything from its queue yet.
+        assert_eq!(job.now_or_never(), Some(noc_ops::Decision::Abort));
+        assert!(sending.now_or_never().is_some());
+        if queued {
+            assert_matches!(
+                forwarded.try_recv(),
+                Ok(Done::Job {
+                    event: JobEvent::Failed { retry: false, .. },
+                    ..
+                })
+            );
+        }
+        let warning = unsaved(forwarded.try_recv().unwrap()).unwrap();
+        assert!(warning.contains("/srv/entry"), "{warning}");
+        assert!(warning.contains("Ownership changed"), "{warning}");
+        assert!(
+            warning.contains("Permission denied (errno 13)"),
+            "{warning}"
+        );
+        assert!(forwarded.is_empty());
     }
 }
 

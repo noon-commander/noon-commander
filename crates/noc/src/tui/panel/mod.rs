@@ -435,7 +435,7 @@ pub(crate) struct Panel {
     /// The space of the file system that holds the directory shown, on the bottom of the frame.
     space: Option<Space>,
     /// The names of the owners of its entries and of their groups that its listing came with.
-    owners: Names,
+    pub(crate) owners: Names,
     /// The entries of the listing that are shown, in order: hidden files may be left out.
     shown: Vec<usize>,
     /// The panel is on a host that is not connected, and shows the entries it kept toned down
@@ -983,7 +983,7 @@ impl Panel {
     }
 
     /// Other names of a changed file and `..` in a changed directory need a refresh too.
-    /// A local listing on its way may already have read them with their old modes.
+    /// A local listing on its way may already have read them with their old attributes.
     pub(crate) fn permissions_changed(&mut self, dirs: &[Location], inodes: &HashSet<(u64, u64)>) {
         if let Some(pending) = &mut self.pending {
             pending.changed |= matches!(pending.location, Location::Local(_));

@@ -42,7 +42,7 @@ use super::cells;
 use super::describe::{self, Reason};
 use super::dialog::Ask;
 use super::find::{FindQuery, FindSummary, Finding};
-use super::machine::{Identity, Names};
+use super::machine::{Account, Identity, Names};
 use super::panel::{ListError, ListRequest, Listed, Listing, location_text};
 use super::places::{self, Places};
 use super::progress::{Counts, Found};
@@ -225,10 +225,15 @@ pub(crate) enum Done {
         link: Location,
         result: Result<Location, Reason>,
     },
-    /// Permissions of the targets requested by the attributes dialog.
+    /// Attributes of the requested symlink targets.
     PermissionsRead {
         id: u64,
         results: Vec<Result<ChmodTarget, Reason>>,
+        cancel: CancellationToken,
+    },
+    OwnerChecked {
+        id: u64,
+        result: Result<noc_ops::Ownership, (Account, String)>,
         cancel: CancellationToken,
     },
     /// Where the symlink of [`Effect::ResolveLink`] leads, or why that is not known.
@@ -355,11 +360,13 @@ pub(crate) enum JobEvent {
         retry: bool,
         reply: oneshot::Sender<Resolution>,
     },
+    /// An unanswered failure after `chown`. The job no longer needs a decision.
+    OwnershipChanged { path: Location, reason: Reason },
     /// The name of a copy is taken; the job waits for the answer.
     Exists { at: Instant, taken: Box<TakenName> },
     /// A source a move was given is at `target` now.
     Placed { source: Location, target: Location },
-    /// Objects reached before a recursive chmod finished or stopped, for refreshing aliases.
+    /// Objects reached during a recursive attribute change, for refreshing aliases.
     Permissions(HashSet<(u64, u64)>),
     /// The checksums of a checksum job that was not aborted, just before it is over.
     Sums(Vec<Sum<Location>>),
@@ -775,20 +782,32 @@ impl Tasks {
                         });
                     });
                 }
+                Effect::CheckOwner { id, input, cancel } => {
+                    let done = self.done.clone();
+                    tokio::spawn(async move {
+                        let result = tokio::select! {
+                            () = cancel.cancelled() => return,
+                            result = check_owner(input) => result,
+                        };
+                        let _ = done.send(Done::OwnerChecked { id, result, cancel });
+                    });
+                }
                 Effect::Chmod {
                     id,
                     targets,
                     change,
+                    owner,
                     cancel,
                     pause,
                 } => {
                     let done = self.done.clone();
                     let controls = self.controls(cancel, pause);
                     self.reap_jobs();
-                    let span = tracing::info_span!("job", id, kind = "chmod");
+                    let span = tracing::info_span!("job", id, kind = "attributes");
                     self.jobs.spawn(
                         async move {
-                            let ended = jobs::run_chmod(id, targets, change, controls, &done).await;
+                            let ended =
+                                jobs::run_chmod(id, targets, change, owner, controls, &done).await;
                             let _ = done.send(ended);
                         }
                         .instrument(span),
@@ -1753,6 +1772,13 @@ fn unsaved(report: Done) -> Option<String> {
     };
     let (head, reason) = match report {
         Done::Job {
+            event: JobEvent::OwnershipChanged { path, reason },
+            ..
+        } => (
+            fl!("step-set-attributes") + "\n  " + &location_text(&path),
+            reason,
+        ),
+        Done::Job {
             event: JobEvent::UploadFailed { aside: Some(path) },
             ..
         } => return Some(describe::original_aside(&path)),
@@ -2304,6 +2330,40 @@ async fn list(location: Location) -> Result<Listed, ListError> {
         this,
         space: space.ok().flatten(),
         owners,
+    })
+}
+
+async fn check_owner([user, group]: [String; 2]) -> Result<noc_ops::Ownership, (Account, String)> {
+    async fn id(account: Account, text: String) -> Result<Option<u32>, (Account, String)> {
+        if text.is_empty() {
+            return Ok(None);
+        }
+        let invalid = || (account, fl!("permissions-invalid-id"));
+        let id = if text.bytes().all(|b| b.is_ascii_digit()) {
+            text.parse().map_err(|_| invalid())?
+        } else {
+            let lookup = tokio::task::spawn_blocking(move || account.lookup(&text));
+            match tokio::time::timeout(NAMES_TIMEOUT, lookup).await {
+                Ok(Ok(Ok(Some(id)))) => id,
+                Ok(Ok(Ok(None))) => {
+                    let reason = match account {
+                        Account::User => fl!("permissions-unknown-user"),
+                        Account::Group => fl!("permissions-unknown-group"),
+                    };
+                    return Err((account, reason));
+                }
+                _ => return Err((account, fl!("permissions-lookup-failed"))),
+            }
+        };
+        // chown reserves the all-ones value to mean "leave unchanged".
+        if id == u32::MAX {
+            return Err(invalid());
+        }
+        Ok(Some(id))
+    }
+    Ok(noc_ops::Ownership {
+        uid: id(Account::User, user).await?,
+        gid: id(Account::Group, group).await?,
     })
 }
 

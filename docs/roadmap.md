@@ -111,7 +111,7 @@
 - [x] Workspaces: the tabs of both panels saved under a name (t W), restored from their window (t w), by name, which also saves, saves in place of one, renames, and deletes them; `workspaces.toml` ([ADR 0017](adr/0017-workspaces.md), [ADR 0070](adr/0070-workspaces-by-name-and-saved-in-place.md))
 - [ ] Favorites in the location menu: directories the user chooses, local or remote, as bookmarks in its Favorites group
 - [ ] History of the directories visited
-- [x] Local chmod (`f E`): edit permissions on a selection or recursively, with separate changes for files and directories. **One file system** is on by default. Follow selected and nested symlinks only on request ([ADR 0194](adr/0194-edit-local-permissions.md)).
+- [x] Local chmod and chown (**File → Attributes…**, `f E`): edit permissions, owner and group on a selection or recursively. Enter names or IDs. One pair of ownership fields covers the whole tree, with separate permissions for files and directories. **One file system** is on by default. Change ownership on symlinks themselves, or follow selected and nested links on request ([ADR 0194](adr/0194-edit-local-permissions.md)).
 - [x] Links: `f s`, `f v`, and `f l` make absolute symlinks, relative ones, and hard links in the dialog of F5; `f S` changes what a symlink holds; `g s` or `f t` goes to its target ([ADR 0172](adr/0172-links-are-made-in-the-dialog-of-copies.md), [ADR 0187](adr/0187-file-commands-under-f.md))
 - [x] File commands under `f`: view (`f g`), edit (`f e`), duplicate (`f p`), rename (`f r`) and make a directory (`f A`). Open externally (`f o`), copy (`f y`), move (`f x`) and delete (`f D`) also work on the selection in Visual mode ([ADR 0187](adr/0187-file-commands-under-f.md)).
 - [ ] Create a file (`f a`).

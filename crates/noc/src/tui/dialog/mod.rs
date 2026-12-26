@@ -592,7 +592,7 @@ impl Dialog {
 
     fn update_ok(&mut self) {
         if self.permissions.is_some() {
-            self.edit_octal();
+            self.edit_attribute();
             return;
         }
         let filled = match self.requirement {
@@ -722,6 +722,8 @@ impl Dialog {
     fn box_width(&self, area: Rect) -> u16 {
         let width = if self.large {
             window::large(area).0
+        } else if self.permissions.is_some() {
+            permissions::box_width(area)
         } else {
             self.width
         };

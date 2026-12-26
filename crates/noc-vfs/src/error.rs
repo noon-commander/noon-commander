@@ -68,6 +68,9 @@ pub enum VfsError {
     /// The system accepted the change but left different permission bits on the open object.
     #[error("requested mode {requested:04o}, actual mode {actual:04o}")]
     ModeNotSet { requested: u32, actual: u32 },
+    /// Changing ownership succeeded, but setting or verifying the final attributes failed.
+    #[error("ownership changed: {0}")]
+    OwnershipChanged(#[source] Box<VfsError>),
     /// The backend cannot do this at the path, as an SFTP server without the extension it
     /// needs.
     #[error("unsupported: {0}")]
@@ -116,6 +119,7 @@ impl VfsError {
             | Self::Changed(_)
             | Self::ModeNotSet { .. }
             | Self::Unsupported(_) => None,
+            Self::OwnershipChanged(error) => error.code(),
             Self::Io(err) => Code::of_io(err),
             Self::Sftp(err) => Code::of_sftp(err),
         }
@@ -162,6 +166,8 @@ mod tests {
         let denied = VfsError::local(io::Error::from_raw_os_error(13), path);
         assert_matches!(denied, VfsError::PermissionDenied(..));
         assert_eq!(denied.code(), Some(Code::Os(13)));
+        let partial = VfsError::OwnershipChanged(Box::new(denied));
+        assert_eq!(partial.code(), Some(Code::Os(13)));
         let full = VfsError::local(io::Error::from_raw_os_error(28), path);
         assert_eq!(full.code(), Some(Code::Os(28)));
         assert_eq!(VfsError::SameFile("x".into()).code(), None);

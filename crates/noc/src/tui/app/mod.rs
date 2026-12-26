@@ -264,11 +264,18 @@ pub(crate) enum Effect {
         links: Vec<(PathBuf, noc_vfs::Metadata)>,
         cancel: CancellationToken,
     },
-    /// Apply the permissions confirmed in the attributes dialog.
+    /// Resolve the owner and group typed in the attributes dialog before starting its job.
+    CheckOwner {
+        id: u64,
+        input: [String; 2],
+        cancel: CancellationToken,
+    },
+    /// Apply the attributes confirmed in the dialog.
     Chmod {
         id: u64,
         targets: Vec<ChmodTarget>,
         change: Chmod,
+        owner: noc_ops::Ownership,
         cancel: CancellationToken,
         pause: watch::Receiver<bool>,
     },

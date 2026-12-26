@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
-use std::os::unix::ffi::OsStringExt as _;
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -11,6 +11,33 @@ use tokio::sync::Mutex;
 
 use super::{LocalDir, LocalFs, convert_stat, name_of, os_path, raw_stat};
 use crate::{FileKind, Metadata, VfsError};
+
+/// Replace the permission bits in `mask` with those in `value`, keeping the others.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ModeChange {
+    pub mask: u32,
+    pub value: u32,
+}
+
+impl ModeChange {
+    pub fn apply(self, mode: u32) -> u32 {
+        ((mode & !self.mask) | (self.value & self.mask)) & 0o7777
+    }
+}
+
+/// The new owner and group. Each absent ID keeps the object's own value.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Ownership {
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
+}
+
+/// Apply the permission mask after any change of ownership.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AttributeChange {
+    pub mode: ModeChange,
+    pub owner: Ownership,
+}
 
 /// A checked directory and its position in a permissions walk.
 #[derive(Debug)]
@@ -41,21 +68,19 @@ impl LocalDirReader {
     /// Its name may no longer be reachable after removing search permission from its parent.
     ///
     /// # Errors
-    /// Returns [`VfsError::Changed`] for a different object or mode, or the error inspecting,
-    /// changing or checking the directory.
-    pub async fn chmod(
+    /// Returns the same errors as [`LocalFs::change_attributes_in`].
+    pub async fn change_attributes(
         &self,
         path: &Path,
         expected: &Metadata,
-        mode: u32,
+        change: AttributeChange,
         check: impl FnOnce() -> Result<(), VfsError> + Send + 'static,
-    ) -> Result<(), VfsError> {
+    ) -> Result<u32, VfsError> {
         let entry = Entry::new(None, path, expected, None);
         let stream = Arc::clone(&self.0).lock_owned().await;
         tokio::task::spawn_blocking(move || {
             let fd = stream.entries.fd().map_err(|err| entry.error(err))?;
-            entry.check_target(&fs::fstat(fd).map_err(|err| entry.error(err))?)?;
-            entry.set_open_mode(fd, mode & 0o7777, check)
+            entry.change(Some(fd), change, check)
         })
         .await
         .map_err(VfsError::task_failed)?
@@ -97,7 +122,71 @@ impl LocalDirReader {
     }
 }
 
+impl LocalDir {
+    /// Apply a change through a directory handle retained by [`LocalFs::pin_chmod_dir`].
+    ///
+    /// # Errors
+    /// Returns the same errors as [`LocalFs::change_attributes_in`].
+    pub async fn change_attributes(
+        &self,
+        path: &Path,
+        expected: &Metadata,
+        change: AttributeChange,
+        check: impl FnOnce() -> Result<(), VfsError> + Send + 'static,
+    ) -> Result<u32, VfsError> {
+        let entry = Entry::new(None, path, expected, None);
+        let dir = self.clone();
+        tokio::task::spawn_blocking(move || entry.change(Some(dir.0.as_fd()), change, check))
+            .await
+            .map_err(VfsError::task_failed)?
+    }
+}
+
 impl LocalFs {
+    /// Open a selected directory before another change can make its name inaccessible.
+    ///
+    /// # Errors
+    /// Returns the error opening the directory or verifying its original name and attributes.
+    pub async fn pin_chmod_dir(
+        self,
+        path: &Path,
+        expected: &Metadata,
+        link: Option<&Metadata>,
+    ) -> Result<LocalDir, VfsError> {
+        let entry = Entry::new(None, path, expected, link);
+        tokio::task::spawn_blocking(move || {
+            if entry.expected.kind != FileKind::Dir {
+                return Err(entry.changed());
+            }
+            Ok(LocalDir(Arc::new(entry.open_for_change()?)))
+        })
+        .await
+        .map_err(VfsError::task_failed)?
+    }
+
+    /// Directories needed to resolve a name, for ordering changes that may remove search access.
+    /// These identities never authorize a change. The caller still verifies the name and target.
+    ///
+    /// # Errors
+    /// Returns the error inspecting a link or a component of its stored path.
+    pub async fn chmod_parents(
+        self,
+        parent: Option<&LocalDir>,
+        path: &Path,
+        expected: &Metadata,
+    ) -> Result<Vec<(u64, u64)>, VfsError> {
+        let entry = Entry::new(parent, path, expected, None);
+        tokio::task::spawn_blocking(move || {
+            if entry.expected.kind == FileKind::Symlink {
+                entry.check_link(&entry.expected)?;
+            }
+            let (at, name) = entry.at()?;
+            path_parents(at, name.to_owned()).map_err(|err| entry.error(err))
+        })
+        .await
+        .map_err(VfsError::task_failed)?
+    }
+
     /// Resolve the last name of `path` in `parent` while it still matches `link`. A dangling
     /// link or a chain the system refuses to follow because of its length or a loop gives `None`.
     ///
@@ -118,12 +207,12 @@ impl LocalFs {
         .map_err(VfsError::task_failed)?
     }
 
-    /// Open a directory for a permissions walk, checking the same name and mode as [`Self::chmod`].
+    /// Open a directory for a walk, checking the name, mode and ownership.
     /// With `parent`, use only the last component of `path` in that directory.
     ///
     /// # Errors
-    /// Returns [`VfsError::Changed`] for a replacement or a changed mode, or the error inspecting
-    /// or opening the directory.
+    /// Returns [`VfsError::Changed`] for a replacement or changed attributes, or the error
+    /// inspecting or opening the directory.
     pub async fn open_chmod_dir(
         self,
         parent: Option<&LocalDir>,
@@ -148,46 +237,66 @@ impl LocalFs {
         .map_err(VfsError::task_failed)?
     }
 
-    /// Set the permission bits of the selected file or directory through a checked handle.
-    /// Follow a symlink only when `link` describes it and `expected` describes its target.
-    /// Call `check` when the worker starts and immediately before changing permissions.
+    /// Change attributes through a checked handle and return the final permission bits. With
+    /// `parent`, use only the last name in `path`. Follow a symlink only when `link` describes it
+    /// and `expected` describes its target. A symlink itself can change ownership only.
+    /// Call `check` when the worker starts and immediately before the first write.
     ///
     /// # Errors
-    /// Returns [`VfsError::Changed`] for a replacement or a change of permissions,
+    /// Returns [`VfsError::Changed`] for a replacement or a change of mode or ownership,
     /// [`VfsError::ModeNotSet`] if the system dropped bits, or the error inspecting, opening
-    /// or changing the entry. A failure of `check` stops the change.
-    pub async fn chmod(
-        self,
-        path: &Path,
-        expected: &Metadata,
-        link: Option<&Metadata>,
-        mode: u32,
-        check: impl Fn() -> Result<(), VfsError> + Send + 'static,
-    ) -> Result<(), VfsError> {
-        self.chmod_in(None, path, expected, link, mode, check).await
-    }
-
-    /// Like [`Self::chmod`], using only the final name in `parent` when given.
-    ///
-    /// # Errors
-    /// Returns the same errors as [`Self::chmod`].
-    pub async fn chmod_in(
+    /// or changing the entry. [`VfsError::OwnershipChanged`] wraps failures after a successful
+    /// ownership change. A failure of `check` stops the change.
+    pub async fn change_attributes_in(
         self,
         parent: Option<&LocalDir>,
         path: &Path,
         expected: &Metadata,
         link: Option<&Metadata>,
-        mode: u32,
+        change: AttributeChange,
         check: impl Fn() -> Result<(), VfsError> + Send + 'static,
-    ) -> Result<(), VfsError> {
+    ) -> Result<u32, VfsError> {
         let entry = Entry::new(parent, path, expected, link);
         tokio::task::spawn_blocking(move || {
             check()?;
-            set_mode(&entry, mode & 0o7777, check)
+            entry.change(None, change, check)
         })
         .await
         .map_err(VfsError::task_failed)?
     }
+}
+
+fn path_parents(at: BorrowedFd<'_>, mut target: PathBuf) -> Result<Vec<(u64, u64)>, Errno> {
+    let mut parents = Vec::new();
+    let mut name = PathBuf::new();
+    let mut search_target = false;
+    // Bound a changing or cyclic chain even if the kernel could resolve it at selection time.
+    'links: for _ in 0..=40 {
+        // Components drops a final "/.", but the kernel still needs search access for it,
+        // including when the preceding name is itself a link.
+        search_target |= target
+            .as_os_str()
+            .as_bytes()
+            .rsplit(|&byte| byte == b'/')
+            .find(|part| !part.is_empty())
+            .is_some_and(|part| part == b".");
+        let mut parts = target.components();
+        while let Some(part) = parts.next() {
+            name.push(part);
+            let stat = fs::statat(at, &name, AtFlags::SYMLINK_NOFOLLOW)?;
+            if fs::FileType::from_raw_mode(stat.st_mode) == fs::FileType::Symlink {
+                let text = fs::readlinkat(at, &name, Vec::new())?;
+                target = PathBuf::from(OsString::from_vec(text.into_bytes())).join(parts.as_path());
+                name.pop();
+                continue 'links;
+            }
+            if search_target || !parts.as_path().is_empty() {
+                parents.push((raw_stat(&stat).0, stat.st_ino));
+            }
+        }
+        return Ok(parents);
+    }
+    Err(Errno::LOOP)
 }
 
 struct Entry {
@@ -206,7 +315,7 @@ impl Entry {
     ) -> Self {
         // A trailing slash would turn the last symlink into an intermediate component.
         let path = os_path(path);
-        let path = if expected.kind == FileKind::Dir {
+        let path = if matches!(expected.kind, FileKind::Dir | FileKind::Symlink) {
             path.components().as_path()
         } else {
             path
@@ -268,6 +377,9 @@ impl Entry {
         if !actual.same_object(&self.expected)
             || actual.kind != self.expected.kind
             || actual.permissions != self.expected.permissions
+            || actual.uid != self.expected.uid
+            || actual.gid != self.expected.gid
+            || (actual.kind == FileKind::Symlink && actual != self.expected)
         {
             return Err(self.changed());
         }
@@ -292,7 +404,15 @@ impl Entry {
             flags |= OFlags::DIRECTORY;
         }
         if self.link.is_none() {
-            flags |= OFlags::NOFOLLOW;
+            #[cfg(target_os = "linux")]
+            let nofollow = OFlags::NOFOLLOW;
+            #[cfg(target_os = "macos")]
+            let nofollow = if self.expected.kind == FileKind::Symlink {
+                OFlags::SYMLINK
+            } else {
+                OFlags::NOFOLLOW
+            };
+            flags |= nofollow;
         }
         // Avoid opening a device; a FIFO that takes its place later must not wait for a writer.
         self.check_name()?;
@@ -305,60 +425,156 @@ impl Entry {
         Ok(fd)
     }
 
-    fn set_open_mode(
+    fn change(
+        &self,
+        deferred: Option<BorrowedFd<'_>>,
+        mut change: AttributeChange,
+        check: impl FnOnce() -> Result<(), VfsError>,
+    ) -> Result<u32, VfsError> {
+        match self.expected.kind {
+            FileKind::File | FileKind::Dir => {}
+            FileKind::Symlink if self.link.is_none() => change.mode = ModeChange::default(),
+            _ => return Err(VfsError::Unsupported(self.path.display().to_string())),
+        }
+        let current = self.expected.permissions.ok_or_else(|| self.changed())?;
+        if change.owner.uid == Some(u32::MAX) || change.owner.gid == Some(u32::MAX) {
+            return Err(self.error(Errno::INVAL));
+        }
+        // Even a redundant chown can clear privilege bits.
+        if change.owner.uid == self.expected.uid {
+            change.owner.uid = None;
+        }
+        if change.owner.gid == self.expected.gid {
+            change.owner.gid = None;
+        }
+        if deferred.is_none()
+            && change.owner == Ownership::default()
+            && change.mode.apply(current) == current
+        {
+            self.check_name()?;
+            return Ok(current);
+        }
+
+        let opened;
+        let fd = if let Some(fd) = deferred {
+            self.check_target(&fs::fstat(fd).map_err(|err| self.error(err))?)?;
+            fd
+        } else {
+            // O_PATH | O_NOFOLLOW opens the symlink itself, even when its target is missing.
+            #[cfg(target_os = "linux")]
+            let handle = if change.mode.mask == 0 {
+                self.open(OFlags::PATH)?
+            } else {
+                self.open_for_change()?
+            };
+            #[cfg(target_os = "macos")]
+            let handle = self.open_for_change()?;
+            opened = handle;
+            opened.as_fd()
+        };
+        #[cfg(target_os = "linux")]
+        if change.mode.mask != 0
+            && fs::fcntl_getfl(fd)
+                .map_err(|err| self.error(err))?
+                .contains(OFlags::PATH)
+        {
+            // Establish the safe chmod route before changing ownership.
+            let (dir, name) = proc_fd(fd).map_err(|err| self.error(err))?;
+            return self.write(fd, current, change, check, |mode| {
+                fs::chmodat(dir, name.as_c_str(), mode, AtFlags::empty())
+            });
+        }
+        self.write(fd, current, change, check, |mode| fs::fchmod(fd, mode))
+    }
+
+    fn open_for_change(&self) -> Result<OwnedFd, VfsError> {
+        let access = OFlags::NONBLOCK | OFlags::NOCTTY;
+        match self.open(access | OFlags::RDONLY) {
+            #[cfg(target_os = "macos")]
+            Err(VfsError::PermissionDenied(..)) if self.expected.kind == FileKind::File => {
+                self.open(access | OFlags::WRONLY)
+            }
+            #[cfg(target_os = "linux")]
+            Err(VfsError::PermissionDenied(..)) => self.open(OFlags::PATH),
+            result => result,
+        }
+    }
+
+    fn write(
         &self,
         fd: BorrowedFd<'_>,
-        requested: u32,
+        current: u32,
+        change: AttributeChange,
         check: impl FnOnce() -> Result<(), VfsError>,
-    ) -> Result<(), VfsError> {
+        chmod: impl FnOnce(Mode) -> Result<(), Errno>,
+    ) -> Result<u32, VfsError> {
+        check()?;
+        if change.owner == Ownership::default() {
+            return self.set_mode(fd, current, change, chmod);
+        }
+        let uid = change.owner.uid.map(fs::Uid::from_raw);
+        let gid = change.owner.gid.map(fs::Gid::from_raw);
+        #[cfg(target_os = "macos")]
+        fs::fchown(fd, uid, gid).map_err(|err| self.error(err))?;
+        #[cfg(target_os = "linux")]
+        fs::chownat(
+            fd,
+            "",
+            uid,
+            gid,
+            AtFlags::EMPTY_PATH | AtFlags::SYMLINK_NOFOLLOW,
+        )
+        .map_err(|err| self.error(err))?;
+
+        self.read_mode(fd, change.owner)
+            .and_then(|mode| {
+                // Only setuid and setgid can disappear as a consequence of chown.
+                if mode | (current & 0o6000) != current {
+                    return Err(self.changed());
+                }
+                self.set_mode(fd, mode, change, chmod)
+            })
+            .map_err(|error| VfsError::OwnershipChanged(Box::new(error)))
+    }
+
+    fn set_mode(
+        &self,
+        fd: BorrowedFd<'_>,
+        current: u32,
+        change: AttributeChange,
+        chmod: impl FnOnce(Mode) -> Result<(), Errno>,
+    ) -> Result<u32, VfsError> {
+        let requested = change.mode.apply(current);
+        if requested == current {
+            return Ok(current);
+        }
         #[cfg(target_os = "macos")]
         let bits = u16::try_from(requested).map_err(|_| self.error(Errno::INVAL))?;
         #[cfg(target_os = "linux")]
         let bits = requested;
-        check()?;
-        fs::fchmod(fd, Mode::from_raw_mode(bits)).map_err(|err| self.error(err))?;
-        check_mode(fd, requested)
-    }
-}
-
-fn set_mode(
-    entry: &Entry,
-    requested: u32,
-    check: impl FnOnce() -> Result<(), VfsError>,
-) -> Result<(), VfsError> {
-    if !matches!(entry.expected.kind, FileKind::File | FileKind::Dir) {
-        return Err(VfsError::Unsupported(entry.path.display().to_string()));
-    }
-    if entry.expected.permissions == Some(requested) {
-        return entry.check_name();
-    }
-    let access = OFlags::NONBLOCK | OFlags::NOCTTY;
-    let opened = entry.open(access | OFlags::RDONLY);
-    #[cfg(target_os = "macos")]
-    let opened = match opened {
-        Err(VfsError::PermissionDenied(..)) if entry.expected.kind == FileKind::File => {
-            entry.open(access | OFlags::WRONLY)
+        chmod(Mode::from_raw_mode(bits)).map_err(|err| self.error(err))?;
+        let actual = self.read_mode(fd, change.owner)?;
+        if actual != requested {
+            return Err(VfsError::ModeNotSet { requested, actual });
         }
-        result => result,
-    };
-    #[cfg(target_os = "linux")]
-    if matches!(opened, Err(VfsError::PermissionDenied(..))) {
-        let error = |err| entry.error(err);
-        let mode = Mode::from_raw_mode(requested);
-        let fd = entry.open(OFlags::PATH)?;
-        let (dir, name) = proc_fd(&fd).map_err(error)?;
-        check()?;
-        fs::chmodat(dir, name.as_c_str(), mode, fs::AtFlags::empty()).map_err(error)?;
-        return check_mode(fd.as_fd(), requested);
+        Ok(actual)
     }
-    let fd = opened?;
-    entry.set_open_mode(fd.as_fd(), requested, check)
+
+    fn read_mode(&self, fd: BorrowedFd<'_>, owner: Ownership) -> Result<u32, VfsError> {
+        let stat = fs::fstat(fd).map_err(|err| self.error(err))?;
+        if Some(stat.st_uid) != owner.uid.or(self.expected.uid)
+            || Some(stat.st_gid) != owner.gid.or(self.expected.gid)
+        {
+            return Err(self.changed());
+        }
+        Ok(raw_stat(&stat).1 & 0o7777)
+    }
 }
 
 // O_PATH handles cannot take fchmod, and rustix rejects AT_EMPTY_PATH for chmodat. Pin the
 // process's own fd directory on procfs, refusing mounts over any part of the path below /proc.
 #[cfg(target_os = "linux")]
-fn proc_fd(fd: &OwnedFd) -> Result<(OwnedFd, rustix::path::DecInt), Errno> {
+fn proc_fd(fd: BorrowedFd<'_>) -> Result<(OwnedFd, rustix::path::DecInt), Errno> {
     use fs::ResolveFlags;
 
     let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
@@ -376,15 +592,6 @@ fn proc_fd(fd: &OwnedFd) -> Result<(OwnedFd, rustix::path::DecInt), Errno> {
     Ok((dir, name))
 }
 
-fn check_mode(fd: BorrowedFd<'_>, requested: u32) -> Result<(), VfsError> {
-    let stat = fs::fstat(fd).map_err(|err| VfsError::Io(err.into()))?;
-    let actual = raw_stat(&stat).1 & 0o7777;
-    if actual != requested {
-        return Err(VfsError::ModeNotSet { requested, actual });
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::assert_matches;
@@ -397,6 +604,177 @@ mod tests {
 
     fn mode(path: &Path) -> u32 {
         fs::metadata(path).unwrap().mode() & 0o7777
+    }
+
+    fn permissions(value: u32) -> AttributeChange {
+        AttributeChange {
+            mode: ModeChange {
+                mask: 0o7777,
+                value,
+            },
+            owner: Ownership::default(),
+        }
+    }
+
+    impl LocalFs {
+        async fn chmod(
+            self,
+            path: &Path,
+            expected: &Metadata,
+            link: Option<&Metadata>,
+            mode: u32,
+            check: impl Fn() -> Result<(), VfsError> + Send + 'static,
+        ) -> Result<u32, VfsError> {
+            self.change_attributes_in(None, path, expected, link, permissions(mode), check)
+                .await
+        }
+    }
+
+    fn other_group(metadata: &Metadata) -> Option<u32> {
+        rustix::process::getgroups()
+            .unwrap()
+            .into_iter()
+            .chain([rustix::process::getegid()])
+            .map(rustix::fs::Gid::as_raw)
+            .find(|&gid| gid != u32::MAX && Some(gid) != metadata.gid)
+    }
+
+    #[tokio::test]
+    async fn unchanged_ids_and_link_modes_only_verify_the_name_and_attributes() {
+        let root = fixture::tree();
+        for name in ["file.txt", "link-file", "dangling"] {
+            let path = root.path().join(name);
+            let expected = LocalFs.symlink_metadata(&path).await.unwrap();
+            let change = AttributeChange {
+                owner: Ownership {
+                    uid: expected.uid,
+                    gid: expected.gid,
+                },
+                mode: if expected.kind == FileKind::Symlink {
+                    permissions(0).mode
+                } else {
+                    ModeChange::default()
+                },
+            };
+            let started = std::cell::Cell::new(false);
+            let result = LocalFs
+                .change_attributes_in(None, &path, &expected, None, change, move || {
+                    assert!(!started.replace(true), "attempted a write");
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            assert_eq!(Some(result), expected.permissions);
+
+            let mut stale = expected.clone();
+            stale.uid = Some(expected.uid.unwrap() ^ 1);
+            let mut other = expected.clone();
+            other.gid = Some(expected.gid.unwrap() ^ 1);
+            for old in [stale, other] {
+                let keep = AttributeChange::default();
+                assert_matches!(
+                    LocalFs
+                        .change_attributes_in(None, &path, &old, None, keep, || Ok(()))
+                        .await,
+                    Err(VfsError::Changed(_))
+                );
+            }
+            assert_eq!(LocalFs.symlink_metadata(&path).await.unwrap(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn reserved_ids_are_rejected_before_changing_anything() {
+        let root = fixture::tree();
+        let path = root.path().join("file.txt");
+        let expected = LocalFs.metadata(&path).await.unwrap();
+        for (uid, gid) in [(Some(u32::MAX), None), (None, Some(u32::MAX))] {
+            let mut change = permissions(0o600);
+            change.owner = Ownership { uid, gid };
+            assert_matches!(
+                LocalFs
+                    .change_attributes_in(None, &path, &expected, None, change, || Ok(()))
+                    .await,
+                Err(VfsError::Io(error)) if error.kind() == ErrorKind::InvalidInput
+            );
+        }
+        assert_eq!(LocalFs.metadata(&path).await.unwrap(), expected);
+    }
+
+    #[tokio::test]
+    async fn a_group_change_stays_with_the_open_link_even_when_dangling_or_replaced() {
+        let root = fixture::tree();
+        let top = root.path().to_owned();
+        let parent = LocalFs.open_dir(None, &top).await.unwrap();
+        let file = top.join("file.txt");
+        let target = LocalFs.metadata(&file).await.unwrap();
+        for name in ["link-file", "dangling"] {
+            let path = top.join(name);
+            let link = LocalFs.symlink_metadata_in(&parent, &path).await.unwrap();
+            let Some(gid) = other_group(&link) else {
+                return;
+            };
+            let mut change = permissions(0);
+            change.owner.gid = Some(gid);
+            let old = path.with_extension("old");
+            let selected = path.clone();
+            let started = std::cell::Cell::new(false);
+            let check = move || {
+                if started.replace(true) {
+                    fs::rename(&selected, selected.with_extension("old")).unwrap();
+                    symlink("file.txt", &selected).unwrap();
+                }
+                Ok(())
+            };
+            let result = LocalFs
+                .change_attributes_in(Some(&parent), &path, &link, None, change, check)
+                .await
+                .unwrap();
+            assert_eq!(Some(result), link.permissions);
+            let actual = LocalFs.symlink_metadata(&old).await.unwrap();
+            assert!(actual.same_object(&link));
+            assert_eq!(actual.permissions, link.permissions);
+            assert_eq!((actual.uid, actual.gid), (link.uid, Some(gid)));
+            assert_eq!(LocalFs.symlink_metadata(&path).await.unwrap().gid, link.gid);
+            assert_eq!(LocalFs.metadata(&file).await.unwrap(), target);
+            let keep = AttributeChange::default();
+            assert_matches!(
+                LocalFs
+                    .change_attributes_in(None, &path, &link, None, keep, || Ok(()))
+                    .await,
+                Err(VfsError::Changed(_))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn following_a_link_changes_only_the_verified_targets_group_and_mode() {
+        let root = fixture::tree();
+        let path = root.path().join("link-file");
+        let link = LocalFs.symlink_metadata(&path).await.unwrap();
+        let target = LocalFs.metadata(&path).await.unwrap();
+        let Some(gid) = other_group(&target) else {
+            return;
+        };
+        let change = AttributeChange {
+            mode: ModeChange {
+                mask: 0o100,
+                value: 0o100,
+            },
+            owner: Ownership {
+                uid: target.uid,
+                gid: Some(gid),
+            },
+        };
+        let result = LocalFs
+            .change_attributes_in(None, &path, &target, Some(&link), change, || Ok(()))
+            .await
+            .unwrap();
+        assert_eq!(result, 0o740);
+        let actual = LocalFs.metadata(&path).await.unwrap();
+        assert_eq!(actual.permissions, Some(result));
+        assert_eq!((actual.uid, actual.gid), (target.uid, Some(gid)));
+        assert_eq!(LocalFs.symlink_metadata(&path).await.unwrap(), link);
     }
 
     #[tokio::test]
@@ -467,22 +845,61 @@ mod tests {
         let replacement_mode = mode(&dir);
         assert_matches!(
             reader
-                .chmod(&dir, &expected, 0o750, || Err(VfsError::Io(ErrorKind::Interrupted.into())))
+                .change_attributes(&dir, &expected, permissions(0o750), || {
+                    Err(VfsError::Io(ErrorKind::Interrupted.into()))
+                })
                 .await,
             Err(VfsError::Io(e)) if e.kind() == ErrorKind::Interrupted
         );
         assert_eq!(mode(&aside), 0o700);
         reader
-            .chmod(&dir, &expected, 0o750, || Ok(()))
+            .change_attributes(&dir, &expected, permissions(0o750), || Ok(()))
             .await
             .unwrap();
         assert_eq!(mode(&aside), 0o750);
         assert_eq!(mode(&dir), replacement_mode);
         assert_matches!(
-            reader.chmod(&dir, &expected, 0o770, || Ok(())).await,
+            reader
+                .change_attributes(&dir, &expected, permissions(0o770), || Ok(()))
+                .await,
             Err(VfsError::Changed(_))
         );
         assert_eq!(mode(&aside), 0o750);
+    }
+
+    #[tokio::test]
+    async fn a_deferred_group_change_rechecks_and_updates_the_open_directory() {
+        let root = fixture::tree();
+        let dir = root.path().join("dir");
+        let aside = root.path().join("aside");
+        let expected = LocalFs.metadata(&dir).await.unwrap();
+        let Some(gid) = other_group(&expected) else {
+            return;
+        };
+        let reader = LocalFs
+            .open_chmod_dir(None, &dir, &expected, None)
+            .await
+            .unwrap();
+        fs::rename(&dir, &aside).unwrap();
+        fs::create_dir(&dir).unwrap();
+        let replacement = LocalFs.metadata(&dir).await.unwrap();
+        let mut change = permissions(0o700);
+        change.owner.gid = Some(gid);
+        let mut stale = expected.clone();
+        stale.gid = Some(gid);
+        assert_matches!(
+            reader
+                .change_attributes(&dir, &stale, change, || Ok(()))
+                .await,
+            Err(VfsError::Changed(_))
+        );
+        let result = reader
+            .change_attributes(&dir, &expected, change, || Ok(()))
+            .await
+            .unwrap();
+        assert_eq!(result, 0o700);
+        assert_eq!(LocalFs.metadata(&aside).await.unwrap().gid, Some(gid));
+        assert_eq!(LocalFs.metadata(&dir).await.unwrap(), replacement);
     }
 
     #[tokio::test]
@@ -547,7 +964,14 @@ mod tests {
         let parent = reader.directory().await.unwrap();
         let inner = LocalFs.symlink_metadata_in(&parent, &child).await.unwrap();
         LocalFs
-            .chmod_in(Some(&parent), &child, &inner, None, 0o700, || Ok(()))
+            .change_attributes_in(
+                Some(&parent),
+                &child,
+                &inner,
+                None,
+                permissions(0o700),
+                || Ok(()),
+            )
             .await
             .unwrap();
         assert_eq!(mode(&path("aside/inner.txt")), 0o700);
@@ -584,7 +1008,14 @@ mod tests {
             );
             assert_matches!(
                 LocalFs
-                    .chmod_in(Some(&parent), &dir, &expected, supplied, 0o700, || Ok(()))
+                    .change_attributes_in(
+                        Some(&parent),
+                        &dir,
+                        &expected,
+                        supplied,
+                        permissions(0o700),
+                        || Ok(())
+                    )
                     .await,
                 Err(VfsError::Changed(_))
             );
@@ -604,7 +1035,14 @@ mod tests {
             "inner.txt"
         );
         LocalFs
-            .chmod_in(Some(&parent), &dir, &target, Some(&link), 0o1700, || Ok(()))
+            .change_attributes_in(
+                Some(&parent),
+                &dir,
+                &target,
+                Some(&link),
+                permissions(0o1700),
+                || Ok(()),
+            )
             .await
             .unwrap();
         assert_eq!(mode(&path("aside")), 0o1700);
@@ -648,12 +1086,12 @@ mod tests {
         );
         assert_matches!(
             LocalFs
-                .chmod_in(
+                .change_attributes_in(
                     Some(&parent),
                     &selected,
                     &target,
                     Some(&link),
-                    0o1700,
+                    permissions(0o1700),
                     || Ok(())
                 )
                 .await,
@@ -676,6 +1114,14 @@ mod tests {
         let original = mode(&child);
 
         let file = path("file.txt");
+        let parents = LocalFs
+            .chmod_parents(Some(&parent), &child, &link)
+            .await
+            .unwrap();
+        assert_eq!(
+            parents,
+            [LocalFs.metadata(&path("")).await.unwrap().inode.unwrap()]
+        );
         let target = LocalFs
             .chmod_link_target(&parent, &child, &link)
             .await
@@ -684,17 +1130,24 @@ mod tests {
         assert_eq!(target, LocalFs.metadata(&file).await.unwrap());
         assert_matches!(
             LocalFs
-                .chmod_in(Some(&parent), &child, &target, None, 0o600, || Ok(()))
+                .change_attributes_in(
+                    Some(&parent),
+                    &child,
+                    &target,
+                    None,
+                    permissions(0o600),
+                    || Ok(())
+                )
                 .await,
             Err(VfsError::Changed(_))
         );
         LocalFs
-            .chmod_in(
+            .change_attributes_in(
                 Some(&parent),
                 &child,
                 &target,
                 Some(&link),
-                0o600,
+                permissions(0o600),
                 || Ok(()),
             )
             .await
@@ -766,21 +1219,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancellation_after_opening_keeps_the_mode() {
+    async fn cancellation_after_opening_keeps_both_owner_and_mode() {
         let root = fixture::tree();
-        let path = root.path().join("file.txt");
-        let expected = LocalFs.metadata(&path).await.unwrap();
-        let started = std::cell::Cell::new(false);
-        let check = move || {
-            if started.replace(true) {
-                Err(VfsError::Io(ErrorKind::Interrupted.into()))
-            } else {
-                Ok(())
-            }
-        };
-        let result = LocalFs.chmod(&path, &expected, None, 0o600, check).await;
-        assert_matches!(result, Err(VfsError::Io(e)) if e.kind() == ErrorKind::Interrupted);
-        assert_eq!(mode(&path), 0o640);
+        for name in ["file.txt", "link-file", "dangling"] {
+            let path = root.path().join(name);
+            let expected = LocalFs.symlink_metadata(&path).await.unwrap();
+            let mut change = permissions(0o600);
+            change.owner.uid = Some(expected.uid.unwrap() ^ 1);
+            let started = std::cell::Cell::new(false);
+            let check = move || {
+                if started.replace(true) {
+                    Err(VfsError::Io(ErrorKind::Interrupted.into()))
+                } else {
+                    Ok(())
+                }
+            };
+            let result = LocalFs
+                .change_attributes_in(None, &path, &expected, None, change, check)
+                .await;
+            assert_matches!(result, Err(VfsError::Io(e)) if e.kind() == ErrorKind::Interrupted);
+            assert_eq!(LocalFs.symlink_metadata(&path).await.unwrap(), expected);
+        }
     }
 
     #[tokio::test]
@@ -908,7 +1367,7 @@ mod tests {
         fs::write(&path, "other").unwrap();
         let before = mode(&path);
         assert_matches!(entry.open(OFlags::PATH), Err(VfsError::Changed(_)));
-        let (dir, name) = proc_fd(&fd).unwrap();
+        let (dir, name) = proc_fd(fd.as_fd()).unwrap();
         rustix::fs::chmodat(
             dir,
             name.as_c_str(),
@@ -921,11 +1380,78 @@ mod tests {
     }
 
     #[test]
+    fn after_chown_only_explicitly_requested_privilege_bits_are_restored() {
+        let root = fixture::tree();
+        let path = root.path().join("file.txt");
+        let file = fs::File::open(&path).unwrap();
+        let metadata = Metadata::from(&file.metadata().unwrap());
+        let entry = Entry::new(None, &path, &metadata, None);
+        for (mask, expected) in [(0o777, Mode::RWXU), (0o4777, Mode::RWXU | Mode::SUID)] {
+            let change = AttributeChange {
+                mode: ModeChange {
+                    mask,
+                    value: 0o4700,
+                },
+                owner: Ownership {
+                    uid: None,
+                    gid: Some(rustix::process::getegid().as_raw()),
+                },
+            };
+            // Simulate the system clearing both bits even on a file system that keeps them.
+            let result = entry.write(
+                file.as_fd(),
+                0o6640,
+                change,
+                || Ok(()),
+                |requested| {
+                    assert_eq!(requested, expected);
+                    Err(Errno::PERM)
+                },
+            );
+            assert_matches!(
+                result,
+                Err(VfsError::OwnershipChanged(error))
+                    if matches!(*error, VfsError::PermissionDenied(..))
+            );
+        }
+    }
+
+    #[test]
+    fn unexpected_ids_or_ordinary_bits_after_chown_stop_before_chmod() {
+        let root = fixture::tree();
+        let path = root.path().join("file.txt");
+        let file = fs::File::open(&path).unwrap();
+        let metadata = Metadata::from(&file.metadata().unwrap());
+        let mut change = permissions(0o700);
+        change.owner.gid = Some(rustix::process::getegid().as_raw());
+        let mut stale = metadata.clone();
+        stale.uid = Some(metadata.uid.unwrap() ^ 1);
+        for (expected, before) in [(&stale, 0o640), (&metadata, 0o600)] {
+            let entry = Entry::new(None, &path, expected, None);
+            let result = entry.write(
+                file.as_fd(),
+                before,
+                change,
+                || Ok(()),
+                |_| panic!("overwrote a concurrent change"),
+            );
+            assert_matches!(
+                result,
+                Err(VfsError::OwnershipChanged(error)) if matches!(*error, VfsError::Changed(_))
+            );
+        }
+        assert_eq!(mode(&path), 0o640);
+    }
+
+    #[test]
     fn a_silently_dropped_bit_reports_both_modes() {
         let root = fixture::tree();
-        let file = fs::File::open(root.path().join("file.txt")).unwrap();
+        let path = root.path().join("file.txt");
+        let file = fs::File::open(&path).unwrap();
+        let metadata = Metadata::from(&file.metadata().unwrap());
+        let entry = Entry::new(None, &path, &metadata, None);
         assert_matches!(
-            check_mode(file.as_fd(), 0o2640),
+            entry.set_mode(file.as_fd(), 0o640, permissions(0o2640), |_| Ok(())),
             Err(VfsError::ModeNotSet {
                 requested: 0o2640,
                 actual: 0o640

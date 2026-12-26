@@ -1,15 +1,15 @@
-//! A permissions walk reads one name at a time and changes directories after their children.
+//! Read one name at a time and change directory attributes after the children.
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
-use noc_vfs::{FileKind, LocalDir, LocalDirReader, LocalFs, Vfs as _};
+use noc_vfs::{AttributeChange, FileKind, LocalDir, LocalDirReader, LocalFs, Vfs as _};
 
-use super::{Aborted, ChmodTarget, ModeChange, again, progress, retry, set};
-use crate::{Outcome, Reporter, Step, Tally};
+use super::{Aborted, Applied, At, ChmodTarget, Inode, again, progress, retry, set};
+use crate::{ModeChange, Outcome, Ownership, Reporter, Step, Tally};
 
-/// Independent edits for regular files and directories. A zero mask keeps the original bits.
+/// Independent permission edits for regular files and directories. A zero mask skips chmod.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecursiveChmod {
     pub files: ModeChange,
@@ -20,22 +20,22 @@ pub struct RecursiveChmod {
     pub cross_filesystems: bool,
 }
 
-type Inode = (u64, u64);
-
-/// Apply the edits in one pass, visiting directories after their contents. Explicitly followed
-/// roots establish their own device. Progress has no totals. Even after an abort, return the
-/// device and inode numbers of all objects that may need refreshing.
+/// Apply one ownership change throughout the walk, visiting directories after their contents.
+/// Explicitly followed roots establish their own device. Progress has no totals. Even after an
+/// abort, return the device and inode numbers of all objects that may need refreshing.
 pub async fn chmod_recursive(
     targets: Vec<ChmodTarget>,
     changes: RecursiveChmod,
+    owner: Ownership,
     reporter: &mut Reporter<PathBuf>,
 ) -> (Outcome, HashSet<(u64, u64)>) {
     let mut walk = Walk {
         changes,
+        owner,
         reporter,
         outcome: Outcome::default(),
         dirs: Tally::default(),
-        visited: HashSet::new(),
+        visited: HashMap::new(),
         held: targets.iter().filter_map(|t| t.metadata.inode).collect(),
         selected: HashMap::new(),
         parents: HashSet::new(),
@@ -44,22 +44,24 @@ pub async fn chmod_recursive(
     if walk.roots(targets).await.is_err() || walk.finish_deferred().await.is_err() {
         walk.outcome.aborted = true;
     }
-    (walk.outcome, walk.visited)
+    (walk.outcome, walk.visited.into_keys().collect())
 }
 
 struct Walk<'a> {
     changes: RecursiveChmod,
+    owner: Ownership,
     reporter: &'a mut Reporter<PathBuf>,
     outcome: Outcome,
     dirs: Tally,
-    visited: HashSet<Inode>,
+    /// Keep even pending and failed attempts for refresh, and the result for later aliases.
+    visited: HashMap<Inode, Option<Applied>>,
     /// Roots waiting for their own check, open ancestors, and objects skipped after a failure.
     held: HashSet<Inode>,
     /// Each selected name stays protected until all selections using it have checked out.
     selected: HashMap<PathBuf, usize>,
-    /// A link can reach the parent of a selected name under a different spelling.
+    /// Directories needed to resolve selected names or intermediate links.
     parents: HashSet<Inode>,
-    /// Removing search permission through a link to a parent could cut off a selected path.
+    /// Changing access through a link to a parent could cut off a selected path.
     deferred: Vec<(Open, u64)>,
 }
 
@@ -67,9 +69,13 @@ struct Open {
     target: ChmodTarget,
     reader: LocalDirReader,
     inode: Inode,
-    requested: u32,
-    /// The walk reached a physical ancestor of a directory still awaiting its change.
-    ancestor: bool,
+    change: AttributeChange,
+    /// With follow enabled, a later sibling link can still need a directory in this branch.
+    children: VecDeque<ChmodTarget>,
+    /// Zero while reading names, then the one-based index of the child being visited.
+    current: usize,
+    last_use: HashMap<Inode, usize>,
+    deferred: HashMap<usize, Vec<Open>>,
 }
 
 impl Walk<'_> {
@@ -86,6 +92,10 @@ impl Walk<'_> {
         for target in targets {
             if self.reporter.cancelled().await {
                 return Err(Aborted);
+            }
+            if target.link.is_some() && target.metadata.kind == FileKind::Dir {
+                let via = self.via(None, &target).await;
+                self.parents.extend(via);
             }
             let name = if links {
                 resolved_name(&target).await
@@ -109,6 +119,10 @@ impl Walk<'_> {
                     && let Some(inode) = parent.inode
                 {
                     self.parents.insert(inode);
+                    // The panel itself may have been entered through a chain of links.
+                    if let Ok(via) = LocalFs.chmod_parents(None, path, &parent).await {
+                        self.parents.extend(via);
+                    }
                 }
             }
         }
@@ -135,6 +149,21 @@ impl Walk<'_> {
         Ok(())
     }
 
+    fn can_lose_access(&self) -> bool {
+        let mode = self.changes.directories;
+        self.owner != Ownership::default() || mode.mask & !mode.value & 0o111 != 0
+    }
+
+    async fn via(&self, parent: Option<&LocalDir>, target: &ChmodTarget) -> Vec<Inode> {
+        if self.can_lose_access()
+            && let Some(link) = &target.link
+            && let Ok(parents) = LocalFs.chmod_parents(parent, &target.path, link).await
+        {
+            return parents;
+        }
+        Vec::new()
+    }
+
     async fn reserve(&mut self, name: &PathBuf) {
         if let Ok(entry) = LocalFs.symlink_metadata(name).await
             && let Some(inode) = entry.inode
@@ -145,17 +174,15 @@ impl Walk<'_> {
 
     async fn replaces_selection(&self, inode: Inode) -> Result<bool, Aborted> {
         // A nested link may reach a selected name through another path, even before its turn.
-        if !self.held.contains(&inode) && !self.visited.contains(&inode) {
-            for (name, &pending) in &self.selected {
-                if self.reporter.cancel.is_cancelled() {
-                    return Err(Aborted);
-                }
-                if pending > 0
-                    && let Ok(now) = LocalFs.metadata(name).await
-                    && now.inode == Some(inode)
-                {
-                    return Ok(true);
-                }
+        for (name, &pending) in &self.selected {
+            if self.reporter.cancel.is_cancelled() {
+                return Err(Aborted);
+            }
+            if pending > 0
+                && let Ok(now) = LocalFs.metadata(name).await
+                && now.inode == Some(inode)
+            {
+                return Ok(true);
             }
         }
         Ok(false)
@@ -173,80 +200,126 @@ impl Walk<'_> {
             if self.reporter.cancelled().await {
                 return Err(Aborted);
             }
-            let cancel = self.reporter.cancel.clone();
-            let check = move || crate::rename::check_stop(Some(&cancel));
-            match dir.reader.next_name(check).await {
-                Err(error) => {
-                    if again(self.reporter, &dir.target.path, Step::List, error).await? {
+            if dir.current == 0 {
+                let cancel = self.reporter.cancel.clone();
+                let check = move || crate::rename::check_stop(Some(&cancel));
+                match dir.reader.next_name(check).await {
+                    Ok(Some(name)) => {
+                        let child = dir.target.path.join(name);
+                        let real = resolved.and_then(|root| {
+                            child.strip_prefix(&path).ok().map(|tail| root.join(tail))
+                        });
+                        let opened = self.child(&mut dir, child, real.as_deref(), device).await?;
                         stack.push(dir);
-                    } else {
-                        self.count(true, false);
+                        stack.extend(opened);
+                        continue;
                     }
-                }
-                Ok(None) => {
-                    let path = &dir.target.path;
-                    progress(self.reporter, path, self.outcome, 0, self.dirs);
-                    let parent = if let Some(above) = stack.last_mut() {
-                        if dir.ancestor && dir.target.link.is_none() {
-                            above.ancestor = true;
-                        }
-                        let handle = retry(self.reporter, path, Step::SetAttributes, || {
-                            above.reader.directory()
-                        })
-                        .await?;
-                        if handle.is_none() {
+                    Err(error) => {
+                        if again(self.reporter, &dir.target.path, Step::List, error).await? {
+                            stack.push(dir);
+                        } else {
                             self.count(true, false);
-                            continue;
                         }
-                        handle
-                    } else {
-                        None
-                    };
-                    self.finish_dir(dir, parent.as_ref()).await?;
+                        continue;
+                    }
+                    Ok(None) => {}
                 }
-                Ok(Some(name)) => {
-                    let child = dir.target.path.join(name);
-                    let real = resolved.and_then(|root| {
-                        child.strip_prefix(&path).ok().map(|tail| root.join(tail))
-                    });
-                    let opened = self.child(&mut dir, child, real.as_deref(), device).await?;
-                    stack.push(dir);
-                    stack.extend(opened);
+            } else if let Some(deferred) = dir.deferred.remove(&dir.current) {
+                for held in deferred {
+                    self.start(&held.target.path).await?;
+                    self.finish(
+                        &held.target,
+                        At::Open(&held.reader),
+                        held.inode,
+                        held.change,
+                    )
+                    .await?;
                 }
             }
+            let Some(child) = dir.children.pop_front() else {
+                self.finish_dir(dir, &mut stack).await?;
+                continue;
+            };
+            dir.current += 1;
+            let parent = retry(self.reporter, &child.path, Step::List, || {
+                dir.reader.directory()
+            })
+            .await?;
+            let opened = if let Some(parent) = parent {
+                self.visit(child, Some(&parent)).await?
+            } else {
+                self.count(true, false);
+                None
+            };
+            // A queued alias may have moved to a protected name while another branch
+            // ran or an open waited for Retry. Keep it held without entering it.
+            if let Some(open) = &opened
+                && (open.target.link.is_some() || self.parents.contains(&dir.inode))
+                && self.replaces_selection(open.inode).await?
+            {
+                self.count(true, false);
+                stack.push(dir);
+                continue;
+            }
+            stack.push(dir);
+            stack.extend(opened);
         }
         Ok(())
     }
 
-    async fn finish_dir(&mut self, dir: Open, parent: Option<&LocalDir>) -> Result<(), Aborted> {
-        if dir.ancestor
+    async fn finish_dir(&mut self, dir: Open, stack: &mut [Open]) -> Result<(), Aborted> {
+        let path = &dir.target.path;
+        progress(self.reporter, path, self.outcome, 0, self.dirs);
+        let parent = if let Some(above) = stack.last() {
+            let handle = retry(self.reporter, path, Step::SetAttributes, || {
+                above.reader.directory()
+            })
+            .await?;
+            if handle.is_none() {
+                self.count(true, false);
+                return Ok(());
+            }
+            handle
+        } else {
+            None
+        };
+        let at = At::Name(parent.as_ref());
+        let selected = self.parents.contains(&dir.inode);
+        let branch = stack.iter_mut().find_map(|open| {
+            let &last = open.last_use.get(&dir.inode)?;
+            (last >= open.current).then_some((open, last))
+        });
+        if (selected || branch.is_some())
             && let Some(mode) = dir.target.metadata.permissions
-            && mode & !dir.requested & 0o111 != 0
+            && (self.owner != Ownership::default()
+                || mode & !dir.change.mode.apply(mode) & 0o111 != 0)
         {
             // Verify the name now, while the link's parent still has search permission.
-            if set(self.reporter, parent, &dir.target, mode).await? {
-                self.deferred.push((dir, 1));
-            } else {
+            if set(self.reporter, at, &dir.target, AttributeChange::default())
+                .await?
+                .is_none()
+            {
                 self.count(true, false);
+            } else if selected {
+                self.deferred.push((dir, 1));
+            } else if let Some((open, last)) = branch {
+                open.deferred.entry(last).or_default().push(dir);
             }
             return Ok(());
         }
-        self.finish(&dir.target, parent, dir.inode, dir.requested)
-            .await
+        self.finish(&dir.target, at, dir.inode, dir.change).await
     }
 
     async fn finish_deferred(&mut self) -> Result<(), Aborted> {
         for (dir, names) in std::mem::take(&mut self.deferred) {
             let path = &dir.target.path;
             self.start(path).await?;
-            let cancel = self.reporter.cancel.clone();
-            let result = retry(self.reporter, path, Step::SetAttributes, || {
-                let cancel = cancel.clone();
-                dir.reader
-                    .chmod(path, &dir.target.metadata, dir.requested, move || {
-                        crate::rename::check_stop(Some(&cancel))
-                    })
-            })
+            let result = set(
+                self.reporter,
+                At::Open(&dir.reader),
+                &dir.target,
+                dir.change,
+            )
             .await?;
             for _ in 0..names {
                 self.count(true, result.is_some());
@@ -306,16 +379,10 @@ impl Walk<'_> {
                 self.count(metadata.kind == FileKind::Dir, false);
                 return Ok(None);
             }
-            if self.changes.follow_symlinks
-                && link.is_none()
-                && metadata.kind == FileKind::Dir
-                && self.held.contains(&inode)
-            {
-                dir.ancestor = true;
-            }
             let alias = link.is_some() || self.parents.contains(&dir.inode);
-            if (selected && !self.visited.contains(&inode))
-                || (alias && self.replaces_selection(inode).await?)
+            if !self.visited.contains_key(&inode)
+                && !self.held.contains(&inode)
+                && (selected || (alias && self.replaces_selection(inode).await?))
             {
                 self.held.insert(inode);
             }
@@ -326,6 +393,18 @@ impl Walk<'_> {
             link,
             resolved: None,
         };
+        // Read this level only once. Files can change immediately, but before descending
+        // we need to know which sibling will be the last to pass through each directory.
+        if target.metadata.kind == FileKind::Dir
+            && self.changes.follow_symlinks
+            && self.can_lose_access()
+        {
+            for id in self.via(Some(&parent), &target).await {
+                dir.last_use.insert(id, dir.children.len() + 1);
+            }
+            dir.children.push_back(target);
+            return Ok(None);
+        }
         self.visit(target, Some(&parent)).await
     }
 
@@ -334,20 +413,31 @@ impl Walk<'_> {
         mut target: ChmodTarget,
         parent: Option<&LocalDir>,
     ) -> Result<Option<Open>, Aborted> {
-        let metadata = &mut target.metadata;
-        let dir = metadata.kind == FileKind::Dir;
-        let (FileKind::File | FileKind::Dir, Some(inode), Some(mode)) =
-            (metadata.kind, metadata.inode, metadata.permissions)
+        let dir = target.metadata.kind == FileKind::Dir;
+        let mode = if dir {
+            self.changes.directories
+        } else {
+            self.changes.files
+        };
+        let Some((inode, mut change)) =
+            target.change(mode, self.owner, self.changes.follow_symlinks)
         else {
             self.count(dir, false);
             return Ok(None);
         };
-        if self.held.contains(&inode) && (parent.is_some() || self.visited.contains(&inode)) {
-            // Verify each name before losing search permission, but count it only after chmod.
+        if self.held.contains(&inode) && (parent.is_some() || self.visited.contains_key(&inode)) {
+            // Count each verified name only once the deferred change has a result.
             if parent.is_none()
                 && dir
                 && let Some((_, names)) = self.deferred.iter_mut().find(|(d, _)| d.inode == inode)
-                && set(self.reporter, None, &target, mode).await?
+                && set(
+                    self.reporter,
+                    At::Name(None),
+                    &target,
+                    AttributeChange::default(),
+                )
+                .await?
+                .is_some()
             {
                 *names += 1;
             } else {
@@ -355,14 +445,8 @@ impl Walk<'_> {
             }
             return Ok(None);
         }
-        let requested = if dir {
-            self.changes.directories.apply(mode)
-        } else {
-            self.changes.files.apply(mode)
-        };
-        if !self.visited.insert(inode) {
-            // Check the alias against our change without opening or walking it again.
-            metadata.permissions = Some(requested);
+        if let Some(applied) = *self.visited.entry(inode).or_default() {
+            change = target.check_alias(applied);
         } else if dir {
             self.held.insert(inode);
             let reader = retry(self.reporter, &target.path, Step::List, || {
@@ -377,28 +461,33 @@ impl Walk<'_> {
                 target,
                 reader,
                 inode,
-                requested,
-                ancestor: self.parents.contains(&inode),
+                change,
+                children: VecDeque::new(),
+                current: 0,
+                last_use: HashMap::new(),
+                deferred: HashMap::new(),
             }));
         }
-        self.finish(&target, parent, inode, requested).await?;
+        self.finish(&target, At::Name(parent), inode, change)
+            .await?;
         Ok(None)
     }
 
     async fn finish(
         &mut self,
         target: &ChmodTarget,
-        parent: Option<&LocalDir>,
+        at: At<'_>,
         inode: Inode,
-        requested: u32,
+        change: AttributeChange,
     ) -> Result<(), Aborted> {
-        let done = set(self.reporter, parent, target, requested).await?;
-        if done {
+        let result = set(self.reporter, at, target, change).await?;
+        if result.is_some() {
+            self.visited.insert(inode, result);
             self.held.remove(&inode);
         } else {
             self.held.insert(inode);
         }
-        self.count(target.metadata.kind == FileKind::Dir, done);
+        self.count(target.metadata.kind == FileKind::Dir, result.is_some());
         Ok(())
     }
 

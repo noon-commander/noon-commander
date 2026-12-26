@@ -25,6 +25,84 @@ fn click(dialog: &mut Dialog, text: &str) -> DialogEvent {
 }
 
 #[test]
+fn ownership_has_a_middle_column_or_two_rows_under_octal_and_keeps_the_last_column_free() {
+    let mut dialog = Dialog::permissions("project", &[(Dir, 0o750)], None);
+    dialog.selection_owners([Some("alice (501)".into()), Some("staff (20)".into())]);
+    for (tab, hint) in [('e', "alice (501)"), ('r', "keep")] {
+        dialog.handle(Resolved::Hotkey(tab));
+        let wide = draw(&dialog, 110, 24);
+        if tab == 'e' {
+            insta::assert_snapshot!("attributes_owners", wide.backend());
+        } else {
+            insta::assert_snapshot!("attributes_tree_owners", wide.backend());
+        }
+        let mut reserved = None;
+        for width in [110, 80, 106, 107, 110] {
+            let terminal = draw(&dialog, width, 24);
+            let buffer = terminal.backend().buffer();
+            let label = find(buffer, "Owner (UID):");
+            let group = find(buffer, "Group (GID):");
+            let octal = find(buffer, "Octal:");
+            let mut input = label;
+            if width < 107 {
+                assert!(label.y > octal.y);
+                assert_eq!(group.y, label.y + 1);
+                input.x += 13;
+            } else {
+                assert!(label.x > octal.x + 35 && label.y < octal.y);
+                input.y += 1;
+            }
+            assert!(buffer[input].modifier.contains(Modifier::DIM));
+            let row = |x| buffer[(x, input.y)].symbol();
+            let border = (input.x..width).find(|&x| row(x) == "║").unwrap();
+            let divider = (input.x..border).rev().find(|&x| row(x) == "│").unwrap();
+            assert!((divider + 1..border).all(|x| row(x) == " "));
+            assert_eq!(border - divider, *reserved.get_or_insert(border - divider));
+            let text: String = (input.x..divider).map(row).collect();
+            assert_eq!(text.trim(), hint);
+            dialog.pointer(Pointer {
+                press: Press::Click,
+                at: input,
+            });
+            assert_eq!(dialog.focus, Focus::Field(if tab == 'e' { 3 } else { 5 }));
+            assert!(!dialog.button_enabled(Button::Ok));
+        }
+    }
+}
+
+#[test]
+fn ownership_edits_survive_tabs_and_resizing_without_changing_the_active_mode_table() {
+    let mut dialog = Dialog::permissions("project", &[(Dir, 0o750)], None);
+    dialog.handle(Resolved::Hotkey('w'));
+    typed(&mut dialog, "501");
+    assert_eq!(dialog.mode_change(), Some(ModeChange::default()));
+    dialog.handle(Resolved::Hotkey('r'));
+    assert!(!dialog.button_enabled(Button::Ok));
+    dialog.handle(Resolved::Hotkey('d'));
+    dialog.handle(Resolved::Hotkey('p'));
+    typed(&mut dialog, "staff");
+    for (width, height) in [(80, 24), (45, 10), (40, 4), (120, 4), (110, 24)] {
+        let mut terminal = draw(&dialog, width, height);
+        let pos = find(terminal.backend().buffer(), "staff");
+        assert_eq!(
+            terminal.get_cursor_position().unwrap(),
+            Position::new(pos.x + 5, pos.y)
+        );
+    }
+    dialog.handle(Resolved::Hotkey('8'));
+    let Some(Chmod::Recursive(modes)) = dialog.chmod() else {
+        panic!("expected a tree edit");
+    };
+    assert_eq!(modes.files.mask, 0);
+    assert_eq!(modes.directories.mask, 0o010);
+    assert_eq!(dialog.check_owner().unwrap().0, ["", "staff"]);
+    dialog.handle(Resolved::Hotkey('e'));
+    assert_eq!(dialog.check_owner().unwrap().0, ["501", ""]);
+    dialog.set_text(3, "");
+    assert!(!dialog.button_enabled(Button::Ok));
+}
+
+#[test]
 fn recursive_starts_with_two_unchanged_masks_and_no_tree_counts() {
     let mut dialog = Dialog::permissions("project", &[(Dir, 0o750)], None);
     assert_eq!(dialog.tab(), 0);
@@ -109,7 +187,7 @@ fn recursive_keys_and_clicks_apply_only_to_the_active_table_and_tab() {
     assert_eq!(dialog.chmod(), None);
     assert_eq!(
         dialog.letters(),
-        "erid123456789ugscfm".chars().collect::<Vec<_>>()
+        "erid123456789ugscwpfm".chars().collect::<Vec<_>>()
     );
     dialog.handle(Resolved::Hotkey('c'));
     typed(&mut dialog, "640");
@@ -137,7 +215,7 @@ fn recursive_keys_and_clicks_apply_only_to_the_active_table_and_tab() {
     assert!(modes.cross_filesystems);
     assert_eq!(
         dialog.letters(),
-        "erid123456789ugscfmo".chars().collect::<Vec<_>>()
+        "erid123456789ugscwpfmo".chars().collect::<Vec<_>>()
     );
     dialog.handle(Resolved::Hotkey('e'));
     assert_eq!(dialog.mode_change(), Some(selection));
@@ -196,14 +274,14 @@ fn one_row_for_the_inactive_table_keeps_its_heading_clickable() {
 fn a_double_click_on_a_heading_does_not_change_the_bit_that_moves_under_it() {
     let mut dialog = Dialog::permissions("tree", &[(Dir, 0o755)], None);
     dialog.handle(Resolved::Hotkey('r'));
-    let terminal = draw(&dialog, 80, 19);
+    let terminal = draw(&dialog, 80, 21);
     let mut at = find(terminal.backend().buffer(), "Directories");
     at.x += 10;
     dialog.pointer(Pointer {
         press: Press::Click,
         at,
     });
-    let expanded = draw(&dialog, 80, 19);
+    let expanded = draw(&dialog, 80, 21);
     assert_eq!(find(expanded.backend().buffer(), "[±] 1").y, at.y);
     assert_eq!(dialog.focus, Focus::Check(25));
     dialog.pointer(Pointer {
@@ -440,21 +518,21 @@ fn the_rules_span_the_frame_when_only_the_permissions_fit() {
     let frames = [(Borders::Double, "╟", "╢"), (Borders::Single, "├", "┤")];
     for (borders, start, end) in frames {
         let theme = Theme::terminal().with_borders(borders);
-        let terminal = draw_themed(&dialog, 60, 17, &theme);
+        let terminal = draw_themed(&dialog, 60, 19, &theme);
         let buffer = terminal.backend().buffer();
         let checks = find(buffer, "[ ] setuid");
         assert_eq!(checks.x, find(buffer, "Read").x);
         assert_eq!(checks.y, find(buffer, "Execute").y + 3);
         let octal = find(buffer, "Octal: 0644");
         assert_eq!((octal.x, octal.y), (checks.x, checks.y + 2));
-        assert_eq!(find(buffer, "Follow symlinks").y, octal.y + 2);
+        assert_eq!(find(buffer, "Follow symlinks").y, octal.y + 4);
         let left = checks.x - 2;
         let right = buffer.area.width - left - 1;
         assert_eq!(
             find(buffer, "-rw-r--r--"),
             Position::new(right - 11, octal.y)
         );
-        for y in [checks.y - 1, octal.y - 1, octal.y + 1] {
+        for y in [checks.y - 1, octal.y - 1, octal.y + 3] {
             assert_eq!(buffer[(left, y)].symbol(), start);
             assert!((left + 1..right).all(|x| buffer[(x, y)].symbol() == "─"));
             assert_eq!(buffer[(right, y)].symbol(), end);
@@ -469,7 +547,7 @@ fn the_divider_leaves_the_right_column_empty_and_stops_above_follow() {
     let mut dialog = Dialog::permissions("file", &[(File, 0o644)], Some(Links::Group));
     for borders in [Borders::Double, Borders::Single] {
         let theme = Theme::terminal().with_borders(borders);
-        let terminal = draw_themed(&dialog, 61, 18, &theme);
+        let terminal = draw_themed(&dialog, 61, 19, &theme);
         let buffer = terminal.backend().buffer();
         let head = find(buffer, "┬");
         let foot = find(buffer, "┴");
@@ -500,7 +578,7 @@ fn the_divider_leaves_the_right_column_empty_and_stops_above_follow() {
 fn resizing_does_not_leave_divider_junctions_on_the_summary_or_follow() {
     let name = "a".repeat(45);
     let dialog = Dialog::permissions(&name, &[(File, 0o644)], None);
-    let sizes = [(61, 17), (61, 16), (61, 14), (80, 13), (60, 17), (61, 17)];
+    let sizes = [(61, 19), (61, 18), (61, 16), (80, 15), (60, 19), (61, 19)];
     for (width, height) in sizes {
         let terminal = draw(&dialog, width, height);
         let buffer = terminal.backend().buffer();
@@ -513,8 +591,8 @@ fn resizing_does_not_leave_divider_junctions_on_the_summary_or_follow() {
         let screen = terminal.backend().to_string();
         let mut body = screen.lines().filter(|line| !line.contains("Attributes"));
         assert_eq!(body.any(|line| line.contains('│')), wide, "{screen}");
-        assert_eq!(screen.contains('┬'), wide && height >= 17, "{screen}");
-        assert_eq!(screen.contains('┴'), wide && height >= 14, "{screen}");
+        assert_eq!(screen.contains('┬'), wide && height >= 19, "{screen}");
+        assert_eq!(screen.contains('┴'), wide && height >= 16, "{screen}");
     }
 }
 
@@ -603,7 +681,9 @@ fn a_focused_ok_stays_visible_as_the_matrix_shrinks() {
     let mut dialog = Dialog::permissions("file", &[(File, 0o644)], None);
     dialog.handle(Resolved::Hotkey('7'));
     dialog.handle(Resolved::Hotkey('c'));
-    dialog.handle(action(Action::NextField));
+    for _ in 0..3 {
+        dialog.handle(action(Action::NextField));
+    }
     assert_eq!(dialog.focused_button(), Some(Button::Ok));
     for (width, height) in [(61, 10), (60, 10), (60, 7), (60, 4), (61, 10)] {
         let terminal = draw(&dialog, width, height);
@@ -671,7 +751,7 @@ fn narrow_special_checks_keep_their_distinguishing_letters_and_clicks() {
 #[test]
 fn a_short_screen_can_page_through_exclusions_without_leaving_the_matrix() {
     let mut dialog = Dialog::permissions("4 files", &[(File, 0o640)], Some(Links::Group));
-    dialog.permission_notice(Callout::Info, "Skipping 1 symlink".to_owned());
+    dialog.permission_notice(Callout::Warning, "Skipping 1 symlink: Missing".to_owned());
     dialog.permission_notice(
         Callout::Warning,
         "Skipping 2 unsupported entries".to_owned(),
@@ -685,7 +765,7 @@ fn a_short_screen_can_page_through_exclusions_without_leaving_the_matrix() {
     assert_eq!(dialog.bar().unwrap().position(), (3, 2, 0));
     find(
         draw(&dialog, 80, 17).backend().buffer(),
-        "▌ i Skipping 1 symlink",
+        "▌ ! Skipping 1 symlink",
     );
     let short = draw(&dialog, 80, 14);
     let buffer = short.backend().buffer();
@@ -694,32 +774,32 @@ fn a_short_screen_can_page_through_exclusions_without_leaving_the_matrix() {
     find(buffer, "Follow symlinks");
     find(buffer, "Cancel");
 
-    let middle = draw(&dialog, 80, 15);
+    let middle = draw(&dialog, 110, 15);
     let buffer = middle.backend().buffer();
     assert_eq!(find(buffer, "Sticky").y, find(buffer, "Execute").y + 2);
     assert_eq!(find(buffer, "Octal:").y, find(buffer, "Sticky").y + 2);
 
-    let first = draw(&dialog, 80, 16);
+    let first = draw(&dialog, 110, 16);
     let buffer = first.backend().buffer();
-    let skipped = find(buffer, "▌ i Skipping 1 symlink");
+    let skipped = find(buffer, "▌ ! Skipping 1 symlink");
     assert_eq!(find(buffer, "Owner").y, skipped.y + 1);
     assert_eq!(find(buffer, "Sticky").y, find(buffer, "Execute").y + 3);
     find(buffer, "Cancel");
 
-    let taller = draw(&dialog, 80, 17);
+    let taller = draw(&dialog, 110, 17);
     let buffer = taller.backend().buffer();
     let rule = find(buffer, "╟");
     assert_eq!(rule.y, find(buffer, "Skipping 1 symlink").y + 1);
     insta::assert_snapshot!(draw(&dialog, 40, 17).backend());
     dialog.handle(action(Action::PageDown));
-    let next = draw(&dialog, 80, 17);
+    let next = draw(&dialog, 110, 17);
     let buffer = next.backend().buffer();
     find(buffer, "▌ ! Skipping 2 unsupported entries");
     assert_eq!(find(buffer, "╟"), rule);
     dialog.handle(action(Action::PageUp));
     find(
         draw(&dialog, 80, 17).backend().buffer(),
-        "▌ i Skipping 1 symlink",
+        "▌ ! Skipping 1 symlink",
     );
     dialog.handle(action(Action::PageUp));
     find(draw(&dialog, 80, 17).backend().buffer(), "4 files");
@@ -846,8 +926,16 @@ fn a_link_shows_its_own_mode_without_applying_or_losing_edits_to_the_target() {
         }
         dialog.handle(Resolved::Hotkey('f'));
         dialog.set_permissions(&[(Symlink, 0o751)]);
-        assert_eq!(dialog.stops(), [Focus::Check(0), Focus::Button(1)]);
-        assert_eq!(dialog.letters(), ['e', 'r', 'f']);
+        assert_eq!(
+            dialog.stops(),
+            [
+                Focus::Field(3),
+                Focus::Field(4),
+                Focus::Check(0),
+                Focus::Button(1)
+            ]
+        );
+        assert_eq!(dialog.letters(), ['e', 'r', 'w', 'p', 'f']);
         assert!(dialog.invalid_octal().is_none());
         assert!(!dialog.button_enabled(Button::Ok));
         assert_eq!(dialog.mode_change(), None);
@@ -867,6 +955,9 @@ fn a_link_shows_its_own_mode_without_applying_or_losing_edits_to_the_target() {
         if text == "0648" {
             insta::assert_snapshot!("attributes_symlink", terminal.backend());
         }
+        dialog.set_text(4, "20");
+        assert_eq!(dialog.mode_change(), Some(ModeChange::default()));
+        dialog.set_text(4, "");
         dialog.handle(Resolved::Hotkey('f'));
         dialog.reading_permissions();
         assert!(dialog.wait().is_some());
@@ -898,7 +989,9 @@ fn follow_without_links_stays_visible_but_takes_no_click_letter_or_focus() {
     assert_eq!(dialog.handle(action(Action::Confirm)), DialogEvent::Pending);
     assert_eq!(click(&mut dialog, "OK"), DialogEvent::Pending);
     dialog.handle(Resolved::Hotkey('c'));
-    dialog.handle(action(Action::NextField));
+    for _ in 0..3 {
+        dialog.handle(action(Action::NextField));
+    }
     assert_eq!(dialog.focused_button(), Some(Button::Cancel));
 }
 
@@ -1001,12 +1094,110 @@ fn each_of_the_twelve_checks_has_a_hotkey_and_a_tab_stop() {
     assert_eq!(dialog.text(), "7777");
     assert_eq!(
         dialog.letters(),
-        "er123456789ugscfo".chars().collect::<Vec<_>>()
+        "er123456789ugscwpfo".chars().collect::<Vec<_>>()
     );
     assert_eq!(dialog.mode_change().unwrap().apply(0), 0o7777);
     find(draw(&dialog, 64, 16).backend().buffer(), "-rwsrwsrwt");
     dialog.handle(action(Action::PrevField));
     assert_eq!(dialog.focus, Focus::Check(12));
+}
+
+#[test]
+fn undoing_an_octal_edit_leaves_a_newly_followed_target_private() {
+    let mut dialog = Dialog::permissions("file and link", &[(File, 0o644)], Some(Links::Group));
+    dialog.handle(Resolved::Hotkey('c'));
+    for key in [Action::Backspace, Action::NormalMode, Action::Undo] {
+        dialog.handle(action(key));
+    }
+    assert_eq!(dialog.text(), "0644");
+    dialog.handle(Resolved::Hotkey('f'));
+    dialog.reading_permissions();
+    dialog.set_permissions(&[(File, 0o644), (File, 0o600)]);
+    assert_eq!(dialog.text(), "");
+    dialog.handle(Resolved::Hotkey('p'));
+    typed(&mut dialog, "20");
+    assert_eq!(dialog.mode_change(), Some(ModeChange::default()));
+}
+
+#[test]
+fn redo_after_follow_restores_the_explicit_mode_and_undo_returns_to_mixed() {
+    let mut dialog = Dialog::permissions("file and link", &[(File, 0o4755)], Some(Links::Group));
+    dialog.set_text(4, "20");
+    dialog.handle(Resolved::Hotkey('c'));
+    for key in [Action::NormalMode, Action::VisualMode, Action::TextStart] {
+        dialog.handle(action(key));
+    }
+    dialog.paste("4755", &mut Registers::default());
+    dialog.handle(Resolved::Hotkey('f'));
+    dialog.reading_permissions();
+    dialog.set_permissions(&[(File, 0o4755), (File, 0o600)]);
+    dialog.handle(Resolved::Hotkey('c'));
+    dialog.handle(action(Action::NormalMode));
+    let explicit = ModeChange {
+        mask: 0o7777,
+        value: 0o4755,
+    };
+    for (key, text, change) in [
+        (Action::Undo, "", ModeChange::default()),
+        (Action::Redo, "4755", explicit),
+        (Action::Undo, "", ModeChange::default()),
+    ] {
+        dialog.handle(action(key));
+        assert_eq!(dialog.text(), text, "{key:?}");
+        assert_eq!(dialog.mode_change(), Some(change), "{key:?}");
+    }
+}
+
+#[test]
+fn pasting_over_the_selected_mode_sets_only_the_digits_pasted_even_when_they_match() {
+    for (text, mask, value) in [("4755", 0o7777, 0o4755), ("755", 0o777, 0o755)] {
+        let mut dialog = Dialog::permissions("file", &[(File, 0o4755)], None);
+        dialog.handle(Resolved::Hotkey('c'));
+        for key in [Action::NormalMode, Action::VisualMode, Action::TextStart] {
+            dialog.handle(action(key));
+        }
+        dialog.paste(text, &mut Registers::default());
+        dialog.handle(Resolved::Hotkey('p'));
+        typed(&mut dialog, "20");
+        assert_eq!(dialog.mode_change(), Some(ModeChange { mask, value }));
+        dialog.handle(Resolved::Hotkey('c'));
+        dialog.handle(action(Action::NormalMode));
+        dialog.handle(action(Action::Undo));
+        assert_eq!(dialog.text(), "4755");
+        assert_eq!(dialog.mode_change(), Some(ModeChange::default()));
+        dialog.handle(action(Action::Redo));
+        assert_eq!(dialog.mode_change(), Some(ModeChange { mask, value }));
+    }
+}
+
+#[test]
+fn only_a_successful_replacement_makes_the_displayed_mode_explicit() {
+    let mut dialog = Dialog::permissions("file", &[(File, 0o4755)], None);
+    dialog.set_text(3, "501");
+    dialog.handle(Resolved::Hotkey('c'));
+    for key in [Action::NormalMode, Action::VisualMode, Action::TextStart] {
+        dialog.handle(action(key));
+    }
+    dialog.paste("\n", &mut Registers::default());
+    for key in [Action::NormalMode, Action::ToggleCase, Action::Undo] {
+        dialog.handle(action(key));
+        assert_eq!(dialog.mode_change(), Some(ModeChange::default()), "{key:?}");
+    }
+
+    let mut replace = Typed::from(action(Action::ReplaceChar));
+    replace.extra.char = Some('4');
+    replace.extra.count = Some(5);
+    dialog.handle_typed(replace, &mut Registers::default());
+    assert_eq!(dialog.mode_change(), Some(ModeChange::default()));
+    replace.extra.count = None;
+    dialog.handle_typed(replace, &mut Registers::default());
+    assert_eq!(
+        dialog.mode_change(),
+        Some(ModeChange {
+            mask: 0o7777,
+            value: 0o4755,
+        })
+    );
 }
 
 #[test]
@@ -1040,13 +1231,24 @@ fn removing_the_leading_digit_after_a_check_undoes_only_the_typed_special_bits()
     typed(&mut dialog, "4755");
     dialog.handle(Resolved::Hotkey('9'));
     assert_eq!(dialog.text(), "4754");
-    assert_eq!(dialog.mode_change().unwrap().apply(0o750), 0o4754);
+    let checked = dialog.mode_change().unwrap();
+    assert_eq!(checked.apply(0o750), 0o4754);
+    assert_eq!(checked.mask, 0o7776);
     dialog.handle(Resolved::Hotkey('c'));
+    dialog.handle(action(Action::NormalMode));
+    dialog.handle(action(Action::Undo));
+    assert_eq!(dialog.mode_change(), Some(checked));
+    dialog.handle(action(Action::InsertMode));
     dialog.handle(action(Action::TextStart));
     dialog.handle(action(Action::DeleteChar));
     assert_eq!(dialog.text(), "754");
     assert!(!dialog.checked(10));
     assert_eq!(dialog.mode_change().unwrap().apply(0o750), 0o754);
+    dialog.handle(action(Action::NormalMode));
+    dialog.handle(action(Action::Undo));
+    assert_eq!(dialog.mode_change(), Some(checked));
+    dialog.handle(action(Action::Redo));
+    assert_eq!(dialog.mode_change().unwrap().mask, 0o777);
 
     dialog.handle(Resolved::Hotkey('g'));
     dialog.handle(Resolved::Hotkey('c'));
@@ -1082,7 +1284,9 @@ fn invalid_octal_keeps_the_dialog_open_for_enter_space_alt_and_clicks() {
         assert_eq!(dialog.mode_change(), None, "{text}");
         assert_eq!(dialog.handle(action(Action::Confirm)), DialogEvent::Pending);
         assert_eq!(dialog.handle(Resolved::Hotkey('o')), DialogEvent::Pending);
-        dialog.handle(action(Action::NextField));
+        for _ in 0..3 {
+            dialog.handle(action(Action::NextField));
+        }
         assert_eq!(dialog.focused_button(), Some(Button::Ok));
         assert_eq!(dialog.handle(action(Action::Toggle)), DialogEvent::Pending);
         assert_eq!(click(&mut dialog, "OK"), DialogEvent::Pending);

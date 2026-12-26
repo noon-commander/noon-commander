@@ -24,12 +24,21 @@ const REMOVE_SEARCH: RecursiveChmod = RecursiveChmod {
 async fn walk(
     targets: Vec<ChmodTarget>,
     changes: RecursiveChmod,
+    answer: impl FnMut(&Path, Step, &VfsError) -> Decision,
+) -> (Outcome, HashSet<(u64, u64)>, Vec<Progress<PathBuf>>) {
+    walk_with_owner(targets, changes, Ownership::default(), answer).await
+}
+
+async fn walk_with_owner(
+    targets: Vec<ChmodTarget>,
+    changes: RecursiveChmod,
+    owner: Ownership,
     mut answer: impl FnMut(&Path, Step, &VfsError) -> Decision,
 ) -> (Outcome, HashSet<(u64, u64)>, Vec<Progress<PathBuf>>) {
     let (events, incoming) = mpsc::unbounded_channel();
     let job = tokio::spawn(async move {
         let mut reporter = Reporter::new(events, CancellationToken::new());
-        chmod_recursive(targets, changes, &mut reporter).await
+        chmod_recursive(targets, changes, owner, &mut reporter).await
     });
     let reports = listen(incoming, |path, step, error| answer(path, step, &error)).await;
     let (outcome, inodes) = job.await.unwrap();
@@ -38,6 +47,107 @@ async fn walk(
 
 fn unexpected(path: &Path, step: Step, error: &VfsError) -> Decision {
     panic!("{step:?} {path:?}: {error}")
+}
+
+#[tokio::test]
+async fn ownership_includes_nested_links_or_their_targets_with_separate_permission_masks() {
+    for follow_symlinks in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = |name: &str| tmp.path().join(name);
+        fs::create_dir(path("dir")).unwrap();
+        fs::set_permissions(path("dir"), fs::Permissions::from_mode(0o700)).unwrap();
+        let dir = target(path("dir"));
+        let inside = file(path("dir/file"), 0o600);
+        fs::hard_link(&inside.path, path("dir/hard")).unwrap();
+        let outside = file(path("outside"), 0o600);
+        symlink("../outside", path("dir/link")).unwrap();
+        symlink("../outside", path("dir/alias")).unwrap();
+        symlink("missing", path("dir/broken")).unwrap();
+        testing::mkfifo(&path("dir/pipe"));
+        let owner = Ownership {
+            uid: dir.metadata.uid,
+            gid: dir.metadata.gid,
+        };
+        let changes = RecursiveChmod {
+            directories: ModeChange {
+                mask: 0o070,
+                value: 0o050,
+            },
+            follow_symlinks,
+            ..FILES
+        };
+        let (outcome, inodes, _) = walk_with_owner(vec![dir], changes, owner, unexpected).await;
+        let counts = if follow_symlinks { (5, 2) } else { (6, 1) };
+        assert_eq!((outcome.done, outcome.skipped), counts);
+        assert_eq!(inodes.len(), if follow_symlinks { 3 } else { 5 });
+        for name in ["dir/link", "dir/alias", "dir/broken"] {
+            let link = target(path(name));
+            assert_eq!(
+                inodes.contains(&link.metadata.inode.unwrap()),
+                !follow_symlinks
+            );
+        }
+        assert_eq!(
+            inodes.contains(&outside.metadata.inode.unwrap()),
+            follow_symlinks
+        );
+        let expected = if follow_symlinks { 0o640 } else { 0o600 };
+        assert_eq!(target(outside.path).metadata.permissions, Some(expected));
+        assert_eq!(target(inside.path).metadata.permissions, Some(0o640));
+        assert_eq!(target(path("dir")).metadata.permissions, Some(0o750));
+    }
+}
+
+#[tokio::test]
+async fn ownership_only_defers_a_parent_reached_by_a_link_until_the_root_is_done() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("dir");
+    fs::create_dir(&dir).unwrap();
+    symlink("..", dir.join("up")).unwrap();
+    let root = target(dir.clone());
+    let owner = Ownership {
+        uid: root.metadata.uid,
+        gid: None,
+    };
+    let changes = RecursiveChmod {
+        files: KEEP,
+        ..FOLLOW
+    };
+    let (outcome, inodes, reports) = walk_with_owner(vec![root], changes, owner, unexpected).await;
+    assert_eq!((outcome.done, outcome.skipped, inodes.len()), (2, 1, 2));
+    let last = reports.last().unwrap();
+    assert_eq!(last.current, dir.join("up"));
+    assert_eq!(last.items_done, 2);
+}
+
+#[tokio::test]
+async fn a_late_alias_must_still_match_the_result_of_the_first_change() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = |name: &str| tmp.path().join(name);
+    fs::create_dir(path("dir")).unwrap();
+    let first = file(path("first"), 0o600);
+    fs::hard_link(&first.path, path("dir/alias")).unwrap();
+    let missing = file(path("missing"), 0o600);
+    fs::remove_file(&missing.path).unwrap();
+    let owner = Ownership {
+        uid: None,
+        gid: first.metadata.gid,
+    };
+    let roots = vec![first, missing, target(path("dir"))];
+    let (outcome, _, _) = walk_with_owner(roots, FILES, owner, |at, step, error| {
+        assert_eq!(step, Step::SetAttributes);
+        if at == path("missing") {
+            assert_matches!(error, VfsError::NotFound(..));
+            fs::set_permissions(path("first"), fs::Permissions::from_mode(0o644)).unwrap();
+        } else {
+            assert_eq!(at, path("dir/alias"));
+            assert_matches!(error, VfsError::Changed(_));
+        }
+        Decision::Skip
+    })
+    .await;
+    assert_eq!((outcome.done, outcome.skipped), (2, 2));
+    assert_eq!(target(path("first")).metadata.permissions, Some(0o644));
 }
 
 #[tokio::test]
@@ -238,6 +348,52 @@ async fn a_nested_link_cannot_enter_a_replacement_before_its_selected_root_is_ch
 }
 
 #[tokio::test]
+async fn a_queued_link_cannot_enter_a_replacement_moved_while_the_job_asked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = |name: &str| tmp.path().join(name);
+    for name in ["first", "second", "locked", "one", "two"] {
+        fs::create_dir(path(name)).unwrap();
+    }
+    file(path("locked/file"), 0o600);
+    fs::set_permissions(path("locked"), fs::Permissions::from_mode(0o600)).unwrap();
+    if fs::metadata(path("locked/file")).is_ok() {
+        return;
+    }
+    for name in ["one", "two"] {
+        symlink(format!("../{name}"), path("first").join(name)).unwrap();
+        symlink("../locked/file", path(name).join("blocked")).unwrap();
+        file(path(name).join("leaf"), 0o600);
+    }
+    let roots = vec![target(path("first")), target(path("second"))];
+    let owner = Ownership {
+        uid: roots[0].metadata.uid,
+        gid: None,
+    };
+    let (_, visited, _) = walk_with_owner(roots, FOLLOW, owner, |at, step, error| {
+        if step == Step::Inspect {
+            assert_matches!(error, VfsError::PermissionDenied(..));
+            let other = if at == path("first/one/blocked") {
+                "two"
+            } else {
+                "one"
+            };
+            fs::set_permissions(path("locked"), fs::Permissions::from_mode(0o700)).unwrap();
+            fs::rename(path("second"), path("aside")).unwrap();
+            fs::rename(path(other), path("second")).unwrap();
+            symlink("second", path(other)).unwrap();
+        } else {
+            assert_eq!(at, path("second"));
+            assert_matches!(error, VfsError::Changed(_));
+        }
+        Decision::Skip
+    })
+    .await;
+    let replacement = target(path("second/leaf"));
+    assert_eq!(replacement.metadata.permissions, Some(0o600));
+    assert!(!visited.contains(&replacement.metadata.inode.unwrap()));
+}
+
+#[tokio::test]
 async fn reaching_selected_names_through_their_parent_does_not_authorize_replacements() {
     let tmp = tempfile::tempdir().unwrap();
     let path = |name: &str| tmp.path().join(name);
@@ -365,6 +521,153 @@ async fn a_cycle_through_the_selected_link_keeps_its_parent_searchable_until_the
     });
     assert!(!outcome.aborted);
     assert_eq!(modes, [Some(0o600); 2]);
+}
+
+#[tokio::test]
+async fn links_back_to_the_root_do_not_hold_every_child_open_until_the_walk_ends() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = |name: &str| tmp.path().join(name);
+    fs::create_dir(path("tree")).unwrap();
+    for name in ["tree/first", "tree/second"] {
+        fs::create_dir(path(name)).unwrap();
+        symlink("..", path(name).join("up")).unwrap();
+    }
+    symlink("tree", path("pick")).unwrap();
+    for root in [target(path("tree")), followed(path("pick"))] {
+        let name = root.path.clone();
+        let owner = Ownership {
+            uid: root.metadata.uid,
+            gid: None,
+        };
+        let (outcome, _, reports) = walk_with_owner(vec![root], FOLLOW, owner, unexpected).await;
+        assert_eq!((outcome.done, outcome.skipped), (3, 2));
+        assert_eq!(reports.iter().filter(|p| p.current == name).count(), 2);
+        assert_eq!(reports.last().unwrap().current, name);
+    }
+}
+
+#[tokio::test]
+async fn a_link_chain_keeps_its_intermediate_directories_searchable_until_the_root_is_checked() {
+    for next in ["gate/next", "gate/through/next"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = |name: &str| tmp.path().join(name);
+        for dir in ["gate", "tree", "middle"] {
+            fs::create_dir(path(dir)).unwrap();
+            fs::set_permissions(path(dir), fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        symlink(next, path("pick")).unwrap();
+        if next == "gate/through/next" {
+            symlink("../middle", path("gate/through")).unwrap();
+        }
+        symlink("../tree", path(next)).unwrap();
+        symlink("../gate", path("tree/back")).unwrap();
+        let root = followed(path("pick"));
+        let (outcome, _, _) = walk(vec![root], REMOVE_SEARCH, |_, _, _| Decision::Abort).await;
+        let modes = ["tree", "gate", "middle"].map(|name| {
+            let mode = target(path(name)).metadata.permissions;
+            fs::set_permissions(path(name), fs::Permissions::from_mode(0o700)).unwrap();
+            mode
+        });
+        assert!(!outcome.aborted, "{next}");
+        let middle = if next == "gate/next" { 0o700 } else { 0o600 };
+        assert_eq!(modes, [Some(0o600), Some(0o600), Some(middle)]);
+    }
+}
+
+#[tokio::test]
+async fn resolving_a_parent_component_still_needs_search_access_to_the_directory_before_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = |name: &str| tmp.path().join(name);
+    for dir in ["outer", "outer/gate", "outer/tree"] {
+        fs::create_dir(path(dir)).unwrap();
+        fs::set_permissions(path(dir), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    symlink("outer/gate", path("bridge")).unwrap();
+    symlink("bridge/../tree", path("pick")).unwrap();
+    symlink("../gate", path("outer/tree/back")).unwrap();
+    let root = followed(path("pick"));
+    let (outcome, _, _) = walk(vec![root], REMOVE_SEARCH, |_, _, _| Decision::Skip).await;
+    let modes = ["outer/gate", "outer/tree"].map(|name| {
+        let mode = target(path(name)).metadata.permissions;
+        fs::set_permissions(path(name), fs::Permissions::from_mode(0o700)).unwrap();
+        mode
+    });
+    assert_eq!((outcome.done, outcome.skipped), (2, 0));
+    assert_eq!(modes, [Some(0o600); 2]);
+}
+
+#[tokio::test]
+async fn the_panel_path_can_also_pass_through_an_intermediate_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = |name: &str| tmp.path().join(name);
+    for dir in ["gate", "work", "work/tree"] {
+        fs::create_dir(path(dir)).unwrap();
+        fs::set_permissions(path(dir), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    symlink("gate/../work", path("view")).unwrap();
+    symlink("../../gate", path("work/tree/back")).unwrap();
+    let root = target(path("view/tree"));
+    let (outcome, _, _) = walk(vec![root], REMOVE_SEARCH, |_, _, _| Decision::Skip).await;
+    let modes = ["gate", "work/tree"].map(|name| {
+        let mode = target(path(name)).metadata.permissions;
+        fs::set_permissions(path(name), fs::Permissions::from_mode(0o700)).unwrap();
+        mode
+    });
+    assert_eq!((outcome.done, outcome.skipped), (2, 0));
+    assert_eq!(modes, [Some(0o600); 2]);
+}
+
+#[tokio::test]
+async fn sibling_links_share_search_access_until_both_branches_finish() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = |name: &str| tmp.path().join(name);
+    let dirs = ["tree", "gate", "first", "second"];
+    for dir in dirs {
+        fs::create_dir(path(dir)).unwrap();
+        fs::set_permissions(path(dir), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    for name in ["first", "second"] {
+        symlink(format!("../gate/../{name}"), path("tree").join(name)).unwrap();
+        symlink("../gate", path(name).join("back")).unwrap();
+        file(path(name).join("file"), 0o600);
+    }
+    let root = target(path("tree"));
+    let (outcome, _, _) = walk(vec![root], REMOVE_SEARCH, |_, _, _| Decision::Skip).await;
+    let modes = dirs.map(|name| {
+        let mode = target(path(name)).metadata.permissions;
+        fs::set_permissions(path(name), fs::Permissions::from_mode(0o700)).unwrap();
+        mode
+    });
+    assert_eq!((outcome.done, outcome.skipped), (6, 1));
+    assert_eq!(modes, [Some(0o600); 4]);
+    for name in ["first", "second"] {
+        assert_eq!(
+            target(path(name).join("file")).metadata.permissions,
+            Some(0o640)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_nested_link_releases_its_parent_before_visiting_the_next_link() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = |name: &str| tmp.path().join(name);
+    fs::create_dir(path("tree")).unwrap();
+    for name in ["one", "two"] {
+        let sub = path(name).join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        symlink("..", sub.join("up")).unwrap();
+        symlink(format!("../{name}/sub"), path("tree").join(name)).unwrap();
+    }
+    let root = target(path("tree"));
+    let owner = Ownership {
+        uid: root.metadata.uid,
+        gid: None,
+    };
+    let (outcome, _, reports) = walk_with_owner(vec![root], FOLLOW, owner, unexpected).await;
+    assert_eq!((outcome.done, outcome.skipped), (5, 2));
+    assert_eq!(reports.last().unwrap().current, path("tree"));
+    assert_eq!(reports.last().unwrap().items_done, 6);
 }
 
 #[tokio::test]
@@ -568,7 +871,12 @@ async fn cancellation_while_paused_prevents_the_walk() {
     let cancel = CancellationToken::new();
     let mut reporter = Reporter::new(events, cancel.clone()).paused_by(paused);
     let roots = vec![target(tmp.path().to_owned())];
-    let mut job = std::pin::pin!(chmod_recursive(roots, FILES, &mut reporter));
+    let mut job = std::pin::pin!(chmod_recursive(
+        roots,
+        FILES,
+        Ownership::default(),
+        &mut reporter
+    ));
     assert!(
         tokio::time::timeout(Duration::from_secs(1), &mut job)
             .await

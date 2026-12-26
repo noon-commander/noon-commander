@@ -250,6 +250,9 @@ fn take_done(app: &mut App, tasks: &mut Tasks, done: Done) -> bool {
             results,
             cancel,
         } => app.permissions_read(id, results, &cancel),
+        Done::OwnerChecked { id, result, cancel } => {
+            tasks.run(app.owner_checked(id, result, &cancel));
+        }
         Done::LinkResolved { id, result } => tasks.run(app.link_resolved(id, result)),
         Done::Tree { id, event } => tasks.run(app.tree_event(id, event)),
         Done::CopyDirFailed { id, reason } => tasks.run(app.copy_dir_failed(id, reason)),

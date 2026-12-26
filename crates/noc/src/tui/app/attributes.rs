@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
-use noc_ops::ChmodTarget;
+use noc_ops::{ChmodTarget, Ownership};
 use noc_vfs::{FileKind, Location, Metadata};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
@@ -13,6 +13,7 @@ use crate::i18n::fl;
 use crate::tui::cells;
 use crate::tui::describe::Reason;
 use crate::tui::dialog::{Chmod, Dialog, Links};
+use crate::tui::machine::{Account, Names};
 use crate::tui::panel::home_text;
 use crate::tui::symlink::Name;
 use crate::tui::window::Callout;
@@ -31,7 +32,7 @@ pub(super) struct Attributes {
 
 impl Attributes {
     fn modes(&self) -> Vec<(FileKind, u32)> {
-        if self.single_link && self.following.is_none() {
+        if self.targets.is_empty() && self.following.is_none() {
             return self
                 .links
                 .iter()
@@ -44,15 +45,55 @@ impl Attributes {
             .collect()
     }
 
+    fn owner_hints(&self, names: &Names) -> [Option<String>; 2] {
+        let links = self.links.iter().filter_map(|(_, link)| {
+            (self.following.is_none() && link.permissions.is_some()).then_some(link)
+        });
+        let entries = self
+            .targets
+            .iter()
+            .map(|target| &target.metadata)
+            .chain(links);
+        let hint = |id: fn(&Metadata) -> Option<u32>,
+                    names: &std::collections::HashMap<u32, String>| {
+            let mut ids = entries.clone().map(id);
+            let first = ids.next()??;
+            Some(if ids.any(|next| next != Some(first)) {
+                fl!("permissions-mixed-placeholder")
+            } else if let Some(name) = names.get(&first) {
+                fl!(
+                    "permissions-identity",
+                    name = name.clone(),
+                    id = first.to_string()
+                )
+            } else {
+                first.to_string()
+            })
+        };
+        [
+            hint(|m| m.uid, &names.users),
+            hint(|m| m.gid, &names.groups),
+        ]
+    }
+
     fn show_exclusions(&self, dialog: &mut Dialog) {
-        if self.following.is_none()
-            && let Some((_, link)) = self.links.first()
-        {
-            if !self.single_link {
-                let text = fl!("attributes-skip-links", count = self.links.len());
+        if self.following.is_none() {
+            let available = self
+                .links
+                .iter()
+                .filter(|(_, link)| link.permissions.is_some())
+                .count();
+            let skipped = self.links.len() - available;
+            if skipped > 0 {
+                let mut reason = fl!("attributes-link-unavailable");
+                if !self.single_link {
+                    reason = fl!("attributes-unresolved", count = skipped, reason = reason);
+                }
+                dialog.permission_notice(Callout::Warning, reason);
+            }
+            if !self.single_link && available > 0 {
+                let text = fl!("attributes-link-owners", count = available);
                 dialog.permission_notice(Callout::Info, text);
-            } else if link.permissions.is_none() {
-                dialog.permission_notice(Callout::Warning, fl!("attributes-link-unavailable"));
             }
         }
         if self.unsupported > 0 {
@@ -119,6 +160,7 @@ impl App {
         let links =
             (!selection.links.is_empty()).then(|| single_link.map_or(Links::Group, Links::Single));
         let mut dialog = Dialog::permissions(&summary, &selection.modes(), links);
+        dialog.selection_owners(selection.owner_hints(&self.panel(self.active).owners));
         selection.show_exclusions(&mut dialog);
         self.dialogs.push_back(Open {
             dialog,
@@ -145,6 +187,7 @@ impl App {
             let cancel = CancellationToken::new();
             selection.following = Some(cancel.clone().drop_guard());
             dialog.reading_permissions();
+            dialog.selection_owners([None, None]);
             vec![Effect::ReadPermissions {
                 id: dialog.id(),
                 links: selection.links.clone(),
@@ -161,7 +204,17 @@ impl App {
             // Cancelling the other tab's lookup can make more controls available.
             dialog.focus_first();
         }
+        if !follow {
+            self.show_owner_hints(0);
+        }
         effects
+    }
+
+    fn show_owner_hints(&mut self, index: usize) {
+        if let Purpose::Attributes(selection) = &self.dialogs[index].purpose {
+            let hints = selection.owner_hints(&self.panel(self.active).owners);
+            self.dialogs[index].dialog.selection_owners(hints);
+        }
     }
 
     pub(crate) fn permissions_read(
@@ -173,10 +226,13 @@ impl App {
         if cancel.is_cancelled() {
             return;
         }
-        let Some(Open {
+        let Some(index) = self.dialogs.iter().position(|open| open.dialog.id() == id) else {
+            return;
+        };
+        let Open {
             dialog,
             purpose: Purpose::Attributes(selection),
-        }) = self.dialogs.iter_mut().find(|open| open.dialog.id() == id)
+        } = &mut self.dialogs[index]
         else {
             return;
         };
@@ -207,12 +263,57 @@ impl App {
             dialog.permission_notice(Callout::Info, text);
         }
         selection.show_exclusions(dialog);
+        self.show_owner_hints(index);
     }
 
-    pub(super) fn start_chmod(&mut self, dialog: &Dialog, selection: Attributes) -> Vec<Effect> {
+    pub(crate) fn owner_checked(
+        &mut self,
+        id: u64,
+        result: Result<Ownership, (Account, String)>,
+        cancel: &CancellationToken,
+    ) -> Vec<Effect> {
+        if cancel.is_cancelled() {
+            return Vec::new();
+        }
+        let Some(index) = self.dialogs.iter().position(|open| open.dialog.id() == id) else {
+            return Vec::new();
+        };
+        match result {
+            Err((field, message)) => self.dialogs[index].dialog.owner_error(field, message),
+            Ok(owner) => {
+                if let Some(Open {
+                    dialog,
+                    purpose: Purpose::Attributes(selection),
+                }) = self.dialogs.remove(index)
+                {
+                    return self.start_chmod(&dialog, selection, owner);
+                }
+            }
+        }
+        Vec::new()
+    }
+
+    pub(super) fn start_chmod(
+        &mut self,
+        dialog: &Dialog,
+        mut selection: Attributes,
+        owner: Ownership,
+    ) -> Vec<Effect> {
         let Some(change) = dialog.chmod() else {
             return Vec::new();
         };
+        if owner != Ownership::default() && selection.following.is_none() {
+            for (path, metadata) in selection.links {
+                if metadata.permissions.is_some() {
+                    selection.targets.push(ChmodTarget {
+                        path,
+                        metadata,
+                        link: None,
+                        resolved: None,
+                    });
+                }
+            }
+        }
         let noted = self.note(&selection.dir);
         let inodes = selection
             .targets
@@ -231,6 +332,7 @@ impl App {
             id,
             targets: selection.targets,
             change,
+            owner,
             cancel,
             pause: job.pause.subscribe(),
         };

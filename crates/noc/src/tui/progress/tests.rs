@@ -611,7 +611,7 @@ fn recursive_permissions_show_processed_files_and_directories_without_totals() {
     let start = Instant::now();
     let mut view = JobView::new(fl!("permissions-title"), fl!("attributes-changing")).recursive();
     let text = draw_at(&mut view, start);
-    assert!(text.contains("Changing permissions"), "{text}");
+    assert!(text.contains("Changing attributes"), "{text}");
     assert!(under_job(&text).starts_with("F: 0   D: 0 "), "{text}");
 
     let counts = Counts {
@@ -627,7 +627,7 @@ fn recursive_permissions_show_processed_files_and_directories_without_totals() {
     let now = start + secs(12);
     let text = draw_at(&mut view, now);
     assert!(
-        text.contains("Changing permissions") && text.contains("/srv/site"),
+        text.contains("Changing attributes") && text.contains("/srv/site"),
         "{text}"
     );
     assert!(
@@ -639,7 +639,7 @@ fn recursive_permissions_show_processed_files_and_directories_without_totals() {
     assert!(line.ends_with("Time: 0:12"), "{text}");
     assert!(!view.single() && view.more());
     let summary = view.summary(now);
-    assert_eq!(summary.state, "Changing permissions");
+    assert_eq!(summary.state, "Changing attributes");
     assert_eq!(summary.current, "/srv/site");
     assert!(summary.speed.is_empty() && summary.left.is_empty());
 }
@@ -651,7 +651,7 @@ fn queued_recursive_permissions_start_without_counting_and_can_pause() {
     view.wait();
     assert_eq!(view.summary(start).state, "waiting");
     view.scanning(Found::default(), start);
-    assert_eq!(view.summary(start).state, "Changing permissions");
+    assert_eq!(view.summary(start).state, "Changing attributes");
     view.working("/srv".to_owned(), None, Counts::default(), start);
     assert!(view.shining().is_some());
     assert_eq!(view.dialog.letters(), ['b', 'p', 'a']);

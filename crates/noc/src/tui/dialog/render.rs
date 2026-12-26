@@ -275,7 +275,9 @@ impl Dialog {
         } else if fill {
             (width, u16::MAX)
         } else {
-            (width, height.saturating_add(4))
+            // On shorter screens, take space for ownership from the tables before the notices.
+            let extra = self.owner_rows(width.saturating_sub(4));
+            (width, height.saturating_add(4 + extra))
         };
         let inner = draw_box(frame, area, size, &self.title, colors, theme);
         let dots = dots.map(|dots| (dots, theme.busy_dialog));

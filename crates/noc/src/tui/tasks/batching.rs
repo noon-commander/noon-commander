@@ -178,7 +178,22 @@ pub(super) async fn forward<P>(
                 step,
                 error,
                 reply,
-            }) => failure(at, location(path), step, &error, reply),
+            }) => {
+                let path = location(path);
+                if matches!(error, VfsError::OwnershipChanged(_)) {
+                    send(&mut waiting, at);
+                    let ask = |reply| failure(at, path.clone(), step, &error, reply);
+                    if answered(id, done, reply, ask).await {
+                        continue;
+                    }
+                    JobEvent::OwnershipChanged {
+                        path,
+                        reason: describe::vfs_reason(&error),
+                    }
+                } else {
+                    failure(at, path, step, &error, reply)
+                }
+            }
             Some(Event::Exists {
                 source,
                 target,
@@ -209,6 +224,31 @@ pub(super) async fn forward<P>(
     }
 }
 
+/// Abort can discard the question before it reaches the screen. Only an explicit answer
+/// acknowledges the change, even if cancellation has already closed the worker's channel.
+async fn answered(
+    id: u64,
+    done: &mpsc::UnboundedSender<Done>,
+    mut reply: oneshot::Sender<noc_ops::Resolution>,
+    ask: impl FnOnce(oneshot::Sender<noc_ops::Resolution>) -> JobEvent,
+) -> bool {
+    if reply.is_closed() {
+        return false;
+    }
+    let (send, answer) = oneshot::channel();
+    let event = ask(send);
+    let _ = done.send(Done::Job { id, event });
+    tokio::select! {
+        biased;
+        result = answer => {
+            let Ok(decision) = result else { return false };
+            let _ = reply.send(decision);
+            true
+        }
+        () = reply.closed() => false,
+    }
+}
+
 fn failure(
     at: Instant,
     path: Location,
@@ -228,6 +268,7 @@ fn failure(
                     | VfsError::IntoItself(_)
                     | VfsError::Unsupported(_)
                     | VfsError::ModeNotSet { .. }
+                    | VfsError::OwnershipChanged(_)
             ) | (
                 noc_ops::Step::Remove | noc_ops::Step::SetAttributes,
                 VfsError::Changed(_)

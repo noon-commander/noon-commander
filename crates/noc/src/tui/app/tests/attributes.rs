@@ -1,6 +1,9 @@
 use super::*;
+use crate::tui::machine::Account;
+use noc_ops::Ownership;
 
 const LINK_NOTICE: &str = "▌ i Symlink permissions are read-only.";
+const LINK_OWNERS: &str = "▌ i 1 symlink: owner and group only";
 const OUTSIDE_WARNING: &str = "▌ ! Links can lead outside the selected directories.";
 
 fn entry(name: &str, mode: u32, inode: u64) -> DirEntry {
@@ -26,6 +29,170 @@ fn listed_entries(entries: Vec<DirEntry>) -> App {
 fn assert_mode(screen: &str, octal: &str, symbolic: &str) {
     let row = screen.lines().find(|row| row.contains("Octal:")).unwrap();
     assert!(row.contains(octal) && row.contains(symbolic), "{row}");
+}
+
+#[test]
+fn owner_and_group_hints_include_links_and_only_the_typed_attribute_is_applied() {
+    let mut file = entry("a", 0o600, 1);
+    file.metadata.uid = Some(501);
+    file.metadata.gid = Some(20);
+    let mut shortcut = link();
+    shortcut.metadata.uid = Some(502);
+    shortcut.metadata.gid = Some(20);
+    let mut app = listed_entries(vec![file, shortcut]);
+    app.panel_mut(app.active)
+        .owners
+        .groups
+        .insert(20, "staff".to_owned());
+    keys(&mut app, &["j", "space", "space", "f", "shift-e"]);
+    let text = screen_of(&mut app, 24);
+    assert!(
+        text.contains("mixed") && text.contains("staff (20)"),
+        "{text}"
+    );
+    assert_mode(&text, "0600", "-rw-------");
+    let Effect::CheckOwner { id, input, cancel } =
+        one(keys(&mut app, &["alt-7", "alt-w", "0", "enter"]))
+    else {
+        panic!("expected an owner check");
+    };
+    assert_eq!(input, ["0", ""]);
+    assert!(app.jobs.is_empty());
+    assert!(!app.dialogs[0].dialog.button_enabled(Button::Ok));
+    assert!(keys(&mut app, &["alt-o", "enter"]).is_empty());
+    let expected = Ownership {
+        uid: Some(0),
+        gid: None,
+    };
+    let Effect::Chmod {
+        targets,
+        change: Chmod::Selection(mode),
+        owner,
+        ..
+    } = one(app.owner_checked(id, Ok(expected), &cancel))
+    else {
+        panic!("expected one job for the selection");
+    };
+    assert_eq!(owner, expected);
+    assert_eq!(mode.mask, 0o100);
+    assert_eq!(targets.len(), 2);
+    assert_eq!(targets[1].metadata.kind, FileKind::Symlink);
+    assert!(targets[1].link.is_none() && targets[1].resolved.is_none());
+}
+
+#[test]
+fn an_owner_check_is_cancelled_by_an_edit_a_tab_switch_or_closing_the_dialog() {
+    let mut app = listed_entries(vec![dir("tree")]);
+    keys(&mut app, &["j", "f", "shift-e", "alt-p", "a"]);
+    for edit in ["paste", "alt-1", "alt-r", "alt-m", "alt-f", "esc"] {
+        let Effect::CheckOwner { id, cancel, .. } = one(keys(&mut app, &["enter"])) else {
+            panic!("expected owner check before {edit}");
+        };
+        match edit {
+            "paste" => assert!(app.paste("bc").is_empty()),
+            "alt-r" => {
+                keys(&mut app, &[edit]);
+                assert!(!app.dialogs[0].dialog.button_enabled(Button::Ok));
+                keys(&mut app, &["alt-w", "1", "alt-d"]);
+            }
+            _ => assert!(keys(&mut app, &[edit]).is_empty()),
+        }
+        assert!(cancel.is_cancelled(), "{edit}");
+        let owner = Ownership {
+            uid: None,
+            gid: Some(20),
+        };
+        assert!(app.owner_checked(id, Ok(owner), &cancel).is_empty());
+        assert!(app.jobs.is_empty());
+    }
+    assert!(app.dialogs.is_empty());
+}
+
+#[test]
+fn a_failed_lookup_keeps_the_recursive_edits_and_focuses_the_unknown_group() {
+    let mut app = listed_entries(vec![dir("tree")]);
+    let open = [
+        "j", "f", "shift-e", "alt-w", "5", "alt-r", "alt-p", "a", "alt-1",
+    ];
+    assert!(keys(&mut app, &open).is_empty());
+    let Effect::CheckOwner { id, input, cancel } = one(keys(&mut app, &["enter"])) else {
+        panic!("expected group check");
+    };
+    assert_eq!(input, ["", "a"]);
+    let error = (Account::Group, fl!("permissions-unknown-group"));
+    assert!(app.owner_checked(id, Err(error), &cancel).is_empty());
+    assert!(app.jobs.is_empty());
+    assert!(screen_of(&mut app, 24).contains("Unknown group"));
+    let Effect::CheckOwner { id, input, cancel } = one(keys(&mut app, &["b", "enter"])) else {
+        panic!("expected the corrected group");
+    };
+    assert_eq!(input, ["", "ab"]);
+    let expected = Ownership {
+        uid: None,
+        gid: Some(20),
+    };
+    let Effect::Chmod {
+        change: Chmod::Recursive(modes),
+        owner,
+        ..
+    } = one(app.owner_checked(id, Ok(expected), &cancel))
+    else {
+        panic!("expected recursive ownership and file permissions");
+    };
+    assert_eq!(owner, expected);
+    assert_eq!(modes.files.mask, 0o400);
+    assert_eq!(modes.directories.mask, 0);
+    assert!(!modes.follow_symlinks && !modes.cross_filesystems);
+}
+
+#[test]
+fn ownership_without_a_mode_change_can_target_the_link_or_only_its_destination() {
+    for follow in [false, true] {
+        let mut shortcut = link();
+        shortcut.metadata.uid = Some(50001);
+        let mut app = listed_entries(vec![shortcut]);
+        keys(&mut app, &["j", "f", "shift-e"]);
+        assert!(screen_of(&mut app, 24).contains("50001"));
+        keys(&mut app, &["alt-p", "2", "0"]);
+        if follow {
+            let Effect::ReadPermissions { id, links, cancel } = one(keys(&mut app, &["alt-f"]))
+            else {
+                panic!("expected a target lookup");
+            };
+            assert!(!app.dialogs[0].dialog.button_enabled(Button::Ok));
+            let [(path, link)] = <[_; 1]>::try_from(links).unwrap();
+            let mut metadata = entry("dest", 0o600, 42).metadata;
+            metadata.uid = Some(50002);
+            let target = ChmodTarget {
+                path,
+                metadata,
+                link: Some(link),
+                resolved: Some("/home/me/target".into()),
+            };
+            app.permissions_read(id, vec![Ok(target)], &cancel);
+            assert!(screen_of(&mut app, 24).contains("50002"));
+        }
+        let Effect::CheckOwner { id, input, cancel } = one(keys(&mut app, &["enter"])) else {
+            panic!("expected a group check");
+        };
+        assert_eq!(input, ["", "20"]);
+        let owner = Ownership {
+            uid: None,
+            gid: Some(20),
+        };
+        let Effect::Chmod {
+            targets,
+            change: Chmod::Selection(mode),
+            ..
+        } = one(app.owner_checked(id, Ok(owner), &cancel))
+        else {
+            panic!("expected group only");
+        };
+        assert_eq!(mode.mask, 0);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].link.is_some(), follow);
+        assert_eq!(targets[0].metadata.kind == FileKind::Symlink, !follow);
+    }
 }
 
 #[test]
@@ -502,6 +669,32 @@ fn unavailable_link_permissions_warn_without_reading_the_target() {
 }
 
 #[test]
+fn a_mixed_selection_warns_about_unreadable_links_and_only_counts_editable_ones() {
+    let mut unknown = link();
+    unknown.name = b"unreadable".to_vec();
+    unknown.metadata.permissions = None;
+    unknown.metadata.inode = None;
+    let mut app = listed_entries(vec![entry("file", 0o600, 1), link(), unknown]);
+    keys(&mut app, &["j", "v", "j", "j", "f", "shift-e"]);
+    let text = screen_of(&mut app, 24);
+    assert!(text.contains("Skipping 1 symlink: Cannot read"), "{text}");
+    assert!(text.contains(LINK_OWNERS), "{text}");
+    let Effect::CheckOwner { id, cancel, .. } = one(keys(&mut app, &["alt-p", "2", "0", "enter"]))
+    else {
+        panic!("expected a group check");
+    };
+    let owner = Ownership {
+        uid: None,
+        gid: Some(20),
+    };
+    let Effect::Chmod { targets, .. } = one(app.owner_checked(id, Ok(owner), &cancel)) else {
+        panic!("expected a group change");
+    };
+    assert_eq!(targets.len(), 2);
+    assert_eq!(targets[1].path, Path::new("/srv/shortcut"));
+}
+
+#[test]
 fn a_missing_target_leaves_the_link_itself_available_for_inspection() {
     let mut broken = link();
     broken.link_target = Some(b"../missing".to_vec());
@@ -538,7 +731,7 @@ fn turning_follow_off_keeps_explicit_edits_but_excludes_the_target() {
     assert!(keys(&mut app, &["j", "v", "j", "f", "shift-e"]).is_empty());
     let text = screen_of(&mut app, 24);
     assert!(
-        text.contains("0600") && text.contains("▌ i Skipping 1 symlink"),
+        text.contains("0600") && text.contains(LINK_OWNERS),
         "{text}"
     );
     let Effect::ReadPermissions { id, links, cancel } = one(keys(&mut app, &["alt-f"])) else {
@@ -563,7 +756,7 @@ fn turning_follow_off_keeps_explicit_edits_but_excludes_the_target() {
     keys(&mut app, &["alt-7", "alt-f"]);
     let text = screen_of(&mut app, 24);
     assert!(
-        text.contains("0700") && text.contains("▌ i Skipping 1 symlink"),
+        text.contains("0700") && text.contains(LINK_OWNERS),
         "{text}"
     );
     let Effect::Chmod {
@@ -604,7 +797,7 @@ fn clicking_follow_then_closing_the_dialog_cancels_the_lookup() {
 }
 
 #[test]
-fn both_unchecked_and_unresolved_links_count_as_skipped() {
+fn a_mode_change_alone_skips_unchecked_and_unresolved_links() {
     for follow in [false, true] {
         let mut app = listed_entries(vec![entry("a", 0o600, 1), link()]);
         assert!(keys(&mut app, &["j", "space", "space", "f", "shift-e"]).is_empty());
@@ -617,7 +810,7 @@ fn both_unchecked_and_unresolved_links_count_as_skipped() {
         let notice = if follow {
             "▌ ! Skipping 1 symlink: Missing"
         } else {
-            "▌ i Skipping 1 symlink"
+            LINK_OWNERS
         };
         let text = screen_of(&mut app, 24);
         let (_, below) = text.split_once("║ 2 files").unwrap();
@@ -640,7 +833,7 @@ fn a_group_counts_links_followed_and_skipped_apart_from_the_selection() {
     second.name = b"second".to_vec();
     let mut app = listed_entries(vec![link(), second]);
     assert!(keys(&mut app, &["j", "v", "j", "f", "shift-e"]).is_empty());
-    assert!(screen_of(&mut app, 24).contains("▌ i Skipping 2 symlinks"));
+    assert!(screen_of(&mut app, 24).contains("▌ i 2 symlinks: owner and group only"));
     assert!(!app.dialogs[0].dialog.button_enabled(Button::Ok));
     let Effect::ReadPermissions { id, links, cancel } = one(keys(&mut app, &["alt-f"])) else {
         panic!("expected both links to be checked");
@@ -663,7 +856,10 @@ fn a_group_counts_links_followed_and_skipped_apart_from_the_selection() {
     assert!(text.contains("0640"), "{text}");
     keys(&mut app, &["alt-7", "alt-f"]);
     let text = screen_of(&mut app, 24);
-    assert!(text.contains("▌ i Skipping 2 symlinks"), "{text}");
+    assert!(
+        text.contains("▌ i 2 symlinks: owner and group only"),
+        "{text}"
+    );
     assert!(text.contains("║ 2 files"), "{text}");
     assert!(
         !text.contains("Missing") && !text.contains("0740"),
@@ -680,13 +876,13 @@ fn the_wheel_reaches_every_exclusion_when_only_one_line_fits_above_permissions()
     let mut app = listed_entries(vec![entry("file", 0o644, 1), fifo, link()]);
     keys(&mut app, &["j", "v", "j", "j", "f", "shift-e"]);
     let top = screen_of(&mut app, 14);
-    assert!(top.contains("▌ i Skipping 1 symlink"), "{top}");
+    assert!(top.contains(LINK_OWNERS), "{top}");
     assert_eq!(app.dialogs[0].dialog.bar().unwrap().position(), (3, 1, 1));
     for (wheel, expected) in [
         (Press::WheelUp, "║ 3 files"),
-        (Press::WheelDown, "▌ i Skipping 1 symlink"),
+        (Press::WheelDown, LINK_OWNERS),
         (Press::WheelDown, "▌ ! Skipping 1 unsupported entry"),
-        (Press::WheelUp, "▌ i Skipping 1 symlink"),
+        (Press::WheelUp, LINK_OWNERS),
     ] {
         press(&mut app, wheel, 80, 2);
         let text = screen_of(&mut app, 14);
@@ -709,13 +905,13 @@ fn an_unsupported_entry_has_a_warning_below_its_name_even_without_links() {
 }
 
 #[test]
-fn a_symlink_and_a_fifo_show_both_exclusion_counts() {
+fn a_symlink_and_a_fifo_explain_which_attributes_are_editable() {
     let mut fifo = entry("fifo", 0o600, 7);
     fifo.metadata.kind = FileKind::Fifo;
     let mut app = listed_entries(vec![fifo, link()]);
     keys(&mut app, &["j", "v", "j", "f", "shift-e"]);
     let text = screen_of(&mut app, 24);
-    assert!(text.contains("▌ i Skipping 1 symlink"), "{text}");
+    assert!(text.contains(LINK_OWNERS), "{text}");
     assert!(text.contains("▌ ! Skipping 1 unsupported entry"), "{text}");
     assert!(!text.contains(LINK_NOTICE), "{text}");
     assert!(!app.dialogs[0].dialog.button_enabled(Button::Ok));

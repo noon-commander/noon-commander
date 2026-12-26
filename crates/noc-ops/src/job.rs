@@ -83,7 +83,7 @@ pub enum Step {
     Create,
     /// Writing the data of the file.
     Write,
-    /// Setting its permissions or times.
+    /// Setting its permissions, ownership or times.
     SetAttributes,
     /// Renaming or moving it within its file system.
     Rename,
@@ -150,14 +150,14 @@ pub struct Progress<P> {
     pub target: Option<P>,
     /// Entries done or skipped so far.
     pub items_done: u64,
-    /// Entries the job found to work on. Recursive chmod walks once, so both totals stay zero.
+    /// Entries the job found to work on. Recursive attribute changes walk once, with zero totals.
     pub items_total: u64,
     /// The directories among the entries, done or skipped and in all; the others are files,
     /// symlinks among them, and so are those it could not look at. `None` while a move renames
     /// what it was given, whose kinds it learns only as it renames each.
     pub dirs: Option<Tally>,
-    /// The entries among those done that the job left as they were: skipped, or kept because
-    /// something in them was.
+    /// Entries skipped or kept because something in them was skipped. A skipped change can
+    /// have set ownership before failing to set permissions.
     pub skipped: u64,
     /// The failures the job left so far, skipped as an answer said, asked or not; one that a
     /// retry put right is none. Not all leave an entry skipped: a copy whose source a move
@@ -234,7 +234,7 @@ pub enum Event<P> {
 pub struct Outcome {
     /// Entries done.
     pub done: u64,
-    /// Entries left as they were: skipped, or kept because something in them was.
+    /// Entries skipped or kept because something in them was skipped, including partial changes.
     pub skipped: u64,
     /// Stopped before the end, by [`Decision::Abort`] or cancellation.
     pub aborted: bool,
@@ -344,8 +344,8 @@ impl<P> Reporter<P> {
 
     /// Asks what to do about `error` on `path` at `step`, unless an earlier answer said to skip
     /// it: after [`Later::SkipAll`] every failure, after [`Later::SkipSame`] each with that
-    /// code. Cancellation, and a reply that never comes, abort. A failure skipped counts among
-    /// the [`errors`](Self::errors).
+    /// code. Cancellation and a missing reply abort. A cancelled job still reports a partial
+    /// ownership change. A failure skipped counts among the [`errors`](Self::errors).
     pub async fn ask(&mut self, path: P, step: Step, error: VfsError) -> Decision {
         let decision = self.decide(path, step, error).await;
         self.errors += u64::from(decision == Decision::Skip);
@@ -354,7 +354,8 @@ impl<P> Reporter<P> {
 
     async fn decide(&mut self, path: P, step: Step, error: VfsError) -> Decision {
         let code = error.code();
-        if self.skip_all || code.is_some_and(|code| self.skip_codes.contains(&code)) {
+        let skip = self.skip_all || code.is_some_and(|code| self.skip_codes.contains(&code));
+        if skip && !(matches!(error, VfsError::OwnershipChanged(_)) && self.cancel.is_cancelled()) {
             return Decision::Skip;
         }
         let answer = self
@@ -390,6 +391,7 @@ pub(crate) fn file_size(metadata: &Metadata) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::assert_matches;
     use std::future::pending;
 
     use super::*;
@@ -474,6 +476,20 @@ mod tests {
             tokio::join!(reporter.cancelled(), stopping).0
         });
         assert_eq!(stopped.await, Ok(true), "a cancel ends the wait");
+    }
+
+    #[tokio::test]
+    async fn skip_all_keeps_a_partial_ownership_change_visible_on_cancel() {
+        let (events, mut incoming) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let mut reporter = Reporter::new(events, cancel.clone());
+        reporter.skip_all = true;
+        cancel.cancel();
+        let cause = VfsError::Changed("entry".to_owned());
+        let error = VfsError::OwnershipChanged(Box::new(cause));
+        let decision = reporter.ask("entry", Step::SetAttributes, error).await;
+        assert_eq!(decision, Decision::Abort);
+        assert_matches!(incoming.try_recv(), Ok(Event::Failed { .. }));
     }
 
     #[tokio::test]

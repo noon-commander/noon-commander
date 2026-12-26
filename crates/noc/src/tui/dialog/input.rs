@@ -566,7 +566,7 @@ impl Dialog {
     }
 
     /// Moves the focus to `stop`; a field there is in `mode`, Insert or Normal.
-    fn focus_on(&mut self, stop: Focus, mode: Mode) {
+    pub(super) fn focus_on(&mut self, stop: Focus, mode: Mode) {
         self.leave_field();
         self.set_focus(stop);
         let mode = if mode == Mode::Insert {

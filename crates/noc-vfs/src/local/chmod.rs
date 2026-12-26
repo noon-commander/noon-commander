@@ -181,7 +181,9 @@ impl LocalFs {
                 entry.check_link(&entry.expected)?;
             }
             let (at, name) = entry.at()?;
-            path_parents(at, name.to_owned()).map_err(|err| entry.error(err))
+            let mut parents = Vec::new();
+            resolve(at, name.to_owned(), |id| parents.push(id)).map_err(|err| entry.error(err))?;
+            Ok(parents)
         })
         .await
         .map_err(VfsError::task_failed)?
@@ -237,9 +239,10 @@ impl LocalFs {
         .map_err(VfsError::task_failed)?
     }
 
-    /// Change attributes through a checked handle and return the final permission bits. With
-    /// `parent`, use only the last name in `path`. Follow a symlink only when `link` describes it
-    /// and `expected` describes its target. A symlink itself can change ownership only.
+    /// Change attributes and return the final permission bits. With `parent`, use only the last
+    /// name in `path`. Follow a symlink only when `link` describes it and `expected` describes its
+    /// target. A symlink itself can change ownership only. On macOS special files are checked by
+    /// name in an open directory; a concurrent replacement can still take the change.
     /// Call `check` when the worker starts and immediately before the first write.
     ///
     /// # Errors
@@ -266,8 +269,11 @@ impl LocalFs {
     }
 }
 
-fn path_parents(at: BorrowedFd<'_>, mut target: PathBuf) -> Result<Vec<(u64, u64)>, Errno> {
-    let mut parents = Vec::new();
+fn resolve(
+    at: BorrowedFd<'_>,
+    mut target: PathBuf,
+    mut parent: impl FnMut((u64, u64)),
+) -> Result<PathBuf, Errno> {
     let mut name = PathBuf::new();
     let mut search_target = false;
     // Bound a changing or cyclic chain even if the kernel could resolve it at selection time.
@@ -291,10 +297,10 @@ fn path_parents(at: BorrowedFd<'_>, mut target: PathBuf) -> Result<Vec<(u64, u64
                 continue 'links;
             }
             if search_target || !parts.as_path().is_empty() {
-                parents.push((raw_stat(&stat).0, stat.st_ino));
+                parent((raw_stat(&stat).0, stat.st_ino));
             }
         }
-        return Ok(parents);
+        return Ok(name);
     }
     Err(Errno::LOOP)
 }
@@ -304,6 +310,13 @@ struct Entry {
     path: PathBuf,
     expected: Metadata,
     link: Option<Metadata>,
+}
+
+#[derive(Clone, Copy)]
+enum Handle<'a> {
+    Open(BorrowedFd<'a>),
+    #[cfg(target_os = "macos")]
+    Special(BorrowedFd<'a>, &'a std::ffi::OsStr),
 }
 
 impl Entry {
@@ -398,6 +411,56 @@ impl Entry {
         self.check_target(&named)
     }
 
+    // Darwin cannot open a socket by name. Opening a FIFO or device can affect other processes.
+    #[cfg(target_os = "macos")]
+    fn special_at(&self) -> Result<(LocalDir, OsString), VfsError> {
+        // Darwin's sys/fcntl.h defines O_SEARCH as O_EXEC | O_DIRECTORY. rustix lacks O_EXEC.
+        const O_SEARCH: OFlags = OFlags::from_bits_retain(0x4000_0000 | OFlags::DIRECTORY.bits());
+
+        self.check_name()?;
+        let (at, path) = self.at()?;
+        let resolved;
+        let path = if self.link.is_some() {
+            resolved = resolve(at, path.to_owned(), |_| {}).map_err(|err| self.error(err))?;
+            &resolved
+        } else {
+            path
+        };
+        let name = name_of(path).map_err(|err| self.error(err))?.to_owned();
+        let dir = path.parent().ok_or_else(|| self.changed())?;
+        if dir.as_os_str().is_empty()
+            && let Some(parent) = &self.parent
+        {
+            return Ok((parent.clone(), name));
+        }
+        let fd = fs::openat(at, os_path(dir), O_SEARCH | OFlags::CLOEXEC, Mode::empty())
+            .map_err(|err| self.error(err))?;
+        Ok((LocalDir(Arc::new(fd)), name))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn special_stat(
+        &self,
+        dir: BorrowedFd<'_>,
+        name: &std::ffi::OsStr,
+    ) -> Result<fs::Stat, VfsError> {
+        if let Some(link) = &self.link {
+            let (at, path) = self.at()?;
+            self.check_link(link)?;
+            let target = fs::statat(at, path, AtFlags::empty()).map_err(|err| self.error(err))?;
+            if !convert_stat(&target).same_object(&self.expected) {
+                return Err(self.changed());
+            }
+        }
+        let stat =
+            fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).map_err(|err| self.error(err))?;
+        let actual = convert_stat(&stat);
+        if !actual.same_object(&self.expected) || actual.kind != self.expected.kind {
+            return Err(self.changed());
+        }
+        Ok(stat)
+    }
+
     fn open(&self, access: OFlags) -> Result<OwnedFd, VfsError> {
         let mut flags = OFlags::CLOEXEC | access;
         if self.expected.kind == FileKind::Dir {
@@ -432,7 +495,7 @@ impl Entry {
         check: impl FnOnce() -> Result<(), VfsError>,
     ) -> Result<u32, VfsError> {
         match self.expected.kind {
-            FileKind::File | FileKind::Dir => {}
+            kind if kind.supports_chmod() => {}
             FileKind::Symlink if self.link.is_none() => change.mode = ModeChange::default(),
             _ => return Err(VfsError::Unsupported(self.path.display().to_string())),
         }
@@ -455,14 +518,27 @@ impl Entry {
             return Ok(current);
         }
 
+        #[cfg(target_os = "macos")]
+        if self.expected.kind.is_special() && deferred.is_none() {
+            let (parent, name) = self.special_at()?;
+            let dir = parent.0.as_fd();
+            return self.write(
+                Handle::Special(dir, &name),
+                current,
+                change,
+                check,
+                |mode| fs::chmodat(dir, &name, mode, AtFlags::SYMLINK_NOFOLLOW),
+            );
+        }
+
         let opened;
         let fd = if let Some(fd) = deferred {
             self.check_target(&fs::fstat(fd).map_err(|err| self.error(err))?)?;
             fd
         } else {
-            // O_PATH | O_NOFOLLOW opens the symlink itself, even when its target is missing.
+            // O_PATH also keeps a FIFO or device out of the data path even for a mode change.
             #[cfg(target_os = "linux")]
-            let handle = if change.mode.mask == 0 {
+            let handle = if change.mode.mask == 0 || self.expected.kind.is_special() {
                 self.open(OFlags::PATH)?
             } else {
                 self.open_for_change()?
@@ -480,11 +556,13 @@ impl Entry {
         {
             // Establish the safe chmod route before changing ownership.
             let (dir, name) = proc_fd(fd).map_err(|err| self.error(err))?;
-            return self.write(fd, current, change, check, |mode| {
+            return self.write(Handle::Open(fd), current, change, check, |mode| {
                 fs::chmodat(dir, name.as_c_str(), mode, AtFlags::empty())
             });
         }
-        self.write(fd, current, change, check, |mode| fs::fchmod(fd, mode))
+        self.write(Handle::Open(fd), current, change, check, |mode| {
+            fs::fchmod(fd, mode)
+        })
     }
 
     fn open_for_change(&self) -> Result<OwnedFd, VfsError> {
@@ -502,44 +580,54 @@ impl Entry {
 
     fn write(
         &self,
-        fd: BorrowedFd<'_>,
+        handle: Handle<'_>,
         current: u32,
         change: AttributeChange,
         check: impl FnOnce() -> Result<(), VfsError>,
         chmod: impl FnOnce(Mode) -> Result<(), Errno>,
     ) -> Result<u32, VfsError> {
+        #[cfg(target_os = "macos")]
+        if let Handle::Special(dir, name) = handle {
+            self.check_target(&self.special_stat(dir, name)?)?;
+        }
         check()?;
         if change.owner == Ownership::default() {
-            return self.set_mode(fd, current, change, chmod);
+            return self.set_mode(handle, current, change, chmod);
         }
         let uid = change.owner.uid.map(fs::Uid::from_raw);
         let gid = change.owner.gid.map(fs::Gid::from_raw);
-        #[cfg(target_os = "macos")]
-        fs::fchown(fd, uid, gid).map_err(|err| self.error(err))?;
-        #[cfg(target_os = "linux")]
-        fs::chownat(
-            fd,
-            "",
-            uid,
-            gid,
-            AtFlags::EMPTY_PATH | AtFlags::SYMLINK_NOFOLLOW,
-        )
+        match handle {
+            #[cfg(target_os = "macos")]
+            Handle::Open(fd) => fs::fchown(fd, uid, gid),
+            #[cfg(target_os = "macos")]
+            Handle::Special(dir, name) => {
+                fs::chownat(dir, name, uid, gid, AtFlags::SYMLINK_NOFOLLOW)
+            }
+            #[cfg(target_os = "linux")]
+            Handle::Open(fd) => fs::chownat(
+                fd,
+                "",
+                uid,
+                gid,
+                AtFlags::EMPTY_PATH | AtFlags::SYMLINK_NOFOLLOW,
+            ),
+        }
         .map_err(|err| self.error(err))?;
 
-        self.read_mode(fd, change.owner)
+        self.read_mode(handle, change.owner)
             .and_then(|mode| {
                 // Only setuid and setgid can disappear as a consequence of chown.
                 if mode | (current & 0o6000) != current {
                     return Err(self.changed());
                 }
-                self.set_mode(fd, mode, change, chmod)
+                self.set_mode(handle, mode, change, chmod)
             })
             .map_err(|error| VfsError::OwnershipChanged(Box::new(error)))
     }
 
     fn set_mode(
         &self,
-        fd: BorrowedFd<'_>,
+        handle: Handle<'_>,
         current: u32,
         change: AttributeChange,
         chmod: impl FnOnce(Mode) -> Result<(), Errno>,
@@ -553,15 +641,31 @@ impl Entry {
         #[cfg(target_os = "linux")]
         let bits = requested;
         chmod(Mode::from_raw_mode(bits)).map_err(|err| self.error(err))?;
-        let actual = self.read_mode(fd, change.owner)?;
+        let actual = self.read_mode(handle, change.owner)?;
         if actual != requested {
             return Err(VfsError::ModeNotSet { requested, actual });
         }
         Ok(actual)
     }
 
-    fn read_mode(&self, fd: BorrowedFd<'_>, owner: Ownership) -> Result<u32, VfsError> {
-        let stat = fs::fstat(fd).map_err(|err| self.error(err))?;
+    fn read_mode(&self, handle: Handle<'_>, owner: Ownership) -> Result<u32, VfsError> {
+        let stat = match handle {
+            Handle::Open(fd) => fs::fstat(fd).map_err(|err| self.error(err))?,
+            #[cfg(target_os = "macos")]
+            Handle::Special(dir, name) => match self.special_stat(dir, name) {
+                // The write succeeded. A broken path must not offer a retry on a new entry.
+                Err(VfsError::NotFound(..)) => return Err(self.changed()),
+                Err(VfsError::Io(err))
+                    if matches!(
+                        Errno::from_io_error(&err),
+                        Some(Errno::NOTDIR | Errno::LOOP)
+                    ) =>
+                {
+                    return Err(self.changed());
+                }
+                result => result?,
+            },
+        };
         if Some(stat.st_uid) != owner.uid.or(self.expected.uid)
             || Some(stat.st_gid) != owner.gid.or(self.expected.gid)
         {
@@ -1276,17 +1380,196 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn special_files_are_refused_even_when_they_take_a_regular_files_name() {
+    async fn changing_a_fifo_does_not_make_the_job_a_reader() {
+        let root = fixture::special_files();
+        let path = root.path().join("fifo");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let expected = LocalFs.metadata(&path).await.unwrap();
+        let fifo = path.clone();
+        let check = move || {
+            let flags = OFlags::WRONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+            assert_matches!(
+                rustix::fs::open(&fifo, flags, Mode::empty()),
+                Err(Errno::NXIO)
+            );
+            Ok(())
+        };
+        LocalFs
+            .chmod(&path, &expected, None, 0o640, check)
+            .await
+            .unwrap();
+        assert_eq!(mode(&path), 0o640);
+    }
+
+    #[tokio::test]
+    async fn a_link_in_a_renamed_parent_reaches_a_socket_in_a_search_only_directory() {
+        let root = fixture::special_files();
+        let path = |name: &str| root.path().join(name);
+        fs::create_dir(path("dir")).unwrap();
+        symlink("../next", path("dir/link")).unwrap();
+        symlink("socket", path("next")).unwrap();
+        fs::set_permissions(path("socket"), fs::Permissions::from_mode(0o600)).unwrap();
+        let selected = path("dir/link");
+        let parent = LocalFs.open_dir(None, &path("dir")).await.unwrap();
+        let link = LocalFs
+            .symlink_metadata_in(&parent, &selected)
+            .await
+            .unwrap();
+        let expected = LocalFs.metadata(&selected).await.unwrap();
+        fs::rename(path("dir"), path("moved")).unwrap();
+        fs::create_dir(path("dir")).unwrap();
+        symlink("../fifo", &selected).unwrap();
+        let other = LocalFs.metadata(&selected).await.unwrap();
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o111)).unwrap();
+        let result = LocalFs
+            .change_attributes_in(
+                Some(&parent),
+                &selected,
+                &expected,
+                Some(&link),
+                permissions(0o640),
+                || Ok(()),
+            )
+            .await;
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        result.unwrap();
+        assert_eq!(mode(&path("socket")), 0o640);
+        assert_eq!(LocalFs.metadata(&selected).await.unwrap(), other);
+        assert_eq!(
+            LocalFs
+                .symlink_metadata_in(&parent, &selected)
+                .await
+                .unwrap(),
+            link
+        );
+    }
+
+    #[tokio::test]
+    async fn special_files_take_group_and_permission_changes_together() {
+        let root = fixture::special_files();
+        for name in ["socket", "fifo"] {
+            let path = root.path().join(name);
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            let expected = LocalFs.metadata(&path).await.unwrap();
+            let Some(gid) = other_group(&expected) else {
+                return;
+            };
+            let mut change = permissions(0o640);
+            change.owner.gid = Some(gid);
+            LocalFs
+                .change_attributes_in(None, &path, &expected, None, change, || Ok(()))
+                .await
+                .unwrap();
+            let actual = LocalFs.metadata(&path).await.unwrap();
+            assert!(actual.same_object(&expected));
+            assert_eq!(actual.permissions, Some(0o640));
+            assert_eq!((actual.uid, actual.gid), (expected.uid, Some(gid)));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_symlink_replacing_a_socket_before_the_write_cannot_redirect_a_change() {
+        let root = fixture::special_files();
+        let path = root.path().join("socket");
+        let aside = root.path().join("aside");
+        let fifo = root.path().join("fifo");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::set_permissions(&fifo, fs::Permissions::from_mode(0o600)).unwrap();
+        let expected = LocalFs.metadata(&path).await.unwrap();
+        let selected = path.clone();
+        let started = std::cell::Cell::new(false);
+        let check = move || {
+            if started.replace(true) {
+                fs::rename(&selected, selected.with_file_name("aside")).unwrap();
+                symlink("fifo", &selected).unwrap();
+            }
+            Ok(())
+        };
+        let result = LocalFs.chmod(&path, &expected, None, 0o640, check).await;
+        assert_eq!(mode(&fifo), 0o600);
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(result.unwrap(), 0o640);
+            assert_eq!(mode(&aside), 0o640);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            assert_matches!(result, Err(VfsError::Changed(_)));
+            assert_eq!(mode(&aside), 0o600);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_special_file_is_verified_before_the_last_cancellation_check() {
+        let root = fixture::special_files();
+        let path = root.path().join("fifo");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let expected = Metadata::from(&fs::metadata(&path).unwrap());
+        let entry = Entry::new(None, &path, &expected, None);
+        let (dir, name) = entry.special_at().unwrap();
+        let write = || {
+            entry.write(
+                Handle::Special(dir.0.as_fd(), &name),
+                0o600,
+                permissions(0o640),
+                || Err(VfsError::Io(ErrorKind::Interrupted.into())),
+                |_| panic!("wrote after cancellation"),
+            )
+        };
+        assert_matches!(write(), Err(VfsError::Io(e)) if e.kind() == ErrorKind::Interrupted);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+        assert_matches!(write(), Err(VfsError::Changed(_)));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_special_file_and_its_link_must_still_match_after_chmod() {
+        for replace in ["loop", "not-dir", "socket", "link", "remove"] {
+            let root = fixture::special_files();
+            let path = |name: &str| root.path().join(name);
+            symlink(".", path("next")).unwrap();
+            symlink("next/socket", path("link")).unwrap();
+            fs::set_permissions(path("socket"), fs::Permissions::from_mode(0o600)).unwrap();
+            let link = Metadata::from(&fs::symlink_metadata(path("link")).unwrap());
+            let expected = Metadata::from(&fs::metadata(path("link")).unwrap());
+            let entry = Entry::new(None, &path("link"), &expected, Some(&link));
+            let (dir, name) = entry.special_at().unwrap();
+            let handle = Handle::Special(dir.0.as_fd(), &name);
+            let result = entry.set_mode(handle, 0o600, permissions(0o640), |mode| {
+                rustix::fs::chmodat(dir.0.as_fd(), &name, mode, AtFlags::SYMLINK_NOFOLLOW)?;
+                match replace {
+                    "loop" | "not-dir" => {
+                        fs::remove_file(path("next")).unwrap();
+                        let target = if replace == "loop" { "next" } else { "fifo" };
+                        symlink(target, path("next")).unwrap();
+                    }
+                    "link" => {
+                        fs::rename(path("link"), path("old")).unwrap();
+                        symlink("next/socket", path("link")).unwrap();
+                    }
+                    "socket" => {
+                        fs::rename(path("socket"), path("old")).unwrap();
+                        drop(std::os::unix::net::UnixListener::bind(path("socket")).unwrap());
+                        fs::set_permissions(path("socket"), fs::Permissions::from_mode(0o640))
+                            .unwrap();
+                    }
+                    _ => fs::remove_file(path("socket")).unwrap(),
+                }
+                Ok(())
+            });
+            assert_matches!(result, Err(VfsError::Changed(_)));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fifo_cannot_take_a_regular_files_place() {
         let root = fixture::special_files();
         let file = root.path().join("file");
         fs::write(&file, "file").unwrap();
         let expected = LocalFs.metadata(&file).await.unwrap();
         let fifo = root.path().join("fifo");
         let special = LocalFs.metadata(&fifo).await.unwrap();
-        assert_matches!(
-            LocalFs.chmod(&fifo, &special, None, 0o700, || Ok(())).await,
-            Err(VfsError::Unsupported(_))
-        );
         fs::rename(&fifo, &file).unwrap();
         assert_matches!(
             LocalFs
@@ -1399,7 +1682,7 @@ mod tests {
             };
             // Simulate the system clearing both bits even on a file system that keeps them.
             let result = entry.write(
-                file.as_fd(),
+                Handle::Open(file.as_fd()),
                 0o6640,
                 change,
                 || Ok(()),
@@ -1429,7 +1712,7 @@ mod tests {
         for (expected, before) in [(&stale, 0o640), (&metadata, 0o600)] {
             let entry = Entry::new(None, &path, expected, None);
             let result = entry.write(
-                file.as_fd(),
+                Handle::Open(file.as_fd()),
                 before,
                 change,
                 || Ok(()),
@@ -1451,7 +1734,12 @@ mod tests {
         let metadata = Metadata::from(&file.metadata().unwrap());
         let entry = Entry::new(None, &path, &metadata, None);
         assert_matches!(
-            entry.set_mode(file.as_fd(), 0o640, permissions(0o2640), |_| Ok(())),
+            entry.set_mode(
+                Handle::Open(file.as_fd()),
+                0o640,
+                permissions(0o2640),
+                |_| Ok(())
+            ),
             Err(VfsError::ModeNotSet {
                 requested: 0o2640,
                 actual: 0o640

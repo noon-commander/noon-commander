@@ -1867,6 +1867,24 @@ async fn recursive_chmod_of_files_alone_keeps_the_count_for_failure_decisions() 
 }
 
 #[tokio::test]
+async fn chmod_reads_the_socket_behind_a_selected_symlink() {
+    let tmp = tempfile::tempdir().unwrap();
+    let socket = tmp.path().join("socket");
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let path = tmp.path().join("link");
+    std::os::unix::fs::symlink("socket", &path).unwrap();
+    let link = LocalFs.symlink_metadata(&path).await.unwrap();
+    let results = jobs::read_permissions(vec![(path.clone(), link.clone())]).await;
+    let [target] = <[_; 1]>::try_from(results).unwrap();
+    let target = target.unwrap();
+    assert_eq!(target.path, path);
+    assert_eq!(target.link, Some(link));
+    assert_eq!(target.resolved, Some(socket.canonicalize().unwrap()));
+    assert_eq!(target.metadata.kind, FileKind::Socket);
+    assert_eq!(target.metadata, LocalFs.metadata(&socket).await.unwrap());
+}
+
+#[tokio::test]
 async fn chmod_reads_only_the_requested_links_and_changes_the_verified_target() {
     use std::fs;
     use std::os::unix::fs::symlink;

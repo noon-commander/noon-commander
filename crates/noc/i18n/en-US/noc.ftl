@@ -95,7 +95,7 @@ message-search-top = search hit TOP, continuing at BOTTOM
 message-search-not-found = Pattern not found: { $text }
 # g x on a host: the programs of the desktop open local files only.
 message-open-remote = Only local files open externally
-message-attributes-remote = Attributes can only be changed on local files, directories and symlinks
+message-attributes-remote = Attributes can only be changed on local entries
 # Ctrl+g in a panel, as vim's: where it is, in quotes, then where the cursor is, as the viewer's
 # title writes it: its row, `..` counting as in 5G, of the rows, as a pair, such as 5/42, and how
 # far down.
@@ -1584,7 +1584,7 @@ attributes-skip-other = { $count ->
        *[other] Skipping { $count } unsupported entries
     }
 attributes-link-unavailable = Cannot read the symlink's permissions
-attributes-unsupported = The target is not a regular file or directory
+attributes-unsupported = Cannot edit the target's attributes
 attributes-unresolved = { $count ->
         [one] Skipping { $count } symlink: { $reason }
        *[other] Skipping { $count } symlinks. First error: { $reason }

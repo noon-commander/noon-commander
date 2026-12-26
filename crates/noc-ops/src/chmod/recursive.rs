@@ -9,9 +9,10 @@ use noc_vfs::{AttributeChange, FileKind, LocalDir, LocalDirReader, LocalFs, Vfs 
 use super::{Aborted, Applied, At, ChmodTarget, Inode, again, progress, retry, set};
 use crate::{ModeChange, Outcome, Ownership, Reporter, Step, Tally};
 
-/// Independent permission edits for regular files and directories. A zero mask skips chmod.
+/// Independent permission edits for files and directories. A zero mask skips chmod.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecursiveChmod {
+    /// Regular files, FIFOs, sockets and device nodes.
     pub files: ModeChange,
     pub directories: ModeChange,
     /// Follow symlinks found during the walk, even outside the selected trees.

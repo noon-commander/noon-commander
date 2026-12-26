@@ -46,7 +46,7 @@ impl ChmodTarget {
         let inode = self.metadata.inode?;
         self.metadata.permissions?;
         let mode = match self.metadata.kind {
-            FileKind::File | FileKind::Dir => mode,
+            kind if kind.supports_chmod() => mode,
             FileKind::Symlink if !follow_symlinks && owner != Ownership::default() => {
                 ModeChange::default()
             }
@@ -67,7 +67,7 @@ impl ChmodTarget {
 
 /// Change each inode once, without descending into directories. Each path that checks out with
 /// the resulting attributes counts as done, including aliases. Unfollowed links take only
-/// ownership changes. Skip special files and entries without a local identity or a known mode.
+/// ownership changes. Skip entries without a known type, local identity or mode.
 pub async fn chmod(
     mut targets: Vec<ChmodTarget>,
     change: ModeChange,
@@ -428,7 +428,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn aliases_and_unchanged_modes_count_as_done_and_special_entries_are_skipped() {
+    async fn aliases_unchanged_modes_and_fifos_count_as_done_but_unfollowed_links_are_skipped() {
         let root = tempfile::tempdir().unwrap();
         let path = |name: &str| root.path().join(name);
         let first = file(path("file"), 0o600);
@@ -437,6 +437,7 @@ mod tests {
         fs::create_dir(path("dir")).unwrap();
         fs::set_permissions(path("dir"), fs::Permissions::from_mode(0o700)).unwrap();
         testing::mkfifo(&path("fifo"));
+        fs::set_permissions(path("fifo"), fs::Permissions::from_mode(0o600)).unwrap();
         let targets = vec![
             first,
             target(path("hard")),
@@ -452,10 +453,11 @@ mod tests {
         .await;
         assert_eq!(
             (outcome.done, outcome.skipped, outcome.aborted),
-            (5, 2, false)
+            (6, 1, false)
         );
         assert_eq!(target(path("file")).metadata.permissions, Some(0o640));
         assert_eq!(target(path("dir")).metadata.permissions, Some(0o740));
+        assert_eq!(target(path("fifo")).metadata.permissions, Some(0o640));
         assert_eq!(target(path("ready")).metadata.permissions, Some(0o644));
         assert_eq!(fs::read(path("hard")).unwrap(), b"contents");
         assert_eq!(reports.len(), 7);
@@ -463,7 +465,7 @@ mod tests {
         let last = &reports[6];
         assert_eq!((last.items_done, last.items_total), (6, 7));
         assert_eq!(last.dirs, Some(Tally { done: 1, total: 1 }));
-        assert_eq!((last.skipped, last.errors), (2, 0));
+        assert_eq!((last.skipped, last.errors), (1, 0));
     }
 
     #[tokio::test]

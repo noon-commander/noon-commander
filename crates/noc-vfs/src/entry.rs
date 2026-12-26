@@ -22,6 +22,20 @@ pub enum FileKind {
     Unknown,
 }
 
+impl FileKind {
+    /// Whether local permission edits apply to the entry itself.
+    pub fn supports_chmod(self) -> bool {
+        matches!(self, Self::File | Self::Dir) || self.is_special()
+    }
+
+    pub(crate) fn is_special(self) -> bool {
+        matches!(
+            self,
+            Self::Fifo | Self::Socket | Self::BlockDevice | Self::CharDevice
+        )
+    }
+}
+
 /// Metadata of a file system object; fields the backend did not report are `None`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Metadata {

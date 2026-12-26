@@ -137,7 +137,7 @@ impl App {
             let metadata = &entry.metadata;
             match metadata.kind {
                 FileKind::Symlink => links.push((path, metadata.clone())),
-                FileKind::File | FileKind::Dir if metadata.permissions.is_some() => {
+                kind if kind.supports_chmod() && metadata.permissions.is_some() => {
                     targets.push(ChmodTarget {
                         path,
                         metadata: metadata.clone(),

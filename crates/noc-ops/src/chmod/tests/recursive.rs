@@ -64,6 +64,7 @@ async fn ownership_includes_nested_links_or_their_targets_with_separate_permissi
         symlink("../outside", path("dir/alias")).unwrap();
         symlink("missing", path("dir/broken")).unwrap();
         testing::mkfifo(&path("dir/pipe"));
+        fs::set_permissions(path("dir/pipe"), fs::Permissions::from_mode(0o600)).unwrap();
         let owner = Ownership {
             uid: dir.metadata.uid,
             gid: dir.metadata.gid,
@@ -77,9 +78,10 @@ async fn ownership_includes_nested_links_or_their_targets_with_separate_permissi
             ..FILES
         };
         let (outcome, inodes, _) = walk_with_owner(vec![dir], changes, owner, unexpected).await;
-        let counts = if follow_symlinks { (5, 2) } else { (6, 1) };
+        let counts = if follow_symlinks { (6, 1) } else { (7, 0) };
         assert_eq!((outcome.done, outcome.skipped), counts);
-        assert_eq!(inodes.len(), if follow_symlinks { 3 } else { 5 });
+        assert_eq!(inodes.len(), if follow_symlinks { 4 } else { 6 });
+        assert_eq!(target(path("dir/pipe")).metadata.permissions, Some(0o640));
         for name in ["dir/link", "dir/alias", "dir/broken"] {
             let link = target(path(name));
             assert_eq!(
@@ -151,7 +153,7 @@ async fn a_late_alias_must_still_match_the_result_of_the_first_change() {
 }
 
 #[tokio::test]
-async fn a_followed_root_changes_files_before_directories_and_skips_nested_links_and_fifos() {
+async fn a_followed_root_changes_files_and_sockets_before_directories_and_skips_nested_links() {
     let tmp = tempfile::tempdir().unwrap();
     let path = |name: &str| tmp.path().join(name);
     fs::create_dir_all(path("dir/sub")).unwrap();
@@ -163,7 +165,8 @@ async fn a_followed_root_changes_files_before_directories_and_skips_nested_links
     symlink("dir", path("selected")).unwrap();
     symlink("..", path("dir/sub/loop")).unwrap();
     symlink("../outside", path("dir/link")).unwrap();
-    testing::mkfifo(&path("dir/fifo"));
+    let _listener = std::os::unix::net::UnixListener::bind(path("dir/socket")).unwrap();
+    fs::set_permissions(path("dir/socket"), fs::Permissions::from_mode(0o600)).unwrap();
 
     let changes = RecursiveChmod {
         directories: ModeChange {
@@ -181,12 +184,13 @@ async fn a_followed_root_changes_files_before_directories_and_skips_nested_links
     }
     assert_eq!(target(first.path).metadata.permissions, Some(0o644));
     assert_eq!(target(second.path).metadata.permissions, Some(0o740));
+    assert_eq!(target(path("dir/socket")).metadata.permissions, Some(0o640));
     assert_eq!(target(outside.path).metadata.permissions, Some(0o600));
     assert_eq!(
         (outcome.done, outcome.skipped, outcome.aborted),
-        (4, 3, false)
+        (5, 2, false)
     );
-    assert_eq!(inodes.len(), 4);
+    assert_eq!(inodes.len(), 5);
     assert!(inodes.contains(&first.metadata.inode.unwrap()));
     assert!(!inodes.contains(&outside.metadata.inode.unwrap()));
     for report in &reports {
@@ -195,12 +199,12 @@ async fn a_followed_root_changes_files_before_directories_and_skips_nested_links
     }
     let last = reports.last().unwrap();
     assert_eq!(last.current, path("selected"));
-    assert_eq!((last.items_done, last.skipped, last.errors), (6, 3, 0));
+    assert_eq!((last.items_done, last.skipped, last.errors), (6, 2, 0));
     assert_eq!(last.dirs.unwrap().done, 1);
 }
 
 #[tokio::test]
-async fn following_nested_links_visits_external_targets_once_and_skips_cycles_and_special_files() {
+async fn following_nested_links_visits_external_targets_including_fifos_once_and_skips_cycles() {
     let tmp = tempfile::tempdir().unwrap();
     let path = |name: &str| tmp.path().join(name);
     for dir in ["dir", "shared"] {
@@ -218,6 +222,7 @@ async fn following_nested_links_visits_external_targets_once_and_skips_cycles_an
     symlink("b", path("dir/a")).unwrap();
     symlink("a", path("dir/b")).unwrap();
     testing::mkfifo(&path("fifo"));
+    fs::set_permissions(path("fifo"), fs::Permissions::from_mode(0o600)).unwrap();
     symlink("../fifo", path("dir/pipe")).unwrap();
 
     let changes = RecursiveChmod {
@@ -230,9 +235,12 @@ async fn following_nested_links_visits_external_targets_once_and_skips_cycles_an
     let (outcome, inodes, reports) = walk(vec![target(path("dir"))], changes, unexpected).await;
     assert_eq!(
         (outcome.done, outcome.skipped, outcome.aborted),
-        (5, 5, false)
+        (6, 4, false)
     );
-    assert_eq!(inodes.len(), 4);
+    assert_eq!(inodes.len(), 5);
+    let pipe = target(path("fifo"));
+    assert!(inodes.contains(&pipe.metadata.inode.unwrap()));
+    assert_eq!(pipe.metadata.permissions, Some(0o640));
     assert!(inodes.contains(&outside.metadata.inode.unwrap()));
     assert!(inodes.contains(&leaf.metadata.inode.unwrap()));
     assert_eq!(

@@ -13,6 +13,12 @@ fn entry(name: &str, mode: u32, inode: u64) -> DirEntry {
     entry
 }
 
+fn node(kind: FileKind) -> DirEntry {
+    let mut node = entry("node", 0o600, 7);
+    node.metadata.kind = kind;
+    node
+}
+
 fn link() -> DirEntry {
     let mut link = entry("shortcut", 0o777, 3);
     link.metadata.kind = FileKind::Symlink;
@@ -29,6 +35,90 @@ fn listed_entries(entries: Vec<DirEntry>) -> App {
 fn assert_mode(screen: &str, octal: &str, symbolic: &str) {
     let row = screen.lines().find(|row| row.contains("Octal:")).unwrap();
     assert!(row.contains(octal) && row.contains(symbolic), "{row}");
+}
+
+#[test]
+fn selection_previews_and_edits_permissions_and_ownership_of_special_files() {
+    for (kind, symbolic) in [
+        (FileKind::BlockDevice, "brw-------"),
+        (FileKind::CharDevice, "crw-------"),
+        (FileKind::Socket, "srw-------"),
+        (FileKind::Fifo, "prw-------"),
+    ] {
+        let mut app = listed_entries(vec![node(kind)]);
+        keys(&mut app, &["j", "f", "shift-e"]);
+        let text = screen_of(&mut app, 24);
+        assert_mode(&text, "0600", symbolic);
+        assert!(!text.contains("Skipping"), "{text}");
+        let edit = ["alt-7", "alt-w", "1", "alt-p", "2", "enter"];
+        let Effect::CheckOwner { id, input, cancel } = one(keys(&mut app, &edit)) else {
+            panic!("expected an owner and group check for {kind:?}");
+        };
+        assert_eq!(input, ["1", "2"]);
+        let expected = Ownership {
+            uid: Some(1),
+            gid: Some(2),
+        };
+        let Effect::Chmod {
+            targets,
+            change: Chmod::Selection(mode),
+            owner,
+            ..
+        } = one(app.owner_checked(id, Ok(expected), &cancel))
+        else {
+            panic!("expected chmod for {kind:?}");
+        };
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].metadata.kind, kind);
+        assert_eq!(mode.apply(0o600), 0o700);
+        assert_eq!(owner, expected);
+    }
+}
+
+#[test]
+fn recursive_uses_the_files_mask_for_a_mixed_selection_and_a_followed_socket() {
+    let mut app = listed_entries(vec![
+        dir("sub"),
+        entry("file", 0o644, 1),
+        node(FileKind::Fifo),
+        link(),
+    ]);
+    keys(&mut app, &["j", "v", "j", "j", "j", "f", "shift-e"]);
+    let text = screen_of(&mut app, 24);
+    assert_mode(&text, "mixed", "*rw**-**-*");
+    assert!(text.contains(LINK_OWNERS), "{text}");
+    assert!(!text.contains("Skipping"), "{text}");
+    let Effect::ReadPermissions { id, links, cancel } = one(keys(&mut app, &["alt-r", "alt-f"]))
+    else {
+        panic!("expected a target lookup");
+    };
+    let [(path, link)] = <[_; 1]>::try_from(links).unwrap();
+    let mut metadata = entry("target", 0o640, 4).metadata;
+    metadata.kind = FileKind::Socket;
+    let target = ChmodTarget {
+        path,
+        metadata,
+        link: Some(link),
+        resolved: Some("/home/me/target".into()),
+    };
+    app.permissions_read(id, vec![Ok(target)], &cancel);
+    let Effect::Chmod {
+        targets,
+        change: Chmod::Recursive(modes),
+        ..
+    } = one(keys(&mut app, &["alt-7", "enter"]))
+    else {
+        panic!("expected recursive chmod");
+    };
+    assert_eq!(targets.len(), 4);
+    assert_eq!(targets[0].metadata.kind, FileKind::Dir);
+    assert_eq!(targets[1].metadata.kind, FileKind::File);
+    assert_eq!(targets[2].metadata.kind, FileKind::Fifo);
+    assert_eq!(targets[3].metadata.kind, FileKind::Socket);
+    assert!(targets[3].link.is_some());
+    assert_eq!(modes.files.mask, 0o100);
+    assert_eq!(modes.directories.mask, 0);
+    assert!(modes.follow_symlinks && !modes.cross_filesystems);
 }
 
 #[test]
@@ -865,9 +955,11 @@ fn a_group_counts_links_followed_and_skipped_apart_from_the_selection() {
 
 #[test]
 fn the_wheel_reaches_every_exclusion_when_only_one_line_fits_above_permissions() {
-    let mut fifo = entry("fifo", 0o600, 7);
-    fifo.metadata.kind = FileKind::Fifo;
-    let mut app = listed_entries(vec![entry("file", 0o644, 1), fifo, link()]);
+    let mut app = listed_entries(vec![
+        entry("file", 0o644, 1),
+        node(FileKind::Unknown),
+        link(),
+    ]);
     keys(&mut app, &["j", "v", "j", "j", "f", "shift-e"]);
     let top = screen_of(&mut app, 14);
     assert!(top.contains(LINK_OWNERS), "{top}");
@@ -886,23 +978,23 @@ fn the_wheel_reaches_every_exclusion_when_only_one_line_fits_above_permissions()
 
 #[test]
 fn an_unsupported_entry_has_a_warning_below_its_name_even_without_links() {
-    let mut fifo = entry("pipe", 0o600, 7);
-    fifo.metadata.kind = FileKind::Fifo;
-    let mut app = listed_entries(vec![fifo]);
-    assert!(keys(&mut app, &["j", "f", "shift-e"]).is_empty());
-    let text = screen_of(&mut app, 24);
-    let (_, below) = text.split_once("║ pipe ").unwrap();
-    assert!(below.contains("▌ ! Skipping 1 unsupported entry"), "{text}");
-    assert!(!app.dialogs[0].dialog.button_enabled(Button::Ok));
-    assert!(keys(&mut app, &["alt-f"]).is_empty());
-    assert!(!app.dialogs[0].dialog.checked(0));
+    let mut unreadable = node(FileKind::Socket);
+    unreadable.metadata.permissions = None;
+    for unsupported in [node(FileKind::Unknown), unreadable] {
+        let mut app = listed_entries(vec![unsupported]);
+        assert!(keys(&mut app, &["j", "f", "shift-e"]).is_empty());
+        let text = screen_of(&mut app, 24);
+        let (_, below) = text.split_once("║ node ").unwrap();
+        assert!(below.contains("▌ ! Skipping 1 unsupported entry"), "{text}");
+        assert!(!app.dialogs[0].dialog.button_enabled(Button::Ok));
+        assert!(keys(&mut app, &["alt-f"]).is_empty());
+        assert!(!app.dialogs[0].dialog.checked(0));
+    }
 }
 
 #[test]
-fn a_symlink_and_a_fifo_explain_which_attributes_are_editable() {
-    let mut fifo = entry("fifo", 0o600, 7);
-    fifo.metadata.kind = FileKind::Fifo;
-    let mut app = listed_entries(vec![fifo, link()]);
+fn a_symlink_and_an_unknown_entry_explain_which_attributes_are_editable() {
+    let mut app = listed_entries(vec![node(FileKind::Unknown), link()]);
     keys(&mut app, &["j", "v", "j", "f", "shift-e"]);
     let text = screen_of(&mut app, 24);
     assert!(text.contains(LINK_OWNERS), "{text}");
@@ -930,6 +1022,6 @@ fn f_shift_e_never_connects_to_a_host() {
         assert!(!app.command_status(Action::Attributes).enabled);
         assert!(keys(&mut app, &["f", "shift-e"]).is_empty());
         assert!(app.dialogs.is_empty());
-        assert!(screen(&mut app).contains("only be changed on local files"));
+        assert!(screen(&mut app).contains("only be changed on local entries"));
     }
 }

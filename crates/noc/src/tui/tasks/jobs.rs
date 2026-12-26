@@ -93,7 +93,7 @@ async fn link_permissions(path: PathBuf, link: Metadata) -> Result<ChmodTarget, 
         .symlink_metadata(&resolved)
         .await
         .map_err(|error| describe::vfs_reason(&error))?;
-    if !matches!(metadata.kind, FileKind::File | FileKind::Dir) || metadata.permissions.is_none() {
+    if !metadata.kind.supports_chmod() || metadata.permissions.is_none() {
         return Err(fl!("attributes-unsupported").into());
     }
     Ok(ChmodTarget {
